@@ -1,15 +1,17 @@
-//! この手番に完了できる占領を、ほかの行動より先に最大数仕上げる（試験スイッチ）。
+//! 占領役（歩兵）の 1 手番の仕事を、占領と陣地線の両方を対象に一度に割り当てる（試験スイッチ）。
 //!
-//! 占領の進み（残り耐久）は拠点に残るので、途中まで進んだ拠点は誰が仕上げてもよい。
-//! 完了した拠点は次の手番から収入になるため、仕上げられる占領を他の行動（陣地線への移動、
-//! 新しい占領の開始など）で後回しにしない。
+//! 仕事と優先順（重みの辞書式）:
+//!   1. この手番に完了できる占領（残り耐久 <= 歩兵の占領力（HP 由来））。占領の進みは拠点に残るので、
+//!      途中まで進んだ拠点は誰が仕上げてもよい。拠点に乗った味方が自分で仕上げられなければ入れ替える。
+//!   2. 次の敵手番に敵が入れる陣地線のマス（急ぎの陣地線）を、この手番に押さえる・保つ。
+//!   3. この手番に届く拠点での占領開始（完了までの手番数が少ない拠点ほど先）。
+//!   4. 急がない陣地線のマス。
 //!
-//! 決め方: 「拠点の残り耐久 <= 歩兵の占領力（HP 由来）」かつ「この手番にその拠点へ入れる」組を辺とし、
-//! 完了数が最大（同数なら入れ替えの少ない）対応づけをハンガリー法で求める。座標や拠点の並び順は使わない。
-//! 拠点に乗っている味方が自分では仕上げられない場合は、その味方を先に退かせて入れ替える。
+//! 前にいる歩兵ほど陣地線に、工場から出たばかりの歩兵ほど後方の拠点に届くので、
+//! 到達できる組だけを辺にした最大重みの対応づけで、自然に分担が決まる。座標や拠点の並び順は使わない。
 //!
-//! 計算量: 到達マスは歩兵ごとに 1 回（入れ替え候補の拠点だけ占有者を除いて再計算）、
-//! 対応づけは O(n²m)（n = 歩兵、m = 完了可能な拠点）。
+//! 計算量: 到達マスは歩兵ごと・敵ごとに 1 回（入れ替え候補だけ占有者を除いて再計算）、
+//! 対応づけ（ハンガリー法）は O(n²m)。
 
 use crate::ai::command::AiCommand;
 use crate::collections::{HashMap, HashSet};
@@ -114,7 +116,40 @@ fn reachable(
     )
 }
 
-/// 次に実行する 1 手（仕上げの占領、または仕上げのための退去）。
+/// 仕事の種類。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Job {
+    /// この手番に完了できる占領。
+    Complete(GridPosition),
+    /// 急ぎの陣地線のマス。
+    UrgentLine(GridPosition),
+    /// 占領開始（完了までの手番数）。
+    Start(GridPosition, u32),
+    /// 急がない陣地線のマス。
+    Line(GridPosition),
+}
+
+impl Job {
+    fn position(self) -> GridPosition {
+        match self {
+            Job::Complete(p) | Job::UrgentLine(p) | Job::Start(p, _) | Job::Line(p) => p,
+        }
+    }
+
+    /// 重み（大きいほど優先）。各段は下の段をすべて合わせたより重い（辞書式）。
+    fn weight(self, units: u64) -> u64 {
+        let step = units + 1;
+        match self {
+            Job::Complete(_) => step * step * step * 8,
+            Job::UrgentLine(_) => step * step * 8,
+            // 完了までの手番数が少ないほど重い（2 手番の都市 > 3 手番の空港）
+            Job::Start(_, actions) => step * (8 - u64::from(actions.min(7))),
+            Job::Line(_) => 1,
+        }
+    }
+}
+
+/// 次に実行する 1 手（占領・入れ替えの退去・陣地線への移動か保持）。
 pub(crate) fn decide_action(
     world: &World,
     player: PlayerId,
@@ -127,27 +162,6 @@ pub(crate) fn decide_action(
         .iter()
         .map(|unit| ((unit.position.x, unit.position.y), unit))
         .collect::<HashMap<_, _>>();
-    // 完了しうる拠点（自軍以外が所有・中立で、残り耐久が歩兵 1 体の最大占領力以下）
-    let max_power = crate::ai::v4::property_control::capture_power_from_hp(100);
-    let mut targets = world
-        .iter_entities()
-        .filter_map(|entity| {
-            let position = *entity.get::<GridPosition>()?;
-            let property = entity.get::<Property>()?;
-            (property.owner_id != Some(player)
-                && property.max_capture_points > 0
-                && property.capture_points > 0
-                && property.capture_points <= max_power)
-                .then_some((position, property.capture_points))
-        })
-        .filter(|(position, _)| {
-            // 敵が乗っている拠点は占領できない
-            by_position
-                .get(&(position.x, position.y))
-                .is_none_or(|unit| unit.owner == player)
-        })
-        .collect::<Vec<_>>();
-    targets.sort_unstable_by_key(|(position, _)| (position.y, position.x));
     let capturers = all
         .iter()
         .filter(|unit| unit.owner == player && unit.available && unit.stats.can_capture)
@@ -156,187 +170,233 @@ pub(crate) fn decide_action(
         return None;
     }
     let occupied = occupancy(all.iter());
-    if let Some(action) = completion_action(
-        world,
-        map,
-        registry,
-        player,
-        &by_position,
-        &capturers,
-        &occupied,
-        &targets,
-    ) {
-        return Some(action);
-    }
-    start_action(
-        map,
-        registry,
-        world,
-        player,
-        &by_position,
-        &capturers,
-        &occupied,
-    )
-}
 
-/// 第二段: この手番に完了できない占領の開始。届く拠点のうち、完了までに要る手番数が少ない拠点へ
-/// 占領役を割り当てる（都市 2 手番を空港 3 手番より先に始める）。拠点は空いているものだけ。
-fn start_action(
-    map: &Map,
-    registry: &MasterDataRegistry,
-    world: &World,
-    player: PlayerId,
-    by_position: &HashMap<(usize, usize), &UnitView>,
-    capturers: &[&UnitView],
-    occupied: &HashMap<(usize, usize), OccupantInfo>,
-) -> Option<(Entity, AiCommand)> {
-    let mut targets = world
+    // 拠点（自軍以外が所有・中立、敵が乗っていない）
+    let mut properties = world
         .iter_entities()
         .filter_map(|entity| {
             let position = *entity.get::<GridPosition>()?;
             let property = entity.get::<Property>()?;
             (property.owner_id != Some(player)
                 && property.max_capture_points > 0
-                && property.capture_points > 0
-                && !by_position.contains_key(&(position.x, position.y)))
-            .then_some((position, property.capture_points))
+                && property.capture_points > 0)
+                .then_some((position, property.capture_points))
+        })
+        .filter(|(position, _)| {
+            by_position
+                .get(&(position.x, position.y))
+                .is_none_or(|unit| unit.owner == player)
         })
         .collect::<Vec<_>>();
-    targets.sort_unstable_by_key(|(position, _)| (position.y, position.x));
-    if targets.is_empty() {
-        return None;
-    }
-    const NONE: u64 = u64::MAX / 4;
-    let costs = capturers
+    properties.sort_unstable_by_key(|(position, _)| (position.y, position.x));
+
+    // 陣地線のマスと、次の敵手番に敵が入れるか（急ぎか）
+    let line_cells = world
+        .get_resource::<crate::ai::v4::hold_line::planner::InitialHoldSites>()
+        .and_then(|sites| sites.line_for(player, map, registry))
+        .map(|line| line.cells.clone())
+        .unwrap_or_default();
+    let enemy_reach = all
         .iter()
-        .map(|unit| {
-            let power = crate::ai::v4::property_control::capture_power_from_hp(unit.hp);
-            let reach = reachable(map, registry, occupied, unit);
-            targets
-                .iter()
-                .map(|(position, points)| {
-                    if reach.contains(&(position.x, position.y)) {
-                        u64::from(crate::ai::v4::property_control::capture_actions_needed(
-                            *points, power,
-                        ))
-                    } else {
-                        NONE
-                    }
-                })
-                .collect::<Vec<_>>()
+        .filter(|unit| {
+            unit.owner != player && unit.stats.movement_type != crate::resources::MovementType::Air
         })
-        .collect::<Vec<_>>();
-    let matching = crate::ai::assignment_solver::min_cost_assignment(&costs, NONE);
-    matching.iter().enumerate().find_map(|(i, j)| {
-        let j = (*j)?;
-        (costs[i][j] < NONE).then(|| {
-            (
-                capturers[i].entity,
-                AiCommand::Capture {
-                    target_pos: targets[j].0,
-                },
-            )
-        })
-    })
-}
+        .flat_map(|unit| reachable(map, registry, &occupied, unit))
+        .collect::<HashSet<_>>();
 
-/// 第一段: この手番に完了できる占領（入れ替えを含む）。
-#[allow(clippy::too_many_arguments)]
-fn completion_action(
-    world: &World,
-    map: &Map,
-    registry: &MasterDataRegistry,
-    player: PlayerId,
-    by_position: &HashMap<(usize, usize), &UnitView>,
-    capturers: &[&UnitView],
-    occupied: &HashMap<(usize, usize), OccupantInfo>,
-    targets: &[(GridPosition, u32)],
-) -> Option<(Entity, AiCommand)> {
-    if targets.is_empty() {
-        return None;
+    let mut jobs = Vec::new();
+    let max_power = crate::ai::v4::property_control::capture_power_from_hp(100);
+    for &(position, points) in &properties {
+        if points <= max_power {
+            jobs.push(Job::Complete(position));
+        }
     }
-    let occupied = occupied.clone();
+    for &cell in &line_cells {
+        let key = (cell.x, cell.y);
+        if by_position
+            .get(&key)
+            .is_some_and(|unit| unit.owner != player)
+        {
+            continue;
+        }
+        if enemy_reach.contains(&key) {
+            jobs.push(Job::UrgentLine(cell));
+        } else {
+            jobs.push(Job::Line(cell));
+        }
+    }
 
-    // 費用: 自分の乗っている拠点を仕上げる 1、移動して仕上げる 2（入れ替えが要るなら 3）、不可は対象外
-    const NONE: u64 = u64::MAX / 4;
-    let mut costs = vec![vec![NONE; targets.len()]; capturers.len()];
+    // 重み行列（実行できない組は 0）
+    let mut weights = vec![vec![0_u64; 0]; capturers.len()];
+    let mut start_jobs: Vec<Job> = Vec::new();
+    // 占領開始は歩兵ごとに完了手番数が違うので、拠点ごとに 1 列（手番数は最良の歩兵で表す）
+    for &(position, points) in &properties {
+        let actions = capturers
+            .iter()
+            .map(|unit| {
+                crate::ai::v4::property_control::capture_actions_needed(
+                    points,
+                    crate::ai::v4::property_control::capture_power_from_hp(unit.hp),
+                )
+            })
+            .min()
+            .unwrap_or(u32::MAX);
+        if actions >= 2 {
+            start_jobs.push(Job::Start(position, actions));
+        }
+    }
+    jobs.extend(start_jobs);
+    let total = capturers.len() as u64;
+    // 入れ替えが要る完了占領は、少しだけ軽くする（同数なら入れ替えの少ない割当）
+    let mut needs_swap = vec![vec![false; jobs.len()]; capturers.len()];
     for (i, unit) in capturers.iter().enumerate() {
         let power = crate::ai::v4::property_control::capture_power_from_hp(unit.hp);
         let reach = reachable(map, registry, &occupied, unit);
-        for (j, (position, points)) in targets.iter().enumerate() {
-            if power < *points {
-                continue;
-            }
-            let key = (position.x, position.y);
-            if unit.position == *position {
-                costs[i][j] = 1;
-                continue;
-            }
-            match by_position.get(&key) {
-                None if reach.contains(&key) => costs[i][j] = 2,
-                Some(occupant) if occupant.owner == player && occupant.available => {
-                    // 占有している味方が退けば入れるか（占有者を除いて到達マスを求め直す）
-                    let mut without = occupied.clone();
-                    without.remove(&key);
-                    if reachable(map, registry, &without, unit).contains(&key) {
-                        costs[i][j] = 3;
+        let row = jobs
+            .iter()
+            .enumerate()
+            .map(|(j, job)| {
+                let position = job.position();
+                let key = (position.x, position.y);
+                let here = unit.position == position;
+                let free = !by_position.contains_key(&key) && reach.contains(&key);
+                match *job {
+                    Job::Complete(_) => {
+                        let points = properties
+                            .iter()
+                            .find(|(p, _)| *p == position)
+                            .map_or(u32::MAX, |(_, points)| *points);
+                        if power < points {
+                            return 0;
+                        }
+                        if here || free {
+                            return job.weight(total);
+                        }
+                        // 乗っている味方を退かせれば入れるか
+                        match by_position.get(&key) {
+                            Some(occupant) if occupant.owner == player && occupant.available => {
+                                let mut without = occupied.clone();
+                                without.remove(&key);
+                                if reachable(map, registry, &without, unit).contains(&key) {
+                                    needs_swap[i][j] = true;
+                                    job.weight(total) - 1
+                                } else {
+                                    0
+                                }
+                            }
+                            _ => 0,
+                        }
+                    }
+                    Job::Start(_, _) => {
+                        if !(here || free) {
+                            return 0;
+                        }
+                        let actions = crate::ai::v4::property_control::capture_actions_needed(
+                            properties
+                                .iter()
+                                .find(|(p, _)| *p == position)
+                                .map_or(u32::MAX, |(_, points)| *points),
+                            power,
+                        );
+                        if actions < 2 {
+                            return 0;
+                        }
+                        Job::Start(position, actions).weight(total)
+                    }
+                    Job::UrgentLine(_) | Job::Line(_) => {
+                        if here || free {
+                            job.weight(total)
+                        } else {
+                            0
+                        }
                     }
                 }
-                _ => {}
-            }
-        }
+            })
+            .collect::<Vec<_>>();
+        weights[i] = row;
     }
-    let matching = crate::ai::assignment_solver::min_cost_assignment(&costs, NONE);
+
+    // 最大重みの対応づけ = 費用 (BIG - 重み) の最小費用割当。実行できない組は割当なしより悪くする
+    const BIG: u64 = 1 << 50;
+    let costs = weights
+        .iter()
+        .map(|row| {
+            row.iter()
+                .map(|&w| if w == 0 { BIG * 2 } else { BIG - w })
+                .collect::<Vec<_>>()
+        })
+        .collect::<Vec<_>>();
+    let matching = if jobs.is_empty() {
+        vec![None; capturers.len()]
+    } else {
+        // 割当なしの列（費用 BIG）を歩兵の数だけ足し、誰も無理に割り当てないようにする
+        let padded = costs
+            .iter()
+            .map(|row| {
+                let mut row = row.clone();
+                row.extend(std::iter::repeat_n(BIG, capturers.len()));
+                row
+            })
+            .collect::<Vec<_>>();
+        crate::ai::assignment_solver::min_cost_assignment(&padded, BIG * 2)
+            .into_iter()
+            .map(|j| j.filter(|&j| j < jobs.len()))
+            .collect()
+    };
     let pairs = matching
         .iter()
         .enumerate()
-        .filter_map(|(i, j)| j.filter(|&j| costs[i][j] < NONE).map(|j| (i, j)))
+        .filter_map(|(i, j)| j.filter(|&j| weights[i][j] > 0).map(|j| (i, j)))
         .collect::<Vec<_>>();
     if pairs.is_empty() {
         return None;
     }
 
-    // 1) 拠点が空いている、または自分が乗っている組から実行する
+    // 実行順: 完了（入れ替え不要）→ 入れ替えの退去 → 陣地線 → 占領開始
     for &(i, j) in &pairs {
-        let (position, _) = targets[j];
-        let key = (position.x, position.y);
-        let unit = capturers[i];
-        if unit.position == position || !by_position.contains_key(&key) {
+        if matches!(jobs[j], Job::Complete(_)) && !needs_swap[i][j] {
             return Some((
-                unit.entity,
+                capturers[i].entity,
                 AiCommand::Capture {
-                    target_pos: position,
+                    target_pos: jobs[j].position(),
                 },
             ));
         }
     }
-    // 2) 入れ替え: 拠点に乗っている味方を、占領に使わない空きマスへ退かせる
     let planned = pairs
         .iter()
-        .map(|&(_, j)| (targets[j].0.x, targets[j].0.y))
+        .map(|&(_, j)| (jobs[j].position().x, jobs[j].position().y))
         .collect::<HashSet<_>>();
-    for &(_, j) in &pairs {
-        let (position, _) = targets[j];
-        // 1) を通らなかった組は、拠点に別の味方が乗っている（退去先がなければ次の組へ）
+    for &(i, j) in &pairs {
+        if !needs_swap[i][j] {
+            continue;
+        }
+        let position = jobs[j].position();
         let Some(occupant) = by_position.get(&(position.x, position.y)) else {
             continue;
         };
-        let production = |x: usize, y: usize| {
-            world.iter_entities().any(|entity| {
-                entity.get::<GridPosition>() == Some(&GridPosition { x, y })
-                    && entity.get::<Property>().is_some_and(|property| {
-                        property.owner_id == Some(player)
-                            && registry.is_production_facility(property.terrain.as_str())
-                    })
-            })
-        };
+        // 退く味方自身に仕事があればそれを先に実行する（その移動で拠点が空く）
+        if let Some(&(oi, oj)) = pairs
+            .iter()
+            .find(|(oi, _)| capturers[*oi].entity == occupant.entity)
+        {
+            return Some(command_for(
+                capturers[oi],
+                jobs[oj],
+                world,
+                map,
+                registry,
+                &by_position,
+                player,
+            ));
+        }
         let destination = reachable(map, registry, &occupied, occupant)
             .into_iter()
             .filter(|&(x, y)| {
                 (x, y) != (position.x, position.y)
                     && !occupied.contains_key(&(x, y))
                     && !planned.contains(&(x, y))
-                    && !production(x, y)
+                    && !is_own_production(world, registry, player, x, y)
             })
             .min_by_key(|&(x, y)| (map.distance(x, y, position.x, position.y), y, x));
         let Some(destination) = destination else {
@@ -352,5 +412,107 @@ fn completion_action(
             },
         ));
     }
+    for phase in 0..2 {
+        for &(i, j) in &pairs {
+            let is_phase = match jobs[j] {
+                Job::UrgentLine(_) | Job::Line(_) => phase == 0,
+                Job::Start(_, _) => phase == 1,
+                Job::Complete(_) => false,
+            };
+            if is_phase {
+                return Some(command_for(
+                    capturers[i],
+                    jobs[j],
+                    world,
+                    map,
+                    registry,
+                    &by_position,
+                    player,
+                ));
+            }
+        }
+    }
     None
+}
+
+fn is_own_production(
+    world: &World,
+    registry: &MasterDataRegistry,
+    player: PlayerId,
+    x: usize,
+    y: usize,
+) -> bool {
+    world.iter_entities().any(|entity| {
+        entity.get::<GridPosition>() == Some(&GridPosition { x, y })
+            && entity.get::<Property>().is_some_and(|property| {
+                property.owner_id == Some(player)
+                    && registry.is_production_facility(property.terrain.as_str())
+            })
+    })
+}
+
+/// 仕事を実際の命令にする。陣地線の保持では、隣の敵をその場から攻撃できれば攻撃する
+/// （陣地線のマスから出て平地で攻撃しない）。
+fn command_for(
+    unit: &UnitView,
+    job: Job,
+    world: &World,
+    map: &Map,
+    registry: &MasterDataRegistry,
+    by_position: &HashMap<(usize, usize), &UnitView>,
+    player: PlayerId,
+) -> (Entity, AiCommand) {
+    let position = job.position();
+    match job {
+        Job::Complete(_) | Job::Start(_, _) => (
+            unit.entity,
+            AiCommand::Capture {
+                target_pos: position,
+            },
+        ),
+        Job::UrgentLine(_) | Job::Line(_) => {
+            if unit.position == position {
+                // その場から撃てる最も削れる敵（反撃は考えない簡易版）
+                let chart = world.get_resource::<crate::resources::DamageChart>();
+                let best = map
+                    .get_adjacent(position.x, position.y)
+                    .into_iter()
+                    .filter_map(|(x, y)| {
+                        let enemy = by_position.get(&(x, y)).filter(|e| e.owner != player)?;
+                        let chart = chart?;
+                        let bonus = registry.get_terrain_defense_bonus(map.get_terrain(x, y)?);
+                        let damage = crate::systems::combat::get_expected_damage(
+                            &unit.stats,
+                            unit.hp,
+                            (u32::MAX, u32::MAX),
+                            &enemy.stats,
+                            bonus,
+                            1,
+                            registry,
+                            chart,
+                            false,
+                        );
+                        (damage > 0).then_some((damage, enemy.entity, GridPosition { x, y }))
+                    })
+                    .max_by_key(|(damage, entity, _)| {
+                        (*damage, std::cmp::Reverse(entity.to_bits()))
+                    });
+                if let Some((_, target, _)) = best {
+                    return (
+                        unit.entity,
+                        AiCommand::Attack {
+                            target_pos: position,
+                            target_entity: target,
+                        },
+                    );
+                }
+            }
+            (
+                unit.entity,
+                AiCommand::Wait {
+                    target_pos: position,
+                },
+            )
+        }
+    }
 }
