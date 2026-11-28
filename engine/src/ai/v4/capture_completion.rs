@@ -149,11 +149,102 @@ impl Job {
     }
 }
 
-/// 次に実行する 1 手（占領・入れ替えの退去・陣地線への移動か保持）。
+/// 次に実行する 1 手（占領・入れ替えの退去・陣地線への移動）。
+///
+/// すでに陣地線のマスにいて、そのまま保つ歩兵（保持役）はここでは動かさない。保持役の攻撃は、
+/// 間接部隊などほかの部隊が動き終えてから [`decide_holder_action`] で決める（削られた敵を仕上げるため）。
 pub(crate) fn decide_action(
     world: &World,
     player: PlayerId,
     skip: &HashSet<Entity>,
+) -> Option<(Entity, AiCommand)> {
+    decide(world, player, skip, None)
+}
+
+/// 今の割当で、陣地線のマスにとどまる保持役の一覧。ほかの層はこの部隊を動かさない。
+pub(crate) fn line_holders(
+    world: &World,
+    player: PlayerId,
+    skip: &HashSet<Entity>,
+) -> HashSet<Entity> {
+    let mut holders = HashSet::default();
+    let _ = decide(world, player, skip, Some(&mut holders));
+    holders
+}
+
+/// 保持役の 1 手。その場から倒しきれる敵、または交換が有利な敵（与える損害の価値 > 受ける反撃の価値）
+/// がいれば攻撃し、いなければ陣地線のマスで待機する。陣地線のマスから出て攻撃はしない。
+pub(crate) fn decide_holder_action(
+    world: &World,
+    player: PlayerId,
+    skip: &HashSet<Entity>,
+) -> Option<(Entity, AiCommand)> {
+    let holders = line_holders(world, player, skip);
+    let chart = world.get_resource::<crate::resources::DamageChart>()?;
+    let map = world.get_resource::<Map>()?;
+    let mut ordered = holders.into_iter().collect::<Vec<_>>();
+    ordered.sort_unstable_by_key(|entity| entity.to_bits());
+    let entity = *ordered.first()?;
+    let position = *world.get::<GridPosition>(entity)?;
+    let mut best: Option<((bool, i64), Entity)> = None;
+    for (x, y) in map.get_adjacent(position.x, position.y) {
+        let Some(target) = world.iter_entities().find(|candidate| {
+            candidate.get::<GridPosition>() == Some(&GridPosition { x, y })
+                && candidate
+                    .get::<Faction>()
+                    .is_some_and(|faction| faction.0 != player)
+                && !candidate.contains::<Transporting>()
+        }) else {
+            continue;
+        };
+        let target_hp = target.get::<Health>().map_or(0, |health| health.current);
+        let Some(exchange) = crate::ai::pruning::evaluate_attack_exchange(
+            world,
+            entity,
+            target.id(),
+            position,
+            chart,
+        ) else {
+            continue;
+        };
+        if exchange.expected_damage == 0 {
+            continue;
+        }
+        let lethal = exchange.expected_damage >= target_hp;
+        let margin =
+            i64::from(exchange.damage_value_dealt) - i64::from(exchange.counter_value_received);
+        if !lethal && margin <= 0 {
+            continue;
+        }
+        let key = (
+            lethal,
+            if lethal {
+                i64::from(exchange.damage_value_dealt)
+            } else {
+                margin
+            },
+        );
+        if best.as_ref().is_none_or(|(best_key, _)| key > *best_key) {
+            best = Some((key, target.id()));
+        }
+    }
+    let command = match best {
+        Some((_, target)) => AiCommand::Attack {
+            target_pos: position,
+            target_entity: target,
+        },
+        None => AiCommand::Wait {
+            target_pos: position,
+        },
+    };
+    Some((entity, command))
+}
+
+fn decide(
+    world: &World,
+    player: PlayerId,
+    skip: &HashSet<Entity>,
+    holders_out: Option<&mut HashSet<Entity>>,
 ) -> Option<(Entity, AiCommand)> {
     let map = world.get_resource::<Map>()?;
     let registry = world.get_resource::<MasterDataRegistry>()?;
@@ -352,6 +443,18 @@ pub(crate) fn decide_action(
         return None;
     }
 
+    // 保持役（陣地線のマスにとどまる歩兵）を記録する。保持役はここでは動かさない
+    if let Some(out) = holders_out {
+        for &(i, j) in &pairs {
+            if matches!(jobs[j], Job::UrgentLine(_) | Job::Line(_))
+                && capturers[i].position == jobs[j].position()
+            {
+                out.insert(capturers[i].entity);
+            }
+        }
+        return None;
+    }
+
     // 実行順: 完了（入れ替え不要）→ 入れ替えの退去 → 陣地線 → 占領開始
     for &(i, j) in &pairs {
         if matches!(jobs[j], Job::Complete(_)) && !needs_swap[i][j] {
@@ -415,7 +518,10 @@ pub(crate) fn decide_action(
     for phase in 0..2 {
         for &(i, j) in &pairs {
             let is_phase = match jobs[j] {
-                Job::UrgentLine(_) | Job::Line(_) => phase == 0,
+                // 保持役（すでに陣地線のマスにいる）は後で decide_holder_action が動かす
+                Job::UrgentLine(_) | Job::Line(_) => {
+                    phase == 0 && capturers[i].position != jobs[j].position()
+                }
                 Job::Start(_, _) => phase == 1,
                 Job::Complete(_) => false,
             };
@@ -451,16 +557,15 @@ fn is_own_production(
     })
 }
 
-/// 仕事を実際の命令にする。陣地線の保持では、隣の敵をその場から攻撃できれば攻撃する
-/// （陣地線のマスから出て平地で攻撃しない）。
+/// 仕事を実際の命令にする（陣地線のマスへの移動は待機。保持役の攻撃は decide_holder_action）。
 fn command_for(
     unit: &UnitView,
     job: Job,
-    world: &World,
-    map: &Map,
-    registry: &MasterDataRegistry,
-    by_position: &HashMap<(usize, usize), &UnitView>,
-    player: PlayerId,
+    _world: &World,
+    _map: &Map,
+    _registry: &MasterDataRegistry,
+    _by_position: &HashMap<(usize, usize), &UnitView>,
+    _player: PlayerId,
 ) -> (Entity, AiCommand) {
     let position = job.position();
     match job {
@@ -470,49 +575,11 @@ fn command_for(
                 target_pos: position,
             },
         ),
-        Job::UrgentLine(_) | Job::Line(_) => {
-            if unit.position == position {
-                // その場から撃てる最も削れる敵（反撃は考えない簡易版）
-                let chart = world.get_resource::<crate::resources::DamageChart>();
-                let best = map
-                    .get_adjacent(position.x, position.y)
-                    .into_iter()
-                    .filter_map(|(x, y)| {
-                        let enemy = by_position.get(&(x, y)).filter(|e| e.owner != player)?;
-                        let chart = chart?;
-                        let bonus = registry.get_terrain_defense_bonus(map.get_terrain(x, y)?);
-                        let damage = crate::systems::combat::get_expected_damage(
-                            &unit.stats,
-                            unit.hp,
-                            (u32::MAX, u32::MAX),
-                            &enemy.stats,
-                            bonus,
-                            1,
-                            registry,
-                            chart,
-                            false,
-                        );
-                        (damage > 0).then_some((damage, enemy.entity, GridPosition { x, y }))
-                    })
-                    .max_by_key(|(damage, entity, _)| {
-                        (*damage, std::cmp::Reverse(entity.to_bits()))
-                    });
-                if let Some((_, target, _)) = best {
-                    return (
-                        unit.entity,
-                        AiCommand::Attack {
-                            target_pos: position,
-                            target_entity: target,
-                        },
-                    );
-                }
-            }
-            (
-                unit.entity,
-                AiCommand::Wait {
-                    target_pos: position,
-                },
-            )
-        }
+        Job::UrgentLine(_) | Job::Line(_) => (
+            unit.entity,
+            AiCommand::Wait {
+                target_pos: position,
+            },
+        ),
     }
 }

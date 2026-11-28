@@ -355,21 +355,37 @@ fn decide_normal_action(
             decide_ai_action_v2(world, step.player_id, skip)
         }
         TurnTactics::SmallMapSquads => {
-            // 試験: この手番に完了できる占領を、ほかの行動より先に仕上げる
-            if crate::ai::v4::capture_completion::enabled()
+            // 試験: この手番の占領役の仕事（完了・陣地線・占領開始）を、ほかの行動より先に実行する
+            let completion = crate::ai::v4::capture_completion::enabled();
+            if completion
                 && let Some(action) =
                     crate::ai::v4::capture_completion::decide_action(world, step.player_id, skip)
             {
                 return Some(action);
             }
-            let defense = crate::ai::v4::home_defense::decide_action(world, step.player_id, skip);
+            // 陣地線の保持役は、ほかの部隊（間接部隊など）が動き終えるまで他の層に渡さない
+            let holders = if completion {
+                crate::ai::v4::capture_completion::line_holders(world, step.player_id, skip)
+            } else {
+                HashSet::default()
+            };
+            let others = skip.union(&holders).copied().collect::<HashSet<_>>();
+            let defense =
+                crate::ai::v4::home_defense::decide_action(world, step.player_id, &others);
             let source = if defense.is_some() {
                 "home_defense"
             } else {
                 "squad_v4"
             };
-            let action = defense.or_else(|| decide_squad_action_v4(world, step.player_id, skip));
+            let action = defense.or_else(|| decide_squad_action_v4(world, step.player_id, &others));
             trace_indirect_source(world, action.as_ref(), source);
+            if action.is_none() && completion {
+                return crate::ai::v4::capture_completion::decide_holder_action(
+                    world,
+                    step.player_id,
+                    skip,
+                );
+            }
             action
         }
     }

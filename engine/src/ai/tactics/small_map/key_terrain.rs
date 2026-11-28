@@ -830,6 +830,18 @@ fn evaluate_attack_candidate(
     {
         return;
     }
+    // 試験（`OPENWARS_V4_CAPTURE_COMPLETION_FIRST=1`）: 陣地線の外で殴る歩兵は、倒しきれるか、
+    // 与える損害の価値が攻撃後に敵手番で受ける損害の見込みを上回るときだけ攻撃する。
+    // 倒しきれずに平地へ取り残された歩兵は次の敵手番に倒されやすい。
+    if crate::ai::v4::capture_completion::enabled()
+        && state.stats.can_capture
+        && !enemy_behind_front
+        && !on_front_line
+        && !is_survivable_lethal
+        && (exchange.damage_value_dealt as i32) <= post_attack_loss
+    {
+        return;
+    }
 
     let front_line_solid = !context.front_line.is_empty() && context.open_front_cells.len() <= 2;
     let nearby_allies = tactical
