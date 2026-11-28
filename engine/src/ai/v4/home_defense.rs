@@ -168,7 +168,14 @@ fn threats(
         })?
         .0;
     let home_island = islands.get_island_at(&home)?.id;
-    let empty = HashMap::default();
+    // 試験（`OPENWARS_V4_CAPTURE_COMPLETION_FIRST=1`）: 敵の到着手番を実際の盤面（自軍の部隊・ZOC）で求める。
+    // 空の盤面では、陣地線の向こうの敵もすべて最短で拠点へ来ることになり、
+    // 森の攻防中でも自陣防衛が間接部隊を射点へ出発させ続ける。
+    let empty = if crate::ai::v4::capture_completion::enabled() {
+        occupancy(units)
+    } else {
+        HashMap::default()
+    };
     let mut result = Vec::new();
     for enemy in units.iter().filter(|unit| {
         unit.owner != player
@@ -386,12 +393,55 @@ fn build_plan(world: &World, player: PlayerId, skip: &HashSet<Entity>) -> Option
             orders.push(candidate.order);
         }
     }
+    // 診断: `OPENWARS_TRACE_INDIRECT=1` のとき、脅威と防衛命令を stderr に出す（既定オフ）
+    if std::env::var("OPENWARS_TRACE_INDIRECT").is_ok_and(|v| v == "1") {
+        let threats_view = threats_for_trace(world, player, &units);
+        eprintln!(
+            "TRACE_HOME_DEFENSE {}",
+            serde_json::json!({
+                "turn": world.get_resource::<MatchState>().map(|m| m.current_turn_number.0),
+                "player": player.0,
+                "threats": threats_view,
+                "orders": orders.iter().map(|o| serde_json::json!({
+                    "unit": o.unit.to_bits(),
+                    "enemy": o.enemy.to_bits(),
+                    "property": [o.property.x, o.property.y],
+                    "firing_position": [o.firing_position.x, o.firing_position.y],
+                    "departure_due": o.departure_due,
+                })).collect::<Vec<_>>(),
+            })
+        );
+    }
     Some(DefensePlan {
         turn: world
             .get_resource::<MatchState>()
             .map_or(0, |state| state.current_turn_number.0),
         orders,
     })
+}
+
+/// 診断用: 脅威の一覧（敵の位置・狙う拠点・到着手番・期限）。
+fn threats_for_trace(
+    world: &World,
+    player: PlayerId,
+    units: &[UnitView<'_>],
+) -> Vec<serde_json::Value> {
+    let mut cache = ActionTurnDistanceCache::default();
+    threats(world, player, units, &mut cache)
+        .unwrap_or_default()
+        .iter()
+        .map(|threat| {
+            let enemy = units.iter().find(|unit| unit.entity == threat.enemy);
+            serde_json::json!({
+                "enemy": threat.enemy.to_bits(),
+                "enemy_pos": enemy.map(|e| [e.position.x, e.position.y]),
+                "enemy_hp": enemy.map(|e| e.hp),
+                "property": [threat.property.x, threat.property.y],
+                "arrival": threat.arrival,
+                "deadline": threat.deadline,
+            })
+        })
+        .collect()
 }
 
 fn command_for_order(
