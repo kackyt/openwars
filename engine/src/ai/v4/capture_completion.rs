@@ -357,15 +357,137 @@ pub(crate) fn decide_softening_shot(
             }
         }
     }
-    let ((needs_shot, _), shooter, position, target) = best?;
-    // 直接攻撃だけで倒せる敵しか候補がないなら、ここでは撃たない（通常の戦術に任せる）
-    if !needs_shot {
-        return None;
+    if let Some(((true, _), shooter, position, target)) = best {
+        return Some((
+            shooter,
+            AiCommand::Attack {
+                target_pos: position,
+                target_entity: target,
+            },
+        ));
     }
+    // 直接攻撃の部隊による削り: 陣地線の保持役が隣から仕上げられる敵を、倒しきれなくても削る。
+    // 削りは有利な交換（与える損害 > 受ける反撃）に限る。弱った保持役は倒しきる攻撃（反撃なし）だけに使う。
+    // 仕上げ役: 陣地線のマスにとどまる保持役（今いるマスから攻撃する）
+    let holders = line_holders(world, player, skip);
+    let finishers = all
+        .iter()
+        .filter(|unit| holders.contains(&unit.entity))
+        .map(|unit| (unit, unit.position))
+        .collect::<Vec<_>>();
+    // その部隊が、届く空いた隣接マスから単独で倒しきれるか
+    let can_kill_alone = |unit: &UnitView, reach: &BTreeSet<(usize, usize)>, target: &UnitView| {
+        let defense = map
+            .get_terrain(target.position.x, target.position.y)
+            .map_or(0, |terrain| registry.get_terrain_defense_bonus(terrain));
+        map.get_adjacent(target.position.x, target.position.y)
+            .into_iter()
+            .any(|tile| {
+                tile == (unit.position.x, unit.position.y)
+                    || (reach.contains(&tile) && !occupied.contains_key(&tile))
+            })
+            && crate::systems::combat::get_expected_damage(
+                &unit.stats,
+                unit.hp,
+                (u32::MAX, u32::MAX),
+                &target.stats,
+                defense,
+                1,
+                registry,
+                chart,
+                false,
+            ) >= target.hp
+    };
+    let mut best_chip: Option<(u64, Entity, GridPosition, Entity)> = None;
+    for (attacker, reach) in &directs {
+        if holders.contains(&attacker.entity) || !attacker.stats.can_capture {
+            continue;
+        }
+        // 自分で倒しきれる敵がいる部隊は削りに回さない（撃破を優先する）
+        if all
+            .iter()
+            .filter(|unit| unit.owner != player)
+            .any(|target| can_kill_alone(attacker, reach, target))
+        {
+            continue;
+        }
+        for target in all.iter().filter(|unit| unit.owner != player) {
+            let defense = map
+                .get_terrain(target.position.x, target.position.y)
+                .map_or(0, |terrain| registry.get_terrain_defense_bonus(terrain));
+            // 仕上げ役（隣の保持役）の、倒しきるのに足りるダメージ
+            let finish = finishers
+                .iter()
+                .filter(|(holder, cell)| {
+                    holder.entity != attacker.entity
+                        && map.distance(cell.x, cell.y, target.position.x, target.position.y) == 1
+                })
+                .map(|(holder, _)| {
+                    crate::systems::combat::get_expected_damage(
+                        &holder.stats,
+                        holder.hp,
+                        (u32::MAX, u32::MAX),
+                        &target.stats,
+                        defense,
+                        1,
+                        registry,
+                        chart,
+                        false,
+                    )
+                })
+                .max()
+                .unwrap_or(0);
+            if finish == 0 || finish >= target.hp {
+                continue; // 仕上げ役がいない、または削らなくても仕上げられる
+            }
+            // 攻撃マス: 届く空いた隣接マスのうち防御の高いマス（同点は座標順）
+            let tile = map
+                .get_adjacent(target.position.x, target.position.y)
+                .into_iter()
+                .filter(|tile| {
+                    *tile == (attacker.position.x, attacker.position.y)
+                        || (reach.contains(tile) && !occupied.contains_key(tile))
+                })
+                .filter(|tile| !finishers.iter().any(|(_, cell)| (cell.x, cell.y) == *tile))
+                .max_by_key(|&(x, y)| {
+                    (
+                        map.get_terrain(x, y)
+                            .map_or(0, |terrain| registry.get_terrain_defense_bonus(terrain)),
+                        std::cmp::Reverse((y, x)),
+                    )
+                });
+            let Some((x, y)) = tile else {
+                continue;
+            };
+            let from = GridPosition { x, y };
+            let Some(exchange) = crate::ai::pruning::evaluate_attack_exchange(
+                world,
+                attacker.entity,
+                target.entity,
+                from,
+                chart,
+            ) else {
+                continue;
+            };
+            let chip = exchange.expected_damage;
+            if chip == 0
+                || chip >= target.hp
+                || chip + finish < target.hp
+                || exchange.damage_value_dealt <= exchange.counter_value_received
+            {
+                continue;
+            }
+            let value = u64::from(target.stats.cost) * u64::from(target.hp);
+            if best_chip.as_ref().is_none_or(|(v, ..)| value > *v) {
+                best_chip = Some((value, attacker.entity, from, target.entity));
+            }
+        }
+    }
+    let (_, attacker, from, target) = best_chip?;
     Some((
-        shooter,
+        attacker,
         AiCommand::Attack {
-            target_pos: position,
+            target_pos: from,
             target_entity: target,
         },
     ))
