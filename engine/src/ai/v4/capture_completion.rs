@@ -240,6 +240,96 @@ pub(crate) fn decide_holder_action(
     Some((entity, command))
 }
 
+/// 間接部隊の削り撃ち。この 1 発で、陣地線の保持役が隣から倒しきれるようになる敵を撃つ
+/// （倒しきる攻撃には反撃がないので、保持役は無傷で撃破できる）。1 発で倒せる敵も対象。
+/// 撃破する敵の価値（価格 × 残りHP）が最大の組を選ぶ。保持役の攻撃は後で decide_holder_action が行う。
+pub(crate) fn decide_softening_shot(
+    world: &World,
+    player: PlayerId,
+    skip: &HashSet<Entity>,
+) -> Option<(Entity, AiCommand)> {
+    let map = world.get_resource::<Map>()?;
+    let registry = world.get_resource::<MasterDataRegistry>()?;
+    let chart = world.get_resource::<crate::resources::DamageChart>()?;
+    let all = units(world, skip);
+    let holders = line_holders(world, player, skip);
+    let finishers = all
+        .iter()
+        .filter(|unit| holders.contains(&unit.entity))
+        .collect::<Vec<_>>();
+    let mut best: Option<(u64, Entity, GridPosition, Entity)> = None;
+    for shooter in all
+        .iter()
+        .filter(|unit| unit.owner == player && unit.available && unit.stats.min_range > 1)
+    {
+        for target in all.iter().filter(|unit| unit.owner != player) {
+            let distance = map.distance(
+                shooter.position.x,
+                shooter.position.y,
+                target.position.x,
+                target.position.y,
+            );
+            if distance < shooter.stats.min_range || distance > shooter.stats.max_range {
+                continue;
+            }
+            let Some(exchange) = crate::ai::pruning::evaluate_attack_exchange(
+                world,
+                shooter.entity,
+                target.entity,
+                shooter.position,
+                chart,
+            ) else {
+                continue;
+            };
+            let shot = exchange.expected_damage;
+            if shot == 0 {
+                continue;
+            }
+            let remaining = target.hp.saturating_sub(shot);
+            let killable = remaining == 0
+                || finishers.iter().any(|holder| {
+                    map.distance(
+                        holder.position.x,
+                        holder.position.y,
+                        target.position.x,
+                        target.position.y,
+                    ) == 1
+                        && {
+                            let defense = map
+                                .get_terrain(target.position.x, target.position.y)
+                                .map_or(0, |terrain| registry.get_terrain_defense_bonus(terrain));
+                            crate::systems::combat::get_expected_damage(
+                                &holder.stats,
+                                holder.hp,
+                                (u32::MAX, u32::MAX),
+                                &target.stats,
+                                defense,
+                                1,
+                                registry,
+                                chart,
+                                false,
+                            ) >= remaining
+                        }
+                });
+            if !killable {
+                continue;
+            }
+            let value = u64::from(target.stats.cost) * u64::from(target.hp);
+            if best.as_ref().is_none_or(|(v, ..)| value > *v) {
+                best = Some((value, shooter.entity, shooter.position, target.entity));
+            }
+        }
+    }
+    let (_, shooter, position, target) = best?;
+    Some((
+        shooter,
+        AiCommand::Attack {
+            target_pos: position,
+            target_entity: target,
+        },
+    ))
+}
+
 fn decide(
     world: &World,
     player: PlayerId,

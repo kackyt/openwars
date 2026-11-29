@@ -363,6 +363,16 @@ fn decide_normal_action(
             {
                 return Some(action);
             }
+            // 試験: 保持役がとどめを刺せるように、間接部隊が先に削る
+            if completion
+                && let Some(action) = crate::ai::v4::capture_completion::decide_softening_shot(
+                    world,
+                    step.player_id,
+                    skip,
+                )
+            {
+                return Some(action);
+            }
             // 陣地線の保持役は、ほかの部隊（間接部隊など）が動き終えるまで他の層に渡さない
             let holders = if completion {
                 crate::ai::v4::capture_completion::line_holders(world, step.player_id, skip)
