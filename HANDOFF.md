@@ -83,7 +83,7 @@ map_42 後攻（V4 が P2）で、人間の正本 `battle_map42_v200_vs_human.js
      サーバーの `get_reachable_tiles` と 1022/1022 一致を確認済み。他のスクリプトはこれを import する。
    - `sweep_rec.py`: `run_matchup_sweep.py` を、手番開始盤面（`start_units`）と到達マスを記録する形で動かすラッパー。
    - `human_to_sweep.py`（手番の終わりの盤面）/ `human_p2start.py`（P2 手番開始の盤面）: 人間ログを branch_sim 形式へ。
-   - `tools/version_summary.py`, `tools/probe_table.py`（1 手番比較の表）, `scripts/map42_analysis/line_vulnerability.py`（下記）。
+   - `version_summary.py`, `probe_table.py`（1 手番比較の表）, `line_vulnerability.py`（下記）。
 3. 12 局の基準（Linux、jobs 4）:
    ```bash
    cargo build --release -p mcp-server
