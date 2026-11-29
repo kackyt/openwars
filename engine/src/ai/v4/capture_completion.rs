@@ -240,9 +240,12 @@ pub(crate) fn decide_holder_action(
     Some((entity, command))
 }
 
-/// 間接部隊の削り撃ち。この 1 発で、陣地線の保持役が隣から倒しきれるようになる敵を撃つ
-/// （倒しきる攻撃には反撃がないので、保持役は無傷で撃破できる）。1 発で倒せる敵も対象。
-/// 撃破する敵の価値（価格 × 残りHP）が最大の組を選ぶ。保持役の攻撃は後で decide_holder_action が行う。
+/// 間接部隊の標的選び。直接攻撃の部隊だけでは倒せないが、この 1 発を足せば倒せる敵を最優先で撃つ
+/// （重い砲は硬い敵に使い、直接攻撃で倒せる敵は直接攻撃に任せる）。
+///
+/// 直接攻撃の見込みは、この手番に動ける自軍の直接攻撃の部隊が、届く空いた隣接マスから与える期待ダメージ
+/// （同じマスは 1 体まで、大きい順に貪欲）。倒しきる攻撃には反撃がないので、仕上げ役は無傷で済む。
+/// 候補の優先順: (直接だけでは倒せないか, この 1 発で実際に削れる HP × 価格)。
 pub(crate) fn decide_softening_shot(
     world: &World,
     player: PlayerId,
@@ -252,12 +255,64 @@ pub(crate) fn decide_softening_shot(
     let registry = world.get_resource::<MasterDataRegistry>()?;
     let chart = world.get_resource::<crate::resources::DamageChart>()?;
     let all = units(world, skip);
-    let holders = line_holders(world, player, skip);
-    let finishers = all
+    let occupied = occupancy(all.iter());
+    // 直接攻撃の部隊ごとの到達マス（この手番に 1 回だけ求める）
+    let directs = all
         .iter()
-        .filter(|unit| holders.contains(&unit.entity))
+        .filter(|unit| {
+            unit.owner == player
+                && unit.available
+                && unit.stats.min_range <= 1
+                && unit.stats.max_range >= 1
+        })
+        .map(|unit| (unit, reachable(map, registry, &occupied, unit)))
         .collect::<Vec<_>>();
-    let mut best: Option<(u64, Entity, GridPosition, Entity)> = None;
+    // 敵ごとに、直接攻撃だけで与えられる期待ダメージの合計（攻撃マスの取り合いを考える）
+    let direct_total = |target: &UnitView| -> u32 {
+        let defense = map
+            .get_terrain(target.position.x, target.position.y)
+            .map_or(0, |terrain| registry.get_terrain_defense_bonus(terrain));
+        let mut options = directs
+            .iter()
+            .filter_map(|(unit, reach)| {
+                let tiles = map
+                    .get_adjacent(target.position.x, target.position.y)
+                    .into_iter()
+                    .filter(|tile| {
+                        *tile == (unit.position.x, unit.position.y)
+                            || (reach.contains(tile) && !occupied.contains_key(tile))
+                    })
+                    .collect::<Vec<_>>();
+                if tiles.is_empty() {
+                    return None;
+                }
+                let damage = crate::systems::combat::get_expected_damage(
+                    &unit.stats,
+                    unit.hp,
+                    (u32::MAX, u32::MAX),
+                    &target.stats,
+                    defense,
+                    1,
+                    registry,
+                    chart,
+                    false,
+                );
+                (damage > 0).then_some((damage, tiles))
+            })
+            .collect::<Vec<_>>();
+        options.sort_by_key(|(damage, _)| std::cmp::Reverse(*damage));
+        let mut used = HashSet::default();
+        let mut total = 0;
+        for (damage, tiles) in options {
+            if let Some(tile) = tiles.into_iter().find(|tile| !used.contains(tile)) {
+                used.insert(tile);
+                total += damage;
+            }
+        }
+        total
+    };
+    let mut best: Option<((bool, u64), Entity, GridPosition, Entity)> = None;
+    let mut direct_cache: HashMap<Entity, u32> = HashMap::default();
     for shooter in all
         .iter()
         .filter(|unit| unit.owner == player && unit.available && unit.stats.min_range > 1)
@@ -285,42 +340,28 @@ pub(crate) fn decide_softening_shot(
             if shot == 0 {
                 continue;
             }
-            let remaining = target.hp.saturating_sub(shot);
-            let killable = remaining == 0
-                || finishers.iter().any(|holder| {
-                    map.distance(
-                        holder.position.x,
-                        holder.position.y,
-                        target.position.x,
-                        target.position.y,
-                    ) == 1
-                        && {
-                            let defense = map
-                                .get_terrain(target.position.x, target.position.y)
-                                .map_or(0, |terrain| registry.get_terrain_defense_bonus(terrain));
-                            crate::systems::combat::get_expected_damage(
-                                &holder.stats,
-                                holder.hp,
-                                (u32::MAX, u32::MAX),
-                                &target.stats,
-                                defense,
-                                1,
-                                registry,
-                                chart,
-                                false,
-                            ) >= remaining
-                        }
-                });
-            if !killable {
+            let direct = *direct_cache
+                .entry(target.entity)
+                .or_insert_with(|| direct_total(target));
+            // この 1 発と直接攻撃で倒せる敵だけを撃つ
+            if shot + direct < target.hp {
                 continue;
             }
-            let value = u64::from(target.stats.cost) * u64::from(target.hp);
-            if best.as_ref().is_none_or(|(v, ..)| value > *v) {
-                best = Some((value, shooter.entity, shooter.position, target.entity));
+            let needs_shot = direct < target.hp;
+            let key = (
+                needs_shot,
+                u64::from(target.stats.cost) * u64::from(shot.min(target.hp)),
+            );
+            if best.as_ref().is_none_or(|(k, ..)| key > *k) {
+                best = Some((key, shooter.entity, shooter.position, target.entity));
             }
         }
     }
-    let (_, shooter, position, target) = best?;
+    let ((needs_shot, _), shooter, position, target) = best?;
+    // 直接攻撃だけで倒せる敵しか候補がないなら、ここでは撃たない（通常の戦術に任せる）
+    if !needs_shot {
+        return None;
+    }
     Some((
         shooter,
         AiCommand::Attack {

@@ -1,0 +1,200 @@
+//! 調査用（ignored）: 人間戦の「P2 手番開始時の盤面」をそのまま置き、V4 の 1 手番だけを指させる。
+//!
+//! 分岐シミュレーション（branch_sim）は前の手番の終わりから始めるため、V4 が指す前に敵の手番が入り、
+//! 盤面が人間戦とずれる。この診断は、人間が見たのと同じ盤面で V4 が何をするかを比べるためのもの。
+//!
+//! 入力: `PROBE_LOG`（`human_p2start.py` が作る JSON。turn=t の盤面が T t の P2 手番開始時）、
+//! `PROBE_TURN`（指させる手番）、`PROBE_SEED`（乱数）、`PROBE_WARMUP`（記憶を温める手番数、既定 3）。
+//! 出力: 標準出力に `PROBE {"turn":..,"seed":..,"enemies_before":..,"enemies_after":..,"actions":[..]}`
+#[path = "branch_sim.rs"]
+mod branch_sim;
+
+use bevy_ecs::prelude::*;
+use engine::ai::ai_version::{AiVersion, PlayerAiSettings};
+use engine::ai::execute_ai_turn;
+use engine::components::*;
+use engine::resources::master_data::MasterDataRegistry;
+use engine::resources::*;
+use std::collections::HashMap;
+
+fn env_u32(name: &str, default: u32) -> u32 {
+    std::env::var(name)
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(default)
+}
+
+/// ログの盤面 `turn` を置き、P2（V4）の手番の途中（Main）にする。資金はその手番開始時の値。
+fn place_p2_start(
+    world: &mut World,
+    md: &MasterDataRegistry,
+    history: &[serde_json::Value],
+    metrics: &[serde_json::Value],
+    turn: u32,
+    entities: &mut HashMap<u64, Entity>,
+) -> bool {
+    let Some(snapshot) = history
+        .iter()
+        .find(|s| s["turn"].as_u64() == Some(u64::from(turn)))
+    else {
+        return false;
+    };
+    branch_sim::place_snapshot(world, md, snapshot, entities);
+    branch_sim::place_funds(world, metrics, turn);
+    let index = world
+        .resource::<Players>()
+        .0
+        .iter()
+        .position(|player| player.id == PlayerId(2))
+        .unwrap();
+    let mut state = world.resource_mut::<MatchState>();
+    state.current_turn_number = TurnNumber(turn);
+    state.active_player_index = PlayerIndex(index);
+    state.current_phase = Phase::Main;
+    state.game_over = None;
+    true
+}
+
+/// 部隊 1 体の (陣営, 兵種, 位置, HP, 行動済み)。
+type UnitState = (u32, String, (usize, usize), u32, bool);
+
+/// 全部隊の状態をとる。
+fn unit_states(world: &mut World) -> HashMap<Entity, UnitState> {
+    world
+        .query::<(
+            Entity,
+            &Faction,
+            &Health,
+            &GridPosition,
+            &UnitStats,
+            Option<&ActionCompleted>,
+        )>()
+        .iter(world)
+        .map(|(entity, faction, health, pos, stats, done)| {
+            (
+                entity,
+                (
+                    faction.0.0,
+                    stats.unit_type.as_str().to_string(),
+                    (pos.x, pos.y),
+                    health.current,
+                    done.is_some_and(|d| d.0),
+                ),
+            )
+        })
+        .collect()
+}
+
+/// P2 の手番を最後まで進め、1 手ごとに「動いた自軍・HP が変わった敵」を記録する。
+fn run_p2_turn(world: &mut World, schedule: &mut Schedule) -> Vec<serde_json::Value> {
+    let mut actions = Vec::new();
+    for _ in 0..400 {
+        let before = unit_states(world);
+        let action = execute_ai_turn(world, PlayerId(2));
+        schedule.run(world);
+        let Some(action) = action else {
+            break;
+        };
+        let after = unit_states(world);
+        let actor = after
+            .iter()
+            .filter(|(e, a)| a.0 == 2 && a.4 && before.get(*e).is_some_and(|b| !b.4))
+            .map(|(e, a)| serde_json::json!({"type": a.1, "from": before[e].2, "to": a.2, "hp": a.3}))
+            .collect::<Vec<_>>();
+        let hit = before
+            .iter()
+            .filter(|(_, b)| b.0 == 1)
+            .filter_map(|(e, b)| {
+                let hp_after = after.get(e).map_or(0, |a| a.3);
+                (hp_after != b.3)
+                    .then(|| serde_json::json!({"type": b.1, "pos": b.2, "hp": [b.3, hp_after]}))
+            })
+            .collect::<Vec<_>>();
+        actions.push(serde_json::json!({"command": action, "actor": actor, "hit": hit}));
+        let state = world.resource::<MatchState>();
+        let players = world.resource::<Players>();
+        if players.0[state.active_player_index.0].id != PlayerId(2) {
+            break;
+        }
+    }
+    actions
+}
+
+fn enemies(world: &mut World) -> usize {
+    world
+        .query::<(&Faction, &Health)>()
+        .iter(world)
+        .filter(|(faction, health)| faction.0 == PlayerId(1) && health.current > 0)
+        .count()
+}
+
+#[test]
+#[ignore]
+fn v4_turn_probe() {
+    let path = std::env::var("PROBE_LOG").expect("PROBE_LOG");
+    let turn = env_u32("PROBE_TURN", 14);
+    let seed = env_u32("PROBE_SEED", 1);
+    let warmup = env_u32("PROBE_WARMUP", 3);
+    let log: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    let history = log["results"][0]["strategic_history"]
+        .as_array()
+        .unwrap()
+        .clone();
+    let metrics = log["results"][0]["metrics"].as_array().unwrap().clone();
+
+    let md = MasterDataRegistry::load().unwrap();
+    let (mut world, mut schedule) = engine::setup::initialize_world_from_master_data_with_topology(
+        &md,
+        "map_42",
+        GridTopology::Hex,
+    )
+    .unwrap();
+    let mut settings = PlayerAiSettings::default();
+    settings.set_version(PlayerId(1), AiVersion::V200);
+    settings.set_version(PlayerId(2), AiVersion::V4);
+    world.insert_resource(settings);
+    let mut entities = HashMap::<u64, Entity>::new();
+
+    // 記憶を温める: 直前の手番の盤面で V4 の手番を再現する（盤面は毎回ログで上書き）
+    for t in turn.saturating_sub(warmup)..turn {
+        world.insert_resource(GameRng::new(u64::from(seed)));
+        if place_p2_start(&mut world, &md, &history, &metrics, t, &mut entities) {
+            let _ = run_p2_turn(&mut world, &mut schedule);
+        }
+    }
+    world.insert_resource(GameRng::new(u64::from(seed)));
+    assert!(
+        place_p2_start(&mut world, &md, &history, &metrics, turn, &mut entities),
+        "盤面がログにない"
+    );
+    let before = enemies(&mut world);
+    let actions = run_p2_turn(&mut world, &mut schedule);
+    let after = enemies(&mut world);
+    // 手番後に残った敵（兵種・位置・HP）と、自軍の部隊の位置・HP
+    let remaining = world
+        .query::<(&Faction, &Health, &GridPosition, &UnitStats)>()
+        .iter(&world)
+        .filter(|(_, health, _, _)| health.current > 0)
+        .map(|(faction, health, pos, stats)| {
+            serde_json::json!([
+                faction.0.0,
+                stats.unit_type.as_str(),
+                pos.x,
+                pos.y,
+                health.current
+            ])
+        })
+        .collect::<Vec<_>>();
+    println!(
+        "PROBE {}",
+        serde_json::json!({
+            "turn": turn,
+            "seed": seed,
+            "enemies_before": before,
+            "enemies_after": after,
+            "actions": actions,
+            "units_after": remaining,
+        })
+    );
+}
