@@ -932,6 +932,14 @@ fn evaluate_attack_candidate(
         return;
     };
 
+    // 試験（`OPENWARS_V4_CAPTURE_COMPLETION_FIRST=1`）: 倒しきれる攻撃は、移動・待機や削りの攻撃より先に行う。
+    // 倒しきる攻撃は反撃を受けず、倒した敵は次の手番に攻撃も占領もできない（削っただけの敵は拠点で回復する）。
+    let priority = if crate::ai::v4::capture_completion::enabled() && is_survivable_lethal {
+        priority.max(ActionPriority::AssaultSupportFire)
+    } else {
+        priority
+    };
+
     let focus_bonus = if focus_targets.contains(&target) {
         FOCUS_KILL_BONUS
     } else {
