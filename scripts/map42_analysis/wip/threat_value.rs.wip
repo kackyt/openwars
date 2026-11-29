@@ -1,0 +1,214 @@
+//! 攻撃先の価値を「次の手番に自軍が受ける損害の見込みが、その攻撃でどれだけ減るか」で測る（試験スイッチ）。
+//!
+//! 敵 1 体の脅威 = その敵が次の手番に、自軍のどれか 1 体へ与えうる最大の期待損害の価値（価格 × HP 換算）。
+//! ダメージは攻撃側の HP に比例するので、削れば脅威は下がり、倒せば 0 になる。
+//! 自分の拠点の上にいる敵は、生き残れば次の手番に HP が回復するので、その分を足して評価する。
+//! 到達は実際の盤面で求める（直接攻撃の敵は自軍の部隊を通れず ZOC で止まる。間接攻撃の敵は今の位置から射程内）。
+//!
+//! 人間の対局ログ（map_42、T5-T14 の攻撃 102 回）で、この値から反撃の価値を引いた採点が、
+//! 「価格 × 削った HP」（38%）や「倒しきれる攻撃を優先」（44%）より人間の標的選びと一致した（55%）。
+
+use crate::collections::{HashMap, HashSet};
+use crate::components::{
+    Ammo, Faction, Fuel, GridPosition, Health, PlayerId, Property, Transporting, UnitStats,
+};
+use crate::resources::master_data::MasterDataRegistry;
+use crate::resources::{DamageChart, Map};
+use crate::systems::movement::{OccupantInfo, calculate_reachable_tiles};
+use bevy_ecs::prelude::*;
+
+/// 自分の拠点の上で回復する HP（ゲームの規則）。
+const REPAIR_HP: u32 = 20;
+
+struct Enemy {
+    position: GridPosition,
+    stats: UnitStats,
+    ammo: (u32, u32),
+    /// 直接攻撃: 到達できるマス。間接攻撃: 空。
+    reachable: HashSet<(usize, usize)>,
+    /// 次の手番に回復するか（自分の拠点の上で、その拠点で回復できる兵種）。
+    repairs: bool,
+}
+
+struct Own {
+    position: GridPosition,
+    stats: UnitStats,
+    hp: u32,
+    defense: u32,
+}
+
+/// 盤面ごとに 1 回作る、敵の脅威の見積もり。
+pub(crate) struct ThreatValue {
+    enemies: HashMap<Entity, Enemy>,
+    own: Vec<Own>,
+}
+
+impl ThreatValue {
+    pub(crate) fn observe(world: &World, player: PlayerId) -> Option<Self> {
+        let map = world.get_resource::<Map>()?;
+        let registry = world.get_resource::<MasterDataRegistry>()?;
+        let owners = world
+            .iter_entities()
+            .filter_map(|entity| {
+                let position = *entity.get::<GridPosition>()?;
+                let property = entity.get::<Property>()?;
+                Some(((position.x, position.y), (property.owner_id, property.terrain)))
+            })
+            .collect::<HashMap<_, _>>();
+        let mut occupied: HashMap<(usize, usize), OccupantInfo> = HashMap::default();
+        let mut raw = Vec::new();
+        let mut own = Vec::new();
+        for entity in world.iter_entities() {
+            if entity.contains::<Transporting>() {
+                continue;
+            }
+            let (Some(position), Some(faction), Some(stats), Some(health)) = (
+                entity.get::<GridPosition>(),
+                entity.get::<Faction>(),
+                entity.get::<UnitStats>(),
+                entity.get::<Health>(),
+            ) else {
+                continue;
+            };
+            if health.current == 0 {
+                continue;
+            }
+            occupied.insert(
+                (position.x, position.y),
+                OccupantInfo {
+                    player_id: faction.0,
+                    is_transport: stats.max_cargo > 0,
+                    unit_type: stats.unit_type,
+                    loadable_types: stats.loadable_unit_types.clone(),
+                    free_slots: 0,
+                },
+            );
+            if faction.0 == player {
+                let defense = map
+                    .get_terrain(position.x, position.y)
+                    .map_or(0, |terrain| registry.get_terrain_defense_bonus(terrain));
+                own.push(Own {
+                    position: *position,
+                    stats: stats.clone(),
+                    hp: health.current,
+                    defense,
+                });
+            } else {
+                raw.push((
+                    entity.id(),
+                    *position,
+                    faction.0,
+                    stats.clone(),
+                    entity
+                        .get::<Ammo>()
+                        .map_or((0, 0), |ammo| (ammo.ammo1, ammo.ammo2)),
+                    entity.get::<Fuel>().map_or(stats.max_fuel, |fuel| fuel.current),
+                ));
+            }
+        }
+        let enemies = raw
+            .into_iter()
+            .map(|(entity, position, owner, stats, ammo, fuel)| {
+                let reachable = if stats.min_range > 1 {
+                    HashSet::default()
+                } else {
+                    calculate_reachable_tiles(
+                        map,
+                        &occupied,
+                        (position.x, position.y),
+                        stats.movement_type,
+                        stats.max_movement,
+                        fuel,
+                        owner,
+                        stats.unit_type,
+                        registry,
+                    )
+                    .into_iter()
+                    .collect()
+                };
+                let repairs = owners
+                    .get(&(position.x, position.y))
+                    .is_some_and(|(property_owner, terrain)| {
+                        *property_owner == Some(owner)
+                            && registry.can_repair_on_terrain(stats.unit_type, *terrain)
+                    });
+                (
+                    entity,
+                    Enemy {
+                        position,
+                        stats,
+                        ammo,
+                        reachable,
+                        repairs,
+                    },
+                )
+            })
+            .collect();
+        Some(Self { enemies, own })
+    }
+
+    /// 敵 `entity` が HP `hp` で次の手番に与えうる最大の期待損害の価値（生き残れば回復を足す）。
+    pub(crate) fn threat(&self, world: &World, entity: Entity, hp: u32) -> i64 {
+        let (Some(map), Some(registry), Some(chart)) = (
+            world.get_resource::<Map>(),
+            world.get_resource::<MasterDataRegistry>(),
+            world.get_resource::<DamageChart>(),
+        ) else {
+            return 0;
+        };
+        let Some(enemy) = self.enemies.get(&entity) else {
+            return 0;
+        };
+        if hp == 0 {
+            return 0;
+        }
+        let hp = if enemy.repairs {
+            (hp + REPAIR_HP).min(100)
+        } else {
+            hp
+        };
+        let mut best = 0_i64;
+        for target in &self.own {
+            let distance = if enemy.stats.min_range > 1 {
+                let d = map.distance(
+                    enemy.position.x,
+                    enemy.position.y,
+                    target.position.x,
+                    target.position.y,
+                );
+                if d < enemy.stats.min_range || d > enemy.stats.max_range {
+                    continue;
+                }
+                d
+            } else {
+                let reaches = enemy.reachable.iter().any(|&(x, y)| {
+                    map.distance(x, y, target.position.x, target.position.y) == 1
+                });
+                if !reaches {
+                    continue;
+                }
+                1
+            };
+            let damage = crate::systems::combat::get_expected_damage(
+                &enemy.stats,
+                hp,
+                enemy.ammo,
+                &target.stats,
+                target.defense,
+                distance,
+                registry,
+                chart,
+                false,
+            )
+            .min(target.hp);
+            best = best.max(i64::from(damage) * i64::from(target.stats.cost) / 100);
+        }
+        best
+    }
+
+    /// HP `hp_before` の敵を `damage` 削ったときの脅威の減少（倒せば脅威は 0）。
+    pub(crate) fn reduction(&self, world: &World, entity: Entity, hp_before: u32, damage: u32) -> i64 {
+        self.threat(world, entity, hp_before)
+            - self.threat(world, entity, hp_before.saturating_sub(damage))
+    }
+}

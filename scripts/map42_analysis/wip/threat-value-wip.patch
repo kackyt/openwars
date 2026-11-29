@@ -1,0 +1,151 @@
+diff --git a/engine/src/ai/tactics/small_map/key_terrain.rs b/engine/src/ai/tactics/small_map/key_terrain.rs
+index ea13540..b7f9e04 100644
+--- a/engine/src/ai/tactics/small_map/key_terrain.rs
++++ b/engine/src/ai/tactics/small_map/key_terrain.rs
+@@ -56,6 +56,8 @@ struct KeyTerrainContext {
+     battery_line: HashSet<GridPosition>,
+     /// 前線2マス後ろの非生産・通行可能マスで味方が乗っていない砲列帯。
+     open_battery_line: Vec<GridPosition>,
++    /// 試験（`OPENWARS_V4_CAPTURE_COMPLETION_FIRST=1`）: 敵の脅威の見積もり（攻撃先の価値に使う）。
++    threat_value: Option<crate::ai::v4::threat_value::ThreatValue>,
+     /// 自軍が十分な戦力優位を築き、前線を押し上げる局面か。
+     is_push_phase: bool,
+ }
+@@ -133,6 +135,9 @@ impl KeyTerrainContext {
+             open_battery_sites,
+             battery_line: HashSet::default(),
+             open_battery_line: Vec::new(),
++            threat_value: crate::ai::v4::capture_completion::enabled()
++                .then(|| crate::ai::v4::threat_value::ThreatValue::observe(world, player_id))
++                .flatten(),
+             is_push_phase: false,
+         };
+ 
+@@ -932,14 +937,6 @@ fn evaluate_attack_candidate(
+         return;
+     };
+ 
+-    // 試験（`OPENWARS_V4_CAPTURE_COMPLETION_FIRST=1`）: 倒しきれる攻撃は、移動・待機や削りの攻撃より先に行う。
+-    // 倒しきる攻撃は反撃を受けず、倒した敵は次の手番に攻撃も占領もできない（削っただけの敵は拠点で回復する）。
+-    let priority = if crate::ai::v4::capture_completion::enabled() && is_survivable_lethal {
+-        priority.max(ActionPriority::AssaultSupportFire)
+-    } else {
+-        priority
+-    };
+-
+     let focus_bonus = if focus_targets.contains(&target) {
+         FOCUS_KILL_BONUS
+     } else {
+@@ -958,7 +955,14 @@ fn evaluate_attack_candidate(
+         0
+     };
+     let loss_penalty = if on_battery { 0 } else { post_attack_loss / 2 };
+-    let score = (exchange.damage_value_dealt as i32)
++    // 試験: 与える損害の価値の代わりに、次の手番に自軍が受ける損害の見込みの減少を使う
++    let dealt_value = context.threat_value.as_ref().map_or(
++        exchange.damage_value_dealt as i32,
++        |threats| {
++            threats.reduction(world, target, attack.target_hp, attack.expected_damage) as i32
++        },
++    );
++    let score = dealt_value
+         - (exchange.counter_value_received as i32)
+         - loss_penalty
+         + focus_bonus
+@@ -1193,6 +1197,7 @@ mod tests {
+             open_battery_sites: Vec::new(),
+             battery_line: HashSet::default(),
+             open_battery_line: Vec::new(),
++            threat_value: None,
+             is_push_phase: false,
+         };
+         assert!(context.is_behind_front(&map, GridPosition { x: 5, y: 5 }));
+@@ -1230,6 +1235,7 @@ mod tests {
+             open_battery_sites: Vec::new(),
+             battery_line: HashSet::default(),
+             open_battery_line: Vec::new(),
++            threat_value: None,
+             is_push_phase: false,
+         };
+         let registry = MasterDataRegistry::load().unwrap();
+diff --git a/engine/src/ai/v4/capture_completion.rs b/engine/src/ai/v4/capture_completion.rs
+index 07e2894..5fc2214 100644
+--- a/engine/src/ai/v4/capture_completion.rs
++++ b/engine/src/ai/v4/capture_completion.rs
+@@ -311,7 +311,8 @@ pub(crate) fn decide_softening_shot(
+         }
+         total
+     };
+-    let mut best: Option<((bool, u64), Entity, GridPosition, Entity)> = None;
++    let threats = crate::ai::v4::threat_value::ThreatValue::observe(world, player)?;
++    let mut best: Option<(i64, Entity, GridPosition, Entity)> = None;
+     let mut direct_cache: HashMap<Entity, u32> = HashMap::default();
+     for shooter in all
+         .iter()
+@@ -343,21 +344,21 @@ pub(crate) fn decide_softening_shot(
+             let direct = *direct_cache
+                 .entry(target.entity)
+                 .or_insert_with(|| direct_total(target));
+-            // この 1 発と直接攻撃で倒せる敵だけを撃つ
+-            if shot + direct < target.hp {
++            // この 1 発の上積み: 直接攻撃だけの場合と、この 1 発を足した場合の脅威の差
++            // （直接攻撃だけで倒せる敵に撃っても上積みは 0。重い砲は直接攻撃で倒せない敵に使う）
++            let after_direct = target.hp.saturating_sub(direct);
++            let after_both = after_direct.saturating_sub(shot);
++            let value = threats.threat(world, target.entity, after_direct)
++                - threats.threat(world, target.entity, after_both);
++            if value <= 0 {
+                 continue;
+             }
+-            let needs_shot = direct < target.hp;
+-            let key = (
+-                needs_shot,
+-                u64::from(target.stats.cost) * u64::from(shot.min(target.hp)),
+-            );
+-            if best.as_ref().is_none_or(|(k, ..)| key > *k) {
+-                best = Some((key, shooter.entity, shooter.position, target.entity));
++            if best.as_ref().is_none_or(|(k, ..)| value > *k) {
++                best = Some((value, shooter.entity, shooter.position, target.entity));
+             }
+         }
+     }
+-    if let Some(((true, _), shooter, position, target)) = best {
++    if let Some((_, shooter, position, target)) = best {
+         return Some((
+             shooter,
+             AiCommand::Attack {
+@@ -398,7 +399,7 @@ pub(crate) fn decide_softening_shot(
+                 false,
+             ) >= target.hp
+     };
+-    let mut best_chip: Option<(u64, Entity, GridPosition, Entity)> = None;
++    let mut best_chip: Option<(i64, Entity, GridPosition, Entity)> = None;
+     for (attacker, reach) in &directs {
+         if holders.contains(&attacker.entity) || !attacker.stats.can_capture {
+             continue;
+@@ -477,7 +478,12 @@ pub(crate) fn decide_softening_shot(
+             {
+                 continue;
+             }
+-            let value = u64::from(target.stats.cost) * u64::from(target.hp);
++            // 仕上げまで行けば脅威は 0 になる。削りで受ける反撃の価値を引く
++            let value = threats.threat(world, target.entity, target.hp)
++                - i64::from(exchange.counter_value_received);
++            if value <= 0 {
++                continue;
++            }
+             if best_chip.as_ref().is_none_or(|(v, ..)| value > *v) {
+                 best_chip = Some((value, attacker.entity, from, target.entity));
+             }
+diff --git a/engine/src/ai/v4/mod.rs b/engine/src/ai/v4/mod.rs
+index 6850636..034b403 100644
+--- a/engine/src/ai/v4/mod.rs
++++ b/engine/src/ai/v4/mod.rs
+@@ -105,6 +105,7 @@ mod tests;
+ 
+ mod assignment;
+ pub(crate) mod capture_completion;
++pub(crate) mod threat_value;
+ pub(crate) mod home_defense;
+ pub mod plan_contract;
+ pub mod property_control;

@@ -1,0 +1,222 @@
+diff --git a/engine/src/ai/runtime/turn.rs b/engine/src/ai/runtime/turn.rs
+index 0e9c196..7873419 100644
+--- a/engine/src/ai/runtime/turn.rs
++++ b/engine/src/ai/runtime/turn.rs
+@@ -377,9 +377,13 @@ fn decide_normal_action(
+             let holders = if completion {
+                 crate::ai::v4::capture_completion::line_holders(world, step.player_id, skip)
+             } else {
+-                HashSet::default()
++                Default::default()
+             };
+-            let others = skip.union(&holders).copied().collect::<HashSet<_>>();
++            let others = skip
++                .iter()
++                .copied()
++                .chain(holders.keys().copied())
++                .collect::<HashSet<_>>();
+             let defense =
+                 crate::ai::v4::home_defense::decide_action(world, step.player_id, &others);
+             let source = if defense.is_some() {
+diff --git a/engine/src/ai/v4/capture_completion.rs b/engine/src/ai/v4/capture_completion.rs
+index ac6478a..e46b334 100644
+--- a/engine/src/ai/v4/capture_completion.rs
++++ b/engine/src/ai/v4/capture_completion.rs
+@@ -161,19 +161,21 @@ pub(crate) fn decide_action(
+     decide(world, player, skip, None)
+ }
+ 
+-/// 今の割当で、陣地線のマスにとどまる保持役の一覧。ほかの層はこの部隊を動かさない。
++/// 今の割当で、陣地線のマスを受け持つ歩兵（すでにいる歩兵も、これから入る歩兵も）と、そのマス。
++/// ほかの層はこの歩兵を動かさない。
+ pub(crate) fn line_holders(
+     world: &World,
+     player: PlayerId,
+     skip: &HashSet<Entity>,
+-) -> HashSet<Entity> {
+-    let mut holders = HashSet::default();
++) -> HashMap<Entity, GridPosition> {
++    let mut holders = HashMap::default();
+     let _ = decide(world, player, skip, Some(&mut holders));
+     holders
+ }
+ 
+-/// 保持役の 1 手。その場から倒しきれる敵、または交換が有利な敵（与える損害の価値 > 受ける反撃の価値）
+-/// がいれば攻撃し、いなければ陣地線のマスで待機する。陣地線のマスから出て攻撃はしない。
++/// 陣地線の歩兵の 1 手。受け持つマスへ入り（すでにいればそのまま）、そのマスから**倒しきれる**敵が
++/// いれば攻撃し、いなければ待機する。倒しきる攻撃には反撃がないので、陣地線の歩兵は削られない。
++/// 間接部隊などが動き終えてから呼ぶので、削られた敵を仕上げられる。
+ pub(crate) fn decide_holder_action(
+     world: &World,
+     player: PlayerId,
+@@ -182,59 +184,54 @@ pub(crate) fn decide_holder_action(
+     let holders = line_holders(world, player, skip);
+     let chart = world.get_resource::<crate::resources::DamageChart>()?;
+     let map = world.get_resource::<Map>()?;
++    let registry = world.get_resource::<MasterDataRegistry>()?;
+     let mut ordered = holders.into_iter().collect::<Vec<_>>();
+-    ordered.sort_unstable_by_key(|entity| entity.to_bits());
+-    let entity = *ordered.first()?;
+-    let position = *world.get::<GridPosition>(entity)?;
+-    let mut best: Option<((bool, i64), Entity)> = None;
+-    for (x, y) in map.get_adjacent(position.x, position.y) {
+-        let Some(target) = world.iter_entities().find(|candidate| {
+-            candidate.get::<GridPosition>() == Some(&GridPosition { x, y })
+-                && candidate
+-                    .get::<Faction>()
+-                    .is_some_and(|faction| faction.0 != player)
+-                && !candidate.contains::<Transporting>()
+-        }) else {
++    ordered.sort_unstable_by_key(|(entity, _)| entity.to_bits());
++    let (entity, cell) = *ordered.first()?;
++    let all = units(world, skip);
++    let occupied = occupancy(all.iter());
++    let me = all.iter().find(|unit| unit.entity == entity)?;
++    // この時点で受け持つマスへまだ入れるか（ほかの部隊が先に入った・道がふさがった場合はその場で待つ）
++    let destination = if cell == me.position
++        || (!occupied.contains_key(&(cell.x, cell.y))
++            && reachable(map, registry, &occupied, me).contains(&(cell.x, cell.y)))
++    {
++        cell
++    } else {
++        me.position
++    };
++    let mut best: Option<(u32, Entity)> = None;
++    for (x, y) in map.get_adjacent(destination.x, destination.y) {
++        let Some(target) = all
++            .iter()
++            .find(|unit| unit.position == GridPosition { x, y } && unit.owner != player)
++        else {
+             continue;
+         };
+-        let target_hp = target.get::<Health>().map_or(0, |health| health.current);
+         let Some(exchange) = crate::ai::pruning::evaluate_attack_exchange(
+             world,
+             entity,
+-            target.id(),
+-            position,
++            target.entity,
++            destination,
+             chart,
+         ) else {
+             continue;
+         };
+-        if exchange.expected_damage == 0 {
++        if exchange.expected_damage < target.hp {
+             continue;
+         }
+-        let lethal = exchange.expected_damage >= target_hp;
+-        let margin =
+-            i64::from(exchange.damage_value_dealt) - i64::from(exchange.counter_value_received);
+-        if !lethal && margin <= 0 {
+-            continue;
+-        }
+-        let key = (
+-            lethal,
+-            if lethal {
+-                i64::from(exchange.damage_value_dealt)
+-            } else {
+-                margin
+-            },
+-        );
+-        if best.as_ref().is_none_or(|(best_key, _)| key > *best_key) {
+-            best = Some((key, target.id()));
++        let value = exchange.damage_value_dealt;
++        if best.as_ref().is_none_or(|(v, _)| value > *v) {
++            best = Some((value, target.entity));
+         }
+     }
+     let command = match best {
+         Some((_, target)) => AiCommand::Attack {
+-            target_pos: position,
++            target_pos: destination,
+             target_entity: target,
+         },
+         None => AiCommand::Wait {
+-            target_pos: position,
++            target_pos: destination,
+         },
+     };
+     Some((entity, command))
+@@ -242,7 +239,7 @@ pub(crate) fn decide_holder_action(
+ 
+ /// 間接部隊の削り撃ち。この 1 発で、陣地線の保持役が隣から倒しきれるようになる敵を撃つ
+ /// （倒しきる攻撃には反撃がないので、保持役は無傷で撃破できる）。1 発で倒せる敵も対象。
+-/// 撃破する敵の価値（価格 × 残りHP）が最大の組を選ぶ。保持役の攻撃は後で decide_holder_action が行う。
++/// この 1 発で実際に削れる HP（撃ち過ぎを除く）× 価格が最大の組を選ぶ。保持役の攻撃は後で decide_holder_action が行う。
+ pub(crate) fn decide_softening_shot(
+     world: &World,
+     player: PlayerId,
+@@ -253,9 +250,10 @@ pub(crate) fn decide_softening_shot(
+     let chart = world.get_resource::<crate::resources::DamageChart>()?;
+     let all = units(world, skip);
+     let holders = line_holders(world, player, skip);
++    // 仕上げ役: 陣地線の歩兵と、その受け持つマス（これから入る歩兵は入った後のマスで考える）
+     let finishers = all
+         .iter()
+-        .filter(|unit| holders.contains(&unit.entity))
++        .filter_map(|unit| holders.get(&unit.entity).map(|cell| (unit, *cell)))
+         .collect::<Vec<_>>();
+     let mut best: Option<(u64, Entity, GridPosition, Entity)> = None;
+     for shooter in all
+@@ -287,13 +285,8 @@ pub(crate) fn decide_softening_shot(
+             }
+             let remaining = target.hp.saturating_sub(shot);
+             let killable = remaining == 0
+-                || finishers.iter().any(|holder| {
+-                    map.distance(
+-                        holder.position.x,
+-                        holder.position.y,
+-                        target.position.x,
+-                        target.position.y,
+-                    ) == 1
++                || finishers.iter().any(|(holder, cell)| {
++                    map.distance(cell.x, cell.y, target.position.x, target.position.y) == 1
+                         && {
+                             let defense = map
+                                 .get_terrain(target.position.x, target.position.y)
+@@ -314,7 +307,9 @@ pub(crate) fn decide_softening_shot(
+             if !killable {
+                 continue;
+             }
+-            let value = u64::from(target.stats.cost) * u64::from(target.hp);
++            // 価値は「この 1 発で実際に削れる HP（撃ち過ぎを除く）× 価格」。HP の少ない敵を 1 発で
++            // 倒すと砲の火力が余るので、HP の多い敵を削って保持役に仕上げさせる組を選びやすくする。
++            let value = u64::from(target.stats.cost) * u64::from(shot.min(target.hp));
+             if best.as_ref().is_none_or(|(v, ..)| value > *v) {
+                 best = Some((value, shooter.entity, shooter.position, target.entity));
+             }
+@@ -334,7 +329,7 @@ fn decide(
+     world: &World,
+     player: PlayerId,
+     skip: &HashSet<Entity>,
+-    holders_out: Option<&mut HashSet<Entity>>,
++    holders_out: Option<&mut HashMap<Entity, GridPosition>>,
+ ) -> Option<(Entity, AiCommand)> {
+     let map = world.get_resource::<Map>()?;
+     let registry = world.get_resource::<MasterDataRegistry>()?;
+@@ -536,10 +531,8 @@ fn decide(
+     // 保持役（陣地線のマスにとどまる歩兵）を記録する。保持役はここでは動かさない
+     if let Some(out) = holders_out {
+         for &(i, j) in &pairs {
+-            if matches!(jobs[j], Job::UrgentLine(_) | Job::Line(_))
+-                && capturers[i].position == jobs[j].position()
+-            {
+-                out.insert(capturers[i].entity);
++            if matches!(jobs[j], Job::UrgentLine(_) | Job::Line(_)) {
++                out.insert(capturers[i].entity, jobs[j].position());
+             }
+         }
+         return None;
+@@ -609,9 +602,8 @@ fn decide(
+         for &(i, j) in &pairs {
+             let is_phase = match jobs[j] {
+                 // 保持役（すでに陣地線のマスにいる）は後で decide_holder_action が動かす
+-                Job::UrgentLine(_) | Job::Line(_) => {
+-                    phase == 0 && capturers[i].position != jobs[j].position()
+-                }
++                // 陣地線の仕事は、ほかの部隊が動き終えてから decide_holder_action が実行する
++                Job::UrgentLine(_) | Job::Line(_) => false,
+                 Job::Start(_, _) => phase == 1,
+                 Job::Complete(_) => false,
+             };

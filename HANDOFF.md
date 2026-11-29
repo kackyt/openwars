@@ -76,19 +76,19 @@ map_42 後攻（V4 が P2）で、人間の正本 `battle_map42_v200_vs_human.js
 ## Resume Instructions
 
 1. `git log --oneline -1` が `879549c`、作業ツリーがクリーンであること。
-2. **作業ファイルはこのクラウド環境の `.tmp/annihilation/`（gitignore 対象）にあり、環境が消えると失われる。**
-   人間ログ（`battle_map42_v200_vs_human.jsonl`）と購入列（`purchases.json`）は Google ドライブ `openwars/map_42/` にある。
-   主な診断スクリプト（再作成が必要な場合の要点）:
-   - `tools/breakthrough.py`: engine と同じ移動規則（ZOC・敵マス通過不可・合流・搭載）の到達計算と期待ダメージ。
+2. 診断スクリプトは **`scripts/map42_analysis/`**（説明は同ディレクトリの `README.md`）。試して戻した変更のパッチは
+   `scripts/map42_analysis/wip/`。作業ディレクトリ（例: `.tmp/annihilation/`）に、Google ドライブ `openwars/map_42/` の
+   人間ログ（`battle_map42_v200_vs_human.jsonl`）と購入列（`purchases.json`）を置き、そこから実行する。主なスクリプト:
+   - `breakthrough.py`: engine と同じ移動規則（ZOC・敵マス通過不可・合流・搭載）の到達計算と期待ダメージ。
      サーバーの `get_reachable_tiles` と 1022/1022 一致を確認済み。他のスクリプトはこれを import する。
-   - `tools/sweep_rec.py`: `run_matchup_sweep.py` を、手番開始盤面（`start_units`）と到達マスを記録する形で動かすラッパー。
-   - `tools/human_to_sweep.py`（手番の終わりの盤面）/ `tools/human_p2start.py`（P2 手番開始の盤面）: 人間ログを branch_sim 形式へ。
-   - `tools/version_summary.py`, `tools/probe_table.py`（1 手番比較の表）, `tools/line_vulnerability.py`（下記）。
+   - `sweep_rec.py`: `run_matchup_sweep.py` を、手番開始盤面（`start_units`）と到達マスを記録する形で動かすラッパー。
+   - `human_to_sweep.py`（手番の終わりの盤面）/ `human_p2start.py`（P2 手番開始の盤面）: 人間ログを branch_sim 形式へ。
+   - `tools/version_summary.py`, `tools/probe_table.py`（1 手番比較の表）, `scripts/map42_analysis/line_vulnerability.py`（下記）。
 3. 12 局の基準（Linux、jobs 4）:
    ```bash
    cargo build --release -p mcp-server
    p=$(realpath .tmp/lean/hold-line-jit-t12/purchases.json)
-   python3 -X utf8 .tmp/annihilation/tools/sweep_rec.py --variant v=target/release/mcp-server \
+   python3 -X utf8 scripts/map42_analysis/sweep_rec.py --variant v=target/release/mcp-server \
      --env v:OPENWARS_V4_CAPTURE_COMPLETION_FIRST=1 --env v:OPENWARS_UNIFIED_PRODUCTION=1 --env v:OPENWARS_V4_FORCE_LINE_HOLD=1 \
      --env v:OPENWARS_PRODUCTION_BLOCK_TRIAL=1 --env v:OPENWARS_V4_HOLD_HOME_CAPTURES_ONLY=1 --env v:OPENWARS_V4_CAPTURE_NEAREST_FRONT_FIRST=1 \
      --env v:OPENWARS_V4_KEY_TERRAIN_PLAN=1 --env "v:OPENWARS_FORCED_PURCHASES=$p" --env v:OPENWARS_FORCED_PLAYER=2 \
@@ -102,7 +102,7 @@ map_42 後攻（V4 が P2）で、人間の正本 `battle_map42_v200_vs_human.js
 ## 次の一手（未着手・ユーザー判断待ち）
 
 物差し「自分の手番の終わりの盤面から、次の敵手番に森の自軍が何体倒されるか」を規則だけで予測する
-（`tools/line_vulnerability.py`、敵の実際の到達範囲・各敵 1 回・倒せる自軍から貪欲に割当）。検証結果:
+（`scripts/map42_analysis/line_vulnerability.py`、敵の実際の到達範囲・各敵 1 回・倒せる自軍から貪欲に割当）。検証結果:
 
 | 対象 | 予測/実際の平均 | 相関 |
 |---|---|---:|
@@ -117,6 +117,6 @@ AI の判断どうしの比較には使えるが、人間の盤面との比較�
 ## Warnings
 
 - `da6d708`（撃破優先）は誤った条件のまま入っている。
-- `.tmp/annihilation/` の保存パッチ: `line-move-attack-wip.patch`, `finish-wip.patch`, `threat-value-wip.patch`,
-  `line-attack-survive-wip.patch`, `attack-risk-wip.patch`, `capture-matching-wip.patch`（環境が消えると失われる）。
+- 保存パッチ（`scripts/map42_analysis/wip/`）: `line-move-attack-wip.patch`, `finish-wip.patch`, `threat-value-wip.patch`,
+  `line-attack-survive-wip.patch`, `attack-risk-wip.patch`, `capture-matching-wip.patch`。作成時の HEAD に対する差分なので、今の HEAD にはそのまま当たらないものがある。
 - 報告は日本語・結論先・確認済みと推測を分ける。測定は同じ数え方で、どの版の数字かを明記する。

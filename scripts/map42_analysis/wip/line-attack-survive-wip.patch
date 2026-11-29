@@ -1,0 +1,98 @@
+diff --git a/engine/src/ai/v4/capture_completion.rs b/engine/src/ai/v4/capture_completion.rs
+index 07e2894..a9a8177 100644
+--- a/engine/src/ai/v4/capture_completion.rs
++++ b/engine/src/ai/v4/capture_completion.rs
+@@ -814,11 +814,11 @@ fn is_own_production(
+ fn command_for(
+     unit: &UnitView,
+     job: Job,
+-    _world: &World,
+-    _map: &Map,
++    world: &World,
++    map: &Map,
+     _registry: &MasterDataRegistry,
+-    _by_position: &HashMap<(usize, usize), &UnitView>,
+-    _player: PlayerId,
++    by_position: &HashMap<(usize, usize), &UnitView>,
++    player: PlayerId,
+ ) -> (Entity, AiCommand) {
+     let position = job.position();
+     match job {
+@@ -828,11 +828,59 @@ fn command_for(
+                 target_pos: position,
+             },
+         ),
+-        Job::UrgentLine(_) | Job::Line(_) => (
+-            unit.entity,
+-            AiCommand::Wait {
+-                target_pos: position,
+-            },
+-        ),
++        Job::UrgentLine(_) | Job::Line(_) => {
++            // 陣地線のマスへ入るとき、そのマスから倒しきれる敵か、有利な交換（与える損害の価値 >
++            // 受ける反撃の価値）になる敵がいれば、入ると同時に攻撃する。なければ待機する。
++            let chart = world.get_resource::<crate::resources::DamageChart>();
++            let threats = crate::ai::v4::attack_risk::ThreatMap::observe(world, player);
++            let best = chart.and_then(|chart| {
++                map.get_adjacent(position.x, position.y)
++                    .into_iter()
++                    .filter_map(|(x, y)| {
++                        let target = by_position.get(&(x, y)).filter(|t| t.owner != player)?;
++                        let exchange = crate::ai::pruning::evaluate_attack_exchange(
++                            world,
++                            unit.entity,
++                            target.entity,
++                            position,
++                            chart,
++                        )?;
++                        let lethal = exchange.expected_damage >= target.hp;
++                        let margin = i64::from(exchange.damage_value_dealt)
++                            - i64::from(exchange.counter_value_received);
++                        // 倒しきれない攻撃は、反撃を受けた後も次の敵手番を生き残れる見込みがあるときだけ
++                        // （弱った歩兵が陣地線に残ると次の敵手番に倒され、陣地線に穴が空く）
++                        let survives = lethal
++                            || threats.as_ref().is_some_and(|threats| {
++                                let after = unit.hp.saturating_sub(exchange.expected_counter_damage);
++                                threats.expected_incoming_hp(
++                                    world,
++                                    position,
++                                    &unit.stats,
++                                    after,
++                                    Some((target.entity, exchange.expected_damage)),
++                                ) < after
++                            });
++                        (exchange.expected_damage > 0 && (lethal || margin > 0) && survives)
++                            .then_some(((lethal, margin), target.entity))
++                    })
++                    .max_by_key(|(key, entity)| (*key, std::cmp::Reverse(entity.to_bits())))
++            });
++            match best {
++                Some((_, target)) => (
++                    unit.entity,
++                    AiCommand::Attack {
++                        target_pos: position,
++                        target_entity: target,
++                    },
++                ),
++                None => (
++                    unit.entity,
++                    AiCommand::Wait {
++                        target_pos: position,
++                    },
++                ),
++            }
++        }
+     }
+ }
+diff --git a/engine/src/ai/v4/mod.rs b/engine/src/ai/v4/mod.rs
+index 6850636..2b04295 100644
+--- a/engine/src/ai/v4/mod.rs
++++ b/engine/src/ai/v4/mod.rs
+@@ -104,6 +104,7 @@ use slot_demand::*;
+ mod tests;
+ 
+ mod assignment;
++pub(crate) mod attack_risk;
+ pub(crate) mod capture_completion;
+ pub(crate) mod home_defense;
+ pub mod plan_contract;
