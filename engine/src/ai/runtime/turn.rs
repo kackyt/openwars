@@ -373,6 +373,10 @@ fn decide_normal_action(
             {
                 return Some(action);
             }
+            // 試験: 陣地線のマスを守る必要があるかを、この 1 手の盤面で 1 回だけ求めて保存する
+            if completion && crate::ai::v4::capture_completion::line_need::enabled() {
+                crate::ai::v4::capture_completion::line_need::refresh(world, step.player_id);
+            }
             // 占領役の割当はこの 1 手で 1 回だけ解き、行動・保持役・入線役をそこから使う
             let mut line_plan = if completion {
                 crate::ai::v4::capture_completion::plan(world, step.player_id, skip)

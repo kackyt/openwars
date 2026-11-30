@@ -58,6 +58,9 @@ struct KeyTerrainContext {
     open_battery_line: Vec<GridPosition>,
     /// 自軍が十分な戦力優位を築き、前線を押し上げる局面か。
     is_push_phase: bool,
+    /// 試験（`OPENWARS_V4_LINE_NEED=1`）: 前線のうち、空けたら次の敵手番に敵の地上部隊が入れるマス。
+    /// あるときは、前線での待機の優先・空いた前線への接近・押し上げの局面の判定にこれを使う。
+    needed_front: Option<HashSet<GridPosition>>,
 }
 
 impl KeyTerrainContext {
@@ -100,9 +103,19 @@ impl KeyTerrainContext {
             })
             .collect();
 
+        // 試験: 守る必要のある前線のマス（空けたら敵が入れるマス）
+        let needed_front = crate::ai::v4::capture_completion::line_need::enabled().then(|| {
+            let cells = front_line.iter().copied().collect::<Vec<_>>();
+            crate::ai::v4::capture_completion::line_need::needed_cells(world, player_id, &cells)
+        });
         let mut open_front_cells: Vec<GridPosition> = front_line
             .iter()
             .copied()
+            .filter(|pos| {
+                needed_front
+                    .as_ref()
+                    .is_none_or(|needed| needed.contains(pos))
+            })
             .filter(|pos| {
                 !tactical
                     .occupancy
@@ -134,6 +147,7 @@ impl KeyTerrainContext {
             battery_line: HashSet::default(),
             open_battery_line: Vec::new(),
             is_push_phase: false,
+            needed_front,
         };
 
         if !ctx.front_line.is_empty() {
@@ -184,10 +198,16 @@ impl KeyTerrainContext {
             .filter(|occ| occ.player_id == player_id)
             .count();
         let enemy_count = tactical.enemies.len();
-        ctx.is_push_phase = !ctx.front_line.is_empty()
-            && ctx.open_front_cells.len() <= 2
-            && own_count >= enemy_count + 8
-            && own_count * 2 >= enemy_count * 3;
+        ctx.is_push_phase = match &ctx.needed_front {
+            // 試験: 守る必要のある前線のマスがひとつもなければ、陣地線の役目は終わっている
+            Some(needed) => !ctx.front_line.is_empty() && needed.is_empty(),
+            None => {
+                !ctx.front_line.is_empty()
+                    && ctx.open_front_cells.len() <= 2
+                    && own_count >= enemy_count + 8
+                    && own_count * 2 >= enemy_count * 3
+            }
+        };
 
         let _ = (
             MIN_PUSH_VANGUARD,
@@ -647,7 +667,11 @@ fn evaluate_unit(
             );
         }
 
-        // 4. 待機・前進・要所保持の評価
+        // 4. 待機・前進・要所保持の評価（試験: 前線での待機を優先するのは守る必要のあるマスだけ）
+        let holds_front = context
+            .needed_front
+            .as_ref()
+            .map_or(on_front_line, |needed| needed.contains(&pos));
         evaluate_wait_candidate(
             board,
             context,
@@ -656,7 +680,7 @@ fn evaluate_unit(
             is_stationary,
             actions.can_wait,
             defense_bonus,
-            on_front_line,
+            holds_front,
             on_battery,
             on_own_production,
             relieves_gridlock,
@@ -1240,6 +1264,7 @@ mod tests {
             battery_line: HashSet::default(),
             open_battery_line: Vec::new(),
             is_push_phase: false,
+            needed_front: None,
         };
         assert!(context.is_behind_front(&map, GridPosition { x: 5, y: 5 }));
         assert!(context.is_behind_front(&map, GridPosition { x: 5, y: 6 }));
@@ -1277,6 +1302,7 @@ mod tests {
             battery_line: HashSet::default(),
             open_battery_line: Vec::new(),
             is_push_phase: false,
+            needed_front: None,
         };
         let registry = MasterDataRegistry::load().unwrap();
         let make_occ = |player_id: PlayerId, unit_type: UnitType| OccupantInfo {

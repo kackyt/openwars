@@ -1,0 +1,172 @@
+diff --git a/engine/src/ai/tactics/small_map/key_terrain.rs b/engine/src/ai/tactics/small_map/key_terrain.rs
+index c378874..b461e0e 100644
+--- a/engine/src/ai/tactics/small_map/key_terrain.rs
++++ b/engine/src/ai/tactics/small_map/key_terrain.rs
+@@ -14,6 +14,20 @@ pub(crate) fn enabled() -> bool {
+     std::env::var("OPENWARS_V4_KEY_TERRAIN_PLAN").is_ok_and(|v| v == "1")
+ }
+ 
++/// 試験（`OPENWARS_V4_DEFENSE_IF_THREATENED=1`）: 待機・前進の評価で、地形防御を固定の加点ではなく、
++/// 次の敵手番に攻撃されうるマスで地形防御が避ける期待損失（既存の `total_threat_terrain_relief`）で数える。
++/// 敵の攻撃が届かないマスの森は、前へ出る手より優先されない（人間戦 T13 で、押し上げの局面の歩兵が
++/// 攻撃の届かない森に止まり、前に出なかった）。
++fn defense_if_threatened() -> bool {
++    std::env::var("OPENWARS_V4_DEFENSE_IF_THREATENED").is_ok_and(|v| v == "1")
++}
++
++/// 試験（`OPENWARS_V4_PUSH_CAPTURE_GOAL=1`）: 押し上げの局面で、占領できる部隊の接近目標を最寄りの敵ではなく、
++/// 最寄りの占領できる拠点にする（最寄りの敵が、歩兵では攻撃できない航空部隊になることがある）。
++fn push_capture_goal() -> bool {
++    std::env::var("OPENWARS_V4_PUSH_CAPTURE_GOAL").is_ok_and(|v| v == "1")
++}
++
+ /// 砲座とみなす前線都市から前線ラインまでの最小・最大距離。
+ const BATTERY_MIN_RANGE: u32 = 2;
+ const BATTERY_MAX_RANGE: u32 = 4;
+@@ -58,6 +72,9 @@ struct KeyTerrainContext {
+     open_battery_line: Vec<GridPosition>,
+     /// 自軍が十分な戦力優位を築き、前線を押し上げる局面か。
+     is_push_phase: bool,
++    /// 試験（`OPENWARS_V4_LINE_NEED=1`）: 前線のうち、空けたら次の敵手番に敵の地上部隊が入れるマス。
++    /// あるときは、前線での待機の優先・空いた前線への接近・押し上げの局面の判定にこれを使う。
++    needed_front: Option<HashSet<GridPosition>>,
+ }
+ 
+ impl KeyTerrainContext {
+@@ -100,9 +117,15 @@ impl KeyTerrainContext {
+             })
+             .collect();
+ 
++        // 試験: 守る必要のある前線のマス（空けたら敵が入れるマス）
++        let needed_front = crate::ai::v4::capture_completion::line_need::enabled().then(|| {
++            let cells = front_line.iter().copied().collect::<Vec<_>>();
++            crate::ai::v4::capture_completion::line_need::needed_cells(world, player_id, &cells)
++        });
+         let mut open_front_cells: Vec<GridPosition> = front_line
+             .iter()
+             .copied()
++            .filter(|pos| needed_front.as_ref().is_none_or(|needed| needed.contains(pos)))
+             .filter(|pos| {
+                 !tactical
+                     .occupancy
+@@ -134,6 +157,7 @@ impl KeyTerrainContext {
+             battery_line: HashSet::default(),
+             open_battery_line: Vec::new(),
+             is_push_phase: false,
++            needed_front,
+         };
+ 
+         if !ctx.front_line.is_empty() {
+@@ -184,10 +208,16 @@ impl KeyTerrainContext {
+             .filter(|occ| occ.player_id == player_id)
+             .count();
+         let enemy_count = tactical.enemies.len();
+-        ctx.is_push_phase = !ctx.front_line.is_empty()
+-            && ctx.open_front_cells.len() <= 2
+-            && own_count >= enemy_count + 8
+-            && own_count * 2 >= enemy_count * 3;
++        ctx.is_push_phase = match &ctx.needed_front {
++            // 試験: 守る必要のある前線のマスがひとつもなければ、陣地線の役目は終わっている
++            Some(needed) => !ctx.front_line.is_empty() && needed.is_empty(),
++            None => {
++                !ctx.front_line.is_empty()
++                    && ctx.open_front_cells.len() <= 2
++                    && own_count >= enemy_count + 8
++                    && own_count * 2 >= enemy_count * 3
++            }
++        };
+ 
+         let _ = (
+             MIN_PUSH_VANGUARD,
+@@ -647,7 +677,11 @@ fn evaluate_unit(
+             );
+         }
+ 
+-        // 4. 待機・前進・要所保持の評価
++        // 4. 待機・前進・要所保持の評価（試験: 前線での待機を優先するのは守る必要のあるマスだけ）
++        let holds_front = context
++            .needed_front
++            .as_ref()
++            .map_or(on_front_line, |needed| needed.contains(&pos));
+         evaluate_wait_candidate(
+             board,
+             context,
+@@ -656,7 +690,7 @@ fn evaluate_unit(
+             is_stationary,
+             actions.can_wait,
+             defense_bonus,
+-            on_front_line,
++            holds_front,
+             on_battery,
+             on_own_production,
+             relieves_gridlock,
+@@ -778,6 +812,33 @@ fn resolve_approach_goal(
+             .copied()
+             .min_by_key(|&pos| distances.turns(&state.stats, state.position, pos, 0));
+     }
++    // 試験: 押し上げの局面では、占領できる部隊は最寄りの占領できる拠点（自軍の所有でも自軍の部隊の
++    // 上でもない）へ向かう（人間戦 T13 で人間は歩兵を敵の都市・空港へ進めた）
++    if push_capture_goal() && context.is_push_phase && state.stats.can_capture {
++        let tactical = &board.tactical;
++        let target = tactical
++            .properties
++            .iter()
++            .filter(|(pos, _, owner)| {
++                *owner != Some(tactical.player_id)
++                    && !tactical
++                        .occupancy
++                        .get(&(pos.x, pos.y))
++                        .is_some_and(|occ| occ.player_id == tactical.player_id)
++            })
++            .map(|(pos, ..)| *pos)
++            .min_by_key(|&pos| {
++                (
++                    distances.turns(&state.stats, state.position, pos, 0),
++                    tactical
++                        .map
++                        .distance(state.position.x, state.position.y, pos.x, pos.y),
++                )
++            });
++        if target.is_some() {
++            return target;
++        }
++    }
+     board
+         .tactical
+         .enemies
+@@ -1146,6 +1207,19 @@ fn evaluate_wait_candidate(
+ 
+     let mut score = if state.stats.min_range > 1 && !holds_battery {
+         0
++    } else if defense_if_threatened() {
++        // 試験: 地形防御は、次の敵手番に攻撃されうるマスでだけ価値がある（避けられる期待損失）
++        crate::ai::threat::total_threat_terrain_relief(
++            &tactical.map,
++            (pos.x, pos.y),
++            state.stats.unit_type,
++            state.stats.cost,
++            state.hp,
++            defense_bonus,
++            &tactical.enemies,
++            &tactical.damage_chart,
++            &tactical.registry,
++        )
+     } else {
+         (defense_bonus as i32) * DEFENSE_BONUS_WEIGHT
+     };
+@@ -1240,6 +1314,7 @@ mod tests {
+             battery_line: HashSet::default(),
+             open_battery_line: Vec::new(),
+             is_push_phase: false,
++            needed_front: None,
+         };
+         assert!(context.is_behind_front(&map, GridPosition { x: 5, y: 5 }));
+         assert!(context.is_behind_front(&map, GridPosition { x: 5, y: 6 }));
+@@ -1277,6 +1352,7 @@ mod tests {
+             battery_line: HashSet::default(),
+             open_battery_line: Vec::new(),
+             is_push_phase: false,
++            needed_front: None,
+         };
+         let registry = MasterDataRegistry::load().unwrap();
+         let make_occ = |player_id: PlayerId, unit_type: UnitType| OccupantInfo {

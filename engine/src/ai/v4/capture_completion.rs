@@ -27,6 +27,7 @@ use std::collections::BTreeSet;
 
 mod follow_up;
 mod indirect_value;
+pub(crate) mod line_need;
 mod line_relief;
 pub(crate) use follow_up::continue_attack;
 pub(crate) mod sure_kill;
@@ -638,11 +639,7 @@ fn decide(world: &World, player: PlayerId, skip: &HashSet<Entity>) -> Option<Lin
     properties.sort_unstable_by_key(|(position, _)| (position.y, position.x));
 
     // 陣地線のマスと、次の敵手番に敵が入れるか（急ぎか）
-    let line_cells = world
-        .get_resource::<crate::ai::v4::hold_line::planner::InitialHoldSites>()
-        .and_then(|sites| sites.line_for(player, map, registry))
-        .map(|line| line.cells.clone())
-        .unwrap_or_default();
+    let line_cells = line_cells(world, player);
     let enemy_reach = all
         .iter()
         .filter(|unit| {
@@ -658,12 +655,20 @@ fn decide(world: &World, player: PlayerId, skip: &HashSet<Entity>) -> Option<Lin
             jobs.push(Job::Complete(position));
         }
     }
+    // 試験: 空けたら次の敵手番に敵が入れるマスだけを陣地線の仕事にする
+    let needed = line_need::enabled().then(|| line_need::needed_cells(world, player, &line_cells));
     for &cell in &line_cells {
         let key = (cell.x, cell.y);
         if by_position
             .get(&key)
             .is_some_and(|unit| unit.owner != player)
         {
+            continue;
+        }
+        if let Some(needed) = &needed {
+            if needed.contains(&cell) {
+                jobs.push(Job::UrgentLine(cell));
+            }
             continue;
         }
         if enemy_reach.contains(&key) {
@@ -966,6 +971,21 @@ fn decide(world: &World, player: PlayerId, skip: &HashSet<Entity>) -> Option<Lin
         holders,
         entrants,
     })
+}
+
+/// 陣地線のマス（初期の保持地点から求める）。
+pub(crate) fn line_cells(world: &World, player: PlayerId) -> Vec<GridPosition> {
+    let (Some(map), Some(registry)) = (
+        world.get_resource::<Map>(),
+        world.get_resource::<MasterDataRegistry>(),
+    ) else {
+        return Vec::new();
+    };
+    world
+        .get_resource::<crate::ai::v4::hold_line::planner::InitialHoldSites>()
+        .and_then(|sites| sites.line_for(player, map, registry))
+        .map(|line| line.cells.clone())
+        .unwrap_or_default()
 }
 
 fn is_own_production(
