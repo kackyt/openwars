@@ -110,7 +110,12 @@ fn run_job(md: &MasterDataRegistry, job: &serde_json::Value) -> serde_json::Valu
                 stats.unit_type.as_str()
             ]));
         } else {
-            p2.push(serde_json::json!([id, position.x, position.y, health.current]));
+            p2.push(serde_json::json!([
+                id,
+                position.x,
+                position.y,
+                health.current
+            ]));
         }
     }
     serde_json::json!({"job": job, "p1": p1, "p2": p2, "commands": commands})
