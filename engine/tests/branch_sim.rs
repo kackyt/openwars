@@ -28,6 +28,7 @@ fn env_u32(name: &str, default: u32) -> u32 {
 }
 
 /// 盤面の部隊の並びを `order` から決まる順に並べ替えた盤面（Fisher–Yates、乱数は xorshift）。
+#[allow(dead_code)] // branch_sim.rs を取り込む一部のテストだけが使う
 pub(crate) fn shuffled_units(snapshot: &serde_json::Value, order: u64) -> serde_json::Value {
     let mut snapshot = snapshot.clone();
     let mut state = order.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
