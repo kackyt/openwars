@@ -136,6 +136,24 @@ fn enemies(world: &mut World) -> usize {
         .count()
 }
 
+/// 手番後に残った部隊（所有者・兵種・位置・HP）。敵の残り方と自軍の状態の比較に使う。
+fn units_after(world: &mut World) -> Vec<serde_json::Value> {
+    world
+        .query::<(&Faction, &Health, &GridPosition, &UnitStats)>()
+        .iter(world)
+        .filter(|(_, health, _, _)| health.current > 0)
+        .map(|(faction, health, pos, stats)| {
+            serde_json::json!([
+                faction.0.0,
+                stats.unit_type.as_str(),
+                pos.x,
+                pos.y,
+                health.current
+            ])
+        })
+        .collect()
+}
+
 #[test]
 #[ignore]
 fn v4_turn_probe() {
@@ -179,21 +197,7 @@ fn v4_turn_probe() {
     let before = enemies(&mut world);
     let (actions, thinking) = run_p2_turn(&mut world, &mut schedule);
     let after = enemies(&mut world);
-    // 手番後に残った敵（兵種・位置・HP）と、自軍の部隊の位置・HP
-    let remaining = world
-        .query::<(&Faction, &Health, &GridPosition, &UnitStats)>()
-        .iter(&world)
-        .filter(|(_, health, _, _)| health.current > 0)
-        .map(|(faction, health, pos, stats)| {
-            serde_json::json!([
-                faction.0.0,
-                stats.unit_type.as_str(),
-                pos.x,
-                pos.y,
-                health.current
-            ])
-        })
-        .collect::<Vec<_>>();
+    let remaining = units_after(&mut world);
     println!(
         "PROBE {}",
         serde_json::json!({
