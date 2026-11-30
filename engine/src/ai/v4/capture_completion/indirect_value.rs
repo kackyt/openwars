@@ -30,6 +30,20 @@ pub(crate) fn kills_first() -> bool {
     std::env::var("OPENWARS_V4_INDIRECT_KILLS_FIRST").as_deref() == Ok("1")
 }
 
+/// 試験（`OPENWARS_V4_INDIRECT_KILLS_EXPECTED=1`）: [`kills_first`] の「この1発で撃破が成立するか」のうち、
+/// 「撃った後に倒しきれるか」を期待値（+5）でも認める。「撃たなければ倒せない」は従来どおり確定
+/// （乱数が最小）で判定する。1発の価値の式は変えない。
+///
+/// 「撃たなければ倒せない」まで期待値にすると、直接攻撃の部隊2体で期待値なら倒せる敵への射撃が
+/// 成立から外れる（人間戦 T12 で、ロケットが (8,7) の歩兵を撃たなくなり、その奥の爆撃機が残った）。
+///
+/// 最小で判定すると、乱数次第でほぼ仕上がる射撃（例: 重自走砲の最小81でロケットが HP19 残り、
+/// 歩兵の基礎15では最小で届かないが、期待値では 86 と 20 で仕上がる）を「成立しない」とみなし、
+/// 価値の小さい確定の撃破を選んでしまう。
+pub(crate) fn kills_expected() -> bool {
+    std::env::var("OPENWARS_V4_INDIRECT_KILLS_EXPECTED").as_deref() == Ok("1")
+}
+
 /// 乱数の期待値（上乗せ 0〜10 の平均）。既存の `evaluate_attack_exchange` と同じ見積もり。
 const MEAN_BONUS: u32 = 5;
 
@@ -145,6 +159,12 @@ impl<'a> Valuer<'a> {
 
     /// HP `hp` の敵を、直接攻撃の部隊で乱数が最小でも倒しきるときの正味の価値（最良の案）。
     fn net_direct_kill(&self, foe: &UnitView, hp: u32) -> u64 {
+        self.net_direct_kill_with(foe, hp, 0)
+    }
+
+    /// [`Self::net_direct_kill`] の、ダメージに乱数の上乗せ `bonus` を足して倒しきれるかを見る版
+    /// （`bonus` = 0 なら確定、[`MEAN_BONUS`] なら期待値）。
+    fn net_direct_kill_with(&self, foe: &UnitView, hp: u32, bonus: u32) -> u64 {
         if hp == 0 {
             return 0;
         }
@@ -154,6 +174,7 @@ impl<'a> Valuer<'a> {
             .iter()
             .filter_map(|(unit, reach)| {
                 let damage = self.base(unit, foe);
+                let damage = if damage > 0 { damage + bonus } else { 0 };
                 let tile = self.tile(unit, reach, foe, None)?;
                 (damage > 0).then_some((*unit, reach, damage, tile))
             })
@@ -228,6 +249,7 @@ pub(super) fn best_shot(
     directs: &[(&UnitView, BTreeSet<Cell>)],
     occupied: &HashMap<Cell, crate::systems::movement::OccupantInfo>,
     kills_first: bool,
+    kills_expected: bool,
 ) -> Option<(Entity, crate::components::GridPosition, Entity, u64)> {
     let valuer = Valuer::new(world, directs, occupied)?;
     let chart = valuer.chart;
@@ -278,7 +300,20 @@ pub(super) fn best_shot(
                 value,
             );
             // 撃破が成立する: 乱数が最小でも1発で倒すか、撃った後に直接攻撃で倒しきれる（撃たなければ倒せない）
-            let enables_kill = kills_first && (minimum >= foe.hp || after > 0) && before == 0;
+            let enables_kill = kills_first
+                && before == 0
+                && (minimum >= foe.hp
+                    || after > 0
+                    // 試験: 撃った後は期待値で倒しきれれば成立とみなす
+                    || (kills_expected && {
+                        let shot = exchange.expected_damage;
+                        shot >= foe.hp
+                            || valuer.net_direct_kill_with(
+                                foe,
+                                foe.hp.saturating_sub(shot),
+                                MEAN_BONUS,
+                            ) > 0
+                    }));
             let rank = (enables_kill, value);
             let key = (rank, std::cmp::Reverse(shooter.entity.to_bits()));
             if value > 0
@@ -384,6 +419,10 @@ mod tests {
     }
 
     fn shoot(world: &World, kills_first: bool) -> Option<(Entity, u64)> {
+        shoot_with(world, kills_first, false)
+    }
+
+    fn shoot_with(world: &World, kills_first: bool, kills_expected: bool) -> Option<(Entity, u64)> {
         let all = units(world, &HashSet::default());
         let occupied = occupancy(all.iter());
         let reach = |u: &UnitView| {
@@ -399,8 +438,16 @@ mod tests {
             .filter(|u| u.owner == PlayerId(1) && u.stats.min_range <= 1 && u.stats.max_range >= 1)
             .map(|u| (u, reach(u)))
             .collect::<Vec<_>>();
-        best_shot(world, PlayerId(1), &all, &directs, &occupied, kills_first)
-            .map(|(_, _, target, value)| (target, value))
+        best_shot(
+            world,
+            PlayerId(1),
+            &all,
+            &directs,
+            &occupied,
+            kills_first,
+            kills_expected,
+        )
+        .map(|(_, _, target, value)| (target, value))
     }
 
     /// 撃破を先に比べると、高価な敵を倒さずに削るより、この1発で倒せる敵を撃つ。
@@ -451,5 +498,34 @@ mod tests {
         let (target, value) = shoot(&world, true).expect("撃つ価値がある");
         assert_eq!(target, foe);
         assert!(value > 0);
+    }
+
+    /// 撃った後の仕上げが期待値なら届く高価な敵（乱数が最小だと1足りない）と、1発で確定撃破できる
+    /// 安い敵。確定だけで判定すると安い敵を撃ち、期待値も認めると高価な敵を撃つ。
+    /// どちらも、撃たなければ直接攻撃だけでは確定で倒せない。
+    #[test]
+    fn expected_follow_up_kill_counts_as_a_kill() {
+        let mut world = fixture();
+        let shooter = unit(&mut world, 1, UnitType::Rockets, (0, 0), 100);
+        let range = world.get::<UnitStats>(shooter).unwrap().min_range as usize;
+        let costly = unit(&mut world, 2, UnitType::Rockets, (range, 0), 100);
+        let finisher = unit(&mut world, 1, UnitType::Infantry, (range + 1, 0), 100);
+        let cheap = unit(&mut world, 2, UnitType::Infantry, (0, range), 100);
+        let all = units(&world, &HashSet::default());
+        let find = |e: Entity| all.iter().find(|u| u.entity == e).unwrap();
+        let occupied = occupancy(all.iter());
+        let valuer = Valuer::new(&world, &[], &occupied).unwrap();
+        let shot = indirect_base(&world, find(shooter), find(costly));
+        let finish = valuer.base(find(finisher), find(costly));
+        assert!(shot > 0 && finish > 0 && finish < 100);
+        // 最小の合計より1多い HP（期待値の合計 = 最小 + 10 なら届く）
+        let hp = (shot + finish + 1).min(100);
+        assert!(hp > shot + finish && hp <= shot + finish + 2 * MEAN_BONUS);
+        world.get_mut::<Health>(costly).unwrap().current = hp;
+        let cheap_shot = indirect_base(&world, find(shooter), find(cheap));
+        world.get_mut::<Health>(cheap).unwrap().current = cheap_shot;
+
+        assert_eq!(shoot_with(&world, true, false).map(|(t, _)| t), Some(cheap));
+        assert_eq!(shoot_with(&world, true, true).map(|(t, _)| t), Some(costly));
     }
 }

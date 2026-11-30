@@ -417,6 +417,7 @@ pub(crate) fn decide_softening_shot(
             &directs,
             &occupied,
             indirect_value::kills_first(),
+            indirect_value::kills_expected(),
         ) {
             return Some((
                 shooter,

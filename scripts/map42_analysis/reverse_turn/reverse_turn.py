@@ -77,6 +77,15 @@ VARIANTS = {
         "OPENWARS_V4_LINE_ENTRY_AFTER_FIRE": "1",
         "OPENWARS_V4_LINE_RELIEF": "1",
     },
+    # ivkBR＋間接射撃の撃破成立を期待値で判定する
+    "ivkBRe": {
+        "OPENWARS_V4_SURE_KILL": "1",
+        "OPENWARS_V4_INDIRECT_VALUE": "1",
+        "OPENWARS_V4_INDIRECT_KILLS_FIRST": "1",
+        "OPENWARS_V4_INDIRECT_KILLS_EXPECTED": "1",
+        "OPENWARS_V4_LINE_ENTRY_AFTER_FIRE": "1",
+        "OPENWARS_V4_LINE_RELIEF": "1",
+    },
 }
 TRACE_SWITCHES = {
     "OPENWARS_TRACE_SURE_KILL": "1",
