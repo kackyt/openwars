@@ -45,3 +45,5 @@
 今回の射点割当、保持役との連携攻撃、支援射撃先行の試験も、それぞれ
 `softening-tile-matching-wip.patch`、`line-finisher-chip-wip.patch`、
 `early-softening-line-chip-wip.patch` に保存した。結果は `HANDOFF.md` の「続き」を参照。
+
+- `reverse_turn/`: 逆順1手番比較（人間の命令の再生と V4 試験版の比較）。人間ログ1つから再現できる。説明は `reverse_turn/README.md`。

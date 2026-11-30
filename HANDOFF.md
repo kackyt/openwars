@@ -1,7 +1,9 @@
 # Handoff: map_42 後攻 V4 — 人間ログとの比較と改善（2026-11-29）
 
-- ブランチは `claude/vigilant-hamilton-bcsg0h`。今回の試験実装のベースはコミット `51b80b6`。試験コードとテストは作業ツリーにあり、`OPENWARS_V4_FOLLOW_UP_ORDER=1` で有効になる。既定オフ。
-- コミットだけを引き継いだ場合は [試験実装とテストのパッチ](scripts/map42_analysis/wip/v4-follow-up-order-handoff.patch) をコピーし、`git apply --check` で確認してから適用する。同じ差分が作業ツリーにある場合はそのまま使う。ユーザーの既存差分と、Google ドライブにある以前の引き継ぎで保留された stash は維持する。
+- ブランチは `claude/vigilant-hamilton-bcsg0h`。試験コード・診断テスト・再現スクリプトはすべてコミット済み。試験スイッチはすべて既定オフ。
+- **入力データは Google ドライブ `openwars/map_42/battle_map42_v200_vs_human.jsonl`（人間ログ）だけ。** サイズの都合でリポジトリには置かない。購入列と P2 開始盤面は、再現スクリプトが人間ログから作る。
+- **`.tmp/` はコミットされない。** 履歴の節にある `.tmp/...` の出力パスは、当時の作業者の手元にしかない。必要なら「再現手順」で作り直す。
+- ユーザーの既存差分（`.claude/skills/`、`.rulesync/skills/` など）と、Google ドライブにある以前の引き継ぎで保留された stash は触らない。
 
 ## この活動の趣旨
 
@@ -18,50 +20,41 @@
 
 ## ここから再開
 
-- [通常の命令選択に接続した実装](engine/src/ai/v4/capture_completion/follow_up.rs) は障害を1体だけ除いた場合の到達差を見て、先行射撃か合流を選ぶ。別の合法な射点がある場合は、それを使える保持役で仕上げる。先行手の実行後は実盤面で再判定する。入口は `capture_completion::decide_softening_shot`、後続は `runtime/turn.rs` の `continue_attack`。
-- 自力選択は確認済み。T12 の旧試験版が分岐した盤面を置くと、V4 が先行射撃、重自走砲の支援、歩兵の仕上げで対空戦車を撃破した。T9 は開始盤面から、合流で射点を作る代わりにその場から撃てる歩兵を選んだ。固定目標の対照試験とは別に、通常の命令発行を通す2件を追加した。詳しい条件は「V4の通常の命令選択へ接続」。
-- **最新（2026-11-30）**: 試験 `OPENWARS_V4_SURE_KILL=1`（確定撃破の割当）で、T14〜T9 の1手番比較（12 seed 平均）が人間の命令の再生と同等以上になった。次は残った問題（T12 の爆撃機、削り役の損耗）の検討と、通し対局での確認。詳細は「試験: 確定撃破の割当」節。
-- 2026-11-30 の検証結果は「連携の優先順位の検証」節。T12 の5手目について、下の問いの前提（OFF は1発）を訂正した。
-- **次の問いは、連携を実行できる場合に、何手を使う価値があるか。** 逆順で最初に優先順位が崩れるのは T12。試験版は (9,8) の爆撃機への3手を先に選び、現行版は同じ敵を後で対空ミサイル1発で倒した。5手目の直前を固定し、爆撃機へ使える部隊を他の敵にも使う場合と比べ、取られる手数・既存の仕上げ候補・失う別の射撃機会が現行の採点に入っているか確認する。対空ミサイルの撃破は seed 1 で観測した結果なので、合法な射撃、期待ダメージ、実際の命中結果を分ける。先行手が本当に必要な T12 の対空戦車の分岐と、既存射点で足りる T9 を対照にする。
-- T14/T13 は敵残存0/4で維持。T12/T11 は試験版で各1体悪化、T10/T9 は人間の敵残存数と一致した。思考時間は T9 で中央値51.8→60.8ms。既定オンにする条件は満たしていない。T8 以下へこの候補の効果を無条件に広げない。
-- 正本と購入列の復元方法、1手番のコマンドは次節。旧通し対局の数字や不採用試験は後段の履歴を参照。
+- **最新（2026-11-30）の推奨構成は試験版 `ivkA`**。スイッチは次の4つ。
+  - `OPENWARS_V4_SURE_KILL=1`: 最小乱数でも倒しきれる直接攻撃の割当
+  - `OPENWARS_V4_INDIRECT_VALUE=1`: 間接部隊の1発を価値で選ぶ
+  - `OPENWARS_V4_INDIRECT_KILLS_FIRST=1`: その1発で撃破が成立するかを先に比べる
+  - `OPENWARS_V4_LINE_ENTRY_SURE_KILL=1`: 陣地線へ入るときに確定撃破できれば攻撃する
 
-## 再現手順（PowerShell、リポジトリ直下）
+  T14〜T5 の1手番比較（12 seed 平均）で、人間の命令の再生を上回れていないのは T8（+0.42）だけ。詳細は「間接射撃の価値評価と反撃の扱い」節。
+- **次の候補**: (1) T8 の残りの差の原因を調べる（`survivors` で敵ごとの生存数を比べ、`--trace` で判断を追う）。(2) 通し対局で、森の陣地線が削り役の損耗で崩れないかを確かめる。以前の不採用案は通し対局で森が崩れた。1手番比較は次の敵手番の損耗を測れない。
+- **戦闘ルールの注意**: 撃破する攻撃にも反撃は来る（規約「ゲームの戦闘ルール」）。履歴の節にある「倒しきる攻撃には反撃がない」「仕上げ役は無傷」という記述は誤り。
+- 1局（1 seed）の結果は乱数を含む。比較は必ず12 seedの分布で、人間側も人間の命令の再生値と比べる。履歴の節にある seed 1 だけの比較表は、この方法を入れる前のもの。
 
-Google ドライブ `openwars/map_42/` の `battle_map42_v200_vs_human.jsonl` と `purchases.json` を `.tmp/annihilation/` に置く。作業ツリーのデータが揃っていればそのまま使う。P2 開始盤面がなければ、同じ正本から生成する。
+## 再現手順（Windows/Linux 共通、リポジトリ直下）
 
-```powershell
-$map42Study = (Resolve-Path '.tmp/annihilation').Path
-New-Item -ItemType Directory -Force (Join-Path $map42Study 'human-branch') | Out-Null
-python -X utf8 scripts/map42_analysis/human_p2start.py (Join-Path $map42Study 'battle_map42_v200_vs_human.jsonl') (Join-Path $map42Study 'human-branch/p2start.json')
+人間ログを任意の場所に置き、作業ディレクトリ（例: `.tmp/rt`）を指定する。`all` は次を順に実行する。
+
+1. P2 開始盤面（`p2start.json`）と購入列（`purchases.json`）を作る。
+2. 人間の命令を seed だけ替えて再生する（`human-replay/`）。
+3. V4 の各試験版を1手番ずつ指させる（`runs/<版>/`）。
+4. 表を出す。
+
+```bash
+python -X utf8 scripts/map42_analysis/reverse_turn/reverse_turn.py all --human-log <path>/battle_map42_v200_vs_human.jsonl --work .tmp/rt --turns 14-5 --seeds 1-12 --variants off,sk,skA,iv,ivk,ivkA,skc
+# 敵ごとの生存数（12 seed 中）を人間の再生と比べる
+python -X utf8 scripts/map42_analysis/reverse_turn/reverse_turn.py survivors --work .tmp/rt --variants off,ivkA --turns 8,7
+# 判断ログ付きで1版だけ実行する（TRACE_* 行を runs/<版>/t*-s*-trace.txt に保存）
+python -X utf8 scripts/map42_analysis/reverse_turn/reverse_turn.py v4 --work .tmp/rt --variant ivkA --turns 8 --seeds 1 --trace
 ```
 
-```powershell
-$env:PROBE_LOG = Join-Path $map42Study 'human-branch/p2start.json'
-$env:PROBE_SEED = '1'
-$env:PROBE_WARMUP = '0'
-$env:OPENWARS_V4_CAPTURE_COMPLETION_FIRST = '1'
-$env:OPENWARS_UNIFIED_PRODUCTION = '1'
-$env:OPENWARS_V4_FORCE_LINE_HOLD = '1'
-$env:OPENWARS_PRODUCTION_BLOCK_TRIAL = '1'
-$env:OPENWARS_V4_HOLD_HOME_CAPTURES_ONLY = '1'
-$env:OPENWARS_V4_CAPTURE_NEAREST_FRONT_FIRST = '1'
-$env:OPENWARS_V4_KEY_TERRAIN_PLAN = '1'
-$env:OPENWARS_FORCED_PURCHASES = Join-Path $map42Study 'purchases.json'
-$env:OPENWARS_FORCED_PLAYER = '2'
-$env:OPENWARS_TRACE_FOLLOW_UP = '1'
-foreach ($turn in 14..9) {
-    $env:PROBE_TURN = [string]$turn
-    foreach ($mode in '0', '1') {
-        $env:OPENWARS_V4_FOLLOW_UP_ORDER = $mode
-        cargo test --offline --release -p engine --test v4_turn_probe -- --ignored --nocapture --exact v4_turn_probe
-        if ($LASTEXITCODE -ne 0) { throw "T$turn mode=$mode のプローブ失敗" }
-    }
-}
-cargo test --offline --release -p engine --test v4_turn_probe 'dependency_probe::' -- --ignored --nocapture
-```
-
-`PROBE` 行に命令・敵HP変化・手番後の盤面、`TRACE_FOLLOW_UP` 行にV4の連携判断が出る。思考時間を測るときは `OPENWARS_TRACE_FOLLOW_UP` を環境から削除する。比較済みのログは `.tmp/annihilation/reverse-turn-study/follow-up/`。人間ログの ID 再利用があるため、`PROBE_WARMUP=0` を維持する。現在の復元は開始時の燃料・弾薬を満タンに戻す。判断が燃料・弾薬に依存する場合は原ログと照合する。
+- 依存クレートが取得済みなら `--cargo-offline` を付けられる。
+- 1回の `cargo test` は1手番×1 seed。`all` の既定（10手番×12 seed×7版＋人間の再生）は数分かかる。
+- 各試験版のスイッチの組は `reverse_turn.py` の `VARIANTS` に、共通の基準スイッチは `BASE_SWITCHES` にある。
+- スクリプトは実行のたびに `OPENWARS_*` と `PROBE_*` の環境変数をすべて消してから設定する。以前の測定では、消し忘れたスイッチが次の版に残って汚染された。
+- 2026-11-30 に、このスクリプトの出力が以前の手作業の出力と行動列まで一致することを確認した（T12/T8、seed 1〜2、人間の再生・off・ivkA）。
+- 人間ログは ID が再利用されるため、`PROBE_WARMUP=0` で温めない。盤面の復元では開始時の燃料・弾薬を満タンに戻すので、判断が燃料・弾薬に依存する場合は原ログと照合する。
+- 診断テストの本体は `engine/tests/v4_turn_probe.rs`（`v4_turn_probe`）、`engine/tests/support/human_turn_replay.rs`（`human_turn_replay::human_turn_replay`）、`engine/tests/support/v4_dependency_probe.rs`（`dependency_probe::`、FOLLOW_UP 試験の対照）。
 
 ## 過去の数字（12 局、seed 1〜12、T14、hex）
 
@@ -276,7 +269,7 @@ seed 1 の1局では、偶然の撃破と判断の差を区別できない。人
 - 人間の命令を再生する診断を追加した（`engine/tests/support/human_turn_replay.rs`、`v4_turn_probe` のテスト `human_turn_replay::human_turn_replay`）。人間ログの P2 開始盤面に、人間がその手番に出した命令を同じ順で与え、乱数だけを替える。環境変数は `PROBE_LOG`、`HUMAN_LOG`（生ログ）、`PROBE_TURN`、`PROBE_SEED`。
   - 攻撃ごとに、乱数の上乗せなしの基礎ダメージ `base` と攻撃直前の敵HPを記録する。上乗せは0〜10なので、`base` が敵HP以上ならどの seed でも撃破する。
   - 標的が既に倒れている場合は `skipped`、移動先が塞がっている場合は `failed` とし、代わりの手は指さない。
-  - 出力は `.tmp/annihilation/reverse-turn-study/priority/human-replay/`、集計は `human_summ.py`。
+  - 再現は「再現手順」の `reverse_turn.py`（`human` サブコマンド）。
 
 手番後の敵残存（seed 1〜12 の平均）:
 
@@ -323,7 +316,66 @@ seed 1 の1局では、偶然の撃破と判断の差を区別できない。人
   2. 削り役は反撃を受ける。手番後に HP50 未満の自軍が増える（T9 は OFF 2.00 → 3.33、人間ログ 1。T10 は5.00で同じ）。自軍 HP の合計は OFF より20〜70少ない。y≥8 の自軍は T10 3.00→5.08（人間 6）、T9 0→2.67（人間 2）。
   3. 次の敵手番の損耗は測っていない（V200 の内部状態を温めないため、1手番比較では信用できない）。通し対局も未実施。以前の不採用（入線時の連携攻撃）は、削り役の損耗で森が崩れた。通し対局はこの点を確かめる別段階として必要。
 
-再現コマンドは `scripts/map42_analysis/reverse_turn/run_probe.ps1`（集計スクリプトも同じ場所。`.tmp/annihilation/reverse-turn-study/priority/` にコピーしてそこで実行する）。例: `-Out <dir> -Turns 14,13,12,11,10,9 -Seeds (1..12) -Label sk -Env @{OPENWARS_V4_SURE_KILL='1'}`。比較は同ディレクトリで `python -X utf8 cmp.py sk sk`、自軍の状態は `own.py sk sk`。T10 では (5,8) を12/12、(6,9) を6/12撃破する代わりに (2,8) を残し、(9,8) は残る。T12/T11 の悪化は12 seedで再現する。
+再現は「再現手順」の `reverse_turn.py`（版 `sk`）。
+
+## T8 以下へ降りたときの劣化と原因（2026-11-30、確定撃破の版）
+
+`OPENWARS_V4_SURE_KILL=1` の版（コミット `af160fb`）を、T8〜T1 でも12 seedで、人間の命令の再生と比べた。
+
+| 手番 | 人間の再生 | V4 OFF | 確定撃破 | +入線時の確定撃破 (A) | +入線を射撃の後へ (B) |
+|---|---:|---:|---:|---:|---:|
+| T12 | 8.50 | 8.92 | 8.67 | 8.83 | 9.42 |
+| T11 | 16.00 | 15.83 | 15.08 | 14.75 | 14.83 |
+| T10 | 18.00 | 19.00 | 18.08 | 18.00 | 16.00 |
+| T9 | 22.67 | 22.50 | 19.17 | 19.00 | 19.17 |
+| T8 | 25.33 | 27.17 | **26.50** | 25.67 | 24.33 |
+| T7 | 25.33 | 26.00 | **25.83** | 24.25 | 24.42 |
+| T6 | 25.08 | 24.67 | 24.00 | 24.00 | 23.00 |
+| T5 | 26.58 | 27.83 | 26.83 | 26.83 | 25.92 |
+
+T4〜T1 は戦闘がなく、全版で同じ。ただしこの物差しは敵残存だけで、占領の差は見ていない。T14/T13 は全版で 0.00/4.00。
+
+- **最初に人間より悪くなるのは T8（差1.17）、次が T7（差0.5）。** 原因は、陣地線への入線が待機に固定されていることと、入線が射撃より先に出ること。12 seedで確認した。
+  - T7 の (1,8) 歩兵（HP25）: 人間は12/12で撃破、V4 は0/12。V4 は (2,6) の歩兵を陣地線のマス (1,7) へ移して待機させる。そこからなら基礎43の確定撃破ができる。
+  - T8 の (8,8) 歩兵（HP56）: 人間は10/12で撃破、V4 は0/12。陣地線の (7,7) と (9,7) へ入る歩兵が、手番の最初に待機する。その後、重自走砲が HP13 まで削っても仕上げ役が残っていない。
+  - T8 の (7,8) 軽戦車: 人間は重自走砲で削り（基礎88）、(6,7) へ入った歩兵が仕上げる（基礎15）。V4 は (6,7) の敵を倒した後、別の歩兵が空いたマスへ入線して待機する。
+  - T7 の (9,7)（人間は7/12で撃破）は、仕上げが乱数に依存する。再現性のある差ではない。
+- **対照試験（作業ツリーのみ・未コミット、既定オフ）**:
+  - A `OPENWARS_V4_LINE_ENTRY_SURE_KILL=1`: 入線時に、そのマスから確定撃破できる隣の敵を攻撃する。T7 は人間より良くなる（24.25）。T8 は差0.33まで縮む。T12 は 8.83 で、人間 8.50 より少し悪い。
+  - B `OPENWARS_V4_LINE_ENTRY_AFTER_FIRE=1`（A を含む）: 入線を確定撃破の層の後に回す。入線役は入線先のマスからだけ確定撃破に加わり、他の部隊はそのマスを射点にしない。支援射撃の直接火力の見積もりでも、入線役は入線先からだけ数える。T8〜T5 は人間より良くなる。
+- **B の問題（確認済み）**:
+  1. T12 は 9.42 になり、人間より0.92悪い。入線前の歩兵がまだ動ける状態で数えられるため、(5,8) の敵（HP68）は「直接攻撃で足りる」と判定される。その結果、ロケット (4,5) は基礎83で確定撃破できるのに撃たず、手番の最後に Wait する。(5,8) には歩兵2体が使われる。間接部隊を「直接攻撃では倒せない敵」だけに使う規則が、入線の順序に依存している。
+  2. 思考時間が OFF より増える。例: T8 49.8→64.5ms、T7 40.9→54.2ms、T5 33.8→43.3ms。`line_entrants` が1手ごとに割当を解き直すため。
+  3. 森の自軍数は確定撃破の版と同程度。HP50未満の自軍は T8 1.08→2.08、T6 2.75→3.58 とやや増える。
+- 再現は「再現手順」の `reverse_turn.py`（版 `skA`/`skB`）。B に支援射撃の見積もり修正を加えた版は、同じ `skB` で再現する（修正は入線役の射点を入線先に限るもの。コード内でスイッチに含まれる）。
+
+## 間接射撃の価値評価と反撃の扱い（2026-11-30、作業ツリー・未コミット）
+
+- **訂正: 撃破する攻撃にも反撃は来る。** 反撃は攻撃前の防御側HPで計算され、同時に解決される（`engine/src/systems/combat.rs`）。これまでの「倒しきる攻撃には反撃がない」という前提は誤り。コード中のコメント3か所を直し、規約（`.rulesync/rules/project.md`、CLAUDE.md、AGENTS.md の「ゲームの戦闘ルール」）に明記した。上の節にある「反撃なし」「無傷」の記述も誤り。
+- **旧規則の出どころ**: 間接部隊の「直接攻撃だけでは倒せない敵を最優先」はユーザー方針ではない。前任エージェントが `3be8aed` で入れた。
+- **試験 `OPENWARS_V4_INDIRECT_VALUE=1`**（[indirect_value.rs](engine/src/ai/v4/capture_completion/indirect_value.rs)）: 間接部隊の1発の価値を次の式で比べる。
+  - 1発の価値 = 削る敵の価値 + (撃った後に直接攻撃で倒す正味の価値 − 撃たない場合の正味の価値)
+  - 正味の価値 = 撃破する敵の価格×HP − 直接攻撃の部隊が受ける反撃の価値（仕上げの反撃も含む）
+  - 撃破できるかは最小乱数で、与ダメージと反撃は期待値（+5）で見積もる。
+- **`OPENWARS_V4_INDIRECT_KILLS_FIRST=1`**: 「この1発でこの手番の撃破が成立するか」を価値より先に比べる。価値だけで比べると、高価な敵を倒さずに削る射撃が選ばれた（T7 では重自走砲が軽戦車を HP2 まで削り、歩兵の撃破2つが失われた）。
+- **`OPENWARS_V4_SURE_KILL_COUNTER=1`**: 確定撃破の案から反撃の価値を引く。
+- **単体テスト**: 追加2件（撃破を先に比べる、直接攻撃で倒せる敵でも反撃が減る分の価値がある）。`cargo test -p engine`、clippy、fmt は通過。
+- **計測の注意**: 以前の `run_probe.ps1` は、一部の試験スイッチしか消していなかった。同じ実行の中で先に設定したスイッチが残り、`skc`/`all` の初回計測が汚染された。`OPENWARS_*` をすべて消してから設定するよう直し、測り直した。
+
+人間との差の合計（T14〜T5、各手番の「12 seed 平均の敵残存 − 人間の再生」の和。負なら人間より良い）:
+
+| 版 | 差の合計 | 人間より悪い手番 |
+|---|---:|---|
+| OFF | +3.08 | — |
+| sk（確定撃破、`af160fb`） | −4.75 | T5 など |
+| skA（sk＋入線時の確定撃破、ロケットは旧規則） | −7.58 | T12 +0.33、T8 +0.34 |
+| iv（ロケットの価値評価のみ） | −0.25 | T11、T8〜T5 |
+| ivk（価値評価＋撃破を先に比べる） | −4.33 | T8 +2.17、T7 +0.67 |
+| **ivkA（ivk＋入線時の確定撃破）** | **−7.25** | **T8 +0.42 のみ**（T12 は 8.50 で人間と同じ） |
+| skc（sk＋確定撃破で反撃を引く） | −2.67 | T12、T10、T8 など |
+
+- ivkA の T9 は、skA より自軍HPが多く（2768 対 2729）、HP50未満が少ない（2.92 対 3.33）。思考時間はすべての手番で OFF 以下。
+- 再現は「再現手順」の `reverse_turn.py all`（既定の版の組がこの表）。
 
 ## Warnings
 

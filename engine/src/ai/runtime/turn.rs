@@ -396,12 +396,30 @@ fn decide_normal_action(
                 HashSet::default()
             };
             // 試験: 乱数が最小でも倒しきれる直接攻撃を、他の敵を倒せる部隊を温存する順に割り当てる
+            let defer_lines =
+                completion && crate::ai::v4::capture_completion::line_entry_after_fire();
+            let entrants = if defer_lines {
+                crate::ai::v4::capture_completion::line_entrants(world, step.player_id, skip)
+            } else {
+                Default::default()
+            };
             if completion
                 && let Some(action) = crate::ai::v4::capture_completion::sure_kill::decide(
                     world,
                     step.player_id,
                     skip,
                     &holders,
+                    &entrants,
+                )
+            {
+                return Some(action);
+            }
+            // 試験: 後回しにした陣地線への入線（入線先から確定撃破できれば攻撃）
+            if defer_lines
+                && let Some(action) = crate::ai::v4::capture_completion::decide_line_entry(
+                    world,
+                    step.player_id,
+                    skip,
                 )
             {
                 return Some(action);

@@ -26,6 +26,7 @@ use bevy_ecs::prelude::*;
 use std::collections::BTreeSet;
 
 mod follow_up;
+mod indirect_value;
 pub(crate) use follow_up::continue_attack;
 pub(crate) mod sure_kill;
 
@@ -162,7 +163,46 @@ pub(crate) fn decide_action(
     player: PlayerId,
     skip: &HashSet<Entity>,
 ) -> Option<(Entity, AiCommand)> {
-    decide(world, player, skip, None)
+    let lines = if line_entry_after_fire() {
+        Lines::Defer
+    } else {
+        Lines::All
+    };
+    decide(world, player, skip, Out::Act(lines))
+}
+
+/// 試験（`OPENWARS_V4_LINE_ENTRY_SURE_KILL=1`）: 陣地線へ入る歩兵が、そのマスから乱数が最小でも
+/// 倒しきれる隣の敵を攻撃する。撃破する攻撃にも反撃は来る（反撃は攻撃前の敵HPで計算される）ので、
+/// 入線する歩兵は反撃の分だけ弱る。
+pub(crate) fn line_entry_sure_kill() -> bool {
+    line_entry_after_fire()
+        || std::env::var("OPENWARS_V4_LINE_ENTRY_SURE_KILL").as_deref() == Ok("1")
+}
+
+/// 試験（`OPENWARS_V4_LINE_ENTRY_AFTER_FIRE=1`）: 陣地線への入線を、間接部隊の射撃と確定撃破の層の後に回す。
+/// 入線する歩兵は、それまで割り当てられた陣地線のマスからだけ確定撃破に加わる。入線時の確定撃破も含む。
+pub(crate) fn line_entry_after_fire() -> bool {
+    std::env::var("OPENWARS_V4_LINE_ENTRY_AFTER_FIRE").as_deref() == Ok("1")
+}
+
+/// 後回しにした陣地線への入線を実行する（[`line_entry_after_fire`] のときだけ使う）。
+pub(crate) fn decide_line_entry(
+    world: &World,
+    player: PlayerId,
+    skip: &HashSet<Entity>,
+) -> Option<(Entity, AiCommand)> {
+    decide(world, player, skip, Out::Act(Lines::Only))
+}
+
+/// まだ陣地線のマスに入っていない、陣地線の仕事を割り当てられた歩兵と、そのマス。
+pub(crate) fn line_entrants(
+    world: &World,
+    player: PlayerId,
+    skip: &HashSet<Entity>,
+) -> HashMap<Entity, GridPosition> {
+    let mut entrants = HashMap::default();
+    let _ = decide(world, player, skip, Out::Entrants(&mut entrants));
+    entrants
 }
 
 /// 今の割当で、陣地線のマスにとどまる保持役の一覧。ほかの層はこの部隊を動かさない。
@@ -172,7 +212,7 @@ pub(crate) fn line_holders(
     skip: &HashSet<Entity>,
 ) -> HashSet<Entity> {
     let mut holders = HashSet::default();
-    let _ = decide(world, player, skip, Some(&mut holders));
+    let _ = decide(world, player, skip, Out::Holders(&mut holders));
     holders
 }
 
@@ -248,7 +288,11 @@ pub(crate) fn decide_holder_action(
 /// （重い砲は硬い敵に使い、直接攻撃で倒せる敵は直接攻撃に任せる）。
 ///
 /// 直接攻撃の見込みは、この手番に動ける自軍の直接攻撃の部隊が、届く空いた隣接マスから与える期待ダメージ
-/// （同じマスは 1 体まで、大きい順に貪欲）。倒しきる攻撃には反撃がないので、仕上げ役は無傷で済む。
+/// （同じマスは 1 体まで、大きい順に貪欲）。撃破する攻撃にも反撃は来る（攻撃前の敵HPで計算される）ので、
+/// 仕上げ役も反撃を受ける。この見積もりは反撃の損耗を考えない。
+///
+/// 試験 `OPENWARS_V4_INDIRECT_VALUE=1` では、上の優先順の代わりに、1発が生む価値（与ダメージと、
+/// 後の直接攻撃が受ける反撃の減り方）で撃ち手と標的を選ぶ（[`indirect_value`]）。
 /// 候補の優先順: (直接だけでは倒せないか, この 1 発で実際に削れる HP × 価格)。
 pub(crate) fn decide_softening_shot(
     world: &mut World,
@@ -260,6 +304,12 @@ pub(crate) fn decide_softening_shot(
     let chart = world.get_resource::<crate::resources::DamageChart>()?;
     let all = units(world, skip);
     let occupied = occupancy(all.iter());
+    // 入線を後回しにした歩兵は、入線先のマスからだけ攻撃に加わる
+    let entrants = if line_entry_after_fire() {
+        line_entrants(world, player, skip)
+    } else {
+        HashMap::default()
+    };
     // 直接攻撃の部隊ごとの到達マス（この手番に 1 回だけ求める）
     let directs = all
         .iter()
@@ -269,7 +319,10 @@ pub(crate) fn decide_softening_shot(
                 && unit.stats.min_range <= 1
                 && unit.stats.max_range >= 1
         })
-        .map(|unit| (unit, reachable(map, registry, &occupied, unit)))
+        .map(|unit| match entrants.get(&unit.entity) {
+            Some(tile) => (unit, BTreeSet::from([(tile.x, tile.y)])),
+            None => (unit, reachable(map, registry, &occupied, unit)),
+        })
         .collect::<Vec<_>>();
     // 敵ごとに、直接攻撃だけで与えられる期待ダメージの合計（攻撃マスの取り合いを考える）
     let direct_total = |target: &UnitView| -> u32 {
@@ -377,7 +430,25 @@ pub(crate) fn decide_softening_shot(
             }
         }
     }
-    if follow_up::enabled() {
+    if indirect_value::enabled() {
+        // 試験: 1発の価値が最大の射撃を撃つ。価値のある射撃がなければ直接攻撃の削りへ進む
+        if let Some((shooter, position, target, _)) = indirect_value::best_shot(
+            world,
+            player,
+            &all,
+            &directs,
+            &occupied,
+            indirect_value::kills_first(),
+        ) {
+            return Some((
+                shooter,
+                AiCommand::Attack {
+                    target_pos: position,
+                    target_entity: target,
+                },
+            ));
+        }
+    } else if follow_up::enabled() {
         let baseline = best
             .filter(|((needed, _), ..)| *needed)
             .map_or(0, |((_, value), ..)| value);
@@ -403,7 +474,9 @@ pub(crate) fn decide_softening_shot(
             return Some(candidate.start(world, player));
         }
     }
-    if let Some(((true, _), shooter, position, target)) = best {
+    if !indirect_value::enabled()
+        && let Some(((true, _), shooter, position, target)) = best
+    {
         return Some((
             shooter,
             AiCommand::Attack {
@@ -413,7 +486,8 @@ pub(crate) fn decide_softening_shot(
         ));
     }
     // 直接攻撃の部隊による削り: 陣地線の保持役が隣から仕上げられる敵を、倒しきれなくても削る。
-    // 削りは有利な交換（与える損害 > 受ける反撃）に限る。弱った保持役は倒しきる攻撃（反撃なし）だけに使う。
+    // 削りは有利な交換（与える損害 > 受ける反撃）に限る。弱った保持役は倒しきる攻撃だけに使う
+    // （撃破する攻撃にも反撃は来るが、敵を残さないので次の敵手番の攻撃は減る）。
     // 仕上げ役: 陣地線のマスにとどまる保持役（今いるマスから攻撃する）
     let holders = line_holders(world, player, skip);
     let finishers = all
@@ -539,11 +613,29 @@ pub(crate) fn decide_softening_shot(
     ))
 }
 
+/// 陣地線への入線をどの段で出すか。
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Lines {
+    /// 従来どおり、占領開始より先に入線させる。
+    All,
+    /// 入線を出さない（後の層で [`decide_line_entry`] が出す）。
+    Defer,
+    /// 入線だけを出す。
+    Only,
+}
+
+/// [`decide`] の出力先。
+enum Out<'a> {
+    Act(Lines),
+    Holders(&'a mut HashSet<Entity>),
+    Entrants(&'a mut HashMap<Entity, GridPosition>),
+}
+
 fn decide(
     world: &World,
     player: PlayerId,
     skip: &HashSet<Entity>,
-    holders_out: Option<&mut HashSet<Entity>>,
+    out: Out<'_>,
 ) -> Option<(Entity, AiCommand)> {
     let map = world.get_resource::<Map>()?;
     let registry = world.get_resource::<MasterDataRegistry>()?;
@@ -743,15 +835,45 @@ fn decide(
     }
 
     // 保持役（陣地線のマスにとどまる歩兵）を記録する。保持役はここでは動かさない
-    if let Some(out) = holders_out {
-        for &(i, j) in &pairs {
-            if matches!(jobs[j], Job::UrgentLine(_) | Job::Line(_))
-                && capturers[i].position == jobs[j].position()
-            {
-                out.insert(capturers[i].entity);
+    let lines = match out {
+        Out::Holders(out) => {
+            for &(i, j) in &pairs {
+                if matches!(jobs[j], Job::UrgentLine(_) | Job::Line(_))
+                    && capturers[i].position == jobs[j].position()
+                {
+                    out.insert(capturers[i].entity);
+                }
             }
+            return None;
         }
-        return None;
+        Out::Entrants(out) => {
+            for &(i, j) in &pairs {
+                if matches!(jobs[j], Job::UrgentLine(_) | Job::Line(_))
+                    && capturers[i].position != jobs[j].position()
+                {
+                    out.insert(capturers[i].entity, jobs[j].position());
+                }
+            }
+            return None;
+        }
+        Out::Act(lines) => lines,
+    };
+    if lines == Lines::Only {
+        return pairs.iter().find_map(|&(i, j)| {
+            (matches!(jobs[j], Job::UrgentLine(_) | Job::Line(_))
+                && capturers[i].position != jobs[j].position())
+            .then(|| {
+                command_for(
+                    capturers[i],
+                    jobs[j],
+                    world,
+                    map,
+                    registry,
+                    &by_position,
+                    player,
+                )
+            })
+        });
     }
 
     // 実行順: 完了（入れ替え不要）→ 入れ替えの退去 → 陣地線 → 占領開始
@@ -819,7 +941,7 @@ fn decide(
             let is_phase = match jobs[j] {
                 // 保持役（すでに陣地線のマスにいる）は後で decide_holder_action が動かす
                 Job::UrgentLine(_) | Job::Line(_) => {
-                    phase == 0 && capturers[i].position != jobs[j].position()
+                    phase == 0 && lines == Lines::All && capturers[i].position != jobs[j].position()
                 }
                 Job::Start(_, _) => phase == 1,
                 Job::Complete(_) => false,
@@ -860,11 +982,11 @@ fn is_own_production(
 fn command_for(
     unit: &UnitView,
     job: Job,
-    _world: &World,
-    _map: &Map,
-    _registry: &MasterDataRegistry,
-    _by_position: &HashMap<(usize, usize), &UnitView>,
-    _player: PlayerId,
+    world: &World,
+    map: &Map,
+    registry: &MasterDataRegistry,
+    by_position: &HashMap<(usize, usize), &UnitView>,
+    player: PlayerId,
 ) -> (Entity, AiCommand) {
     let position = job.position();
     match job {
@@ -874,11 +996,62 @@ fn command_for(
                 target_pos: position,
             },
         ),
-        Job::UrgentLine(_) | Job::Line(_) => (
-            unit.entity,
-            AiCommand::Wait {
-                target_pos: position,
-            },
-        ),
+        Job::UrgentLine(_) | Job::Line(_) => {
+            let kill = line_entry_sure_kill()
+                .then(|| sure_kill_from(world, map, registry, by_position, player, unit, position))
+                .flatten();
+            (
+                unit.entity,
+                match kill {
+                    Some(target) => AiCommand::Attack {
+                        target_pos: position,
+                        target_entity: target,
+                    },
+                    None => AiCommand::Wait {
+                        target_pos: position,
+                    },
+                },
+            )
+        }
     }
+}
+
+/// `tile` から乱数が最小でも倒しきれる隣の敵のうち、価格×HP が最大の敵。
+fn sure_kill_from(
+    world: &World,
+    map: &Map,
+    registry: &MasterDataRegistry,
+    by_position: &HashMap<(usize, usize), &UnitView>,
+    player: PlayerId,
+    unit: &UnitView,
+    tile: GridPosition,
+) -> Option<Entity> {
+    let chart = world.get_resource::<crate::resources::DamageChart>()?;
+    map.get_adjacent(tile.x, tile.y)
+        .into_iter()
+        .filter_map(|cell| by_position.get(&cell))
+        .filter(|foe| foe.owner != player)
+        .filter(|foe| {
+            let defense = map
+                .get_terrain(foe.position.x, foe.position.y)
+                .map_or(0, |terrain| registry.get_terrain_defense_bonus(terrain));
+            crate::systems::combat::get_expected_damage(
+                &unit.stats,
+                unit.hp,
+                (u32::MAX, u32::MAX),
+                &foe.stats,
+                defense,
+                1,
+                registry,
+                chart,
+                false,
+            ) >= foe.hp
+        })
+        .max_by_key(|foe| {
+            (
+                u64::from(foe.stats.cost) * u64::from(foe.hp),
+                std::cmp::Reverse(foe.entity.to_bits()),
+            )
+        })
+        .map(|foe| foe.entity)
 }

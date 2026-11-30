@@ -24,6 +24,12 @@ pub(crate) fn enabled() -> bool {
     std::env::var("OPENWARS_V4_SURE_KILL").as_deref() == Ok("1")
 }
 
+/// 試験（`OPENWARS_V4_SURE_KILL_COUNTER=1`）: 撃破案の価値から、攻撃する部隊が受ける反撃の価値を引く。
+/// 撃破する攻撃にも反撃は来る（反撃は攻撃前の敵HPで計算される）。損が撃破の価値以上の案は選ばない。
+fn counter_enabled() -> bool {
+    std::env::var("OPENWARS_V4_SURE_KILL_COUNTER").as_deref() == Ok("1")
+}
+
 /// 削り役が撃った後に、同じ手番で撃つ仕上げ役。
 #[derive(Resource)]
 struct PendingFinish {
@@ -123,16 +129,18 @@ struct Plan {
 }
 
 /// 確定撃破の次の1手。`holders` は陣地線のマスから動かさない部隊（その場からだけ撃つ）。
+/// `entrants` は陣地線への入線を後回しにした部隊と、その入線先（入線先からだけ撃つ）。
 pub(crate) fn decide(
     world: &mut World,
     player: PlayerId,
     skip: &HashSet<Entity>,
     holders: &HashSet<Entity>,
+    entrants: &HashMap<Entity, GridPosition>,
 ) -> Option<Action> {
     if !enabled() {
         return None;
     }
-    next_kill(world, player, skip, holders)
+    next_kill(world, player, skip, holders, entrants)
 }
 
 /// [`decide`] の本体（試験スイッチの判定を除く）。
@@ -141,6 +149,7 @@ fn next_kill(
     player: PlayerId,
     skip: &HashSet<Entity>,
     holders: &HashSet<Entity>,
+    entrants: &HashMap<Entity, GridPosition>,
 ) -> Option<Action> {
     let map = world.get_resource::<Map>()?;
     let registry = world.get_resource::<MasterDataRegistry>()?;
@@ -167,15 +176,16 @@ fn next_kill(
     let strength = attackers
         .iter()
         .map(|a| {
-            let range = if holders.contains(&a.entity) {
-                1
-            } else {
-                a.stats.max_movement.saturating_add(1)
+            // 保持役は今のマス、入線を待つ部隊は入線先から隣だけ
+            let (origin, range) = match entrants.get(&a.entity) {
+                Some(tile) => (*tile, 1),
+                None if holders.contains(&a.entity) => (a.position, 1),
+                None => (a.position, a.stats.max_movement.saturating_add(1)),
             };
             let count = foes
                 .iter()
                 .filter(|f| {
-                    map.distance(a.position.x, a.position.y, f.position.x, f.position.y) <= range
+                    map.distance(origin.x, origin.y, f.position.x, f.position.y) <= range
                         && damage[&(a.entity, f.entity)] >= f.hp
                 })
                 .count() as u32;
@@ -185,18 +195,34 @@ fn next_kill(
     // 到達マスは移動できる部隊ごとに1回
     let reach = attackers
         .iter()
-        .filter(|a| !holders.contains(&a.entity))
+        .filter(|a| !holders.contains(&a.entity) && !entrants.contains_key(&a.entity))
         .map(|a| (a.entity, reachable(map, registry, &board, a)))
         .collect::<HashMap<Entity, BTreeSet<Cell>>>();
+    // 入線先のマスは、その入線役のためにほかの部隊の射点から外す
+    let reserved = entrants
+        .values()
+        .map(|tile| (tile.x, tile.y))
+        .collect::<HashSet<_>>();
     let tiles_for = |a: &UnitView, f: &UnitView| -> Vec<Cell> {
+        if let Some(tile) = entrants.get(&a.entity) {
+            let cell = (tile.x, tile.y);
+            let adjacent = map.distance(tile.x, tile.y, f.position.x, f.position.y) == 1;
+            let open = cell == (a.position.x, a.position.y) || !board.contains_key(&cell);
+            return if adjacent && open {
+                vec![cell]
+            } else {
+                Vec::new()
+            };
+        }
         let own = (a.position.x, a.position.y);
         map.get_adjacent(f.position.x, f.position.y)
             .into_iter()
             .filter(|&tile| {
                 tile == own
-                    || reach
-                        .get(&a.entity)
-                        .is_some_and(|cells| cells.contains(&tile) && !board.contains_key(&tile))
+                    || (!reserved.contains(&tile)
+                        && reach.get(&a.entity).is_some_and(|cells| {
+                            cells.contains(&tile) && !board.contains_key(&tile)
+                        }))
             })
             .collect()
     };
@@ -213,9 +239,25 @@ fn next_kill(
             .max_by_key(|&(x, y)| (defense_of((x, y)), std::cmp::Reverse((y, x))))
     };
     let pos = |(x, y): Cell| GridPosition { x, y };
+    // 反撃の見積もり（試験スイッチのときだけ）
+    let valuer = if counter_enabled() {
+        super::indirect_value::Valuer::new(world, &[], &board)
+    } else {
+        None
+    };
+    // 撃破案の価値: 敵の価格×HP。反撃を考えるときは、価値と反撃を同じ単位（価格×HP/最大HP）で差し引く
+    let net = |f: &UnitView, costs: &[(&UnitView, u32, Cell)]| -> Option<u64> {
+        let Some(valuer) = valuer.as_ref() else {
+            return Some(u64::from(f.stats.cost) * u64::from(f.hp));
+        };
+        let loss = costs
+            .iter()
+            .map(|&(a, foe_hp, tile)| valuer.counter_value(f, foe_hp, a, tile))
+            .sum::<u64>();
+        valuer.value(f, f.hp).checked_sub(loss).filter(|v| *v > 0)
+    };
     let mut best: Option<Plan> = None;
     for f in foes.iter().copied() {
-        let value = u64::from(f.stats.cost) * u64::from(f.hp);
         let options = attackers
             .iter()
             .copied()
@@ -233,6 +275,9 @@ fn next_kill(
         for (a, d, tiles) in &options {
             if *d >= f.hp {
                 let tile = pick(tiles, None).unwrap();
+                let Some(value) = net(f, &[(a, f.hp, tile)]) else {
+                    continue;
+                };
                 consider(Plan {
                     first: (a.entity, pos(tile)),
                     finish: None,
@@ -259,6 +304,11 @@ fn next_kill(
                     continue;
                 };
                 let Some(chip_tile) = pick(tc, Some(finish_tile)) else {
+                    continue;
+                };
+                // 仕上げ役が受ける反撃は、削った後の残りHPが最大（削り役の乱数が最小）の場合で見積もる
+                let Some(value) = net(f, &[(c, f.hp, chip_tile), (g, f.hp - dc, finish_tile)])
+                else {
                     continue;
                 };
                 consider(Plan {
@@ -397,6 +447,7 @@ mod tests {
             PlayerId(1),
             &HashSet::default(),
             &HashSet::default(),
+            &HashMap::default(),
         )
         .expect("確定撃破がある");
         assert_eq!(action.0, infantry);
@@ -420,6 +471,7 @@ mod tests {
             PlayerId(1),
             &HashSet::default(),
             &HashSet::default(),
+            &HashMap::default(),
         )
         .expect("2体の組がある");
         assert_eq!(action.0, weak);
@@ -444,7 +496,8 @@ mod tests {
                 &mut world,
                 PlayerId(1),
                 &HashSet::default(),
-                &HashSet::default()
+                &HashSet::default(),
+                &HashMap::default(),
             )
             .is_none()
         );
