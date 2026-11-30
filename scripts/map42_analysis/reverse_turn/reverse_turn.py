@@ -62,6 +62,13 @@ VARIANTS = {
         "OPENWARS_V4_INDIRECT_KILLS_FIRST": "1",
         "OPENWARS_V4_LINE_ENTRY_SURE_KILL": "1",
     },
+    # ivk＋入線を射撃と確定撃破の層の後へ回す（入線時の確定撃破を含む）
+    "ivkB": {
+        "OPENWARS_V4_SURE_KILL": "1",
+        "OPENWARS_V4_INDIRECT_VALUE": "1",
+        "OPENWARS_V4_INDIRECT_KILLS_FIRST": "1",
+        "OPENWARS_V4_LINE_ENTRY_AFTER_FIRE": "1",
+    },
 }
 TRACE_SWITCHES = {
     "OPENWARS_TRACE_SURE_KILL": "1",

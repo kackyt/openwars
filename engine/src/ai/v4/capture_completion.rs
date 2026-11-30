@@ -154,21 +154,28 @@ impl Job {
     }
 }
 
-/// 次に実行する 1 手（占領・入れ替えの退去・陣地線への移動）。
+/// 1 手ぶんの占領・陣地線の割当の結果。同じ盤面から 1 回だけ割当を解き、各層はこの結果を使う。
 ///
-/// すでに陣地線のマスにいて、そのまま保つ歩兵（保持役）はここでは動かさない。保持役の攻撃は、
-/// 間接部隊などほかの部隊が動き終えてから [`decide_holder_action`] で決める（削られた敵を仕上げるため）。
-pub(crate) fn decide_action(
-    world: &World,
-    player: PlayerId,
-    skip: &HashSet<Entity>,
-) -> Option<(Entity, AiCommand)> {
-    let lines = if line_entry_after_fire() {
-        Lines::Defer
-    } else {
-        Lines::All
-    };
-    decide(world, player, skip, Out::Act(lines))
+/// 割当（ハンガリー法と到達計算）は 1 手ごとに 1 回だけ解く。以前は行動・保持役・入線役を別々に
+/// 求めていたので、同じ割当を 1 手に最大 5 回解いていた。
+#[derive(Default)]
+pub(crate) struct LinePlan {
+    /// 次に実行する 1 手（占領・入れ替えの退去・陣地線への移動）。
+    /// すでに陣地線のマスにいて、そのまま保つ歩兵（保持役）はここでは動かさない。保持役の攻撃は、
+    /// 間接部隊などほかの部隊が動き終えてから [`decide_holder_action`] で決める（削られた敵を仕上げるため）。
+    /// [`line_entry_after_fire`] のときは入線を含まない。
+    pub(crate) action: Option<(Entity, AiCommand)>,
+    /// 後回しにした陣地線への入線（[`line_entry_after_fire`] のときだけ出す）。
+    pub(crate) entry: Option<(Entity, AiCommand)>,
+    /// 今の割当で、陣地線のマスにとどまる保持役の一覧。ほかの層はこの部隊を動かさない。
+    pub(crate) holders: HashSet<Entity>,
+    /// まだ陣地線のマスに入っていない、陣地線の仕事を割り当てられた歩兵と、そのマス。
+    pub(crate) entrants: HashMap<Entity, GridPosition>,
+}
+
+/// 今の盤面で占領役の仕事を割り当てる（[`LinePlan`]）。
+pub(crate) fn plan(world: &World, player: PlayerId, skip: &HashSet<Entity>) -> LinePlan {
+    decide(world, player, skip).unwrap_or_default()
 }
 
 /// 試験（`OPENWARS_V4_LINE_ENTRY_SURE_KILL=1`）: 陣地線へ入る歩兵が、そのマスから乱数が最小でも
@@ -185,48 +192,16 @@ pub(crate) fn line_entry_after_fire() -> bool {
     std::env::var("OPENWARS_V4_LINE_ENTRY_AFTER_FIRE").as_deref() == Ok("1")
 }
 
-/// 後回しにした陣地線への入線を実行する（[`line_entry_after_fire`] のときだけ使う）。
-pub(crate) fn decide_line_entry(
-    world: &World,
-    player: PlayerId,
-    skip: &HashSet<Entity>,
-) -> Option<(Entity, AiCommand)> {
-    decide(world, player, skip, Out::Act(Lines::Only))
-}
-
-/// まだ陣地線のマスに入っていない、陣地線の仕事を割り当てられた歩兵と、そのマス。
-pub(crate) fn line_entrants(
-    world: &World,
-    player: PlayerId,
-    skip: &HashSet<Entity>,
-) -> HashMap<Entity, GridPosition> {
-    let mut entrants = HashMap::default();
-    let _ = decide(world, player, skip, Out::Entrants(&mut entrants));
-    entrants
-}
-
-/// 今の割当で、陣地線のマスにとどまる保持役の一覧。ほかの層はこの部隊を動かさない。
-pub(crate) fn line_holders(
-    world: &World,
-    player: PlayerId,
-    skip: &HashSet<Entity>,
-) -> HashSet<Entity> {
-    let mut holders = HashSet::default();
-    let _ = decide(world, player, skip, Out::Holders(&mut holders));
-    holders
-}
-
 /// 保持役の 1 手。その場から倒しきれる敵、または交換が有利な敵（与える損害の価値 > 受ける反撃の価値）
 /// がいれば攻撃し、いなければ陣地線のマスで待機する。陣地線のマスから出て攻撃はしない。
 pub(crate) fn decide_holder_action(
     world: &World,
     player: PlayerId,
-    skip: &HashSet<Entity>,
+    holders: &HashSet<Entity>,
 ) -> Option<(Entity, AiCommand)> {
-    let holders = line_holders(world, player, skip);
     let chart = world.get_resource::<crate::resources::DamageChart>()?;
     let map = world.get_resource::<Map>()?;
-    let mut ordered = holders.into_iter().collect::<Vec<_>>();
+    let mut ordered = holders.iter().copied().collect::<Vec<_>>();
     ordered.sort_unstable_by_key(|entity| entity.to_bits());
     let entity = *ordered.first()?;
     let position = *world.get::<GridPosition>(entity)?;
@@ -298,6 +273,7 @@ pub(crate) fn decide_softening_shot(
     world: &mut World,
     player: PlayerId,
     skip: &HashSet<Entity>,
+    plan: &LinePlan,
 ) -> Option<(Entity, AiCommand)> {
     let map = world.get_resource::<Map>()?;
     let registry = world.get_resource::<MasterDataRegistry>()?;
@@ -305,10 +281,11 @@ pub(crate) fn decide_softening_shot(
     let all = units(world, skip);
     let occupied = occupancy(all.iter());
     // 入線を後回しにした歩兵は、入線先のマスからだけ攻撃に加わる
+    let no_entrants = HashMap::default();
     let entrants = if line_entry_after_fire() {
-        line_entrants(world, player, skip)
+        &plan.entrants
     } else {
-        HashMap::default()
+        &no_entrants
     };
     // 直接攻撃の部隊ごとの到達マス（この手番に 1 回だけ求める）
     let directs = all
@@ -489,7 +466,7 @@ pub(crate) fn decide_softening_shot(
     // 削りは有利な交換（与える損害 > 受ける反撃）に限る。弱った保持役は倒しきる攻撃だけに使う
     // （撃破する攻撃にも反撃は来るが、敵を残さないので次の敵手番の攻撃は減る）。
     // 仕上げ役: 陣地線のマスにとどまる保持役（今いるマスから攻撃する）
-    let holders = line_holders(world, player, skip);
+    let holders = &plan.holders;
     let finishers = all
         .iter()
         .filter(|unit| holders.contains(&unit.entity))
@@ -618,25 +595,11 @@ pub(crate) fn decide_softening_shot(
 enum Lines {
     /// 従来どおり、占領開始より先に入線させる。
     All,
-    /// 入線を出さない（後の層で [`decide_line_entry`] が出す）。
+    /// 入線を出さない（後の層で [`LinePlan::entry`] が出す）。
     Defer,
-    /// 入線だけを出す。
-    Only,
 }
 
-/// [`decide`] の出力先。
-enum Out<'a> {
-    Act(Lines),
-    Holders(&'a mut HashSet<Entity>),
-    Entrants(&'a mut HashMap<Entity, GridPosition>),
-}
-
-fn decide(
-    world: &World,
-    player: PlayerId,
-    skip: &HashSet<Entity>,
-    out: Out<'_>,
-) -> Option<(Entity, AiCommand)> {
+fn decide(world: &World, player: PlayerId, skip: &HashSet<Entity>) -> Option<LinePlan> {
     let map = world.get_resource::<Map>()?;
     let registry = world.get_resource::<MasterDataRegistry>()?;
     let all = units(world, skip);
@@ -834,122 +797,77 @@ fn decide(
         return None;
     }
 
-    // 保持役（陣地線のマスにとどまる歩兵）を記録する。保持役はここでは動かさない
-    let lines = match out {
-        Out::Holders(out) => {
-            for &(i, j) in &pairs {
-                if matches!(jobs[j], Job::UrgentLine(_) | Job::Line(_))
-                    && capturers[i].position == jobs[j].position()
-                {
-                    out.insert(capturers[i].entity);
-                }
+    // 保持役（陣地線のマスにとどまる歩兵）と、まだ入っていない入線役を記録する
+    let mut holders = HashSet::default();
+    let mut entrants = HashMap::default();
+    for &(i, j) in &pairs {
+        if matches!(jobs[j], Job::UrgentLine(_) | Job::Line(_)) {
+            if capturers[i].position == jobs[j].position() {
+                holders.insert(capturers[i].entity);
+            } else {
+                entrants.insert(capturers[i].entity, jobs[j].position());
             }
-            return None;
         }
-        Out::Entrants(out) => {
-            for &(i, j) in &pairs {
-                if matches!(jobs[j], Job::UrgentLine(_) | Job::Line(_))
-                    && capturers[i].position != jobs[j].position()
-                {
-                    out.insert(capturers[i].entity, jobs[j].position());
-                }
-            }
-            return None;
-        }
-        Out::Act(lines) => lines,
+    }
+    let lines = if line_entry_after_fire() {
+        Lines::Defer
+    } else {
+        Lines::All
     };
-    if lines == Lines::Only {
-        return pairs.iter().find_map(|&(i, j)| {
-            (matches!(jobs[j], Job::UrgentLine(_) | Job::Line(_))
-                && capturers[i].position != jobs[j].position())
-            .then(|| {
-                command_for(
-                    capturers[i],
-                    jobs[j],
-                    world,
-                    map,
-                    registry,
-                    &by_position,
-                    player,
-                )
+    // 後回しにした入線（入線先から確定撃破できれば攻撃）
+    let entry = (lines == Lines::Defer)
+        .then(|| {
+            pairs.iter().find_map(|&(i, j)| {
+                (matches!(jobs[j], Job::UrgentLine(_) | Job::Line(_))
+                    && capturers[i].position != jobs[j].position())
+                .then(|| {
+                    command_for(
+                        capturers[i],
+                        jobs[j],
+                        world,
+                        map,
+                        registry,
+                        &by_position,
+                        player,
+                    )
+                })
             })
-        });
-    }
+        })
+        .flatten();
 
-    // 実行順: 完了（入れ替え不要）→ 入れ替えの退去 → 陣地線 → 占領開始
-    for &(i, j) in &pairs {
-        if matches!(jobs[j], Job::Complete(_)) && !needs_swap[i][j] {
-            return Some((
-                capturers[i].entity,
-                AiCommand::Capture {
-                    target_pos: jobs[j].position(),
-                },
-            ));
-        }
-    }
-    let planned = pairs
-        .iter()
-        .map(|&(_, j)| (jobs[j].position().x, jobs[j].position().y))
-        .collect::<HashSet<_>>();
-    for &(i, j) in &pairs {
-        if !needs_swap[i][j] {
-            continue;
-        }
-        let position = jobs[j].position();
-        let Some(occupant) = by_position.get(&(position.x, position.y)) else {
-            continue;
-        };
-        // 退く味方自身に仕事があればそれを先に実行する（その移動で拠点が空く）
-        if let Some(&(oi, oj)) = pairs
-            .iter()
-            .find(|(oi, _)| capturers[*oi].entity == occupant.entity)
-        {
-            return Some(command_for(
-                capturers[oi],
-                jobs[oj],
-                world,
-                map,
-                registry,
-                &by_position,
-                player,
-            ));
-        }
-        let destination = reachable(map, registry, &occupied, occupant)
-            .into_iter()
-            .filter(|&(x, y)| {
-                (x, y) != (position.x, position.y)
-                    && !occupied.contains_key(&(x, y))
-                    && !planned.contains(&(x, y))
-                    && !is_own_production(world, registry, player, x, y)
-            })
-            .min_by_key(|&(x, y)| (map.distance(x, y, position.x, position.y), y, x));
-        let Some(destination) = destination else {
-            continue;
-        };
-        return Some((
-            occupant.entity,
-            AiCommand::Wait {
-                target_pos: GridPosition {
-                    x: destination.0,
-                    y: destination.1,
-                },
-            },
-        ));
-    }
-    for phase in 0..2 {
+    // 次の 1 手（保持役はここでは動かさない）
+    let action = (|| -> Option<(Entity, AiCommand)> {
+        // 実行順: 完了（入れ替え不要）→ 入れ替えの退去 → 陣地線 → 占領開始
         for &(i, j) in &pairs {
-            let is_phase = match jobs[j] {
-                // 保持役（すでに陣地線のマスにいる）は後で decide_holder_action が動かす
-                Job::UrgentLine(_) | Job::Line(_) => {
-                    phase == 0 && lines == Lines::All && capturers[i].position != jobs[j].position()
-                }
-                Job::Start(_, _) => phase == 1,
-                Job::Complete(_) => false,
+            if matches!(jobs[j], Job::Complete(_)) && !needs_swap[i][j] {
+                return Some((
+                    capturers[i].entity,
+                    AiCommand::Capture {
+                        target_pos: jobs[j].position(),
+                    },
+                ));
+            }
+        }
+        let planned = pairs
+            .iter()
+            .map(|&(_, j)| (jobs[j].position().x, jobs[j].position().y))
+            .collect::<HashSet<_>>();
+        for &(i, j) in &pairs {
+            if !needs_swap[i][j] {
+                continue;
+            }
+            let position = jobs[j].position();
+            let Some(occupant) = by_position.get(&(position.x, position.y)) else {
+                continue;
             };
-            if is_phase {
+            // 退く味方自身に仕事があればそれを先に実行する（その移動で拠点が空く）
+            if let Some(&(oi, oj)) = pairs
+                .iter()
+                .find(|(oi, _)| capturers[*oi].entity == occupant.entity)
+            {
                 return Some(command_for(
-                    capturers[i],
-                    jobs[j],
+                    capturers[oi],
+                    jobs[oj],
                     world,
                     map,
                     registry,
@@ -957,9 +875,61 @@ fn decide(
                     player,
                 ));
             }
+            let destination = reachable(map, registry, &occupied, occupant)
+                .into_iter()
+                .filter(|&(x, y)| {
+                    (x, y) != (position.x, position.y)
+                        && !occupied.contains_key(&(x, y))
+                        && !planned.contains(&(x, y))
+                        && !is_own_production(world, registry, player, x, y)
+                })
+                .min_by_key(|&(x, y)| (map.distance(x, y, position.x, position.y), y, x));
+            let Some(destination) = destination else {
+                continue;
+            };
+            return Some((
+                occupant.entity,
+                AiCommand::Wait {
+                    target_pos: GridPosition {
+                        x: destination.0,
+                        y: destination.1,
+                    },
+                },
+            ));
         }
-    }
-    None
+        for phase in 0..2 {
+            for &(i, j) in &pairs {
+                let is_phase = match jobs[j] {
+                    // 保持役（すでに陣地線のマスにいる）は後で decide_holder_action が動かす
+                    Job::UrgentLine(_) | Job::Line(_) => {
+                        phase == 0
+                            && lines == Lines::All
+                            && capturers[i].position != jobs[j].position()
+                    }
+                    Job::Start(_, _) => phase == 1,
+                    Job::Complete(_) => false,
+                };
+                if is_phase {
+                    return Some(command_for(
+                        capturers[i],
+                        jobs[j],
+                        world,
+                        map,
+                        registry,
+                        &by_position,
+                        player,
+                    ));
+                }
+            }
+        }
+        None
+    })();
+    Some(LinePlan {
+        action,
+        entry,
+        holders,
+        entrants,
+    })
 }
 
 fn is_own_production(

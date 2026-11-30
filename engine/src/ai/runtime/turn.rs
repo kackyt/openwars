@@ -373,10 +373,13 @@ fn decide_normal_action(
             {
                 return Some(action);
             }
-            if completion
-                && let Some(action) =
-                    crate::ai::v4::capture_completion::decide_action(world, step.player_id, skip)
-            {
+            // 占領役の割当はこの 1 手で 1 回だけ解き、行動・保持役・入線役をそこから使う
+            let mut line_plan = if completion {
+                crate::ai::v4::capture_completion::plan(world, step.player_id, skip)
+            } else {
+                Default::default()
+            };
+            if let Some(action) = line_plan.action.take() {
                 return Some(action);
             }
             // 試験: 保持役がとどめを刺せるように、間接部隊が先に削る
@@ -385,21 +388,18 @@ fn decide_normal_action(
                     world,
                     step.player_id,
                     skip,
+                    &line_plan,
                 )
             {
                 return Some(action);
             }
             // 陣地線の保持役は、ほかの部隊（間接部隊など）が動き終えるまで他の層に渡さない
-            let holders = if completion {
-                crate::ai::v4::capture_completion::line_holders(world, step.player_id, skip)
-            } else {
-                HashSet::default()
-            };
+            let holders = std::mem::take(&mut line_plan.holders);
             // 試験: 乱数が最小でも倒しきれる直接攻撃を、他の敵を倒せる部隊を温存する順に割り当てる
             let defer_lines =
                 completion && crate::ai::v4::capture_completion::line_entry_after_fire();
             let entrants = if defer_lines {
-                crate::ai::v4::capture_completion::line_entrants(world, step.player_id, skip)
+                std::mem::take(&mut line_plan.entrants)
             } else {
                 Default::default()
             };
@@ -415,13 +415,7 @@ fn decide_normal_action(
                 return Some(action);
             }
             // 試験: 後回しにした陣地線への入線（入線先から確定撃破できれば攻撃）
-            if defer_lines
-                && let Some(action) = crate::ai::v4::capture_completion::decide_line_entry(
-                    world,
-                    step.player_id,
-                    skip,
-                )
-            {
+            if defer_lines && let Some(action) = line_plan.entry.take() {
                 return Some(action);
             }
             let others = skip.union(&holders).copied().collect::<HashSet<_>>();
@@ -438,7 +432,7 @@ fn decide_normal_action(
                 return crate::ai::v4::capture_completion::decide_holder_action(
                     world,
                     step.player_id,
-                    skip,
+                    &holders,
                 );
             }
             action
