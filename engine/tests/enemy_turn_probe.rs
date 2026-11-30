@@ -8,10 +8,12 @@
 //! 入力: `PROBE_BOARDS`（`human_boards.py` の出力。部隊 ID は人間ログの番号の再利用を除いた一意な ID）、
 //! `PROBE_JOBS`（JSON 配列 `[{"turn": t, "seed": s, "warmup": w, "mode": "v4"|"human"}, ...]`）。
 //! - `v4`: P2 は V4 が指す（試験スイッチと購入列 `OPENWARS_FORCED_PURCHASES` は環境変数で与える）。
+//! - `force`（任意）: 対照試験。手番の最初に出す命令 `[[元の x, y], [移動先 x, y], [攻撃する敵の x, y] か null]` の列。
 //! - `human`: 人間の命令を同じ順で与え（標的が既に倒れていれば移動先で待機）、最後に人間の購入をする。
 //!
 //! 出力: 1 件ごとに `PROBE {"job":..., "after_p2": [[ID|null, 陣営, 兵種, x, y, HP]...],
-//! "after_p1": [...], "properties_after_p1": [[x, y, 所有者]...], "p1_commands": [...]}`。
+//! "after_p1": [...], "properties_after_p1": [[x, y, 所有者]...], "p1_commands": [...],
+//! "p1_trace": [{"command", "changed": [HP か位置が変わった部隊]}...]}`。
 #[path = "branch_sim.rs"]
 mod branch_sim;
 
@@ -76,6 +78,56 @@ fn play(world: &mut World, schedule: &mut Schedule, player: PlayerId) -> Vec<Str
         }
     }
     commands
+}
+
+/// 部隊の HP（陣営・兵種・位置・HP）。
+fn hp_states(world: &mut World) -> HashMap<Entity, (u32, String, (usize, usize), u32)> {
+    world
+        .query::<(Entity, &Faction, &Health, &GridPosition, &UnitStats)>()
+        .iter(world)
+        .map(|(entity, faction, health, pos, stats)| {
+            (
+                entity,
+                (
+                    faction.0.0,
+                    stats.unit_type.as_str().to_string(),
+                    (pos.x, pos.y),
+                    health.current,
+                ),
+            )
+        })
+        .collect()
+}
+
+/// `player` の手番を AI に最後まで指させ、命令ごとに HP が変わった部隊（攻撃した側を含む）を記録する。
+fn play_traced(
+    world: &mut World,
+    schedule: &mut Schedule,
+    player: PlayerId,
+) -> Vec<serde_json::Value> {
+    let mut out = Vec::new();
+    for _ in 0..400 {
+        let before = hp_states(world);
+        let action = execute_ai_turn(world, player);
+        schedule.run(world);
+        let Some(action) = action else { break };
+        let after = hp_states(world);
+        let changed = before
+            .iter()
+            .filter_map(|(entity, b)| {
+                let hp = after.get(entity).map_or(0, |a| a.3);
+                let moved = after.get(entity).map(|a| a.2);
+                (hp != b.3 || moved.is_some_and(|m| m != b.2)).then(|| {
+                    serde_json::json!({"side": b.0, "type": b.1, "from": b.2, "to": moved, "hp": [b.3, hp]})
+                })
+            })
+            .collect::<Vec<_>>();
+        out.push(serde_json::json!({"command": action, "changed": changed}));
+        if active(world) != player {
+            break;
+        }
+    }
+    out
 }
 
 /// まだ `player` の手番なら終え、次の陣営の手番開始の処理（収入・修理）まで進める。
@@ -205,6 +257,8 @@ fn run_job(
                 PlayerId(1),
                 &mut entities,
             )
+            // 診断: `"warm_play": false` なら盤面だけを置き、V200 には指させない
+            && job["warm_play"].as_bool() != Some(false)
         {
             play(&mut world, &mut schedule, PlayerId(1));
         }
@@ -221,6 +275,41 @@ fn run_job(
         ),
         "盤面がログにない"
     );
+    // 対照試験: `force` の命令（[[元の x, y], [移動先 x, y], [攻撃する敵の x, y] か null]）を手番の最初に出す
+    for order in job["force"].as_array().into_iter().flatten() {
+        let cell = |v: &serde_json::Value| {
+            (
+                v[0].as_u64().unwrap() as usize,
+                v[1].as_u64().unwrap() as usize,
+            )
+        };
+        let at = |world: &mut World, (x, y): (usize, usize), player: u32| {
+            world
+                .query::<(Entity, &GridPosition, &Faction, &Health)>()
+                .iter(world)
+                .find(|(_, pos, faction, health)| {
+                    (pos.x, pos.y) == (x, y) && faction.0 == PlayerId(player) && health.current > 0
+                })
+                .map(|(entity, ..)| entity)
+        };
+        let (to_x, to_y) = cell(&order[1]);
+        let target_pos = GridPosition { x: to_x, y: to_y };
+        let Some(actor) = at(&mut world, cell(&order[0]), 2) else {
+            continue;
+        };
+        let foe = (!order[2].is_null())
+            .then(|| at(&mut world, cell(&order[2]), 1))
+            .flatten();
+        let command = match foe {
+            Some(target_entity) => AiCommand::Attack {
+                target_pos,
+                target_entity,
+            },
+            None => AiCommand::Wait { target_pos },
+        };
+        execute_ai_command(&mut world, actor, command);
+        schedule.run(&mut world);
+    }
     match job["mode"].as_str().unwrap() {
         "human" => replay_human(&mut world, &mut schedule, md, boards, turn, &entities),
         _ => {
@@ -229,7 +318,11 @@ fn run_job(
     }
     end_turn(&mut world, &mut schedule, PlayerId(2));
     let after_p2 = units(&mut world, &entities);
-    let p1_commands = play(&mut world, &mut schedule, PlayerId(1));
+    let p1_trace = play_traced(&mut world, &mut schedule, PlayerId(1));
+    let p1_commands = p1_trace
+        .iter()
+        .map(|step| step["command"].clone())
+        .collect::<Vec<_>>();
     let after_p1 = units(&mut world, &entities);
     let properties = world
         .query::<(&GridPosition, &Property)>()
@@ -244,6 +337,7 @@ fn run_job(
         "after_p1": after_p1,
         "properties_after_p1": properties,
         "p1_commands": p1_commands,
+        "p1_trace": p1_trace,
     })
 }
 

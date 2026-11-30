@@ -56,6 +56,9 @@ def cmd_run(args):
         switches["OPENWARS_FORCED_PURCHASES"] = str((Path(args.work) / "purchases.json").resolve())
         jobs = [{"turn": t, "seed": s, "warmup": args.warmup, "mode": mode}
                 for t in parse_list(args.turns) for s in parse_list(args.seeds)]
+        if args.force:
+            for job in jobs:
+                job["force"] = json.loads(args.force)
         procs = []
         for i in range(JOBS):
             job_file = out / f".jobs-{name}-{i}.json"
@@ -66,7 +69,7 @@ def cmd_run(args):
         lines = []
         for p in procs:
             lines += [line for line in p.communicate()[0].splitlines() if line.startswith("PROBE ")]
-        (out / f"{name}-w{args.warmup}.txt").write_text("\n".join(lines) + "\n")
+        (out / f"{args.name or name}-w{args.warmup}.txt").write_text("\n".join(lines) + "\n")
         print(name, len(lines), "件")
 
 
@@ -137,6 +140,8 @@ def main():
     p.add_argument("--turns", default="13-5")
     p.add_argument("--seeds", default="1-12")
     p.add_argument("--warmup", type=int, default=3)
+    p.add_argument("--force", help='対照試験の命令（JSON: [[[x,y],[x,y],[x,y]|null], ...]）')
+    p.add_argument("--name", help="出力名（既定は版の名前）")
     p = sub.add_parser("table")
     p.add_argument("--work", required=True)
     p.add_argument("--rows", required=True)
