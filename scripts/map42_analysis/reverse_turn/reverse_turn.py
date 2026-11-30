@@ -96,6 +96,17 @@ VARIANTS = {
         "OPENWARS_V4_LINE_RELIEF": "1",
         "OPENWARS_V4_LINE_NEED": "1",
     },
+    # ivkBReN＋押し上げの局面をやめ、部隊ごとに安全な前のマスへ出る
+    "ivkBReS": {
+        "OPENWARS_V4_SURE_KILL": "1",
+        "OPENWARS_V4_INDIRECT_VALUE": "1",
+        "OPENWARS_V4_INDIRECT_KILLS_FIRST": "1",
+        "OPENWARS_V4_INDIRECT_KILLS_EXPECTED": "1",
+        "OPENWARS_V4_LINE_ENTRY_AFTER_FIRE": "1",
+        "OPENWARS_V4_LINE_RELIEF": "1",
+        "OPENWARS_V4_LINE_NEED": "1",
+        "OPENWARS_V4_SAFE_ADVANCE": "1",
+    },
 }
 TRACE_SWITCHES = {
     "OPENWARS_TRACE_SURE_KILL": "1",

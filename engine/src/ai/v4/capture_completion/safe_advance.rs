@@ -1,0 +1,292 @@
+//! 安全な前進（試験スイッチ `OPENWARS_V4_SAFE_ADVANCE=1`、既定オフ）。
+//!
+//! 人間戦の盤面では、攻撃も占領もしない元気な部隊は、次の手番に占領できる前のマス（拠点の上か隣）が
+//! 「安全」なら前へ出て、安全なマスがなければ残る（7件すべて）。押し上げの局面のような全体の
+//! 切り替えはなく、部隊ごとに決まる。
+//!
+//! 安全: その部隊をそのマスに置いた盤面で、次の敵手番の攻撃を割り当てたとき、その部隊が倒される
+//! 対象に入らないこと。割当は、各敵の攻撃は1回だけ、敵の実際の到達（ZOC・通行不可。その部隊が
+//! そのマスに立つことで変わる分も含めて求め直す）から攻撃できる自軍に、倒すのに必要な敵の数が
+//! 少ない自軍から順に、射点の取り合いを考えて割り当てる。敵は自軍全体から倒せる相手を選ぶので、
+//! 攻撃しうる敵が多いマスでも、ほかに倒しやすい自軍がいれば倒されない。ダメージは乱数の上乗せなし。
+//! 診断スクリプトの `line_vulnerability.py` の予測と同じ規則（人間戦の森の損失で検証済み）。
+//! 座標・手番・調整定数は使わない。
+
+use super::{UnitView, occupancy, reachable, units};
+use crate::collections::{HashMap, HashSet};
+use crate::components::{GridPosition, PlayerId};
+use crate::resources::master_data::MasterDataRegistry;
+use crate::resources::{DamageChart, Map};
+use bevy_ecs::prelude::*;
+
+type Cell = (usize, usize);
+
+pub(crate) fn enabled() -> bool {
+    std::env::var("OPENWARS_V4_SAFE_ADVANCE").as_deref() == Ok("1")
+}
+
+/// 部隊 `unit` をマス `tile` に置いたとき、次の敵手番に倒されないか。
+pub(crate) fn survives(world: &World, player: PlayerId, unit: Entity, tile: GridPosition) -> bool {
+    let (Some(map), Some(registry), Some(chart)) = (
+        world.get_resource::<Map>(),
+        world.get_resource::<MasterDataRegistry>(),
+        world.get_resource::<DamageChart>(),
+    ) else {
+        return true;
+    };
+    let mut all = units(world, &HashSet::default());
+    let Some(index) = all.iter().position(|view| view.entity == unit) else {
+        return true;
+    };
+    all[index].position = tile;
+    !predicted_losses(map, registry, chart, &all, player).contains(&unit)
+}
+
+/// 次の敵手番に倒されると予測される自軍。
+fn predicted_losses(
+    map: &Map,
+    registry: &MasterDataRegistry,
+    chart: &DamageChart,
+    all: &[UnitView],
+    player: PlayerId,
+) -> HashSet<Entity> {
+    let occupied = occupancy(all.iter());
+    let own = all.iter().filter(|u| u.owner == player).collect::<Vec<_>>();
+    let enemies = all.iter().filter(|u| u.owner != player).collect::<Vec<_>>();
+    let defense = |cell: GridPosition| {
+        map.get_terrain(cell.x, cell.y)
+            .map_or(0, |terrain| registry.get_terrain_defense_bonus(terrain))
+    };
+    let damage = |enemy: &UnitView, target: &UnitView, distance: u32| {
+        crate::systems::combat::get_expected_damage(
+            &enemy.stats,
+            enemy.hp,
+            (u32::MAX, u32::MAX),
+            &target.stats,
+            defense(target.position),
+            distance,
+            registry,
+            chart,
+            false,
+        )
+    };
+    // 自軍ごとの攻撃候補: (ダメージ, 敵の添字, 射点)
+    let mut options: Vec<Vec<(u32, usize, Vec<Cell>)>> = vec![Vec::new(); own.len()];
+    for (e, enemy) in enemies.iter().enumerate() {
+        let from = (enemy.position.x, enemy.position.y);
+        if enemy.stats.min_range > 1 {
+            for (t, target) in own.iter().enumerate() {
+                let d = map.distance(from.0, from.1, target.position.x, target.position.y);
+                if (enemy.stats.min_range..=enemy.stats.max_range).contains(&d) {
+                    let dmg = damage(enemy, target, d);
+                    if dmg > 0 {
+                        options[t].push((dmg, e, vec![from]));
+                    }
+                }
+            }
+            continue;
+        }
+        // 直接攻撃: 届く範囲にいる自軍がいるときだけ到達を求める
+        let near = own.iter().any(|target| {
+            map.distance(from.0, from.1, target.position.x, target.position.y)
+                <= enemy.stats.max_movement + 1
+        });
+        if !near {
+            continue;
+        }
+        let reach = reachable(map, registry, &occupied, enemy);
+        for (t, target) in own.iter().enumerate() {
+            let tiles = map
+                .get_adjacent(target.position.x, target.position.y)
+                .into_iter()
+                .filter(|cell| {
+                    *cell == from || (reach.contains(cell) && !occupied.contains_key(cell))
+                })
+                .collect::<Vec<_>>();
+            if tiles.is_empty() {
+                continue;
+            }
+            let dmg = damage(enemy, target, 1);
+            if dmg > 0 {
+                options[t].push((dmg, e, tiles));
+            }
+        }
+    }
+    // 倒せる自軍を、必要な敵の数が少ない順に（同数なら先に見つけた自軍）。各敵は1回だけ使う。
+    let mut used = vec![false; enemies.len()];
+    let mut dead = vec![false; own.len()];
+    let mut chosen: HashMap<usize, Vec<Cell>> = HashMap::default();
+    loop {
+        let mut best: Option<(usize, Vec<usize>)> = None;
+        for (t, target) in own.iter().enumerate() {
+            if dead[t] {
+                continue;
+            }
+            let mut avail = options[t]
+                .iter()
+                .filter(|(_, e, _)| !used[*e])
+                .collect::<Vec<_>>();
+            avail.sort_by_key(|(dmg, e, _)| std::cmp::Reverse((*dmg, *e)));
+            let mut total = 0;
+            let mut need = Vec::new();
+            let mut trial = chosen.clone();
+            for (dmg, e, tiles) in avail {
+                trial.insert(*e, tiles.clone());
+                if !assignable(&trial) {
+                    trial.remove(e);
+                    continue;
+                }
+                need.push(*e);
+                total += dmg;
+                if total >= target.hp {
+                    break;
+                }
+            }
+            if total >= target.hp && best.as_ref().is_none_or(|(_, b)| need.len() < b.len()) {
+                best = Some((t, need));
+            }
+        }
+        let Some((t, need)) = best else {
+            break;
+        };
+        dead[t] = true;
+        for e in need {
+            used[e] = true;
+            if let Some((_, _, tiles)) = options[t].iter().find(|(_, x, _)| *x == e) {
+                chosen.insert(e, tiles.clone());
+            }
+        }
+    }
+    own.iter()
+        .zip(dead)
+        .filter(|(_, d)| *d)
+        .map(|(u, _)| u.entity)
+        .collect()
+}
+
+/// 選んだ敵それぞれに、別々の射点を割り当てられるか（二部マッチング）。
+fn assignable(attacks: &HashMap<usize, Vec<Cell>>) -> bool {
+    fn assign(
+        enemy: usize,
+        attacks: &HashMap<usize, Vec<Cell>>,
+        owner: &mut HashMap<Cell, usize>,
+        seen: &mut HashSet<Cell>,
+    ) -> bool {
+        for &tile in &attacks[&enemy] {
+            if !seen.insert(tile) {
+                continue;
+            }
+            let previous = owner.get(&tile).copied();
+            if previous.is_none_or(|p| assign(p, attacks, owner, seen)) {
+                owner.insert(tile, enemy);
+                return true;
+            }
+        }
+        false
+    }
+    let mut owner = HashMap::default();
+    let mut keys = attacks.keys().copied().collect::<Vec<_>>();
+    keys.sort_unstable();
+    keys.into_iter()
+        .all(|enemy| assign(enemy, attacks, &mut owner, &mut HashSet::default()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::components::{
+        ActionCompleted, Ammo, Faction, Fuel, HasMoved, Health, UnitId, UnitStats,
+    };
+    use crate::resources::master_data::UnitName;
+    use crate::resources::{GridTopology, Terrain, UnitType};
+
+    /// 平地だけの 12x12 の盤面（部隊なし）。
+    fn fixture() -> World {
+        let master = MasterDataRegistry::load().unwrap();
+        let (mut world, _) =
+            crate::setup::initialize_world_from_master_data(&master, "map_1").unwrap();
+        let entities: Vec<Entity> = world.query::<Entity>().iter(&world).collect();
+        for entity in entities {
+            world.despawn(entity);
+        }
+        world.insert_resource(Map {
+            width: 12,
+            height: 12,
+            tiles: vec![Terrain::Plains; 144],
+            topology: GridTopology::Square,
+        });
+        world
+    }
+
+    fn unit(world: &mut World, player: u32, (x, y): Cell, hp: u32) -> Entity {
+        let stats: UnitStats = world
+            .resource::<MasterDataRegistry>()
+            .create_unit_stats(&UnitName(UnitType::Infantry.as_str().to_owned()))
+            .unwrap();
+        let id = UnitId(uuid::Uuid::from_u128(world.entities().len() as u128 + 1000));
+        world
+            .spawn((
+                id,
+                Faction(PlayerId(player)),
+                GridPosition { x, y },
+                Fuel {
+                    current: stats.max_fuel,
+                    max: stats.max_fuel,
+                },
+                Ammo {
+                    ammo1: stats.max_ammo1,
+                    max_ammo1: stats.max_ammo1,
+                    ammo2: stats.max_ammo2,
+                    max_ammo2: stats.max_ammo2,
+                },
+                stats,
+                Health {
+                    current: hp,
+                    max: 100,
+                },
+                HasMoved(false),
+                ActionCompleted(false),
+            ))
+            .id()
+    }
+
+    /// 敵の歩兵1体が平地の歩兵に与えるダメージ（乱数の上乗せなし）。
+    fn infantry_damage(world: &World) -> u32 {
+        let stats: UnitStats = world
+            .resource::<MasterDataRegistry>()
+            .create_unit_stats(&UnitName(UnitType::Infantry.as_str().to_owned()))
+            .unwrap();
+        crate::systems::combat::get_expected_damage(
+            &stats,
+            100,
+            (u32::MAX, u32::MAX),
+            &stats,
+            0,
+            1,
+            world.resource::<MasterDataRegistry>(),
+            world.resource::<DamageChart>(),
+            false,
+        )
+    }
+
+    /// 敵2体で倒せる部隊でも、敵の1体が1体で倒せる弱った味方に回るなら、倒されない（各敵の攻撃は1回）。
+    /// 弱った味方がいなければ、2体に倒される。
+    #[test]
+    fn each_enemy_attacks_once_so_a_weaker_ally_draws_an_attack() {
+        let mut world = fixture();
+        let damage = infantry_damage(&world);
+        assert!(damage > 0 && damage < 100);
+        // 歩兵2体で倒せて、1体では倒せない HP
+        let hp = (damage + 1).min(2 * damage);
+        let me = unit(&mut world, 2, (5, 5), hp);
+        unit(&mut world, 1, (8, 6), 100); // 弱った味方の隣の敵（自分にも届く）
+        unit(&mut world, 1, (5, 7), 100); // 自分にだけ届く敵
+        let tile = GridPosition { x: 5, y: 5 };
+        assert!(!survives(&world, PlayerId(2), me, tile), "敵2体で倒される");
+        unit(&mut world, 2, (8, 5), 1); // (8,6) の敵が1体で倒せる弱った味方
+        assert!(
+            survives(&world, PlayerId(2), me, tile),
+            "(8,6) の敵は弱った味方を倒すのに使われる"
+        );
+    }
+}

@@ -199,6 +199,8 @@ impl KeyTerrainContext {
             .count();
         let enemy_count = tactical.enemies.len();
         ctx.is_push_phase = match &ctx.needed_front {
+            // 試験: 安全な前進では、全体の押し上げの局面を使わない（部隊ごとに決める）
+            _ if crate::ai::v4::capture_completion::safe_advance::enabled() => false,
             // 試験: 守る必要のある前線のマスがひとつもなければ、陣地線の役目は終わっている
             Some(needed) => !ctx.front_line.is_empty() && needed.is_empty(),
             None => {
@@ -547,6 +549,10 @@ fn evaluate_unit(
     let trace_advance = state.stats.min_range <= 1
         && std::env::var("OPENWARS_TRACE_KEY_TERRAIN").is_ok_and(|v| v == "1");
     let mut beyond_front = BestAction::default();
+    // 試験（安全な前進）: 前線より先でないマス（自陣側か前線上）での最良の待機
+    let safe_advance_on =
+        crate::ai::v4::capture_completion::safe_advance::enabled() && state.stats.min_range <= 1;
+    let mut rear_wait = BestAction::default();
 
     for &(x, y) in &unit.candidate_tiles {
         let pos = GridPosition { x, y };
@@ -667,6 +673,29 @@ fn evaluate_unit(
             );
         }
 
+        if safe_advance_on && (on_front_line || context.is_behind_front(&tactical.map, pos)) {
+            evaluate_wait_candidate(
+                board,
+                context,
+                unit,
+                pos,
+                is_stationary,
+                actions.can_wait,
+                defense_bonus,
+                context
+                    .needed_front
+                    .as_ref()
+                    .map_or(on_front_line, |needed| needed.contains(&pos)),
+                on_battery,
+                on_own_production,
+                relieves_gridlock,
+                relieves_battery_site,
+                approach_goal,
+                distances,
+                &mut rear_wait,
+            );
+        }
+
         // 4. 待機・前進・要所保持の評価（試験: 前線での待機を優先するのは守る必要のあるマスだけ）
         let holds_front = context
             .needed_front
@@ -689,6 +718,12 @@ fn evaluate_unit(
             distances,
             &mut best,
         );
+    }
+
+    // 試験: 攻撃も占領もせず待機を選んだ元気な直接攻撃の部隊は、次の手番に占領できる前のマスのうち
+    // 次の敵手番に倒されないマスがあれば、そこへ出る（押し上げの局面の代わり。部隊ごとに決める）
+    if safe_advance_on {
+        safe_advance(world, board, context, unit, rear_wait, &mut best);
     }
 
     if trace_advance {
@@ -731,6 +766,101 @@ fn evaluate_unit(
     }
 
     best
+}
+
+/// 安全な前進（`OPENWARS_V4_SAFE_ADVANCE=1`）。最良の手が待機（守る必要のある前線のマス以外）で、
+/// 元気な直接攻撃の部隊なら、前線より先で占領できる拠点の上か隣のマスを、拠点に近い順・地形防御の
+/// 高い順に試し、次の敵手番に倒されない最初のマスへ待機先を替える。優先度と評価値は元の待機のまま。
+/// 安全な前のマスがなく、最良の待機が前線より先の倒されるマスなら、前線上か自陣側での最良の待機
+/// （`rear_wait`）に替える（人間は倒されるマスへ待機で出ない）。
+fn safe_advance(
+    world: &World,
+    board: &SmallMapBoard,
+    context: &KeyTerrainContext,
+    unit: &SmallMapUnit,
+    rear_wait: BestAction,
+    best: &mut BestAction,
+) {
+    let state = &unit.state;
+    if state.stats.min_range > 1
+        || state.stats.movement_type == crate::resources::MovementType::Air
+        || state.combat_ineffective
+    {
+        return;
+    }
+    let Some((rank, AiCommand::Wait { target_pos })) = best.rank().zip(best.command().cloned())
+    else {
+        return;
+    };
+    let holds_needed = context
+        .needed_front
+        .as_ref()
+        .map_or(context.front_line.contains(&target_pos), |needed| {
+            needed.contains(&target_pos)
+        });
+    if holds_needed {
+        return;
+    }
+    let tactical = &board.tactical;
+    let player = tactical.player_id;
+    // 占領できる拠点（自軍の所有でない）
+    let capturable = tactical
+        .properties
+        .iter()
+        .filter(|(_, _, owner)| *owner != Some(player))
+        .map(|(pos, ..)| *pos)
+        .collect::<Vec<_>>();
+    if capturable.is_empty() {
+        return;
+    }
+    let map = &tactical.map;
+    let to_property = |pos: GridPosition| {
+        capturable
+            .iter()
+            .map(|p| map.distance(pos.x, pos.y, p.x, p.y))
+            .min()
+            .unwrap_or(u32::MAX)
+    };
+    let mut candidates = unit
+        .candidate_tiles
+        .iter()
+        .map(|&(x, y)| GridPosition { x, y })
+        .filter(|&pos| {
+            pos != state.position
+                && !context.front_line.contains(&pos)
+                && !context.is_behind_front(map, pos)
+                && !board.own_production.contains((pos.x, pos.y))
+                && to_property(pos) <= 1
+                && tactical
+                    .action_targets
+                    .action_targets_at(state.entity, &state.stats, pos, true)
+                    .can_wait
+        })
+        .collect::<Vec<_>>();
+    candidates.sort_by_key(|&pos| {
+        (
+            to_property(pos),
+            std::cmp::Reverse(terrain_defense_bonus(tactical, pos)),
+            pos.y,
+            pos.x,
+        )
+    });
+    let survives = |tile: GridPosition| {
+        crate::ai::v4::capture_completion::safe_advance::survives(world, player, state.entity, tile)
+    };
+    if let Some(tile) = candidates.into_iter().find(|&tile| survives(tile)) {
+        best.replace(rank, AiCommand::Wait { target_pos: tile });
+        return;
+    }
+    // 安全な前のマスがない: 前線より先の倒されるマスへは出ない
+    let forward =
+        !context.front_line.contains(&target_pos) && !context.is_behind_front(map, target_pos);
+    if forward
+        && !survives(target_pos)
+        && let Some((rear_rank, command)) = rear_wait.into_inner()
+    {
+        best.replace(rear_rank, command);
+    }
 }
 
 /// ユニットが今ターン非戦闘時に近づくべき目標座標を決定する。

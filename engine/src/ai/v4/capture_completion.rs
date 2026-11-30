@@ -29,6 +29,7 @@ mod follow_up;
 mod indirect_value;
 pub(crate) mod line_need;
 mod line_relief;
+pub(crate) mod safe_advance;
 pub(crate) use follow_up::continue_attack;
 pub(crate) mod sure_kill;
 
