@@ -58,7 +58,10 @@ pub(crate) fn refresh(world: &mut World, player: PlayerId) {
         world.get_resource::<Map>(),
         world.get_resource::<MasterDataRegistry>(),
     ) {
-        (Some(map), Some(registry)) => needed_among(map, registry, &all, player, &cells),
+        (Some(map), Some(registry)) => {
+            let capturing = capturing_enemies(world, &all, player);
+            needed_among(map, registry, &all, player, &cells, &capturing)
+        }
         _ => HashSet::default(),
     };
     world.insert_resource(Cache {
@@ -91,7 +94,41 @@ pub(crate) fn needed_cells(
     ) else {
         return HashSet::default();
     };
-    needed_among(map, registry, &all, player, cells)
+    let capturing = capturing_enemies(world, &all, player);
+    needed_among(map, registry, &all, player, cells, &capturing)
+}
+
+/// 試験（`OPENWARS_V4_LINE_NEED_IGNORE_CAPTURING=1`）: 占領中の敵（自分の所有でない拠点の上にいる敵の部隊）。
+/// 占領は続けないと進まないので、次の手番も占領を続けて陣地線へは来ないとみなす（人間戦 T3: 敵の部隊は
+/// 軽戦車1台を除いて敵陣の拠点の上で占領中で、人間は守る必要のある森7マスを空けて歩兵10体すべてで占領した。
+/// 次の敵手番に敵は森へ入らなかった）。オフなら空。
+fn capturing_enemies(world: &World, all: &[UnitView], player: PlayerId) -> HashSet<Entity> {
+    if std::env::var("OPENWARS_V4_LINE_NEED_IGNORE_CAPTURING").as_deref() != Ok("1") {
+        return HashSet::default();
+    }
+    capturing_units(world, all, player)
+}
+
+/// 自分の所有でない拠点の上にいる、占領できる敵の部隊。
+fn capturing_units(world: &World, all: &[UnitView], player: PlayerId) -> HashSet<Entity> {
+    let owners = world
+        .iter_entities()
+        .filter_map(|entity| {
+            let position = *entity.get::<GridPosition>()?;
+            let property = entity.get::<crate::components::Property>()?;
+            (property.max_capture_points > 0).then_some((position, property.owner_id))
+        })
+        .collect::<crate::collections::HashMap<_, _>>();
+    all.iter()
+        .filter(|unit| {
+            unit.owner != player
+                && unit.stats.can_capture
+                && owners
+                    .get(&unit.position)
+                    .is_some_and(|owner| *owner != Some(unit.owner))
+        })
+        .map(|unit| unit.entity)
+        .collect()
 }
 
 fn needed_among(
@@ -100,6 +137,7 @@ fn needed_among(
     all: &[UnitView],
     player: PlayerId,
     cells: &[GridPosition],
+    capturing: &HashSet<Entity>,
 ) -> HashSet<GridPosition> {
     let occupied = occupancy(all.iter());
     // 各敵の移動コストの表（今の盤面、1回だけ求める）
@@ -108,6 +146,8 @@ fn needed_among(
         .filter(|unit| {
             unit.owner != player && unit.stats.movement_type != crate::resources::MovementType::Air
         })
+        // 試験: 占領中の敵（自分の所有でない拠点の上の敵）は占領を続けるとみなし、入ってくる敵に数えない
+        .filter(|enemy| !capturing.contains(&enemy.entity))
         // 移動コストは1以上なので、どのマスからも移動力より遠い敵は入れない
         .filter(|enemy| {
             cells.iter().any(|cell| {
@@ -301,5 +341,34 @@ mod tests {
         unit(&mut world, 1, UnitType::Bomber, (2, 4));
         let needed = needed_cells(&world, PlayerId(2), &[cell(2, 6)]);
         assert!(needed.is_empty());
+    }
+
+    /// 占領中の敵（自分の所有でない拠点の上）は、陣地線へ来る敵に数えない。
+    #[test]
+    fn capturing_enemy_does_not_make_a_cell_needed() {
+        let mut world = fixture();
+        unit(&mut world, 1, UnitType::Infantry, (2, 7));
+        world.spawn((
+            GridPosition { x: 2, y: 7 },
+            crate::components::Property::new(Terrain::City, None, 200),
+        ));
+        let all = units(&world, &HashSet::default());
+        let capturing = capturing_units(&world, &all, PlayerId(2));
+        assert_eq!(capturing.len(), 1);
+        let map = world.resource::<Map>();
+        let registry = world.resource::<MasterDataRegistry>();
+        let cells = [cell(2, 6)];
+        assert!(
+            needed_among(
+                map,
+                registry,
+                &all,
+                PlayerId(2),
+                &cells,
+                &HashSet::default()
+            )
+            .contains(&cell(2, 6))
+        );
+        assert!(needed_among(map, registry, &all, PlayerId(2), &cells, &capturing).is_empty());
     }
 }

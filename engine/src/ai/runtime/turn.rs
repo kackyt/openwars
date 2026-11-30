@@ -377,16 +377,8 @@ fn decide_normal_action(
             if completion && crate::ai::v4::capture_completion::line_need::enabled() {
                 crate::ai::v4::capture_completion::line_need::refresh(world, step.player_id);
             }
-            // 占領役の割当はこの 1 手で 1 回だけ解き、行動・保持役・入線役をそこから使う
-            let mut line_plan = if completion {
-                crate::ai::v4::capture_completion::plan(world, step.player_id, skip)
-            } else {
-                Default::default()
-            };
-            if let Some(action) = line_plan.action.take() {
-                return Some(action);
-            }
-            // 試験: 守るべき陣地線のマスを作っている敵を、占領できない部隊で先に倒す
+            // 試験: 守るべき陣地線のマスを作っている敵を、占領できない部隊で先に倒す（占領の割当より前。
+            // 人間戦 T13: 装甲車が先に敵の生産拠点の上から倒し、歩兵はその後で奥の生産拠点へ向かった）
             if completion
                 && crate::ai::v4::capture_completion::clear_blockers::enabled()
                 && let Some(action) = crate::ai::v4::capture_completion::clear_blockers::decide(
@@ -395,6 +387,15 @@ fn decide_normal_action(
                     skip,
                 )
             {
+                return Some(action);
+            }
+            // 占領役の割当はこの 1 手で 1 回だけ解き、行動・保持役・入線役をそこから使う
+            let mut line_plan = if completion {
+                crate::ai::v4::capture_completion::plan(world, step.player_id, skip)
+            } else {
+                Default::default()
+            };
+            if let Some(action) = line_plan.action.take() {
                 return Some(action);
             }
             // 試験: 保持役がとどめを刺せるように、間接部隊が先に削る

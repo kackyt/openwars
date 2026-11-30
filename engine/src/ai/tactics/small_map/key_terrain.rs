@@ -7,6 +7,7 @@
 //! 各ユニットの行動（占領・砲撃・前線戦闘・前線確保・前進）を評価する。
 
 use super::*;
+use crate::ai::v4::capture_completion::safe_advance;
 use crate::ai::v4::hold_line::planner::InitialHoldSites;
 
 /// 要所集中プランの有効化スイッチ（既定はオフ）。
@@ -877,7 +878,23 @@ fn safe_advance(
             .min()
             .unwrap_or(u32::MAX)
     };
-    if indirect && in_range(target_pos) > 0 {
+    // 試験（間接攻撃の前進先に敵の生産拠点を含める）: 敵の空いた生産拠点には次の敵手番に部隊が
+    // 出うるので、そこを射程に入れるマスも前進先にする（今いる敵の射程を優先する）
+    let sites = if indirect && safe_advance::sites_as_targets() {
+        safe_advance::free_enemy_sites(world, player)
+    } else {
+        Vec::new()
+    };
+    let sites_in_range = |pos: GridPosition| {
+        sites
+            .iter()
+            .filter(|site| {
+                (state.stats.min_range..=state.stats.max_range)
+                    .contains(&map.distance(pos.x, pos.y, site.x, site.y))
+            })
+            .count()
+    };
+    if indirect && in_range(target_pos) + sites_in_range(target_pos) > 0 {
         return;
     }
     let mut candidates = unit
@@ -895,8 +912,9 @@ fn safe_advance(
         .filter_map(|pos| {
             let defense = std::cmp::Reverse(terrain_defense_bonus(tactical, pos));
             if indirect {
-                let count = in_range(pos) as u32;
-                (count > 0).then_some(((u32::MAX - count, defense), pos))
+                let (enemies, sites) = (in_range(pos) as u32, sites_in_range(pos) as u32);
+                (enemies + sites > 0)
+                    .then_some((((u32::MAX - enemies, u32::MAX - sites), defense), pos))
             } else {
                 if context.front_line.contains(&pos) || context.is_behind_front(map, pos) {
                     return None;
@@ -904,14 +922,12 @@ fn safe_advance(
                 let to_property = nearest(pos, &capturable);
                 let to_enemy = nearest(pos, &targets);
                 let objective = to_property <= 1 || to_enemy <= state.stats.max_movement + 1;
-                objective.then_some(((to_property.min(to_enemy), defense), pos))
+                objective.then_some((((to_property.min(to_enemy), 0), defense), pos))
             }
         })
         .collect::<Vec<_>>();
     candidates.sort_by_key(|&((key, defense), pos)| (key, defense, pos.y, pos.x));
-    let survives = |tile: GridPosition| {
-        crate::ai::v4::capture_completion::safe_advance::survives(world, player, state.entity, tile)
-    };
+    let survives = |tile: GridPosition| safe_advance::survives(world, player, state.entity, tile);
     if let Some((_, tile)) = candidates.into_iter().find(|&(_, tile)| survives(tile)) {
         best.replace(rank, AiCommand::Wait { target_pos: tile });
         return;

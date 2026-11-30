@@ -702,8 +702,7 @@ fn decide(world: &World, player: PlayerId, skip: &HashSet<Entity>) -> Option<Lin
     jobs.extend(start_jobs);
     let total = capturers.len() as u64;
     // 試験（`OPENWARS_V4_CAPTURE_PRODUCTION_FIRST=1`）: 敵の生産拠点での占領を上の段にする。
-    // 段（重みの辞書式）: 生産拠点で占領を終える > 生産拠点で占領を始める（完了までの手番の少ない順）
-    // > 生産拠点以外で占領を終える > 急ぎの陣地線 > 生産拠点以外で占領を始める > 急がない陣地線。
+    // 段（重みの辞書式）は `tiered_weight`。
     // 敵の生産拠点の上にいれば敵はそこで生産できず、占領を終えれば生産拠点が減る（人間戦 T13: 人間は
     // この手番で終えられる手前の都市 (2,9) より、敵の首都周りの生産拠点 (2,11)(3,10) へ歩兵を送った）。
     let production_sites = if capture_production_first() {
@@ -711,7 +710,15 @@ fn decide(world: &World, player: PlayerId, skip: &HashSet<Entity>) -> Option<Lin
     } else {
         Vec::new()
     };
-    let tiered = |job: Job| -> u64 { tiered_weight(job, total, &production_sites) };
+    let capture_first = capture_before_line();
+    let tiered = |job: Job| -> u64 {
+        tiered_weight(
+            job,
+            total,
+            capture_production_first().then_some(production_sites.as_slice()),
+            capture_first,
+        )
+    };
     // 入れ替えが要る完了占領は、少しだけ軽くする（同数なら入れ替えの少ない割当）
     let mut needs_swap = vec![vec![false; jobs.len()]; capturers.len()];
     // 歩兵ごとの到達マス（陣地線の交代でも使う）
@@ -986,21 +993,47 @@ fn decide(world: &World, player: PlayerId, skip: &HashSet<Entity>) -> Option<Lin
     })
 }
 
-/// 仕事の重み。`sites`（敵の生産拠点）での占領は上の段にする（`sites` が空なら従来の重み）。
-/// 段: 生産拠点で占領を終える > 生産拠点で占領を始める > 生産拠点以外で占領を終える > 急ぎの陣地線
-/// > 生産拠点以外で占領を始める > 急がない陣地線。各段は下の段をすべて合わせたより重い（`units` 体まで）。
-fn tiered_weight(job: Job, units: u64, sites: &[GridPosition]) -> u64 {
-    if !sites.contains(&job.position()) {
-        return job.weight(units);
+/// 仕事の重み。`sites`（敵の生産拠点、試験がオフなら `None`）があるときの段:
+/// 占領を終える（拠点の種類によらず）＞ 生産拠点で占領を始める（完了までの手番の少ない順）＞ 急ぎの陣地線
+/// ＞ 生産拠点以外で占領を始める ＞ 急がない陣地線。各段は下の段をすべて合わせたより重い（`units` 体まで）。
+/// 占領を終えられる拠点は終えたうえで、占領を始めるときは生産拠点を優先する（人間戦 T13: 人間は (1,9) の
+/// 占領を終え、手前の都市の開始より敵の首都周りの生産拠点 (2,11)(3,10) での開始を選んだ）。
+/// `capture_first`（試験 `OPENWARS_V4_CAPTURE_BEFORE_LINE`）なら占領の開始を急ぎの陣地線より上の段にする。
+fn tiered_weight(job: Job, units: u64, sites: Option<&[GridPosition]>, capture_first: bool) -> u64 {
+    // 試験: 占領の開始を急ぎの陣地線より上の段にする（終える > 生産拠点で始める > 生産拠点以外で始める
+    // > 急ぎの陣地線 > 急がない陣地線）
+    if capture_first {
+        // 各段は「下の段の最大の重み × 部隊数」を上回る。(8 − 手番数) は 1〜7 なので 8 で段を区切る
+        let step = units + 1;
+        let on_site = sites.is_some_and(|sites| sites.contains(&job.position()));
+        let left = |actions: u32| 8 - u64::from(actions.min(7));
+        return match job {
+            Job::Complete(_) => 512 * step.pow(4),
+            Job::Start(_, actions) if on_site => 64 * step.pow(3) * left(actions),
+            Job::Start(_, actions) => 8 * step.pow(2) * left(actions),
+            Job::UrgentLine(_) => 8 * step,
+            Job::Line(_) => 1,
+        };
     }
+    let Some(sites) = sites else {
+        return job.weight(units);
+    };
     let step = units + 1;
     match job {
-        // 開始の段は (8 − 手番数) が 1〜7 なので、8 倍して最も軽い開始でも下の段の全員分を上回るようにし、
+        // 開始の段は (8 − 手番数) が 1〜7 なので 8 倍して、最も軽い開始でも急ぎの陣地線の全員分を上回る。
         // 終える段は開始の段の全員分（最大 7×8）を上回るように 64 倍する
-        Job::Complete(_) => step.pow(5) * 64,
-        Job::Start(_, actions) => step.pow(4) * 8 * (8 - u64::from(actions.min(7))),
+        Job::Complete(_) => step.pow(4) * 64,
+        Job::Start(position, actions) if sites.contains(&position) => {
+            step.pow(3) * 8 * (8 - u64::from(actions.min(7)))
+        }
         _ => job.weight(units),
     }
+}
+
+/// 試験（`OPENWARS_V4_CAPTURE_BEFORE_LINE=1`）: 占領の開始を急ぎの陣地線より上の段にする。人間戦の序盤
+/// （T3）、人間は守る必要のある森を空けたまま、歩兵をすべて占領に使った（占領は収入と生産拠点を早く増やす）。
+fn capture_before_line() -> bool {
+    std::env::var("OPENWARS_V4_CAPTURE_BEFORE_LINE").as_deref() == Ok("1")
 }
 
 /// 試験（`OPENWARS_V4_CAPTURE_PRODUCTION_FIRST=1`）: 敵の生産拠点での占領を上の段にする。
@@ -1157,29 +1190,45 @@ fn sure_kill_from(
 mod tiered_tests {
     use super::*;
 
-    /// 生産拠点の占領の段は、ほかの仕事を全員が受け持っても上回る（辞書式）。
+    /// 段: 占領を終える > 生産拠点で始める > 急ぎの陣地線 > 生産拠点以外で始める。各段は下の段を
+    /// 全員が受け持っても上回る（辞書式）。
     #[test]
-    fn production_site_captures_outrank_every_other_job() {
+    fn production_site_starts_rank_below_completions_and_above_lines() {
         let units = 20;
         let site = GridPosition { x: 1, y: 1 };
         let other = GridPosition { x: 2, y: 2 };
         let sites = [site];
-        let w = |job| tiered_weight(job, units, &sites);
+        let w = |job| tiered_weight(job, units, Some(&sites), false);
         let n = units;
-        // 生産拠点で終える > 生産拠点で始める（最も軽い7手番）を全員分
-        assert!(w(Job::Complete(site)) > n * w(Job::Start(site, 2)));
-        // 生産拠点で始める（7手番）> 生産拠点以外で終える を全員分
-        assert!(w(Job::Start(site, 7)) > n * w(Job::Complete(other)));
-        // 生産拠点以外の段は従来どおり
-        assert_eq!(w(Job::Complete(other)), Job::Complete(other).weight(units));
+        // 生産拠点以外で終える > 生産拠点で始める（最も重い2手番）を全員分
+        assert!(w(Job::Complete(other)) > n * w(Job::Start(site, 2)));
+        // 生産拠点で始める（最も軽い7手番）> 急ぎの陣地線を全員分
+        assert!(w(Job::Start(site, 7)) > n * w(Job::UrgentLine(other)));
+        // 急ぎの陣地線 > 生産拠点以外で始める を全員分（従来どおり）
+        assert!(w(Job::UrgentLine(other)) > n * w(Job::Start(other, 2)));
+        assert_eq!(w(Job::Complete(site)), w(Job::Complete(other)));
+        // 試験がオフなら従来の重み
         assert_eq!(
-            w(Job::UrgentLine(site)),
-            Job::UrgentLine(site).weight(units)
-        );
-        // 生産拠点がなければ従来の重み
-        assert_eq!(
-            tiered_weight(Job::Start(site, 2), units, &[]),
+            tiered_weight(Job::Start(site, 2), units, None, false),
             Job::Start(site, 2).weight(units)
         );
+    }
+
+    /// 占領の開始を陣地線より上の段にする: 終える > 生産拠点で始める > 生産拠点以外で始める > 急ぎの陣地線。
+    #[test]
+    fn capture_starts_rank_above_urgent_lines_when_capture_first() {
+        let units = 20;
+        let site = GridPosition { x: 1, y: 1 };
+        let other = GridPosition { x: 2, y: 2 };
+        let sites = [site];
+        let w = |job| tiered_weight(job, units, Some(&sites), true);
+        let n = units;
+        assert!(w(Job::Complete(other)) > n * w(Job::Start(site, 2)));
+        assert!(w(Job::Start(site, 7)) > n * w(Job::Start(other, 2)));
+        assert!(w(Job::Start(other, 7)) > n * w(Job::UrgentLine(other)));
+        assert!(w(Job::UrgentLine(other)) > n * w(Job::Line(other)));
+        // 生産拠点の試験がオフでも、開始は陣地線より上
+        let w = |job| tiered_weight(job, units, None, true);
+        assert!(w(Job::Start(other, 7)) > n * w(Job::UrgentLine(other)));
     }
 }

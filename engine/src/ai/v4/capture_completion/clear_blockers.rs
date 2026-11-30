@@ -13,7 +13,8 @@
 //! 攻撃している）。到達はエンジンと同じ規則。
 //! 陣地線のマスの上に入り込んだ敵は対象にしない（この層は陣地線の先へ出る道を開けるためのもの）。
 //! 倒し手: 占領できない直接攻撃の部隊で、届く空きマスから乱数が最小でも1回で倒しきれるもの。
-//! 選ぶ順: 敵の価値（価格×HP）が大きい順、同じなら倒し手の温存価値（単独で倒せる敵の数）が小さい順。
+//! 選ぶ順: 敵の価値（価格×HP）が大きい順、同じなら敵の生産拠点の上から攻撃できる組、次に倒し手の温存価値
+//! （単独で倒せる敵の数）が小さい順。攻撃位置も敵の生産拠点の上を優先する（上にいれば敵はそこで生産できない）。
 //! 座標・手番・調整定数は使わない。
 
 use super::{occupancy, reachable, units};
@@ -24,8 +25,8 @@ use crate::resources::master_data::MasterDataRegistry;
 use crate::resources::{DamageChart, Map};
 use bevy_ecs::prelude::*;
 
-/// 選ぶ順の鍵: (敵の価値, 倒し手の温存価値の小ささ)。
-type Key = (u64, std::cmp::Reverse<u32>);
+/// 選ぶ順の鍵: (敵の価値, 敵の生産拠点の上から攻撃できるか, 倒し手の温存価値の小ささ)。
+type Key = (u64, bool, std::cmp::Reverse<u32>);
 
 pub(crate) fn enabled() -> bool {
     std::env::var("OPENWARS_V4_CLEAR_FOR_CAPTURERS").as_deref() == Ok("1")
@@ -160,6 +161,8 @@ fn select(
         enabling.insert(blocker.entity, v);
         v
     };
+    // 攻撃位置は敵の生産拠点の上を優先する（倒し手は占領できない部隊。上にいれば敵はそこで生産できない）
+    let on_site = |cell: (usize, usize)| sites.iter().any(|p| (p.x, p.y) == cell);
     let defense = |cell: (usize, usize)| {
         map.get_terrain(cell.0, cell.1)
             .map_or(0, |terrain| registry.get_terrain_defense_bonus(terrain))
@@ -191,12 +194,19 @@ fn select(
             .get_adjacent(blocker.position.x, blocker.position.y)
             .into_iter()
             .filter(|cell| *cell == own || (reach.contains(cell) && !board.contains_key(cell)))
-            .max_by_key(|&cell| (defense(cell), std::cmp::Reverse((cell.1, cell.0))));
+            .max_by_key(|&cell| {
+                (
+                    on_site(cell),
+                    defense(cell),
+                    std::cmp::Reverse((cell.1, cell.0)),
+                )
+            });
         let Some(tile) = tile else {
             continue;
         };
         let key = (
             u64::from(blocker.stats.cost) * u64::from(blocker.hp),
+            on_site(tile),
             std::cmp::Reverse(*strength),
         );
         if best.as_ref().is_none_or(|(k, ..)| key > *k) {

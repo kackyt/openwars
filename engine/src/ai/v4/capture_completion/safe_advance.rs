@@ -25,6 +25,24 @@ pub(crate) fn enabled() -> bool {
     std::env::var("OPENWARS_V4_SAFE_ADVANCE").as_deref() == Ok("1")
 }
 
+/// 試験スイッチ `OPENWARS_V4_INDIRECT_ADVANCE_TO_SITES=1`（既定オフ）: 間接攻撃の部隊の前進先に、
+/// 今いる敵に加えて敵の空いた生産拠点（次の敵手番に部隊が出うるマス）を射程に入れるマスも含める。
+pub(crate) fn sites_as_targets() -> bool {
+    std::env::var("OPENWARS_V4_INDIRECT_ADVANCE_TO_SITES").as_deref() == Ok("1")
+}
+
+/// 敵の空いた生産拠点: 敵の生産拠点のうち、部隊が乗っていないマス（次の敵手番に部隊が出うる）。
+pub(crate) fn free_enemy_sites(world: &World, player: PlayerId) -> Vec<GridPosition> {
+    let occupied = units(world, &HashSet::default())
+        .iter()
+        .map(|view| view.position)
+        .collect::<HashSet<_>>();
+    super::enemy_production_cells(world, player)
+        .into_iter()
+        .filter(|site| !occupied.contains(site))
+        .collect()
+}
+
 /// 部隊 `unit` をマス `tile` に置いたとき、次の敵手番に倒されないか。
 pub(crate) fn survives(world: &World, player: PlayerId, unit: Entity, tile: GridPosition) -> bool {
     let (Some(map), Some(registry), Some(chart)) = (
@@ -267,6 +285,27 @@ mod tests {
             world.resource::<DamageChart>(),
             false,
         )
+    }
+
+    /// 敵の空いた生産拠点は、敵の生産拠点から部隊の乗ったマス（敵味方とも）を除いたもの。
+    #[test]
+    fn free_enemy_sites_exclude_occupied_sites() {
+        use crate::components::Property;
+        let mut world = fixture();
+        for ((x, y), terrain) in [
+            ((5, 10), Terrain::Capital),
+            ((5, 8), Terrain::City),
+            ((6, 9), Terrain::City),
+        ] {
+            world.spawn((
+                GridPosition { x, y },
+                Property::new(terrain, Some(PlayerId(1)), 200),
+            ));
+        }
+        unit(&mut world, 2, (5, 8), 100); // 自軍が乗った拠点
+        unit(&mut world, 1, (6, 9), 100); // 敵が乗った拠点
+        let sites = free_enemy_sites(&world, PlayerId(2));
+        assert_eq!(sites, vec![GridPosition { x: 5, y: 10 }]);
     }
 
     /// 敵2体で倒せる部隊でも、敵の1体が1体で倒せる弱った味方に回るなら、倒されない（各敵の攻撃は1回）。
