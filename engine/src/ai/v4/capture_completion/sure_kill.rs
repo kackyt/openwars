@@ -26,6 +26,14 @@ pub(crate) fn enabled() -> bool {
 
 /// 試験（`OPENWARS_V4_SURE_KILL_COUNTER=1`）: 撃破案の価値から、攻撃する部隊が受ける反撃の価値を引く。
 /// 撃破する攻撃にも反撃は来る（反撃は攻撃前の敵HPで計算される）。損が撃破の価値以上の案は選ばない。
+/// 試験（`OPENWARS_V4_SURE_KILL_KEEP_CAPTURERS=1`）: 確定撃破に使う部隊を選ぶとき、占領できる部隊の
+/// 温存価値に、届く範囲の敵の生産拠点の数を足す。撃破を占領できない部隊（装甲車など）で代われるなら
+/// そちらに任せ、占領できる部隊は敵の生産拠点を押さえに回す（人間戦 T13: 人間は歩兵で攻撃せず、
+/// 装甲車が歩兵の進路を塞ぐ敵を倒し、歩兵で敵の首都周りの生産拠点14か所のうち7か所を押さえた）。
+fn keep_capturers() -> bool {
+    std::env::var("OPENWARS_V4_SURE_KILL_KEEP_CAPTURERS").as_deref() == Ok("1")
+}
+
 fn counter_enabled() -> bool {
     std::env::var("OPENWARS_V4_SURE_KILL_COUNTER").as_deref() == Ok("1")
 }
@@ -172,7 +180,14 @@ fn next_kill(
         .flat_map(|a| foes.iter().map(move |f| ((a.entity, f.entity), (*a, *f))))
         .map(|(key, (a, f))| (key, base(map, registry, chart, a, f)))
         .collect::<HashMap<_, _>>();
-    // 温存価値: 単独で倒しきれる敵の数（保持役は隣接する敵だけ）
+    // 試験: 敵の生産拠点（占領できる部隊が押さえる先）
+    let production = if keep_capturers() {
+        super::enemy_production_cells(world, player)
+    } else {
+        Vec::new()
+    };
+    // 温存価値: 単独で倒しきれる敵の数（保持役は隣接する敵だけ）。
+    // 試験（`OPENWARS_V4_SURE_KILL_KEEP_CAPTURERS=1`）: 占領できる部隊には、同じ範囲にある敵の生産拠点の数を足す
     let strength = attackers
         .iter()
         .map(|a| {
@@ -189,7 +204,15 @@ fn next_kill(
                         && damage[&(a.entity, f.entity)] >= f.hp
                 })
                 .count() as u32;
-            (a.entity, count)
+            let sites = if a.stats.can_capture {
+                production
+                    .iter()
+                    .filter(|p| map.distance(origin.x, origin.y, p.x, p.y) <= range)
+                    .count() as u32
+            } else {
+                0
+            };
+            (a.entity, count + sites)
         })
         .collect::<HashMap<_, _>>();
     // 到達マスは移動できる部隊ごとに1回

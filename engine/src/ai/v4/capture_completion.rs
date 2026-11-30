@@ -989,6 +989,42 @@ pub(crate) fn line_cells(world: &World, player: PlayerId) -> Vec<GridPosition> {
         .unwrap_or_default()
 }
 
+/// 敵の生産拠点: 敵の所有で、生産施設の地形（マスターデータ）で、その所有者の首都から生産できる距離に
+/// あるマス（エンジンの生産ルール `can_produce_at_tile` と同じ条件。占有は見ない）。
+pub(crate) fn enemy_production_cells(world: &World, player: PlayerId) -> Vec<GridPosition> {
+    let (Some(map), Some(registry)) = (
+        world.get_resource::<Map>(),
+        world.get_resource::<MasterDataRegistry>(),
+    ) else {
+        return Vec::new();
+    };
+    let properties = world
+        .iter_entities()
+        .filter_map(|entity| Some((*entity.get::<GridPosition>()?, *entity.get::<Property>()?)))
+        .collect::<Vec<_>>();
+    properties
+        .iter()
+        .filter_map(|(position, property)| {
+            let owner = property.owner_id.filter(|owner| *owner != player)?;
+            let capitals = properties
+                .iter()
+                .filter(|(_, p)| {
+                    p.owner_id == Some(owner) && p.terrain == crate::resources::Terrain::Capital
+                })
+                .map(|(pos, _)| *pos)
+                .collect::<Vec<_>>();
+            (registry.is_production_facility(property.terrain.as_str())
+                && crate::systems::production::is_within_production_range(
+                    &capitals,
+                    position.x,
+                    position.y,
+                    map.topology,
+                ))
+            .then_some(*position)
+        })
+        .collect()
+}
+
 fn is_own_production(
     world: &World,
     registry: &MasterDataRegistry,

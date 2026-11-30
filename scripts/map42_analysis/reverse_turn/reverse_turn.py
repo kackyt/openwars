@@ -107,6 +107,18 @@ VARIANTS = {
         "OPENWARS_V4_LINE_NEED": "1",
         "OPENWARS_V4_SAFE_ADVANCE": "1",
     },
+    # ivkBReS＋確定撃破は占領できない部隊に任せ、占領できる部隊は敵の生産拠点へ
+    "ivkBReSK": {
+        "OPENWARS_V4_SURE_KILL": "1",
+        "OPENWARS_V4_INDIRECT_VALUE": "1",
+        "OPENWARS_V4_INDIRECT_KILLS_FIRST": "1",
+        "OPENWARS_V4_INDIRECT_KILLS_EXPECTED": "1",
+        "OPENWARS_V4_LINE_ENTRY_AFTER_FIRE": "1",
+        "OPENWARS_V4_LINE_RELIEF": "1",
+        "OPENWARS_V4_LINE_NEED": "1",
+        "OPENWARS_V4_SAFE_ADVANCE": "1",
+        "OPENWARS_V4_SURE_KILL_KEEP_CAPTURERS": "1",
+    },
 }
 TRACE_SWITCHES = {
     "OPENWARS_TRACE_SURE_KILL": "1",
