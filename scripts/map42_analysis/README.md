@@ -22,7 +22,7 @@
 | `human_p2start.py` | 人間ログ → `v4_turn_probe` 用（P2 手番開始時のスナップショット） |
 | `version_summary.py` | 版ごとの主要指標（拠点・攻撃・撃破・歩兵・損耗・敵残存・思考時間）を同じ数え方で 1 表に |
 | `probe_table.py` | `engine/tests/v4_turn_probe.rs` の結果（人間と同じ盤面から 1 手番）を人間の結果と並べる |
-| `line_vulnerability.py` | 自手番の終わりの盤面から、次の敵手番に森で倒される自軍の数を予測し実際と比べる |
+| `line_vulnerability.py` | 自手番の終わりの盤面から、次の敵手番に森で倒される自軍の数を予測し実際と比べる。射点の競合を無視した版と、二部マッチングで制約した版を併記する |
 | `target_criteria.py` | 人間の攻撃ごとに、標的の採点（価格×HP・撃破優先・脅威の減少など）が人間の選択を 1 位にする割合 |
 | `firepower.py` | T7〜T11 の兵種別の攻撃・与HP・撃破（人間側は攻撃した時点の兵種で数える） |
 | `rocket_usage.py` | ロケットの手番ごとの使われ方 |
@@ -30,6 +30,8 @@
 | `capture_*.py` | 占領割当の試算（敵なしの簡易モデル） |
 
 ## 注意
+
+- `line_vulnerability.py` は作業ディレクトリから `python -X utf8 ../../scripts/map42_analysis/line_vulnerability.py [AIのseed*.jsonが入ったディレクトリ]` で実行する。引数を省くと人間戦だけ集計する。人間戦の実損耗は `battle_map42_v200_vs_human.jsonl` の直後の敵手番に出た `UnitDestroyed` から数え、次の P2 スナップショットの ID 消失と一致することも確認する。射点割当は同じ空きマスを複数の敵が使えない静的な近似であり、敵の実際の行動列を再現するものではない。
 
 - 人間ログのユニット ID（`entity_index`）は、部隊が消えると別の部隊に再利用される。兵種・陣営・生死を ID だけで引くと取り違える。
 - `infantry_attacks.py` は、同じ手番に間接部隊が先に与えたダメージを標的の HP に反映していない（撃破率を低く、標的 HP を高く数える）。
@@ -40,3 +42,6 @@
 
 試して戻した変更のパッチ（`git apply` 用。作成時のコミットに対する差分）と、そのとき追加したファイル。
 内容と結果は `HANDOFF.md` の Failed Approaches を参照。
+今回の射点割当、保持役との連携攻撃、支援射撃先行の試験も、それぞれ
+`softening-tile-matching-wip.patch`、`line-finisher-chip-wip.patch`、
+`early-softening-line-chip-wip.patch` に保存した。結果は `HANDOFF.md` の「続き」を参照。

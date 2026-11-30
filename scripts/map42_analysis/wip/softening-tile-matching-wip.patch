@@ -1,0 +1,127 @@
+diff --git a/engine/src/ai/v4/capture_completion.rs b/engine/src/ai/v4/capture_completion.rs
+index 07e2894..c81a4b4 100644
+--- a/engine/src/ai/v4/capture_completion.rs
++++ b/engine/src/ai/v4/capture_completion.rs
+@@ -240,6 +240,61 @@ pub(crate) fn decide_holder_action(
+     Some((entity, command))
+ }
+ 
++fn greedy_direct_damage_with_attack_tiles(options: &[(u32, Vec<(usize, usize)>)]) -> u32 {
++    let mut ordered = options.to_vec();
++    ordered.sort_by_key(|(damage, _)| std::cmp::Reverse(*damage));
++    let mut used = HashSet::default();
++    let mut total = 0;
++    for (damage, tiles) in ordered {
++        if let Some(tile) = tiles.into_iter().find(|tile| !used.contains(tile)) {
++            used.insert(tile);
++            total += damage;
++        }
++    }
++    total
++}
++
++/// 攻撃役と空き射点を一対一で割り当て、使える期待ダメージの合計を最大化する。
++fn direct_damage_with_attack_tiles(options: &[(u32, Vec<(usize, usize)>)]) -> u32 {
++    if options.is_empty() {
++        return 0;
++    }
++    let tiles = options
++        .iter()
++        .flat_map(|(_, positions)| positions.iter().copied())
++        .collect::<BTreeSet<_>>()
++        .into_iter()
++        .collect::<Vec<_>>();
++    let skip_cost = u64::from(options.iter().map(|(damage, _)| *damage).max().unwrap_or(0));
++    // 射点が届かない組より、割当なしの列を必ず選べるよう各攻撃役に列を用意する。
++    let unreachable_cost = skip_cost + 1;
++    let costs = options
++        .iter()
++        .map(|(damage, positions)| {
++            tiles
++                .iter()
++                .map(|tile| {
++                    if positions.contains(tile) {
++                        skip_cost - u64::from(*damage)
++                    } else {
++                        unreachable_cost
++                    }
++                })
++                .chain(std::iter::repeat_n(skip_cost, options.len()))
++                .collect::<Vec<_>>()
++        })
++        .collect::<Vec<_>>();
++    crate::ai::assignment_solver::min_cost_assignment(&costs, unreachable_cost)
++        .into_iter()
++        .enumerate()
++        .filter_map(|(attacker, tile)| {
++            let tile = tile?;
++            (tile < tiles.len() && options[attacker].1.contains(&tiles[tile]))
++                .then_some(options[attacker].0)
++        })
++        .sum()
++}
++
+ /// 間接部隊の標的選び。直接攻撃の部隊だけでは倒せないが、この 1 発を足せば倒せる敵を最優先で撃つ
+ /// （重い砲は硬い敵に使い、直接攻撃で倒せる敵は直接攻撃に任せる）。
+ ///
+@@ -254,6 +309,8 @@ pub(crate) fn decide_softening_shot(
+     let map = world.get_resource::<Map>()?;
+     let registry = world.get_resource::<MasterDataRegistry>()?;
+     let chart = world.get_resource::<crate::resources::DamageChart>()?;
++    let match_attack_tiles =
++        std::env::var("OPENWARS_V4_SOFTENING_TILE_MATCHING").as_deref() == Ok("1");
+     let all = units(world, skip);
+     let occupied = occupancy(all.iter());
+     // 直接攻撃の部隊ごとの到達マス（この手番に 1 回だけ求める）
+@@ -272,7 +329,7 @@ pub(crate) fn decide_softening_shot(
+         let defense = map
+             .get_terrain(target.position.x, target.position.y)
+             .map_or(0, |terrain| registry.get_terrain_defense_bonus(terrain));
+-        let mut options = directs
++        let options = directs
+             .iter()
+             .filter_map(|(unit, reach)| {
+                 let tiles = map
+@@ -300,16 +357,11 @@ pub(crate) fn decide_softening_shot(
+                 (damage > 0).then_some((damage, tiles))
+             })
+             .collect::<Vec<_>>();
+-        options.sort_by_key(|(damage, _)| std::cmp::Reverse(*damage));
+-        let mut used = HashSet::default();
+-        let mut total = 0;
+-        for (damage, tiles) in options {
+-            if let Some(tile) = tiles.into_iter().find(|tile| !used.contains(tile)) {
+-                used.insert(tile);
+-                total += damage;
+-            }
++        if match_attack_tiles {
++            direct_damage_with_attack_tiles(&options)
++        } else {
++            greedy_direct_damage_with_attack_tiles(&options)
+         }
+-        total
+     };
+     let mut best: Option<((bool, u64), Entity, GridPosition, Entity)> = None;
+     let mut direct_cache: HashMap<Entity, u32> = HashMap::default();
+@@ -836,3 +888,21 @@ fn command_for(
+         ),
+     }
+ }
++
++#[cfg(test)]
++mod attack_tile_tests {
++    use super::direct_damage_with_attack_tiles;
++
++    #[test]
++    fn reassigns_a_flexible_attacker_to_preserve_a_unique_tile() {
++        // 先に柔軟な部隊を唯一の射点へ固定すると、後の部隊が攻撃できなくなる。
++        let options = vec![(20, vec![(0, 0), (1, 0)]), (10, vec![(0, 0)])];
++        assert_eq!(direct_damage_with_attack_tiles(&options), 30);
++    }
++
++    #[test]
++    fn one_attack_tile_can_be_used_only_once() {
++        let options = vec![(20, vec![(0, 0)]), (10, vec![(0, 0)])];
++        assert_eq!(direct_damage_with_attack_tiles(&options), 20);
++    }
++}

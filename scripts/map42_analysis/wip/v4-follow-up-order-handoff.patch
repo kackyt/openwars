@@ -1,0 +1,1066 @@
+diff --git a/engine/src/ai/runtime/turn.rs b/engine/src/ai/runtime/turn.rs
+index 0e9c196..2f0e603 100644
+--- a/engine/src/ai/runtime/turn.rs
++++ b/engine/src/ai/runtime/turn.rs
+@@ -357,6 +357,12 @@ fn decide_normal_action(
+         TurnTactics::SmallMapSquads => {
+             // 試験: この手番の占領役の仕事（完了・陣地線・占領開始）を、ほかの行動より先に実行する
+             let completion = crate::ai::v4::capture_completion::enabled();
++            if completion
++                && let Some(action) =
++                    crate::ai::v4::capture_completion::continue_attack(world, step.player_id, skip)
++            {
++                return Some(action);
++            }
+             if completion
+                 && let Some(action) =
+                     crate::ai::v4::capture_completion::decide_action(world, step.player_id, skip)
+diff --git a/engine/src/ai/v4/capture_completion.rs b/engine/src/ai/v4/capture_completion.rs
+index 07e2894..102c0ad 100644
+--- a/engine/src/ai/v4/capture_completion.rs
++++ b/engine/src/ai/v4/capture_completion.rs
+@@ -25,6 +25,9 @@ use crate::systems::movement::{OccupantInfo, calculate_reachable_tiles};
+ use bevy_ecs::prelude::*;
+ use std::collections::BTreeSet;
+ 
++mod follow_up;
++pub(crate) use follow_up::continue_attack;
++
+ /// 試験スイッチ（`OPENWARS_V4_CAPTURE_COMPLETION_FIRST=1`）。
+ pub(crate) fn enabled() -> bool {
+     std::env::var("OPENWARS_V4_CAPTURE_COMPLETION_FIRST").as_deref() == Ok("1")
+@@ -247,7 +250,7 @@ pub(crate) fn decide_holder_action(
+ /// （同じマスは 1 体まで、大きい順に貪欲）。倒しきる攻撃には反撃がないので、仕上げ役は無傷で済む。
+ /// 候補の優先順: (直接だけでは倒せないか, この 1 発で実際に削れる HP × 価格)。
+ pub(crate) fn decide_softening_shot(
+-    world: &World,
++    world: &mut World,
+     player: PlayerId,
+     skip: &HashSet<Entity>,
+ ) -> Option<(Entity, AiCommand)> {
+@@ -357,6 +360,22 @@ pub(crate) fn decide_softening_shot(
+             }
+         }
+     }
++    if follow_up::enabled() {
++        let baseline = best
++            .filter(|((needed, _), ..)| *needed)
++            .map_or(0, |((_, value), ..)| value);
++        if let Some(candidate) = follow_up::select(
++            world,
++            player,
++            &all,
++            &occupied,
++            &directs,
++            baseline,
++            &direct_cache,
++        ) {
++            return Some(candidate.start(world, player));
++        }
++    }
+     if let Some(((true, _), shooter, position, target)) = best {
+         return Some((
+             shooter,
+diff --git a/engine/tests/v4_turn_probe.rs b/engine/tests/v4_turn_probe.rs
+index 9f0a520..3d428cd 100644
+--- a/engine/tests/v4_turn_probe.rs
++++ b/engine/tests/v4_turn_probe.rs
+@@ -8,6 +8,8 @@
+ //! 出力: 標準出力に `PROBE {"turn":..,"seed":..,"enemies_before":..,"enemies_after":..,"actions":[..]}`
+ #[path = "branch_sim.rs"]
+ mod branch_sim;
++#[path = "support/v4_dependency_probe.rs"]
++mod dependency_probe;
+ 
+ use bevy_ecs::prelude::*;
+ use engine::ai::ai_version::{AiVersion, PlayerAiSettings};
+@@ -16,6 +18,7 @@ use engine::components::*;
+ use engine::resources::master_data::MasterDataRegistry;
+ use engine::resources::*;
+ use std::collections::HashMap;
++use std::time::{Duration, Instant};
+ 
+ fn env_u32(name: &str, default: u32) -> u32 {
+     std::env::var(name)
+@@ -86,11 +89,14 @@ fn unit_states(world: &mut World) -> HashMap<Entity, UnitState> {
+ }
+ 
+ /// P2 の手番を最後まで進め、1 手ごとに「動いた自軍・HP が変わった敵」を記録する。
+-fn run_p2_turn(world: &mut World, schedule: &mut Schedule) -> Vec<serde_json::Value> {
++fn run_p2_turn(world: &mut World, schedule: &mut Schedule) -> (Vec<serde_json::Value>, Duration) {
+     let mut actions = Vec::new();
++    let mut thinking = Duration::ZERO;
+     for _ in 0..400 {
+         let before = unit_states(world);
++        let started = Instant::now();
+         let action = execute_ai_turn(world, PlayerId(2));
++        thinking += started.elapsed();
+         schedule.run(world);
+         let Some(action) = action else {
+             break;
+@@ -117,7 +123,7 @@ fn run_p2_turn(world: &mut World, schedule: &mut Schedule) -> Vec<serde_json::Va
+             break;
+         }
+     }
+-    actions
++    (actions, thinking)
+ }
+ 
+ fn enemies(world: &mut World) -> usize {
+@@ -169,7 +175,7 @@ fn v4_turn_probe() {
+         "盤面がログにない"
+     );
+     let before = enemies(&mut world);
+-    let actions = run_p2_turn(&mut world, &mut schedule);
++    let (actions, thinking) = run_p2_turn(&mut world, &mut schedule);
+     let after = enemies(&mut world);
+     // 手番後に残った敵（兵種・位置・HP）と、自軍の部隊の位置・HP
+     let remaining = world
+@@ -193,6 +199,7 @@ fn v4_turn_probe() {
+             "seed": seed,
+             "enemies_before": before,
+             "enemies_after": after,
++            "thinking_ms": thinking.as_secs_f64() * 1_000.0,
+             "actions": actions,
+             "units_after": remaining,
+         })
+diff --git a/engine/src/ai/v4/capture_completion/follow_up.rs b/engine/src/ai/v4/capture_completion/follow_up.rs
+new file mode 100644
+index 0000000..2136f25
+--- /dev/null
++++ b/engine/src/ai/v4/capture_completion/follow_up.rs
+@@ -0,0 +1,441 @@
++//! 試験: 射点を開けてから、既存の支援射撃の評価を使って攻撃する。
++
++use super::{UnitView, reachable, units};
++use crate::ai::command::AiCommand;
++use crate::ai::pruning::evaluate_attack_exchange;
++use crate::collections::{HashMap, HashSet};
++use crate::components::{Ammo, GridPosition, PlayerId};
++use crate::resources::{DamageChart, Map, MatchState, TurnNumber, master_data::MasterDataRegistry};
++use crate::systems::{combat::get_expected_damage, movement::OccupantInfo};
++use bevy_ecs::prelude::*;
++use std::collections::BTreeSet;
++
++type Cell = (usize, usize);
++type Board = HashMap<Cell, OccupantInfo>;
++type Action = (Entity, AiCommand);
++
++pub(super) fn enabled() -> bool {
++    std::env::var("OPENWARS_V4_FOLLOW_UP_ORDER").as_deref() == Ok("1")
++}
++
++#[derive(Clone, Copy)]
++struct FollowUp {
++    attacker: Entity,
++    firing_tile: GridPosition,
++    target: Entity,
++    support: Option<Entity>,
++}
++
++#[derive(Resource)]
++struct PendingFollowUp {
++    player: PlayerId,
++    turn: TurnNumber,
++    blocker: Entity,
++    plan: FollowUp,
++}
++
++pub(super) struct Candidate {
++    value: u64,
++    blocker: Option<Entity>,
++    action: Action,
++    plan: FollowUp,
++}
++
++impl Candidate {
++    pub(super) fn start(self, world: &mut World, player: PlayerId) -> Action {
++        if let Some(blocker) = self.blocker {
++            let turn = world.resource::<MatchState>().current_turn_number;
++            trace(world, "clear", &self.plan);
++            world.insert_resource(PendingFollowUp {
++                player,
++                turn,
++                blocker,
++                plan: self.plan,
++            });
++        } else {
++            trace(world, "already_open", &self.plan);
++        }
++        self.action
++    }
++}
++
++fn trace(world: &World, stage: &str, plan: &FollowUp) {
++    if std::env::var_os("OPENWARS_TRACE_FOLLOW_UP").is_some() {
++        use crate::components::Faction;
++        let pos = |entity| world.get::<GridPosition>(entity).map(|p| [p.x, p.y]);
++        eprintln!(
++            "TRACE_FOLLOW_UP {}",
++            serde_json::json!({
++                "stage": stage,
++                "player": world.get::<Faction>(plan.attacker).map(|f| f.0.0),
++                "attacker": pos(plan.attacker),
++                "firing_tile": [plan.firing_tile.x, plan.firing_tile.y],
++                "target": pos(plan.target),
++                "support": plan.support.and_then(pos),
++            })
++        );
++    }
++}
++
++/// 先行手の成功を盤面で確認し、残りの命令を発行する。手番をまたいで予約しない。
++pub(crate) fn continue_attack(
++    world: &mut World,
++    player: PlayerId,
++    skip: &HashSet<Entity>,
++) -> Option<Action> {
++    if !enabled() {
++        return None;
++    }
++    let pending = world.remove_resource::<PendingFollowUp>()?;
++    if pending.player != player
++        || pending.turn != world.resource::<MatchState>().current_turn_number
++    {
++        return None;
++    }
++    let map = world.resource::<Map>();
++    let registry = world.resource::<MasterDataRegistry>();
++    let chart = world.resource::<DamageChart>();
++    let all = units(world, skip);
++    if all.iter().any(|unit| unit.entity == pending.blocker) {
++        return None;
++    }
++    let FollowUp {
++        attacker,
++        firing_tile,
++        target,
++        support,
++    } = pending.plan;
++    let front = all
++        .iter()
++        .find(|unit| unit.entity == attacker && unit.available)?;
++    let foe = all
++        .iter()
++        .find(|unit| unit.entity == target && unit.owner != player)?;
++    let board = super::occupancy(all.iter());
++    if !can_fire_from(&board, front, firing_tile)
++        || !reachable(map, registry, &board, front).contains(&cell(firing_tile))
++    {
++        return None;
++    }
++    let direct = shot(world, chart, front, firing_tile, foe);
++    if direct == 0 {
++        return None;
++    }
++    if direct >= foe.hp {
++        trace(world, "finish", &pending.plan);
++        return Some(attack(front, firing_tile, foe));
++    }
++    let gun = all
++        .iter()
++        .find(|unit| Some(unit.entity) == support && unit.available)?;
++    if direct + shot(world, chart, gun, gun.position, foe) < foe.hp {
++        return None;
++    }
++    let action = attack(gun, gun.position, foe);
++    trace(world, "support", &pending.plan);
++    world.insert_resource(PendingFollowUp {
++        plan: FollowUp {
++            support: None,
++            ..pending.plan
++        },
++        ..pending
++    });
++    Some(action)
++}
++
++fn cell(pos: GridPosition) -> Cell {
++    (pos.x, pos.y)
++}
++
++fn can_fire_from(occupied: &Board, front: &UnitView, tile: GridPosition) -> bool {
++    tile == front.position || !occupied.contains_key(&cell(tile))
++}
++
++fn shot(
++    world: &World,
++    chart: &DamageChart,
++    actor: &UnitView,
++    from: GridPosition,
++    target: &UnitView,
++) -> u32 {
++    evaluate_attack_exchange(world, actor.entity, target.entity, from, chart)
++        .map_or(0, |exchange| exchange.expected_damage)
++}
++
++fn attack(actor: &UnitView, from: GridPosition, target: &UnitView) -> Action {
++    (
++        actor.entity,
++        AiCommand::Attack {
++            target_pos: from,
++            target_entity: target.entity,
++        },
++    )
++}
++
++struct PositionView<'a> {
++    world: &'a World,
++    map: &'a Map,
++    registry: &'a MasterDataRegistry,
++    chart: &'a DamageChart,
++    all: &'a [UnitView],
++    occupied: &'a Board,
++}
++
++impl PositionView<'_> {
++    /// 先行射撃で撃破できるかは、乱数による上乗せなしのダメージで判定する。
++    fn clears_with_one_shot(&self, gun: &UnitView, foe: &UnitView) -> bool {
++        let Some(ammo) = self.world.get::<Ammo>(gun.entity) else {
++            return false;
++        };
++        let defense = self
++            .map
++            .get_terrain(foe.position.x, foe.position.y)
++            .map_or(0, |terrain| {
++                self.registry.get_terrain_defense_bonus(terrain)
++            });
++        let distance = self.map.distance(
++            gun.position.x,
++            gun.position.y,
++            foe.position.x,
++            foe.position.y,
++        );
++        get_expected_damage(
++            &gun.stats,
++            gun.hp,
++            (ammo.ammo1, ammo.ammo2),
++            &foe.stats,
++            defense,
++            distance,
++            self.registry,
++            self.chart,
++            false,
++        ) >= foe.hp
++    }
++
++    fn merge(&self, blocker: &UnitView, front: &UnitView) -> Option<Action> {
++        let destinations = reachable(self.map, self.registry, self.occupied, blocker);
++        let receiver = self
++            .all
++            .iter()
++            .filter(|unit| {
++                unit.owner == blocker.owner
++                    && unit.entity != blocker.entity
++                    && unit.entity != front.entity
++                    && unit.stats.unit_type == blocker.stats.unit_type
++                    && unit.stats.max_cargo == 0
++                    && unit.hp + blocker.hp
++                        <= self
++                            .world
++                            .get::<crate::components::Health>(unit.entity)
++                            .map_or(0, |hp| hp.max)
++                    && destinations.contains(&cell(unit.position))
++            })
++            .max_by_key(|unit| {
++                (
++                    !unit.available,
++                    unit.hp,
++                    std::cmp::Reverse(unit.entity.to_bits()),
++                )
++            })?;
++        Some((
++            blocker.entity,
++            AiCommand::Merge {
++                target_pos: receiver.position,
++                target_entity: receiver.entity,
++            },
++        ))
++    }
++}
++
++/// 今は使えない射点を1体の撃破・合流で開ける候補だけを作る。
++/// 砲の候補同士は既存の支援射撃と同じ価格×与HP、合流は仕上げる攻撃の同じ値で比較する。
++pub(super) fn select(
++    world: &World,
++    player: PlayerId,
++    all: &[UnitView],
++    occupied: &Board,
++    directs: &[(&UnitView, BTreeSet<Cell>)],
++    baseline: u64,
++    direct_totals: &HashMap<Entity, u32>,
++) -> Option<Candidate> {
++    let board = PositionView {
++        world,
++        map: world.resource::<Map>(),
++        registry: world.resource::<MasterDataRegistry>(),
++        chart: world.resource::<DamageChart>(),
++        all,
++        occupied,
++    };
++    let foes = all
++        .iter()
++        .filter(|unit| unit.owner != player)
++        .collect::<Vec<_>>();
++    let guns = all
++        .iter()
++        .filter(|unit| unit.owner == player && unit.available && unit.stats.min_range > 1)
++        .collect::<Vec<_>>();
++    let mut best = None::<Candidate>;
++    // 同じ部隊・障害の到達範囲を、標的や射点を替えるたびに計算し直さない。
++    let mut opened_reach = HashMap::<(Entity, Entity), BTreeSet<Cell>>::default();
++    // 敵と砲の組は盤面ごとに一度だけ評価する。
++    let clearers = foes
++        .iter()
++        .map(|&foe| {
++            (
++                foe.entity,
++                guns.iter()
++                    .copied()
++                    .filter(|gun| board.clears_with_one_shot(gun, foe))
++                    .collect::<Vec<_>>(),
++            )
++        })
++        .collect::<HashMap<_, _>>();
++    for foe in foes.iter().copied() {
++        let threshold = |best: &Option<Candidate>| best.as_ref().map_or(baseline, |c| c.value);
++        let kill_value = u64::from(foe.hp) * u64::from(foe.stats.cost);
++        if kill_value <= threshold(&best) {
++            continue;
++        }
++        let adjacent = board.map.get_adjacent(foe.position.x, foe.position.y);
++        let direct_total = direct_totals.get(&foe.entity).copied().unwrap_or(0);
++        // 合流で射点を開けられても、同じ敵への合法な仕上げがあるならそちらを使う。
++        let immediate = directs.iter().find_map(|(front, current)| {
++            adjacent.iter().find_map(|&(x, y)| {
++                let tile = GridPosition { x, y };
++                (current.contains(&(x, y))
++                    && can_fire_from(occupied, front, tile)
++                    && shot(board.world, board.chart, front, tile, foe) >= foe.hp)
++                    .then_some((front, tile))
++            })
++        });
++        // 仕上げ役だけでは倒せず、実盤面の直接火力を足しても倒せない支援射撃を候補にする。
++        let support = guns
++            .iter()
++            .filter_map(|&gun| {
++                let damage = shot(board.world, board.chart, gun, gun.position, foe);
++                (damage > 0 && damage < foe.hp && damage + direct_total < foe.hp).then_some((
++                    u64::from(damage) * u64::from(foe.stats.cost),
++                    gun,
++                    damage,
++                ))
++            })
++            .collect::<Vec<_>>();
++
++        for &(front, ref current) in directs {
++            if board.map.distance(
++                front.position.x,
++                front.position.y,
++                foe.position.x,
++                foe.position.y,
++            ) > front.stats.max_movement.saturating_add(1)
++            {
++                continue;
++            }
++            for &(x, y) in &adjacent {
++                let tile = GridPosition { x, y };
++                if current.contains(&(x, y)) && can_fire_from(occupied, front, tile) {
++                    continue;
++                }
++                let direct = shot(board.world, board.chart, front, tile, foe);
++                if direct == 0 {
++                    continue;
++                }
++                if let Some(blocker) = all
++                    .iter()
++                    .find(|unit| unit.position == tile && unit.owner == player)
++                    && blocker.available
++                    && blocker.hp < front.hp
++                    && direct >= foe.hp
++                    && kill_value > threshold(&best)
++                    && shot(board.world, board.chart, blocker, tile, foe) < foe.hp
++                {
++                    let reach = opened_reach
++                        .entry((front.entity, blocker.entity))
++                        .or_insert_with(|| {
++                            let mut opened = occupied.clone();
++                            opened.remove(&(x, y));
++                            reachable(board.map, board.registry, &opened, front)
++                        });
++                    // 移動を伴う既存の攻撃は Squad に任せる。その場からの保持役の仕上げだけを拾う。
++                    if immediate.is_none_or(|(ready, from)| ready.position == from)
++                        && reach.contains(&(x, y))
++                        && let Some(action) = board.merge(blocker, front)
++                    {
++                        let (attacker, firing_tile, prerequisite, action) = immediate.map_or_else(
++                            || (front.entity, tile, Some(blocker.entity), action),
++                            |(ready, from)| (ready.entity, from, None, attack(ready, from, foe)),
++                        );
++                        best = Some(Candidate {
++                            value: kill_value,
++                            blocker: prerequisite,
++                            action,
++                            plan: FollowUp {
++                                attacker,
++                                firing_tile,
++                                target: foe.entity,
++                                support: None,
++                            },
++                        });
++                    }
++                }
++                if immediate.is_some()
++                    || occupied
++                        .get(&(x, y))
++                        .is_some_and(|info| info.player_id == player)
++                {
++                    continue;
++                }
++                for &(value, gun, damage) in &support {
++                    if value <= threshold(&best) || direct + damage < foe.hp {
++                        continue;
++                    }
++                    for blocker in foes
++                        .iter()
++                        .copied()
++                        .filter(|enemy| enemy.entity != foe.entity)
++                    {
++                        let Some(clearer) = clearers[&blocker.entity]
++                            .iter()
++                            .copied()
++                            .find(|unit| unit.entity != gun.entity)
++                        else {
++                            continue;
++                        };
++                        if (occupied.contains_key(&(x, y)) && blocker.position != tile)
++                            || board.map.distance(
++                                front.position.x,
++                                front.position.y,
++                                blocker.position.x,
++                                blocker.position.y,
++                            ) > front.stats.max_movement.saturating_add(1)
++                        {
++                            continue;
++                        }
++                        let reach = opened_reach
++                            .entry((front.entity, blocker.entity))
++                            .or_insert_with(|| {
++                                let mut opened = occupied.clone();
++                                opened.remove(&cell(blocker.position));
++                                reachable(board.map, board.registry, &opened, front)
++                            });
++                        if reach.contains(&(x, y)) {
++                            best = Some(Candidate {
++                                value,
++                                blocker: Some(blocker.entity),
++                                action: attack(clearer, clearer.position, blocker),
++                                plan: FollowUp {
++                                    attacker: front.entity,
++                                    firing_tile: tile,
++                                    target: foe.entity,
++                                    support: Some(gun.entity),
++                                },
++                            });
++                            break;
++                        }
++                    }
++                }
++            }
++        }
++    }
++    best
++}
+diff --git a/engine/tests/support/v4_dependency_probe.rs b/engine/tests/support/v4_dependency_probe.rs
+new file mode 100644
+index 0000000..bb372d2
+--- /dev/null
++++ b/engine/tests/support/v4_dependency_probe.rs
+@@ -0,0 +1,487 @@
++//! 人間戦の盤面で、後続の攻撃に必要な先行手を実行する診断。
++//! 後続の目標と射点はテストデータから与える。先行手は盤面から選ぶ。
++
++use super::{MasterDataRegistry, place_p2_start};
++use bevy_ecs::prelude::*;
++use engine::ai::pruning::evaluate_attack_exchange;
++use engine::ai::{AiCommand, AiVersion, PlayerAiSettings, execute_ai_command};
++use engine::collections::HashMap;
++use engine::components::*;
++use engine::resources::*;
++use engine::systems::merge::get_mergable_targets_at;
++use engine::systems::movement::{OccupantInfo, calculate_reachable_tiles};
++
++#[derive(Clone, Copy)]
++struct FollowUp {
++    attacker: Entity,
++    firing_tile: GridPosition,
++    target: Entity,
++    support: Option<Entity>,
++}
++
++#[derive(Debug)]
++enum Preparation {
++    Ready,
++    Act(Entity, AiCommand),
++    Blocked,
++}
++
++type Occupancy = HashMap<(usize, usize), (Entity, OccupantInfo)>;
++
++fn occupancy(world: &mut World) -> Occupancy {
++    world
++        .query_filtered::<(Entity, &GridPosition, &Faction, &UnitStats), Without<Transporting>>()
++        .iter(world)
++        .map(|(entity, pos, faction, stats)| {
++            (
++                (pos.x, pos.y),
++                (
++                    entity,
++                    OccupantInfo {
++                        player_id: faction.0,
++                        is_transport: stats.max_cargo > 0,
++                        unit_type: stats.unit_type,
++                        loadable_types: Vec::new(),
++                        free_slots: 0,
++                    },
++                ),
++            )
++        })
++        .collect()
++}
++
++fn available(world: &World, entity: Entity) -> bool {
++    world.get::<Health>(entity).is_some_and(|hp| hp.current > 0)
++        && !world.get::<HasMoved>(entity).is_some_and(|moved| moved.0)
++        && !world
++            .get::<ActionCompleted>(entity)
++            .is_some_and(|done| done.0)
++}
++
++fn reachable(world: &World, board: &Occupancy, entity: Entity, dest: GridPosition) -> bool {
++    let stats = world.get::<UnitStats>(entity).unwrap();
++    let pos = world.get::<GridPosition>(entity).unwrap();
++    let fuel = world.get::<Fuel>(entity).unwrap().current;
++    let player = world.get::<Faction>(entity).unwrap().0;
++    let occupied = board
++        .iter()
++        .map(|(pos, (_, info))| (*pos, info.clone()))
++        .collect();
++    calculate_reachable_tiles(
++        world.resource::<Map>(),
++        &occupied,
++        (pos.x, pos.y),
++        stats.movement_type,
++        stats.max_movement,
++        fuel,
++        player,
++        stats.unit_type,
++        world.resource::<MasterDataRegistry>(),
++    )
++    .contains(&(dest.x, dest.y))
++}
++
++fn damage(world: &World, actor: Entity, from: GridPosition, target: Entity) -> u32 {
++    if !available(world, actor) {
++        return 0;
++    }
++    evaluate_attack_exchange(world, actor, target, from, world.resource::<DamageChart>())
++        .map_or(0, |exchange| exchange.expected_damage)
++}
++
++/// この射点と支援役で、対象を倒せる見込みがあるか。
++fn can_finish(world: &World, board: &Occupancy, plan: FollowUp) -> bool {
++    let tile = plan.firing_tile;
++    let Some(target) = world.get::<GridPosition>(plan.target) else {
++        return false;
++    };
++    if world
++        .resource::<Map>()
++        .distance(tile.x, tile.y, target.x, target.y)
++        != 1
++        || board
++            .get(&(tile.x, tile.y))
++            .is_some_and(|(entity, _)| *entity != plan.attacker)
++        || !reachable(world, board, plan.attacker, tile)
++    {
++        return false;
++    }
++    let direct = damage(world, plan.attacker, tile, plan.target);
++    let support = plan.support.map_or(0, |gun| {
++        damage(
++            world,
++            gun,
++            *world.get::<GridPosition>(gun).unwrap(),
++            plan.target,
++        )
++    });
++    direct > 0 && direct + support >= world.get::<Health>(plan.target).unwrap().current
++}
++
++/// 障害を1体除いた場合だけ射点が使えるなら、その障害を解消する現在の合法手を選ぶ。
++fn prepare(world: &mut World, plan: FollowUp) -> Preparation {
++    let board = occupancy(world);
++    if can_finish(world, &board, plan) {
++        return Preparation::Ready;
++    }
++    let side = world.get::<Faction>(plan.attacker).unwrap().0;
++    let mut blockers = board
++        .iter()
++        .filter_map(|(&pos, &(entity, _))| {
++            (entity != plan.attacker && entity != plan.target && Some(entity) != plan.support)
++                .then_some((pos, entity))
++        })
++        .collect::<Vec<_>>();
++    blockers.sort_unstable_by_key(|(pos, _)| *pos);
++
++    for (pos, blocker) in blockers {
++        let mut opened = board.clone();
++        opened.remove(&pos);
++        if !can_finish(world, &opened, plan) {
++            continue;
++        }
++        if world.get::<Faction>(blocker).unwrap().0 != side {
++            // 支援役は本来の攻撃に残す。先行射撃は、その1発で倒せる見込みがある場合に限る。
++            let hp = world.get::<Health>(blocker).unwrap().current;
++            let shot = board
++                .iter()
++                .filter_map(|(&(x, y), (entity, info))| {
++                    if info.player_id != side
++                        || *entity == plan.attacker
++                        || Some(*entity) == plan.support
++                        || world.get::<UnitStats>(*entity)?.min_range <= 1
++                    {
++                        return None;
++                    }
++                    let from = GridPosition { x, y };
++                    (damage(world, *entity, from, blocker) >= hp).then_some((from, *entity))
++                })
++                .min_by_key(|(from, _)| (from.y, from.x));
++            if let Some((from, gun)) = shot {
++                return Preparation::Act(
++                    gun,
++                    AiCommand::Attack {
++                        target_pos: from,
++                        target_entity: blocker,
++                    },
++                );
++            }
++        } else if available(world, blocker) {
++            // 合流先の行動も消費するため、後続の攻撃役と支援役は合流先から外す。
++            let source_hp = world.get::<Health>(blocker).unwrap().current;
++            let destination = board
++                .iter()
++                .filter_map(|(&(x, y), (entity, info))| {
++                    if info.player_id != side
++                        || *entity == blocker
++                        || *entity == plan.attacker
++                        || Some(*entity) == plan.support
++                    {
++                        return None;
++                    }
++                    let target_hp = world.get::<Health>(*entity)?;
++                    let to = GridPosition { x, y };
++                    (source_hp + target_hp.current <= target_hp.max
++                        && reachable(world, &board, blocker, to))
++                    .then_some((target_hp.current, to, *entity))
++                })
++                .collect::<Vec<_>>();
++            let mut destination = destination;
++            destination.sort_unstable_by_key(|(hp, pos, _)| (std::cmp::Reverse(*hp), pos.y, pos.x));
++            for (_, to, receiver) in destination {
++                if get_mergable_targets_at(world, blocker, to).contains(&receiver) {
++                    return Preparation::Act(
++                        blocker,
++                        AiCommand::Merge {
++                            target_pos: to,
++                            target_entity: receiver,
++                        },
++                    );
++                }
++            }
++        }
++    }
++    Preparation::Blocked
++}
++
++fn human_board(turn: u32, seed: u64) -> (World, Schedule) {
++    let path = std::env::var("PROBE_LOG").expect("PROBE_LOG");
++    let log: serde_json::Value =
++        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
++    let result = &log["results"][0];
++    let md = MasterDataRegistry::load().unwrap();
++    let (mut world, schedule) = engine::setup::initialize_world_from_master_data_with_topology(
++        &md,
++        "map_42",
++        GridTopology::Hex,
++    )
++    .unwrap();
++    let mut settings = PlayerAiSettings::default();
++    settings.set_version(PlayerId(1), AiVersion::V200);
++    settings.set_version(PlayerId(2), AiVersion::V4);
++    world.insert_resource(settings);
++    world.insert_resource(GameRng::new(seed));
++    assert!(place_p2_start(
++        &mut world,
++        &md,
++        result["strategic_history"].as_array().unwrap(),
++        result["metrics"].as_array().unwrap(),
++        turn,
++        &mut std::collections::HashMap::new(),
++    ));
++    (world, schedule)
++}
++
++fn at(world: &mut World, x: usize, y: usize) -> Entity {
++    occupancy(world)[&(x, y)].0
++}
++
++fn issue(world: &mut World, schedule: &mut Schedule, actor: Entity, command: AiCommand) {
++    execute_ai_command(world, actor, command);
++    schedule.run(world);
++}
++
++fn attack(
++    world: &mut World,
++    schedule: &mut Schedule,
++    actor: Entity,
++    to: GridPosition,
++    target: Entity,
++) {
++    issue(
++        world,
++        schedule,
++        actor,
++        AiCommand::Attack {
++            target_pos: to,
++            target_entity: target,
++        },
++    );
++}
++
++/// 基準比較で重自走砲の標的が分かれた直前まで、連携攻撃版の6手を再現する。
++fn replay_t12_prefix(world: &mut World, schedule: &mut Schedule, blocker: Entity) {
++    let chip = at(world, 5, 5);
++    let second = at(world, 4, 6);
++    let second_target = at(world, 3, 8);
++    let line = at(world, 2, 6);
++    let capturer = at(world, 1, 9);
++    let first_rocket = at(world, 8, 5);
++    let first_rocket_target = at(world, 8, 7);
++    let second_rocket = at(world, 9, 5);
++    let second_rocket_target = at(world, 8, 8);
++    attack(world, schedule, chip, GridPosition { x: 4, y: 7 }, blocker);
++    attack(
++        world,
++        schedule,
++        second,
++        GridPosition { x: 2, y: 7 },
++        second_target,
++    );
++    issue(
++        world,
++        schedule,
++        line,
++        AiCommand::Wait {
++            target_pos: GridPosition { x: 1, y: 7 },
++        },
++    );
++    issue(
++        world,
++        schedule,
++        capturer,
++        AiCommand::Capture {
++            target_pos: GridPosition { x: 1, y: 9 },
++        },
++    );
++    attack(
++        world,
++        schedule,
++        first_rocket,
++        GridPosition { x: 8, y: 5 },
++        first_rocket_target,
++    );
++    attack(
++        world,
++        schedule,
++        second_rocket,
++        GridPosition { x: 9, y: 5 },
++        second_rocket_target,
++    );
++}
++
++#[test]
++#[ignore = "PROBE_LOG と V4 の試験スイッチを指定"]
++fn v4_chooses_a_follow_up_after_the_t12_prefix() {
++    let (mut world, mut schedule) = human_board(12, 1);
++    let blocker = at(&mut world, 5, 8);
++    let target = at(&mut world, 6, 9);
++    replay_t12_prefix(&mut world, &mut schedule, blocker);
++    for _ in 0..3 {
++        let action = engine::ai::execute_ai_turn(&mut world, PlayerId(2)).unwrap();
++        schedule.run(&mut world);
++        println!("{action}");
++    }
++    assert!(world.get::<Health>(blocker).is_none());
++    assert!(world.get::<Health>(target).is_none());
++}
++
++#[test]
++#[ignore = "PROBE_LOG と V4 の試験スイッチを指定"]
++fn v4_chooses_an_open_firing_tile_in_t9() {
++    let (mut world, mut schedule) = human_board(9, 1);
++    let target = at(&mut world, 8, 8);
++    let (actions, _) = super::run_p2_turn(&mut world, &mut schedule);
++    assert!(world.get::<Health>(target).is_none());
++    assert!(actions.iter().any(|action| {
++        action["actor"]
++            .as_array()
++            .unwrap()
++            .iter()
++            .any(|unit| unit["from"] == serde_json::json!([8, 7]))
++            && action["hit"]
++                .as_array()
++                .unwrap()
++                .iter()
++                .any(|hit| hit["pos"] == serde_json::json!([8, 8]) && hit["hp"][1] == 0)
++    }));
++}
++
++#[test]
++#[ignore = "人間ログの P2 開始盤面を PROBE_LOG に指定"]
++fn t12_clearing_fire_unlocks_the_anti_air_attack() {
++    let mut kills = 0;
++    for seed in 1..=12 {
++        let (mut world, mut schedule) = human_board(12, seed);
++        let blocker = at(&mut world, 5, 8);
++        let scout = at(&mut world, 5, 3);
++        let gun = at(&mut world, 7, 5);
++        let target = at(&mut world, 6, 9);
++        let tile = GridPosition { x: 6, y: 8 };
++        let plan = FollowUp {
++            attacker: scout,
++            firing_tile: tile,
++            target,
++            support: Some(gun),
++        };
++
++        // 先に削っても障害は残り、同じ先行射撃が必要になる。
++        let Preparation::Act(_, AiCommand::Attack { target_entity, .. }) =
++            prepare(&mut world, plan)
++        else {
++            panic!("削る前から進路を塞ぐ敵がいる");
++        };
++        assert_eq!(target_entity, blocker);
++        replay_t12_prefix(&mut world, &mut schedule, blocker);
++        assert!(world.get::<Health>(blocker).unwrap().current < 68);
++        if seed == 1 {
++            assert_eq!(world.get::<Health>(blocker).unwrap().current, 15);
++            assert_eq!(world.get::<Health>(target).unwrap().current, 100);
++        }
++        let Preparation::Act(rocket, command @ AiCommand::Attack { target_entity, .. }) =
++            prepare(&mut world, plan)
++        else {
++            panic!("削った後も先行射撃が必要")
++        };
++        assert_eq!(target_entity, blocker);
++        issue(&mut world, &mut schedule, rocket, command);
++        assert!(world.get::<Health>(blocker).is_none(), "seed {seed}");
++        assert!(matches!(prepare(&mut world, plan), Preparation::Ready));
++
++        // 開通しても後続が移動力を失った場合、成立しない手を予約しない。
++        let fuel = world.get::<Fuel>(scout).unwrap().current;
++        world.get_mut::<Fuel>(scout).unwrap().current = 0;
++        assert!(matches!(prepare(&mut world, plan), Preparation::Blocked));
++        world.get_mut::<Fuel>(scout).unwrap().current = fuel;
++
++        let gun_pos = *world.get::<GridPosition>(gun).unwrap();
++        attack(&mut world, &mut schedule, gun, gun_pos, target);
++        let hp_after_support = world.get::<Health>(target).unwrap().current;
++        let finish_estimate = damage(&world, scout, tile, target);
++        attack(&mut world, &mut schedule, scout, tile, target);
++        assert_eq!(world.get::<GridPosition>(scout), Some(&tile), "seed {seed}");
++        if let Some(health) = world.get::<Health>(target) {
++            assert!(health.current < hp_after_support);
++            println!(
++                "T12 seed {seed}: 支援後HP{hp_after_support}、装甲車の期待{finish_estimate}、撃破できず残りHP{}",
++                health.current
++            );
++        } else {
++            kills += 1;
++        }
++    }
++    assert!(kills > 0, "この射点から撃破まで成立する例がある");
++    println!("T12: 進路解放と連携射撃 12/12、撃破 {kills}/12");
++}
++
++#[test]
++#[ignore = "人間ログの P2 開始盤面を PROBE_LOG に指定"]
++fn t9_merge_unlocks_the_infantry_finisher() {
++    let mut finished_with_merge = 0;
++    let mut finished_with_rocket = 0;
++    for seed in 1..=12 {
++        let (mut world, mut schedule) = human_board(9, seed);
++        let blocker = at(&mut world, 7, 7);
++        let infantry = at(&mut world, 6, 6);
++        let receiver = at(&mut world, 6, 7);
++        let rocket = at(&mut world, 8, 5);
++        let target = at(&mut world, 8, 8);
++        let tile = GridPosition { x: 7, y: 7 };
++        let plan = FollowUp {
++            attacker: infantry,
++            firing_tile: tile,
++            target,
++            support: None,
++        };
++
++        // 射点を空けるだけでは倒せないうちは、合流をこの撃破の先行手にしない。
++        assert!(matches!(prepare(&mut world, plan), Preparation::Blocked));
++        // 基準プローブの1手目を再現してから同じロケットを撃つ。
++        let missiles = at(&mut world, 2, 5);
++        let helicopter = at(&mut world, 0, 7);
++        attack(
++            &mut world,
++            &mut schedule,
++            missiles,
++            GridPosition { x: 2, y: 5 },
++            helicopter,
++        );
++        attack(
++            &mut world,
++            &mut schedule,
++            rocket,
++            GridPosition { x: 8, y: 5 },
++            target,
++        );
++        if world.get::<Health>(target).is_none() {
++            // 砲撃で決着した場合、この撃破のために合流する必要はなくなる。
++            assert_ne!(seed, 1, "人間との比較に使った seed 1 では敵が残る");
++            assert!(matches!(prepare(&mut world, plan), Preparation::Blocked));
++            assert!(available(&world, blocker));
++            finished_with_rocket += 1;
++            continue;
++        }
++        let preparation = prepare(&mut world, plan);
++        let Preparation::Act(source, command @ AiCommand::Merge { target_entity, .. }) =
++            preparation
++        else {
++            panic!(
++                "seed {seed}: 射点を開ければ歩兵が仕上げられる: {preparation:?}, HP={:?}",
++                world.get::<Health>(target)
++            )
++        };
++        assert_eq!((source, target_entity), (blocker, receiver));
++        issue(&mut world, &mut schedule, source, command);
++        assert!(world.get::<Health>(blocker).is_none());
++        assert!(matches!(prepare(&mut world, plan), Preparation::Ready));
++        attack(&mut world, &mut schedule, infantry, tile, target);
++        assert_eq!(
++            world.get::<GridPosition>(infantry),
++            Some(&tile),
++            "seed {seed}"
++        );
++        assert!(world.get::<Health>(target).is_none(), "seed {seed}");
++        finished_with_merge += 1;
++    }
++    println!("T9: 合流後の撃破 {finished_with_merge} / ロケットだけで撃破 {finished_with_rocket}");
++}

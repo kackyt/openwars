@@ -1,0 +1,453 @@
+//! 試験: 乱数が最小でも倒しきれる直接攻撃（単独、または削り役＋仕上げ役の2体）を、
+//! 他の敵を倒せる部隊を温存する順に割り当てる（`OPENWARS_V4_SURE_KILL=1`、既定オフ）。
+//!
+//! - 撃破の判定は乱数の上乗せなしの基礎ダメージで行う（上乗せは 0 以上なので、どの seed でも撃破する）。
+//! - 部隊の「温存価値」は、その部隊が単独で倒しきれる敵の数（移動力+1の範囲、射点の空きは問わない）。
+//!   撃破の候補は、使う部隊の温存価値の合計が小さい順、同じなら撃破する敵の価格×HPが大きい順に選ぶ。
+//!   重い部隊が弱った敵の仕上げに使われ、その部隊しか倒せない敵が残るのを避ける。
+//! - 2体の組は削り役を先に撃ち、実盤面で残りHPを確かめてから仕上げ役を撃つ（手番をまたいで予約しない）。
+//! - 座標・手番・調整定数は使わない。毎回、現在の盤面から選び直す。
+
+use super::{UnitView, occupancy, reachable, units};
+use crate::ai::command::AiCommand;
+use crate::collections::{HashMap, HashSet};
+use crate::components::{GridPosition, PlayerId};
+use crate::resources::{DamageChart, Map, MatchState, TurnNumber, master_data::MasterDataRegistry};
+use crate::systems::combat::get_expected_damage;
+use bevy_ecs::prelude::*;
+use std::collections::BTreeSet;
+
+type Cell = (usize, usize);
+type Action = (Entity, AiCommand);
+
+pub(crate) fn enabled() -> bool {
+    std::env::var("OPENWARS_V4_SURE_KILL").as_deref() == Ok("1")
+}
+
+/// 削り役が撃った後に、同じ手番で撃つ仕上げ役。
+#[derive(Resource)]
+struct PendingFinish {
+    player: PlayerId,
+    turn: TurnNumber,
+    finisher: Entity,
+    tile: GridPosition,
+    target: Entity,
+}
+
+fn trace(stage: &str, detail: serde_json::Value) {
+    if std::env::var_os("OPENWARS_TRACE_SURE_KILL").is_some() {
+        eprintln!(
+            "TRACE_SURE_KILL {}",
+            serde_json::json!({"stage": stage, "detail": detail})
+        );
+    }
+}
+
+/// 乱数の上乗せなしの基礎ダメージ（隣接マスから撃つ直接攻撃）。
+fn base(
+    map: &Map,
+    registry: &MasterDataRegistry,
+    chart: &DamageChart,
+    a: &UnitView,
+    f: &UnitView,
+) -> u32 {
+    let defense = map
+        .get_terrain(f.position.x, f.position.y)
+        .map_or(0, |terrain| registry.get_terrain_defense_bonus(terrain));
+    get_expected_damage(
+        &a.stats,
+        a.hp,
+        (u32::MAX, u32::MAX),
+        &f.stats,
+        defense,
+        1,
+        registry,
+        chart,
+        false,
+    )
+}
+
+fn attack(actor: Entity, tile: GridPosition, target: Entity) -> Action {
+    (
+        actor,
+        AiCommand::Attack {
+            target_pos: tile,
+            target_entity: target,
+        },
+    )
+}
+
+/// 削り役の射撃が終わっていれば、仕上げ役の射撃を出す。残りHPが仕上げ役の最小ダメージを超えたら取りやめる。
+pub(crate) fn continue_finish(
+    world: &mut World,
+    player: PlayerId,
+    skip: &HashSet<Entity>,
+) -> Option<Action> {
+    if !enabled() {
+        return None;
+    }
+    let pending = world.remove_resource::<PendingFinish>()?;
+    if pending.player != player
+        || pending.turn != world.resource::<MatchState>().current_turn_number
+    {
+        return None;
+    }
+    let map = world.resource::<Map>();
+    let registry = world.resource::<MasterDataRegistry>();
+    let chart = world.resource::<DamageChart>();
+    let all = units(world, skip);
+    let finisher = all
+        .iter()
+        .find(|unit| unit.entity == pending.finisher && unit.available)?;
+    let target = all.iter().find(|unit| unit.entity == pending.target)?;
+    let board = occupancy(all.iter());
+    let tile = (pending.tile.x, pending.tile.y);
+    let usable = tile == (finisher.position.x, finisher.position.y)
+        || (!board.contains_key(&tile)
+            && reachable(map, registry, &board, finisher).contains(&tile));
+    let damage = base(map, registry, chart, finisher, target);
+    trace(
+        "finish",
+        serde_json::json!({"finisher": [finisher.position.x, finisher.position.y], "tile": tile,
+            "target": [target.position.x, target.position.y], "hp": target.hp, "base": damage, "usable": usable}),
+    );
+    (usable && damage >= target.hp).then(|| attack(finisher.entity, pending.tile, target.entity))
+}
+
+/// 1つの撃破案（単独なら `chip` が None）。
+struct Plan {
+    first: (Entity, GridPosition),
+    finish: Option<(Entity, GridPosition)>,
+    target: Entity,
+    key: (std::cmp::Reverse<u32>, u64, std::cmp::Reverse<u64>),
+}
+
+/// 確定撃破の次の1手。`holders` は陣地線のマスから動かさない部隊（その場からだけ撃つ）。
+pub(crate) fn decide(
+    world: &mut World,
+    player: PlayerId,
+    skip: &HashSet<Entity>,
+    holders: &HashSet<Entity>,
+) -> Option<Action> {
+    if !enabled() {
+        return None;
+    }
+    next_kill(world, player, skip, holders)
+}
+
+/// [`decide`] の本体（試験スイッチの判定を除く）。
+fn next_kill(
+    world: &mut World,
+    player: PlayerId,
+    skip: &HashSet<Entity>,
+    holders: &HashSet<Entity>,
+) -> Option<Action> {
+    let map = world.get_resource::<Map>()?;
+    let registry = world.get_resource::<MasterDataRegistry>()?;
+    let chart = world.get_resource::<DamageChart>()?;
+    let all = units(world, skip);
+    let board = occupancy(all.iter());
+    let foes = all.iter().filter(|u| u.owner != player).collect::<Vec<_>>();
+    let attackers = all
+        .iter()
+        .filter(|u| {
+            u.owner == player && u.available && u.stats.min_range <= 1 && u.stats.max_range >= 1
+        })
+        .collect::<Vec<_>>();
+    if foes.is_empty() || attackers.is_empty() {
+        return None;
+    }
+    // 基礎ダメージは部隊×敵で1回だけ求める
+    let damage = attackers
+        .iter()
+        .flat_map(|a| foes.iter().map(move |f| ((a.entity, f.entity), (*a, *f))))
+        .map(|(key, (a, f))| (key, base(map, registry, chart, a, f)))
+        .collect::<HashMap<_, _>>();
+    // 温存価値: 単独で倒しきれる敵の数（保持役は隣接する敵だけ）
+    let strength = attackers
+        .iter()
+        .map(|a| {
+            let range = if holders.contains(&a.entity) {
+                1
+            } else {
+                a.stats.max_movement.saturating_add(1)
+            };
+            let count = foes
+                .iter()
+                .filter(|f| {
+                    map.distance(a.position.x, a.position.y, f.position.x, f.position.y) <= range
+                        && damage[&(a.entity, f.entity)] >= f.hp
+                })
+                .count() as u32;
+            (a.entity, count)
+        })
+        .collect::<HashMap<_, _>>();
+    // 到達マスは移動できる部隊ごとに1回
+    let reach = attackers
+        .iter()
+        .filter(|a| !holders.contains(&a.entity))
+        .map(|a| (a.entity, reachable(map, registry, &board, a)))
+        .collect::<HashMap<Entity, BTreeSet<Cell>>>();
+    let tiles_for = |a: &UnitView, f: &UnitView| -> Vec<Cell> {
+        let own = (a.position.x, a.position.y);
+        map.get_adjacent(f.position.x, f.position.y)
+            .into_iter()
+            .filter(|&tile| {
+                tile == own
+                    || reach
+                        .get(&a.entity)
+                        .is_some_and(|cells| cells.contains(&tile) && !board.contains_key(&tile))
+            })
+            .collect()
+    };
+    let defense_of = |(x, y): Cell| {
+        map.get_terrain(x, y)
+            .map_or(0, |terrain| registry.get_terrain_defense_bonus(terrain))
+    };
+    // 防御の高いマスを選ぶ（同点は座標順）
+    let pick = |tiles: &[Cell], except: Option<Cell>| -> Option<Cell> {
+        tiles
+            .iter()
+            .copied()
+            .filter(|tile| Some(*tile) != except)
+            .max_by_key(|&(x, y)| (defense_of((x, y)), std::cmp::Reverse((y, x))))
+    };
+    let pos = |(x, y): Cell| GridPosition { x, y };
+    let mut best: Option<Plan> = None;
+    for f in foes.iter().copied() {
+        let value = u64::from(f.stats.cost) * u64::from(f.hp);
+        let options = attackers
+            .iter()
+            .copied()
+            .filter_map(|a| {
+                let d = damage[&(a.entity, f.entity)];
+                let tiles = tiles_for(a, f);
+                (d > 0 && !tiles.is_empty()).then_some((a, d, tiles))
+            })
+            .collect::<Vec<_>>();
+        let mut consider = |plan: Plan| {
+            if best.as_ref().is_none_or(|b| plan.key > b.key) {
+                best = Some(plan);
+            }
+        };
+        for (a, d, tiles) in &options {
+            if *d >= f.hp {
+                let tile = pick(tiles, None).unwrap();
+                consider(Plan {
+                    first: (a.entity, pos(tile)),
+                    finish: None,
+                    target: f.entity,
+                    key: (
+                        std::cmp::Reverse(strength[&a.entity]),
+                        value,
+                        std::cmp::Reverse(u64::from(a.stats.cost)),
+                    ),
+                });
+            }
+        }
+        // 2体の組: どちらも単独では倒せず、最小ダメージの合計で倒しきれる
+        for (i, (c, dc, tc)) in options.iter().enumerate() {
+            for (j, (g, dg, tg)) in options.iter().enumerate() {
+                if i == j || *dc >= f.hp || *dg >= f.hp || dc + dg < f.hp {
+                    continue;
+                }
+                // 同じ2体の順序違いは、基礎ダメージの小さい方を削り役にする
+                if dc > dg {
+                    continue;
+                }
+                let Some(finish_tile) = pick(tg, None) else {
+                    continue;
+                };
+                let Some(chip_tile) = pick(tc, Some(finish_tile)) else {
+                    continue;
+                };
+                consider(Plan {
+                    first: (c.entity, pos(chip_tile)),
+                    finish: Some((g.entity, pos(finish_tile))),
+                    target: f.entity,
+                    key: (
+                        std::cmp::Reverse(strength[&c.entity] + strength[&g.entity]),
+                        value,
+                        std::cmp::Reverse(u64::from(c.stats.cost + g.stats.cost)),
+                    ),
+                });
+            }
+        }
+    }
+    let plan = best?;
+    let at = |entity: Entity| {
+        all.iter()
+            .find(|u| u.entity == entity)
+            .map(|u| [u.position.x, u.position.y])
+    };
+    trace(
+        "plan",
+        serde_json::json!({
+            "first": at(plan.first.0), "first_tile": [plan.first.1.x, plan.first.1.y],
+            "finish": plan.finish.map(|(e, t)| (at(e), [t.x, t.y])),
+            "target": at(plan.target), "strength": plan.key.0.0, "value": plan.key.1,
+        }),
+    );
+    if let Some((finisher, tile)) = plan.finish {
+        let turn = world.resource::<MatchState>().current_turn_number;
+        world.insert_resource(PendingFinish {
+            player,
+            turn,
+            finisher,
+            tile,
+            target: plan.target,
+        });
+    }
+    Some(attack(plan.first.0, plan.first.1, plan.target))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::components::{ActionCompleted, Ammo, Faction, Fuel, HasMoved, Health, UnitId};
+    use crate::resources::master_data::UnitName;
+    use crate::resources::{GridTopology, Terrain, UnitType};
+
+    /// 平地だけの 8x7 の盤面（部隊なし）。
+    fn fixture() -> World {
+        let master = MasterDataRegistry::load().unwrap();
+        let (mut world, _) =
+            crate::setup::initialize_world_from_master_data(&master, "map_1").unwrap();
+        let entities: Vec<Entity> = world.query::<Entity>().iter(&world).collect();
+        for entity in entities {
+            world.despawn(entity);
+        }
+        world.insert_resource(Map {
+            width: 8,
+            height: 7,
+            tiles: vec![Terrain::Plains; 56],
+            topology: GridTopology::Square,
+        });
+        world
+    }
+
+    fn unit(world: &mut World, player: u32, kind: UnitType, (x, y): Cell, hp: u32) -> Entity {
+        let stats = world
+            .resource::<MasterDataRegistry>()
+            .create_unit_stats(&UnitName(kind.as_str().to_owned()))
+            .unwrap();
+        let id = UnitId(uuid::Uuid::from_u128(world.entities().len() as u128 + 1000));
+        world
+            .spawn((
+                id,
+                Faction(PlayerId(player)),
+                GridPosition { x, y },
+                Fuel {
+                    current: stats.max_fuel,
+                    max: stats.max_fuel,
+                },
+                Ammo {
+                    ammo1: stats.max_ammo1,
+                    max_ammo1: stats.max_ammo1,
+                    ammo2: stats.max_ammo2,
+                    max_ammo2: stats.max_ammo2,
+                },
+                stats,
+                Health {
+                    current: hp,
+                    max: 100,
+                },
+                HasMoved(false),
+                ActionCompleted(false),
+            ))
+            .id()
+    }
+
+    /// 乱数の上乗せなしの基礎ダメージ（平地の敵へ）。
+    fn base_of(world: &mut World, actor: Entity, target: Entity) -> u32 {
+        let all = units(world, &HashSet::default());
+        let find = |e: Entity| all.iter().find(|u| u.entity == e).unwrap();
+        base(
+            world.resource::<Map>(),
+            world.resource::<MasterDataRegistry>(),
+            world.resource::<DamageChart>(),
+            find(actor),
+            find(target),
+        )
+    }
+
+    fn target_of(action: &Action) -> Entity {
+        match action.1 {
+            AiCommand::Attack { target_entity, .. } => target_entity,
+            ref other => panic!("攻撃ではない: {other:?}"),
+        }
+    }
+
+    /// 弱った敵は、他の敵も倒せる装甲車ではなく、倒せる最小の部隊（歩兵）で仕上げる。
+    #[test]
+    fn weakest_sufficient_unit_finishes_and_strong_unit_is_saved() {
+        let mut world = fixture();
+        let infantry = unit(&mut world, 1, UnitType::Infantry, (1, 3), 100);
+        let car = unit(&mut world, 1, UnitType::Recon, (4, 0), 100);
+        let weak = unit(&mut world, 2, UnitType::Infantry, (3, 3), 1);
+        let tough = unit(&mut world, 2, UnitType::Infantry, (6, 3), 100);
+        // 歩兵では倒せず、装甲車なら倒せる HP にする
+        let infantry_damage = base_of(&mut world, infantry, tough);
+        let car_damage = base_of(&mut world, car, tough);
+        assert!(infantry_damage < car_damage);
+        world.get_mut::<Health>(tough).unwrap().current = car_damage;
+
+        let action = next_kill(
+            &mut world,
+            PlayerId(1),
+            &HashSet::default(),
+            &HashSet::default(),
+        )
+        .expect("確定撃破がある");
+        assert_eq!(action.0, infantry);
+        assert_eq!(target_of(&action), weak);
+    }
+
+    /// どちらも単独では倒せないが、最小ダメージの合計で倒せる2体は、弱い方が先に削り、強い方を仕上げに予約する。
+    #[test]
+    fn pair_chips_with_weaker_unit_and_reserves_finisher() {
+        let mut world = fixture();
+        let strong = unit(&mut world, 1, UnitType::Infantry, (2, 3), 100);
+        let weak = unit(&mut world, 1, UnitType::Infantry, (4, 1), 50);
+        let foe = unit(&mut world, 2, UnitType::Infantry, (4, 3), 100);
+        let strong_damage = base_of(&mut world, strong, foe);
+        let weak_damage = base_of(&mut world, weak, foe);
+        assert!(weak_damage < strong_damage);
+        world.get_mut::<Health>(foe).unwrap().current = strong_damage + weak_damage;
+
+        let action = next_kill(
+            &mut world,
+            PlayerId(1),
+            &HashSet::default(),
+            &HashSet::default(),
+        )
+        .expect("2体の組がある");
+        assert_eq!(action.0, weak);
+        assert_eq!(target_of(&action), foe);
+        let pending = world.resource::<PendingFinish>();
+        assert_eq!(pending.finisher, strong);
+        assert_eq!(pending.target, foe);
+    }
+
+    /// 最小ダメージの合計が1足りなければ、期待値では倒せても組を作らない。
+    #[test]
+    fn pair_short_by_one_is_not_planned() {
+        let mut world = fixture();
+        let strong = unit(&mut world, 1, UnitType::Infantry, (2, 3), 100);
+        let weak = unit(&mut world, 1, UnitType::Infantry, (4, 1), 50);
+        let foe = unit(&mut world, 2, UnitType::Infantry, (4, 3), 100);
+        let total = base_of(&mut world, strong, foe) + base_of(&mut world, weak, foe);
+        world.get_mut::<Health>(foe).unwrap().current = total + 1;
+
+        assert!(
+            next_kill(
+                &mut world,
+                PlayerId(1),
+                &HashSet::default(),
+                &HashSet::default()
+            )
+            .is_none()
+        );
+        assert!(world.get_resource::<PendingFinish>().is_none());
+    }
+}

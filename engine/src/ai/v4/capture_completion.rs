@@ -25,6 +25,10 @@ use crate::systems::movement::{OccupantInfo, calculate_reachable_tiles};
 use bevy_ecs::prelude::*;
 use std::collections::BTreeSet;
 
+mod follow_up;
+pub(crate) use follow_up::continue_attack;
+pub(crate) mod sure_kill;
+
 /// 試験スイッチ（`OPENWARS_V4_CAPTURE_COMPLETION_FIRST=1`）。
 pub(crate) fn enabled() -> bool {
     std::env::var("OPENWARS_V4_CAPTURE_COMPLETION_FIRST").as_deref() == Ok("1")
@@ -247,7 +251,7 @@ pub(crate) fn decide_holder_action(
 /// （同じマスは 1 体まで、大きい順に貪欲）。倒しきる攻撃には反撃がないので、仕上げ役は無傷で済む。
 /// 候補の優先順: (直接だけでは倒せないか, この 1 発で実際に削れる HP × 価格)。
 pub(crate) fn decide_softening_shot(
-    world: &World,
+    world: &mut World,
     player: PlayerId,
     skip: &HashSet<Entity>,
 ) -> Option<(Entity, AiCommand)> {
@@ -352,9 +356,51 @@ pub(crate) fn decide_softening_shot(
                 needs_shot,
                 u64::from(target.stats.cost) * u64::from(shot.min(target.hp)),
             );
+            // 診断: 支援射撃の候補ごとの判定値（行動は変えない）
+            if std::env::var_os("OPENWARS_TRACE_SOFTENING").is_some() {
+                eprintln!(
+                    "TRACE_SOFTENING {}",
+                    serde_json::json!({
+                        "stage": "candidate",
+                        "shooter": [shooter.position.x, shooter.position.y],
+                        "target": [target.position.x, target.position.y],
+                        "target_hp": target.hp,
+                        "shot": shot,
+                        "direct": direct,
+                        "needs_shot": needs_shot,
+                        "value": key.1,
+                    })
+                );
+            }
             if best.as_ref().is_none_or(|(k, ..)| key > *k) {
                 best = Some((key, shooter.entity, shooter.position, target.entity));
             }
+        }
+    }
+    if follow_up::enabled() {
+        let baseline = best
+            .filter(|((needed, _), ..)| *needed)
+            .map_or(0, |((_, value), ..)| value);
+        if let Some(candidate) = follow_up::select(
+            world,
+            player,
+            &all,
+            &occupied,
+            &directs,
+            baseline,
+            &direct_cache,
+        ) {
+            if std::env::var_os("OPENWARS_TRACE_SOFTENING").is_some() {
+                eprintln!(
+                    "TRACE_SOFTENING {}",
+                    serde_json::json!({
+                        "stage": "follow_up_chosen",
+                        "baseline": baseline,
+                        "value": candidate.value(),
+                    })
+                );
+            }
+            return Some(candidate.start(world, player));
         }
     }
     if let Some(((true, _), shooter, position, target)) = best {

@@ -8,6 +8,10 @@
 //! 出力: 標準出力に `PROBE {"turn":..,"seed":..,"enemies_before":..,"enemies_after":..,"actions":[..]}`
 #[path = "branch_sim.rs"]
 mod branch_sim;
+#[path = "support/v4_dependency_probe.rs"]
+mod dependency_probe;
+#[path = "support/human_turn_replay.rs"]
+mod human_turn_replay;
 
 use bevy_ecs::prelude::*;
 use engine::ai::ai_version::{AiVersion, PlayerAiSettings};
@@ -16,6 +20,7 @@ use engine::components::*;
 use engine::resources::master_data::MasterDataRegistry;
 use engine::resources::*;
 use std::collections::HashMap;
+use std::time::{Duration, Instant};
 
 fn env_u32(name: &str, default: u32) -> u32 {
     std::env::var(name)
@@ -86,11 +91,14 @@ fn unit_states(world: &mut World) -> HashMap<Entity, UnitState> {
 }
 
 /// P2 の手番を最後まで進め、1 手ごとに「動いた自軍・HP が変わった敵」を記録する。
-fn run_p2_turn(world: &mut World, schedule: &mut Schedule) -> Vec<serde_json::Value> {
+fn run_p2_turn(world: &mut World, schedule: &mut Schedule) -> (Vec<serde_json::Value>, Duration) {
     let mut actions = Vec::new();
+    let mut thinking = Duration::ZERO;
     for _ in 0..400 {
         let before = unit_states(world);
+        let started = Instant::now();
         let action = execute_ai_turn(world, PlayerId(2));
+        thinking += started.elapsed();
         schedule.run(world);
         let Some(action) = action else {
             break;
@@ -117,7 +125,7 @@ fn run_p2_turn(world: &mut World, schedule: &mut Schedule) -> Vec<serde_json::Va
             break;
         }
     }
-    actions
+    (actions, thinking)
 }
 
 fn enemies(world: &mut World) -> usize {
@@ -169,7 +177,7 @@ fn v4_turn_probe() {
         "盤面がログにない"
     );
     let before = enemies(&mut world);
-    let actions = run_p2_turn(&mut world, &mut schedule);
+    let (actions, thinking) = run_p2_turn(&mut world, &mut schedule);
     let after = enemies(&mut world);
     // 手番後に残った敵（兵種・位置・HP）と、自軍の部隊の位置・HP
     let remaining = world
@@ -193,6 +201,7 @@ fn v4_turn_probe() {
             "seed": seed,
             "enemies_before": before,
             "enemies_after": after,
+            "thinking_ms": thinking.as_secs_f64() * 1_000.0,
             "actions": actions,
             "units_after": remaining,
         })

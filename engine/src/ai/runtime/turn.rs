@@ -359,6 +359,22 @@ fn decide_normal_action(
             let completion = crate::ai::v4::capture_completion::enabled();
             if completion
                 && let Some(action) =
+                    crate::ai::v4::capture_completion::continue_attack(world, step.player_id, skip)
+            {
+                return Some(action);
+            }
+            // 試験: 確定撃破の2体の組で、削り役の後に仕上げ役を撃つ
+            if completion
+                && let Some(action) = crate::ai::v4::capture_completion::sure_kill::continue_finish(
+                    world,
+                    step.player_id,
+                    skip,
+                )
+            {
+                return Some(action);
+            }
+            if completion
+                && let Some(action) =
                     crate::ai::v4::capture_completion::decide_action(world, step.player_id, skip)
             {
                 return Some(action);
@@ -379,6 +395,17 @@ fn decide_normal_action(
             } else {
                 HashSet::default()
             };
+            // 試験: 乱数が最小でも倒しきれる直接攻撃を、他の敵を倒せる部隊を温存する順に割り当てる
+            if completion
+                && let Some(action) = crate::ai::v4::capture_completion::sure_kill::decide(
+                    world,
+                    step.player_id,
+                    skip,
+                    &holders,
+                )
+            {
+                return Some(action);
+            }
             let others = skip.union(&holders).copied().collect::<HashSet<_>>();
             let defense =
                 crate::ai::v4::home_defense::decide_action(world, step.player_id, &others);
