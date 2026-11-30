@@ -5,6 +5,9 @@
 //!
 //! 入力: `PROBE_LOG`（`human_p2start.py` が作る JSON。turn=t の盤面が T t の P2 手番開始時）、
 //! `PROBE_TURN`（指させる手番）、`PROBE_SEED`（乱数）、`PROBE_WARMUP`（記憶を温める手番数、既定 3）。
+//! 対照試験: `PROBE_FORCE`（例 `3,5>3,5@6,8;5,5>5,7@6,8`）を与えると、V4 の手番の前に、
+//! 「元の位置>移動先@攻撃する敵の位置」の命令を順に出す（`@` なしは待機）。敵が既にいなければ移動先で待機する。
+//! 座標は再現データの識別にだけ使う。
 //! 出力: 標準出力に `PROBE {"turn":..,"seed":..,"enemies_before":..,"enemies_after":..,"actions":[..]}`
 #[path = "branch_sim.rs"]
 mod branch_sim;
@@ -15,7 +18,7 @@ mod human_turn_replay;
 
 use bevy_ecs::prelude::*;
 use engine::ai::ai_version::{AiVersion, PlayerAiSettings};
-use engine::ai::execute_ai_turn;
+use engine::ai::{AiCommand, execute_ai_command, execute_ai_turn};
 use engine::components::*;
 use engine::resources::master_data::MasterDataRegistry;
 use engine::resources::*;
@@ -136,6 +139,64 @@ fn enemies(world: &mut World) -> usize {
         .count()
 }
 
+/// 対照試験の命令（`PROBE_FORCE`）を順に実行し、結果（命令・相手の HP 変化）を返す。
+fn run_forced(world: &mut World, schedule: &mut Schedule, spec: &str) -> Vec<serde_json::Value> {
+    let cell = |text: &str| -> (usize, usize) {
+        let (x, y) = text.split_once(',').expect("x,y");
+        (x.trim().parse().unwrap(), y.trim().parse().unwrap())
+    };
+    let at = |world: &mut World, (x, y): (usize, usize), player: u32| {
+        world
+            .query::<(Entity, &GridPosition, &Faction, &Health)>()
+            .iter(world)
+            .find(|(_, pos, faction, health)| {
+                pos.x == x && pos.y == y && faction.0 == PlayerId(player) && health.current > 0
+            })
+            .map(|(entity, ..)| entity)
+    };
+    let mut out = Vec::new();
+    for order in spec.split(';').filter(|order| !order.trim().is_empty()) {
+        let (from, rest) = order.split_once('>').expect("元の位置>移動先");
+        let (to, target) = match rest.split_once('@') {
+            Some((to, target)) => (cell(to), Some(cell(target))),
+            None => (cell(rest), None),
+        };
+        let Some(actor) = at(world, cell(from), 2) else {
+            out.push(serde_json::json!({"order": order, "status": "actor_missing"}));
+            continue;
+        };
+        let target_pos = GridPosition { x: to.0, y: to.1 };
+        let foe = target.and_then(|pos| at(world, pos, 1));
+        let command = match foe {
+            Some(target_entity) => AiCommand::Attack {
+                target_pos,
+                target_entity,
+            },
+            None => AiCommand::Wait { target_pos },
+        };
+        let before = unit_states(world);
+        execute_ai_command(world, actor, command);
+        schedule.run(world);
+        let after = unit_states(world);
+        let moved = after.get(&actor).is_none_or(|a| a.2 == to);
+        let hit = before
+            .iter()
+            .filter(|(_, b)| b.0 == 1)
+            .filter_map(|(e, b)| {
+                let hp_after = after.get(e).map_or(0, |a| a.3);
+                (hp_after != b.3).then(|| serde_json::json!({"pos": b.2, "hp": [b.3, hp_after]}))
+            })
+            .collect::<Vec<_>>();
+        let status = match (moved, target.is_some(), foe.is_some()) {
+            (false, ..) => "failed",
+            (true, true, false) => "target_missing",
+            _ => "ok",
+        };
+        out.push(serde_json::json!({"order": order, "status": status, "hit": hit}));
+    }
+    out
+}
+
 /// 手番後に残った部隊（所有者・兵種・位置・HP）。敵の残り方と自軍の状態の比較に使う。
 fn units_after(world: &mut World) -> Vec<serde_json::Value> {
     world
@@ -195,6 +256,9 @@ fn v4_turn_probe() {
         "盤面がログにない"
     );
     let before = enemies(&mut world);
+    let forced = std::env::var("PROBE_FORCE")
+        .map(|spec| run_forced(&mut world, &mut schedule, &spec))
+        .unwrap_or_default();
     let (actions, thinking) = run_p2_turn(&mut world, &mut schedule);
     let after = enemies(&mut world);
     let remaining = units_after(&mut world);
@@ -208,6 +272,7 @@ fn v4_turn_probe() {
             "thinking_ms": thinking.as_secs_f64() * 1_000.0,
             "actions": actions,
             "units_after": remaining,
+            "forced": forced,
         })
     );
 }
