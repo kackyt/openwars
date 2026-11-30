@@ -281,7 +281,23 @@ pub(crate) fn decide_squad_action_v4(
         }
     }
     if super::key_terrain::enabled() {
-        order.sort_by_key(|index| std::cmp::Reverse(batch.actions[*index].rank));
+        if crate::ai::v4::capture_completion::meaningful_ties() {
+            // 試験（`OPENWARS_V4_MEANINGFUL_TIES=1`）: 同じ順位なら、敵の首都に近い（前にいる）部隊から
+            // 動かす（前の部隊が動いてから、後ろの部隊が空いたマスへ入る）。それでも同じなら位置の順
+            // （部隊を作った順にはよらない）
+            let front = front_distances(world, player_id, &batch, &order);
+            order.sort_by_key(|index| {
+                (
+                    std::cmp::Reverse(batch.actions[*index].rank),
+                    front
+                        .get(index)
+                        .copied()
+                        .unwrap_or((u32::MAX, usize::MAX, usize::MAX)),
+                )
+            });
+        } else {
+            order.sort_by_key(|index| std::cmp::Reverse(batch.actions[*index].rank));
+        }
     }
     let support = stationary_support_dependencies(world, &batch, &order);
     let (root, selected) = super::execution_order::select(world, &batch, &order, &support)?;
@@ -290,6 +306,39 @@ pub(crate) fn decide_squad_action_v4(
         update_v4_squad_execution_cursor(world, player_id, owners[&selected]);
     }
     Some(batch.choose(world, selected))
+}
+
+/// 行動候補ごとの（敵の首都までの距離, 行, 列）。敵の首都がなければ距離は最大。
+fn front_distances(
+    world: &mut World,
+    player_id: PlayerId,
+    batch: &super::EvaluatedActions,
+    order: &[usize],
+) -> HashMap<usize, (u32, usize, usize)> {
+    let capitals = world
+        .query::<(&GridPosition, &crate::components::Property)>()
+        .iter(world)
+        .filter(|(_, property)| {
+            property.terrain == crate::resources::Terrain::Capital
+                && property.owner_id.is_some_and(|owner| owner != player_id)
+        })
+        .map(|(position, _)| *position)
+        .collect::<Vec<_>>();
+    let Some(map) = world.get_resource::<crate::resources::Map>() else {
+        return HashMap::default();
+    };
+    order
+        .iter()
+        .filter_map(|&index| {
+            let position = *world.get::<GridPosition>(batch.actions[index].entity)?;
+            let distance = capitals
+                .iter()
+                .map(|capital| map.distance(position.x, position.y, capital.x, capital.y))
+                .min()
+                .unwrap_or(u32::MAX);
+            Some((index, (distance, position.y, position.x)))
+        })
+        .collect()
 }
 
 /// 自軍の非Transport Squadを、任務優先度とSquadIdで安定ソートして返す。

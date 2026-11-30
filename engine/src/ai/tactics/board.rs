@@ -169,7 +169,7 @@ pub(crate) fn movable_units_and_occupancy(
             && !has_moved.0
             && !action_completed.0
         {
-            movable_units.push(entity);
+            movable_units.push((entity, *pos));
         }
         let free_slots = cargo
             .map(|capacity| capacity.max.saturating_sub(capacity.loaded.len() as u32))
@@ -185,7 +185,17 @@ pub(crate) fn movable_units_and_occupancy(
             },
         );
     }
-    (movable_units, occupancy)
+    // 試験（`OPENWARS_V4_MEANINGFUL_TIES=1`）: 評価の順（同点の決着）を部隊を作った順ではなく位置の順にする
+    if crate::ai::v4::capture_completion::meaningful_ties() {
+        movable_units.sort_by_key(|(_, pos)| (pos.y, pos.x));
+    }
+    (
+        movable_units
+            .into_iter()
+            .map(|(entity, _)| entity)
+            .collect(),
+        occupancy,
+    )
 }
 
 impl TacticalBoard {
@@ -301,7 +311,7 @@ fn observe_enemies(
     unit_costs: &HashMap<Entity, u32>,
     registry: &MasterDataRegistry,
 ) -> Vec<EnemyThreatInfo> {
-    world
+    let mut enemies = world
         .query::<(
             &GridPosition,
             &Faction,
@@ -329,5 +339,11 @@ fn observe_enemies(
                 ammo: ammo.map_or((0, 0), |ammo| (ammo.ammo1, ammo.ammo2)),
             },
         )
-        .collect()
+        .collect::<Vec<_>>();
+    // 試験（`OPENWARS_V4_MEANINGFUL_TIES=1`）: 敵の並び（最寄りの敵などの同点の決着）を、部隊を作った順
+    // ではなく位置の順にする
+    if crate::ai::v4::capture_completion::meaningful_ties() {
+        enemies.sort_by_key(|enemy| (enemy.position.y, enemy.position.x));
+    }
+    enemies
 }

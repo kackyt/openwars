@@ -274,8 +274,25 @@ fn collect_relief_groups(
             .into_iter()
             .map(|entity| (vec![entity], None)),
     );
-    forming_groups
-        .sort_by_key(|(entities, _)| entities.first().map_or(u64::MAX, |entity| entity.to_bits()));
+    // 試験（`OPENWARS_V4_MEANINGFUL_TIES=1`）: 退避の順（先に動く部隊が良い退避先を取る）を部隊の番号ではなく
+    // 位置の順にする
+    let ties = crate::ai::v4::capture_completion::meaningful_ties();
+    let rank = |entity: &Entity| {
+        if ties {
+            world
+                .get::<GridPosition>(*entity)
+                .map_or(u64::MAX, |p| ((p.y as u64) << 32) | p.x as u64)
+        } else {
+            entity.to_bits()
+        }
+    };
+    if ties {
+        // 分隊の部隊の集合はハッシュ集合で、走査順が部隊の番号で決まるので、グループの中も位置の順にする
+        for (entities, _) in forming_groups.iter_mut() {
+            entities.sort_by_key(|entity| rank(entity));
+        }
+    }
+    forming_groups.sort_by_key(|(entities, _)| entities.first().map_or(u64::MAX, rank));
     Some(forming_groups)
 }
 

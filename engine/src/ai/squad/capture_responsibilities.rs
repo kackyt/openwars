@@ -162,7 +162,23 @@ pub(super) fn campaign_assignment_capture_responsibilities(
     }
 
     let mut remaining = members.to_vec();
-    remaining.sort_by_key(|entity| entity.to_bits());
+    // 試験（`OPENWARS_V4_MEANINGFUL_TIES=1`）: 同点の決着を部隊の番号ではなく、HP の高い順（占領が速い）、
+    // 位置の順にする
+    let ties = crate::ai::v4::capture_completion::meaningful_ties();
+    let tie_key = |entity: &Entity| -> (std::cmp::Reverse<u32>, usize, usize, u64) {
+        if !ties {
+            return (std::cmp::Reverse(0), 0, 0, entity.to_bits());
+        }
+        let hp = world
+            .get::<crate::components::Health>(*entity)
+            .map_or(0, |hp| hp.current);
+        let position = world
+            .get::<GridPosition>(*entity)
+            .copied()
+            .unwrap_or(GridPosition { x: 0, y: 0 });
+        (std::cmp::Reverse(hp), position.y, position.x, 0)
+    };
+    remaining.sort_by_key(|entity| tie_key(entity));
     let mut responsibilities: Vec<CampaignResponsibility> = Vec::new();
 
     // 生産時に期限・経路まで検証して具体化したCapture任務は、次回Campaign分析の
@@ -268,7 +284,7 @@ pub(super) fn campaign_assignment_capture_responsibilities(
             .enumerate()
             .filter_map(|(index, member)| {
                 campaign_member_distance_to_position(world, *member, target, connectivity)
-                    .map(|distance| (index, (distance, member.to_bits())))
+                    .map(|distance| (index, (distance, tie_key(member))))
             })
             .min_by_key(|(_, score)| *score)
         else {

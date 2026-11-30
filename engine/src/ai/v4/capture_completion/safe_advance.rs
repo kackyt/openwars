@@ -56,8 +56,81 @@ pub(crate) fn survives(world: &World, player: PlayerId, unit: Entity, tile: Grid
     let Some(index) = all.iter().position(|view| view.entity == unit) else {
         return true;
     };
+    let origin = all[index].position;
+    // 動かす前の盤面での敵ごとの到達マス（同じ盤面の間は使い回す）
+    let board = fingerprint(map, &all);
+    let occupied = occupancy(all.iter());
+    BASE_REACH.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        if cache.as_ref().is_none_or(|(key, _)| *key != board) {
+            *cache = Some((board, HashMap::default()));
+        }
+        let (_, reaches) = cache.as_mut().unwrap();
+        for enemy in all
+            .iter()
+            .filter(|u| u.owner != player && u.stats.min_range <= 1)
+        {
+            reaches
+                .entry(enemy.entity)
+                .or_insert_with(|| reachable(map, registry, &occupied, enemy));
+        }
+    });
     all[index].position = tile;
-    !predicted_losses(map, registry, chart, &all, player).contains(&unit)
+    BASE_REACH.with(|cache| {
+        let cache = cache.borrow();
+        let base = cache.as_ref().map(|(_, reaches)| reaches);
+        // 部隊の元の位置からも新しい位置からも「移動力＋1」より遠い敵は、到達マスが変わらない
+        let moved = |enemy: &UnitView| {
+            let near = |cell: GridPosition| {
+                map.distance(enemy.position.x, enemy.position.y, cell.x, cell.y)
+                    <= enemy.stats.max_movement + 1
+            };
+            near(origin) || near(tile)
+        };
+        !predicted_losses(
+            map,
+            registry,
+            chart,
+            &all,
+            player,
+            |enemy, occupied| match base.and_then(|reaches| reaches.get(&enemy.entity)) {
+                Some(reach) if !moved(enemy) => reach.clone(),
+                _ => reachable(map, registry, occupied, enemy),
+            },
+        )
+        .contains(&unit)
+    })
+}
+
+/// 盤面の指紋と、その盤面での直接攻撃の敵ごとの到達マス。
+type ReachCache = Option<(u64, HashMap<Entity, std::collections::BTreeSet<Cell>>)>;
+
+thread_local! {
+    /// [`survives`] の使い回し（盤面が変わるまで）。
+    static BASE_REACH: std::cell::RefCell<ReachCache> = const { std::cell::RefCell::new(None) };
+}
+
+/// 盤面の指紋（マップの大きさ・形状・地形と、部隊ごとの番号・位置・HP・燃料・所属）。キャッシュは
+/// スレッドごとに残るので、別のマップや別の対局の盤面と取り違えないようにマップも含める。
+fn fingerprint(map: &Map, all: &[UnitView]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    (map.width, map.height, format!("{:?}", map.topology)).hash(&mut hasher);
+    for terrain in &map.tiles {
+        (*terrain as u8).hash(&mut hasher);
+    }
+    for unit in all {
+        (
+            unit.entity.to_bits(),
+            unit.position.x,
+            unit.position.y,
+            unit.hp,
+            unit.fuel,
+            unit.owner.0,
+        )
+            .hash(&mut hasher);
+    }
+    hasher.finish()
 }
 
 /// 次の敵手番に倒されると予測される自軍。
@@ -67,6 +140,10 @@ fn predicted_losses(
     chart: &DamageChart,
     all: &[UnitView],
     player: PlayerId,
+    reach_of: impl Fn(
+        &UnitView,
+        &HashMap<Cell, crate::systems::movement::OccupantInfo>,
+    ) -> std::collections::BTreeSet<Cell>,
 ) -> HashSet<Entity> {
     let occupied = occupancy(all.iter());
     let own = all.iter().filter(|u| u.owner == player).collect::<Vec<_>>();
@@ -112,7 +189,7 @@ fn predicted_losses(
         if !near {
             continue;
         }
-        let reach = reachable(map, registry, &occupied, enemy);
+        let reach = reach_of(enemy, &occupied);
         for (t, target) in own.iter().enumerate() {
             let tiles = map
                 .get_adjacent(target.position.x, target.position.y)

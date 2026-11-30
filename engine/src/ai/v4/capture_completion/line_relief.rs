@@ -35,6 +35,7 @@ pub(super) fn decide(
     line_cells: &[GridPosition],
 ) -> Option<(Entity, AiCommand)> {
     let on_line = |position: GridPosition| line_cells.contains(&position);
+    let ties = super::meaningful_ties();
     let is_holder = |i: usize| {
         pairs.iter().any(|&(pi, j)| {
             pi == i
@@ -49,13 +50,13 @@ pub(super) fn decide(
     idle.sort_by_key(|&i| {
         (
             std::cmp::Reverse(capturers[i].hp),
-            capturers[i].entity.to_bits(),
+            capturers[i].tie_rank(ties),
         )
     });
     let mut holders = (0..capturers.len())
         .filter(|&i| is_holder(i))
         .collect::<Vec<_>>();
-    holders.sort_by_key(|&i| (capturers[i].hp, capturers[i].entity.to_bits()));
+    holders.sort_by_key(|&i| (capturers[i].hp, capturers[i].tie_rank(ties)));
     for h in holders {
         let holder = capturers[h];
         let cell = (holder.position.x, holder.position.y);
@@ -90,7 +91,7 @@ pub(super) fn decide(
                 (
                     !unit.available,
                     unit.hp,
-                    std::cmp::Reverse(unit.entity.to_bits()),
+                    std::cmp::Reverse(unit.tie_rank(ties)),
                 )
             });
         let Some(receiver) = receiver else {

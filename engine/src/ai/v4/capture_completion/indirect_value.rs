@@ -11,7 +11,7 @@
 //! - 座標・手番・調整定数は使わない。
 
 use super::UnitView;
-use crate::collections::HashMap;
+use crate::collections::{HashMap, HashSet};
 use crate::components::{Ammo, Health, PlayerId};
 use crate::resources::{DamageChart, Map, master_data::MasterDataRegistry};
 use crate::systems::combat::get_expected_damage;
@@ -254,6 +254,7 @@ pub(super) fn best_shot(
     let valuer = Valuer::new(world, directs, occupied)?;
     let chart = valuer.chart;
     let mut best: Option<((bool, u64), Entity, crate::components::GridPosition, Entity)> = None;
+    let mut candidates: Vec<Shot> = Vec::new();
     // 敵ごとの「撃たない場合」の正味の価値は撃ち手によらないので1回だけ求める
     let mut without = HashMap::<Entity, u64>::default();
     for shooter in all
@@ -315,6 +316,9 @@ pub(super) fn best_shot(
                             ) > 0
                     }));
             let rank = (enables_kill, value);
+            if value > 0 {
+                candidates.push((rank, shooter, foe));
+            }
             let key = (rank, std::cmp::Reverse(shooter.entity.to_bits()));
             if value > 0
                 && best
@@ -325,7 +329,47 @@ pub(super) fn best_shot(
             }
         }
     }
+    if super::meaningful_ties() {
+        return break_ties(&candidates).map(|((_, value), shooter, foe)| {
+            (shooter.entity, shooter.position, foe.entity, value)
+        });
+    }
     best.map(|((_, value), shooter, position, foe)| (shooter, position, foe, value))
+}
+
+/// 射撃の候補（順位、撃ち手、標的）。
+type Shot<'a> = ((bool, u64), &'a UnitView, &'a UnitView);
+
+/// 試験（`OPENWARS_V4_MEANINGFUL_TIES=1`）: 順位が最大の射撃のうち、同点を意味のある基準で選ぶ。
+/// 1. 撃ち手の機会費用が小さい: その撃ち手がほかの敵を撃った場合の最良の順位が低い（ほかに撃つ先の
+///    ない撃ち手を先に使い、ほかでも役に立つ撃ち手を残す）。
+/// 2. 標的の取り合いが少ない: その敵を撃てるほかの撃ち手が少ない（今撃たないと撃てなくなる敵を先に）。
+/// 3. それでも同点なら位置（撃ち手、標的の順。Entity の番号にはよらない）。
+fn break_ties<'a>(candidates: &[Shot<'a>]) -> Option<Shot<'a>> {
+    let top = candidates.iter().map(|(rank, ..)| *rank).max()?;
+    candidates
+        .iter()
+        .filter(|(rank, ..)| *rank == top)
+        .min_by_key(|(_, shooter, foe)| {
+            let opportunity = candidates
+                .iter()
+                .filter(|(_, s, f)| s.entity == shooter.entity && f.entity != foe.entity)
+                .map(|(rank, ..)| *rank)
+                .max();
+            let others = candidates
+                .iter()
+                .filter(|(_, s, f)| f.entity == foe.entity && s.entity != shooter.entity)
+                .map(|(_, s, _)| s.entity)
+                .collect::<HashSet<_>>()
+                .len();
+            (
+                opportunity,
+                others,
+                shooter.tie_rank(true),
+                foe.tie_rank(true),
+            )
+        })
+        .copied()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -527,5 +571,83 @@ mod tests {
 
         assert_eq!(shoot_with(&world, true, false).map(|(t, _)| t), Some(cheap));
         assert_eq!(shoot_with(&world, true, true).map(|(t, _)| t), Some(costly));
+    }
+    /// 同点の決着（`OPENWARS_V4_MEANINGFUL_TIES`）のための盤面: ロケット2台と敵3体。`swap` なら部隊を
+    /// 作る順を入れ替える（部隊の番号が逆になる）。
+    fn tie_board(swap: bool) -> (World, [Entity; 5]) {
+        let mut world = fixture();
+        let spawn = |world: &mut World, which: usize| match which {
+            0 => unit(world, 1, UnitType::Rockets, (0, 0), 100),
+            1 => unit(world, 1, UnitType::Rockets, (6, 6), 100),
+            2 => unit(world, 2, UnitType::Infantry, (3, 0), 100),
+            3 => unit(world, 2, UnitType::Infantry, (3, 6), 100),
+            _ => unit(world, 2, UnitType::Infantry, (9, 6), 100),
+        };
+        let order = if swap {
+            [4, 3, 2, 1, 0]
+        } else {
+            [0, 1, 2, 3, 4]
+        };
+        let mut made = [Entity::PLACEHOLDER; 5];
+        for which in order {
+            made[which] = spawn(&mut world, which);
+        }
+        (world, made)
+    }
+
+    /// 同点なら、ほかに撃つ先のない撃ち手を使う（機会費用）。部隊の番号にはよらない。
+    #[test]
+    fn ties_use_the_shooter_without_other_targets() {
+        for swap in [false, true] {
+            let (world, [s1, s2, a, b, _]) = tie_board(swap);
+            let all = units(&world, &HashSet::default());
+            let view = |e: Entity| all.iter().find(|u| u.entity == e).unwrap();
+            // s1 は a と b（b は少し低い順位）を撃てる。s2 は a だけ
+            let candidates = vec![
+                ((true, 10), view(s1), view(a)),
+                ((true, 10), view(s2), view(a)),
+                ((true, 9), view(s1), view(b)),
+            ];
+            let (_, shooter, foe) = break_ties(&candidates).unwrap();
+            assert_eq!((shooter.entity, foe.entity), (s2, a), "swap={swap}");
+        }
+    }
+
+    /// 撃ち手の機会費用が同じなら、ほかの撃ち手が撃てない敵を先に撃つ（取り合いの少ない標的）。
+    #[test]
+    fn ties_shoot_the_target_no_one_else_can_reach() {
+        for swap in [false, true] {
+            let (world, [s1, s2, a, b, c]) = tie_board(swap);
+            let all = units(&world, &HashSet::default());
+            let view = |e: Entity| all.iter().find(|u| u.entity == e).unwrap();
+            // s1 は a と b、s2 は a と c を同じ順位で撃てる。a は2台で取り合い、b と c は1台だけ
+            let candidates = vec![
+                ((true, 10), view(s1), view(a)),
+                ((true, 10), view(s1), view(b)),
+                ((true, 10), view(s2), view(a)),
+                ((true, 10), view(s2), view(c)),
+            ];
+            let (_, _, foe) = break_ties(&candidates).unwrap();
+            assert_ne!(foe.entity, a, "swap={swap}");
+        }
+    }
+
+    /// 機会費用も取り合いも同じなら、位置の順（部隊の番号にはよらない）。
+    #[test]
+    fn remaining_ties_follow_position_not_entity_order() {
+        let mut chosen = Vec::new();
+        for swap in [false, true] {
+            let (world, [s1, s2, a, ..]) = tie_board(swap);
+            let all = units(&world, &HashSet::default());
+            let view = |e: Entity| all.iter().find(|u| u.entity == e).unwrap();
+            let candidates = vec![
+                ((true, 10), view(s1), view(a)),
+                ((true, 10), view(s2), view(a)),
+            ];
+            let (_, shooter, _) = break_ties(&candidates).unwrap();
+            chosen.push(*world.get::<GridPosition>(shooter.entity).unwrap());
+        }
+        assert_eq!(chosen[0], chosen[1]);
+        assert_eq!(chosen[0], GridPosition { x: 0, y: 0 });
     }
 }

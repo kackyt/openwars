@@ -58,7 +58,13 @@ impl AiTacticalSnapshot {
                 Option<&crate::components::Transporting>,
                 Option<&crate::components::CargoCapacity>,
             )>();
-            for (entity, position, faction, stats, ammo, transporting, cargo) in query.iter(world) {
+            let mut rows = query.iter(world).collect::<Vec<_>>();
+            // 試験（`OPENWARS_V4_MEANINGFUL_TIES=1`）: 部隊の並び（攻撃対象の候補などの順）を、部隊を作った
+            // 順ではなく位置の順にする（同点の決着が部隊の番号によらない）
+            if crate::ai::v4::capture_completion::meaningful_ties() {
+                rows.sort_by_key(|(_, position, ..)| (position.y, position.x));
+            }
+            for (entity, position, faction, stats, ammo, transporting, cargo) in rows {
                 let index = units.len();
                 units.push(TacticalSnapshotUnit {
                     entity,

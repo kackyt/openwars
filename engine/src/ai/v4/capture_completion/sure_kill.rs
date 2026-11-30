@@ -129,11 +129,51 @@ pub(crate) fn continue_finish(
 }
 
 /// 1つの撃破案（単独なら `chip` が None）。
+#[derive(Clone)]
 struct Plan {
     first: (Entity, GridPosition),
     finish: Option<(Entity, GridPosition)>,
     target: Entity,
     key: (std::cmp::Reverse<u32>, u64, std::cmp::Reverse<u64>),
+    /// 試験（`OPENWARS_V4_MEANINGFUL_TIES=1`）: `key` が同点のときの、敵の生産拠点・ほかの撃破案との
+    /// ぶつかりの次の決着（攻撃マスの防御が高い、位置の順）。
+    tie: (u32, std::cmp::Reverse<u64>),
+    /// 試験: 攻撃マスのうち敵の生産拠点の上にある数（立てば次の敵手番にそこで生産されない）。
+    sites: u32,
+}
+
+impl Plan {
+    /// この案が使う部隊と攻撃マス。
+    fn uses(&self) -> impl Iterator<Item = (Entity, GridPosition)> + '_ {
+        std::iter::once(self.first).chain(self.finish)
+    }
+
+    /// 標的の違う案と、部隊か攻撃マスを取り合うか。
+    fn conflicts(&self, other: &Plan) -> bool {
+        self.target != other.target
+            && self.uses().any(|(unit, tile)| {
+                other
+                    .uses()
+                    .any(|(other_unit, other_tile)| unit == other_unit || tile == other_tile)
+            })
+    }
+}
+
+/// 試験（`OPENWARS_V4_MEANINGFUL_TIES=1`）: `key` が最大の案のうち、
+/// 1. 攻撃マスが敵の生産拠点の上にある数が多い（敵の生産を止める。ユーザー方針: 敵の生産拠点を押さえる）、
+/// 2. ほかの撃破案（標的の違う案）と部隊や攻撃マスを取り合う数が少ない（その案を実行しても、ほかの撃破が
+///    成り立ったまま残りやすい）、
+/// 3. 攻撃マスの防御が高い、位置の順（部隊の番号にはよらない）の案を選ぶ。
+fn least_conflicting(plans: Vec<Plan>) -> Option<Plan> {
+    let top = plans.iter().map(|plan| plan.key).max()?;
+    plans
+        .iter()
+        .filter(|plan| plan.key == top)
+        .max_by_key(|plan| {
+            let conflicts = plans.iter().filter(|other| plan.conflicts(other)).count();
+            (plan.sites, std::cmp::Reverse(conflicts), plan.tie)
+        })
+        .cloned()
 }
 
 /// 確定撃破の次の1手。`holders` は陣地線のマスから動かさない部隊（その場からだけ撃つ）。
@@ -279,6 +319,14 @@ fn next_kill(
             .sum::<u64>();
         valuer.value(f, f.hp).checked_sub(loss).filter(|v| *v > 0)
     };
+    let ties = super::meaningful_ties();
+    let mut plans: Vec<Plan> = Vec::new();
+    let enemy_sites = if ties {
+        super::enemy_production_cells(world, player)
+    } else {
+        Vec::new()
+    };
+    let on_site = |tile: Cell| enemy_sites.iter().any(|site| (site.x, site.y) == tile) as u32;
     let mut best: Option<Plan> = None;
     for f in foes.iter().copied() {
         let options = attackers
@@ -291,7 +339,9 @@ fn next_kill(
             })
             .collect::<Vec<_>>();
         let mut consider = |plan: Plan| {
-            if best.as_ref().is_none_or(|b| plan.key > b.key) {
+            if ties {
+                plans.push(plan);
+            } else if best.as_ref().is_none_or(|b| plan.key > b.key) {
                 best = Some(plan);
             }
         };
@@ -310,6 +360,8 @@ fn next_kill(
                         value,
                         std::cmp::Reverse(u64::from(a.stats.cost)),
                     ),
+                    tie: (defense_of(tile), std::cmp::Reverse(a.tie_rank(true))),
+                    sites: on_site(tile),
                 });
             }
         }
@@ -343,11 +395,16 @@ fn next_kill(
                         value,
                         std::cmp::Reverse(u64::from(c.stats.cost + g.stats.cost)),
                     ),
+                    tie: (
+                        defense_of(chip_tile) + defense_of(finish_tile),
+                        std::cmp::Reverse(c.tie_rank(true).min(g.tie_rank(true))),
+                    ),
+                    sites: on_site(chip_tile) + on_site(finish_tile),
                 });
             }
         }
     }
-    let plan = best?;
+    let plan = if ties { least_conflicting(plans) } else { best }?;
     let at = |entity: Entity| {
         all.iter()
             .find(|u| u.entity == entity)
@@ -525,5 +582,31 @@ mod tests {
             .is_none()
         );
         assert!(world.get_resource::<PendingFinish>().is_none());
+    }
+
+    /// 同点の撃破案は、敵の生産拠点の上から撃つ案、次にほかの撃破案と部隊・攻撃マスを取り合わない案を選ぶ。
+    #[test]
+    fn least_conflicting_prefers_sites_then_fewer_conflicts() {
+        let mut world = World::new();
+        let [u1, u2, u3, t1, t2] = [(); 5].map(|_| world.spawn_empty().id());
+        let at = |x, y| GridPosition { x, y };
+        let plan = |unit, tile, target, sites| Plan {
+            first: (unit, tile),
+            finish: None,
+            target,
+            key: (std::cmp::Reverse(0), 100, std::cmp::Reverse(0)),
+            tie: (0, std::cmp::Reverse(0)),
+            sites,
+        };
+        // p1 と p2 は同じ敵 t1 への同点の案。p1 の攻撃マスは、別の敵 t2 への案 p3 と同じ
+        let p1 = plan(u1, at(1, 1), t1, 0);
+        let p2 = plan(u2, at(2, 2), t1, 0);
+        let p3 = plan(u3, at(1, 1), t2, 0);
+        let chosen = least_conflicting(vec![p1.clone(), p2.clone(), p3.clone()]).unwrap();
+        assert_eq!(chosen.first.0, u2, "取り合いのない案");
+        // p1 が敵の生産拠点の上から撃つなら、取り合いがあっても p1
+        let p1_site = plan(u1, at(1, 1), t1, 1);
+        let chosen = least_conflicting(vec![p1_site, p2, p3]).unwrap();
+        assert_eq!(chosen.first.0, u1, "敵の生産拠点の上");
     }
 }

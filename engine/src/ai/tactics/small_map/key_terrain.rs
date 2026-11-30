@@ -926,7 +926,28 @@ fn safe_advance(
             }
         })
         .collect::<Vec<_>>();
-    candidates.sort_by_key(|&((key, defense), pos)| (key, defense, pos.y, pos.x));
+    // 試験（`OPENWARS_V4_MEANINGFUL_TIES=1`）: 同じ評価のマスは、敵の首都に近い（前の）マスを先にする。
+    // 前へ出るのは次の手番に敵へ届くためで、行の小さい順（後ろのマス）で決めると前進の目的に反する
+    let ties = crate::ai::v4::capture_completion::meaningful_ties();
+    let capitals = tactical
+        .properties
+        .iter()
+        .filter(|(_, terrain, owner)| {
+            *terrain == crate::resources::Terrain::Capital && owner.is_some_and(|o| o != player)
+        })
+        .map(|(position, ..)| *position)
+        .collect::<Vec<_>>();
+    let front = |pos: GridPosition| -> u32 {
+        if !ties {
+            return 0;
+        }
+        capitals
+            .iter()
+            .map(|capital| map.distance(pos.x, pos.y, capital.x, capital.y))
+            .min()
+            .unwrap_or(0)
+    };
+    candidates.sort_by_key(|&((key, defense), pos)| (key, defense, front(pos), pos.y, pos.x));
     let survives = |tile: GridPosition| safe_advance::survives(world, player, state.entity, tile);
     if let Some((_, tile)) = candidates.into_iter().find(|&(_, tile)| survives(tile)) {
         best.replace(rank, AiCommand::Wait { target_pos: tile });

@@ -361,7 +361,7 @@ fn decide_normal_action(
                 && let Some(action) =
                     crate::ai::v4::capture_completion::continue_attack(world, step.player_id, skip)
             {
-                return Some(action);
+                return traced(world, "continue_attack", action);
             }
             // 試験: 確定撃破の2体の組で、削り役の後に仕上げ役を撃つ
             if completion
@@ -371,7 +371,7 @@ fn decide_normal_action(
                     skip,
                 )
             {
-                return Some(action);
+                return traced(world, "sure_kill_finish", action);
             }
             // 試験: 陣地線のマスを守る必要があるかを、この 1 手の盤面で 1 回だけ求めて保存する
             if completion && crate::ai::v4::capture_completion::line_need::enabled() {
@@ -387,7 +387,7 @@ fn decide_normal_action(
                     skip,
                 )
             {
-                return Some(action);
+                return traced(world, "clear_blockers", action);
             }
             // 占領役の割当はこの 1 手で 1 回だけ解き、行動・保持役・入線役をそこから使う
             let mut line_plan = if completion {
@@ -396,7 +396,7 @@ fn decide_normal_action(
                 Default::default()
             };
             if let Some(action) = line_plan.action.take() {
-                return Some(action);
+                return traced(world, "capture_plan", action);
             }
             // 試験: 保持役がとどめを刺せるように、間接部隊が先に削る
             if completion
@@ -407,7 +407,7 @@ fn decide_normal_action(
                     &line_plan,
                 )
             {
-                return Some(action);
+                return traced(world, "softening", action);
             }
             // 陣地線の保持役は、ほかの部隊（間接部隊など）が動き終えるまで他の層に渡さない
             let holders = std::mem::take(&mut line_plan.holders);
@@ -428,11 +428,11 @@ fn decide_normal_action(
                     &entrants,
                 )
             {
-                return Some(action);
+                return traced(world, "sure_kill", action);
             }
             // 試験: 後回しにした陣地線への入線（入線先から確定撃破できれば攻撃）
             if defer_lines && let Some(action) = line_plan.entry.take() {
-                return Some(action);
+                return traced(world, "line_entry", action);
             }
             let others = skip.union(&holders).copied().collect::<HashSet<_>>();
             let defense =
@@ -444,16 +444,37 @@ fn decide_normal_action(
             };
             let action = defense.or_else(|| decide_squad_action_v4(world, step.player_id, &others));
             trace_indirect_source(world, action.as_ref(), source);
+            if let Some(action) = action {
+                return traced(world, source, action);
+            }
             if action.is_none() && completion {
                 return crate::ai::v4::capture_completion::decide_holder_action(
                     world,
                     step.player_id,
                     &holders,
-                );
+                )
+                .and_then(|action| traced(world, "holder", action));
             }
-            action
+            None
         }
     }
+}
+
+/// 診断: `OPENWARS_TRACE_ACTION_SOURCE=1` のとき、小規模マップの各手をどの層が決めたかを stderr に出す
+/// （既定オフ。行動は変えない）。
+fn traced(world: &World, source: &str, action: (Entity, AiCommand)) -> Option<(Entity, AiCommand)> {
+    if std::env::var("OPENWARS_TRACE_ACTION_SOURCE").is_ok_and(|v| v == "1") {
+        let pos = world.get::<GridPosition>(action.0).copied();
+        eprintln!(
+            "TRACE_ACTION_SOURCE {}",
+            serde_json::json!({
+                "pos": pos.map(|p| [p.x, p.y]),
+                "source": source,
+                "command": format!("{:?}", action.1),
+            })
+        );
+    }
+    Some(action)
 }
 
 /// 診断: `OPENWARS_TRACE_INDIRECT=1` のとき、間接部隊の手をどの層が決めたかを stderr に出す（既定オフ）。

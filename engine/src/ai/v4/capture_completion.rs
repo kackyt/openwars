@@ -39,6 +39,27 @@ pub(crate) fn enabled() -> bool {
     std::env::var("OPENWARS_V4_CAPTURE_COMPLETION_FIRST").as_deref() == Ok("1")
 }
 
+/// 試験スイッチ（`OPENWARS_V4_MEANINGFUL_TIES=1`、既定オフ）: 評価が同点のときの決着を、部隊の Entity の
+/// 番号（生成順）ではなく意味のある基準で決める。
+///
+/// 番号で決めると、同じ盤面でも部隊を作った順で行動が変わる（HANDOFF「続き15」「続き16」: 同じ敵を撃てる
+/// ロケットが2台あると、番号の小さい方が撃ち、残った方の行動から手番全体が分かれた）。オンなら、
+/// 各層は機会費用（その部隊でなければできない仕事を優先する）などで決め、最後の決着は盤面上の位置で
+/// 決める（番号にはよらない）。
+pub(crate) fn meaningful_ties() -> bool {
+    std::env::var("OPENWARS_V4_MEANINGFUL_TIES").as_deref() == Ok("1")
+}
+
+/// 同点の最後の決着に使う部隊の順位（小さいほど先）。`ties`（[`meaningful_ties`]）なら盤面上の位置
+/// （行・列の順）、そうでなければ従来どおり Entity の番号。
+fn tie_rank(ties: bool, entity: Entity, position: GridPosition) -> u64 {
+    if ties {
+        ((position.y as u64) << 32) | position.x as u64
+    } else {
+        entity.to_bits()
+    }
+}
+
 struct UnitView {
     entity: Entity,
     position: GridPosition,
@@ -83,8 +104,16 @@ fn units(world: &World, skip: &HashSet<Entity>) -> Vec<UnitView> {
             })
         })
         .collect::<Vec<_>>();
-    result.sort_unstable_by_key(|unit| unit.entity.to_bits());
+    let ties = meaningful_ties();
+    result.sort_unstable_by_key(|unit| tie_rank(ties, unit.entity, unit.position));
     result
+}
+
+impl UnitView {
+    /// 同点の最後の決着に使う順位（[`tie_rank`]）。
+    fn tie_rank(&self, ties: bool) -> u64 {
+        tie_rank(ties, self.entity, self.position)
+    }
 }
 
 fn occupancy<'a>(
@@ -206,7 +235,14 @@ pub(crate) fn decide_holder_action(
     let chart = world.get_resource::<crate::resources::DamageChart>()?;
     let map = world.get_resource::<Map>()?;
     let mut ordered = holders.iter().copied().collect::<Vec<_>>();
-    ordered.sort_unstable_by_key(|entity| entity.to_bits());
+    let ties = meaningful_ties();
+    ordered.sort_unstable_by_key(|entity| {
+        let position = world
+            .get::<GridPosition>(*entity)
+            .copied()
+            .unwrap_or(GridPosition { x: 0, y: 0 });
+        tie_rank(ties, *entity, position)
+    });
     let entity = *ordered.first()?;
     let position = *world.get::<GridPosition>(entity)?;
     let mut best: Option<((bool, i64), Entity)> = None;
@@ -642,13 +678,51 @@ fn decide(world: &World, player: PlayerId, skip: &HashSet<Entity>) -> Option<Lin
 
     // 陣地線のマスと、次の敵手番に敵が入れるか（急ぎか）
     let line_cells = line_cells(world, player);
-    let enemy_reach = all
+    let ties = meaningful_ties();
+    // 地上の敵ごとの到達マス（陣地線の急ぎの判定と、試験 `MEANINGFUL_TIES` の危険度の判定に使う）
+    let enemy_reaches = all
         .iter()
         .filter(|unit| {
             unit.owner != player && unit.stats.movement_type != crate::resources::MovementType::Air
         })
-        .flat_map(|unit| reachable(map, registry, &occupied, unit))
+        .map(|unit| (unit, reachable(map, registry, &occupied, unit)))
+        .collect::<Vec<_>>();
+    let enemy_reach = enemy_reaches
+        .iter()
+        .flat_map(|(_, reach)| reach.iter().copied())
         .collect::<HashSet<_>>();
+    // 空の敵は地形にほぼ縛られないので、距離（移動力＋射程）で届くかを見積もる
+    let air_enemies = all
+        .iter()
+        .filter(|unit| {
+            ties && unit.owner != player
+                && unit.stats.movement_type == crate::resources::MovementType::Air
+        })
+        .collect::<Vec<_>>();
+    // 試験: マスの危険度 = 次の敵手番にそのマスを攻撃できる敵の数（直接攻撃は隣へ届くか、間接攻撃は
+    // 今の位置から射程内か。今の盤面で見積もる）
+    let threat = |cell: GridPosition| -> u64 {
+        enemy_reaches
+            .iter()
+            .filter(|(enemy, reach)| {
+                if enemy.stats.min_range > 1 {
+                    let distance = map.distance(enemy.position.x, enemy.position.y, cell.x, cell.y);
+                    (enemy.stats.min_range..=enemy.stats.max_range).contains(&distance)
+                } else {
+                    map.get_adjacent(cell.x, cell.y).into_iter().any(|tile| {
+                        tile == (enemy.position.x, enemy.position.y) || reach.contains(&tile)
+                    })
+                }
+            })
+            .count() as u64
+            + air_enemies
+                .iter()
+                .filter(|enemy| {
+                    map.distance(enemy.position.x, enemy.position.y, cell.x, cell.y)
+                        <= enemy.stats.max_movement + enemy.stats.max_range
+                })
+                .count() as u64
+    };
 
     let mut jobs = Vec::new();
     let max_power = crate::ai::v4::property_control::capture_power_from_hp(100);
@@ -719,6 +793,32 @@ fn decide(world: &World, player: PlayerId, skip: &HashSet<Entity>) -> Option<Lin
             capture_first,
         )
     };
+    // 試験（`OPENWARS_V4_MEANINGFUL_TIES=1`）: 段の重みが同じ割当の決着。歩兵と仕事の組ごとに
+    // 移動距離の短さ（近い仕事を近い歩兵へ。遠くの歩兵を引き抜くと、その歩兵の近くの仕事が空く）、
+    // 次に「HP × 仕事のマスの危険度」（強い歩兵を危ないマスへ。弱った歩兵は次の敵手番にほぼ倒される）を、
+    // 段の重みの下の桁に足す（段の辞書式の順は変えない）
+    const THREAT_CAP: u64 = 10;
+    const DISTANCE_CAP: u64 = 31;
+    let pair_unit = (DISTANCE_CAP + 1) * (100 * THREAT_CAP + 1);
+    let scale = pair_unit * total + 1;
+    let job_threat = if ties {
+        jobs.iter()
+            .map(|job| threat(job.position()).min(THREAT_CAP))
+            .collect::<Vec<_>>()
+    } else {
+        Vec::new()
+    };
+    let refine = |base: u64, unit: &UnitView, j: usize| -> u64 {
+        if !ties || base == 0 {
+            return base;
+        }
+        let cell = jobs[j].position();
+        let distance = u64::from(map.distance(unit.position.x, unit.position.y, cell.x, cell.y))
+            .min(DISTANCE_CAP);
+        base * scale
+            + (DISTANCE_CAP - distance) * (100 * THREAT_CAP + 1)
+            + u64::from(unit.hp.min(100)) * job_threat[j]
+    };
     // 入れ替えが要る完了占領は、少しだけ軽くする（同数なら入れ替えの少ない割当）
     let mut needs_swap = vec![vec![false; jobs.len()]; capturers.len()];
     // 歩兵ごとの到達マス（陣地線の交代でも使う）
@@ -726,94 +826,96 @@ fn decide(world: &World, player: PlayerId, skip: &HashSet<Entity>) -> Option<Lin
     for (i, unit) in capturers.iter().enumerate() {
         let power = crate::ai::v4::property_control::capture_power_from_hp(unit.hp);
         let reach = reachable(map, registry, &occupied, unit);
+        let mut pair_weight = |j: usize, job: &Job| -> u64 {
+            let position = job.position();
+            let key = (position.x, position.y);
+            let here = unit.position == position;
+            let free = !by_position.contains_key(&key) && reach.contains(&key);
+            match *job {
+                Job::Complete(_) => {
+                    let points = properties
+                        .iter()
+                        .find(|(p, _)| *p == position)
+                        .map_or(u32::MAX, |(_, points)| *points);
+                    if power < points {
+                        return 0;
+                    }
+                    if here || free {
+                        return tiered(*job);
+                    }
+                    // 乗っている味方を退かせれば入れるか
+                    match by_position.get(&key) {
+                        Some(occupant) if occupant.owner == player && occupant.available => {
+                            let mut without = occupied.clone();
+                            without.remove(&key);
+                            if reachable(map, registry, &without, unit).contains(&key) {
+                                needs_swap[i][j] = true;
+                                tiered(*job) - 1
+                            } else {
+                                0
+                            }
+                        }
+                        _ => 0,
+                    }
+                }
+                Job::Start(_, _) => {
+                    if !(here || free) {
+                        return 0;
+                    }
+                    let actions = crate::ai::v4::property_control::capture_actions_needed(
+                        properties
+                            .iter()
+                            .find(|(p, _)| *p == position)
+                            .map_or(u32::MAX, |(_, points)| *points),
+                        power,
+                    );
+                    if actions < 2 {
+                        return 0;
+                    }
+                    tiered(Job::Start(position, actions))
+                }
+                Job::UrgentLine(_) | Job::Line(_) => {
+                    if here || free {
+                        job.weight(total)
+                    } else {
+                        0
+                    }
+                }
+            }
+        };
         let row = jobs
             .iter()
             .enumerate()
-            .map(|(j, job)| {
-                let position = job.position();
-                let key = (position.x, position.y);
-                let here = unit.position == position;
-                let free = !by_position.contains_key(&key) && reach.contains(&key);
-                match *job {
-                    Job::Complete(_) => {
-                        let points = properties
-                            .iter()
-                            .find(|(p, _)| *p == position)
-                            .map_or(u32::MAX, |(_, points)| *points);
-                        if power < points {
-                            return 0;
-                        }
-                        if here || free {
-                            return tiered(*job);
-                        }
-                        // 乗っている味方を退かせれば入れるか
-                        match by_position.get(&key) {
-                            Some(occupant) if occupant.owner == player && occupant.available => {
-                                let mut without = occupied.clone();
-                                without.remove(&key);
-                                if reachable(map, registry, &without, unit).contains(&key) {
-                                    needs_swap[i][j] = true;
-                                    tiered(*job) - 1
-                                } else {
-                                    0
-                                }
-                            }
-                            _ => 0,
-                        }
-                    }
-                    Job::Start(_, _) => {
-                        if !(here || free) {
-                            return 0;
-                        }
-                        let actions = crate::ai::v4::property_control::capture_actions_needed(
-                            properties
-                                .iter()
-                                .find(|(p, _)| *p == position)
-                                .map_or(u32::MAX, |(_, points)| *points),
-                            power,
-                        );
-                        if actions < 2 {
-                            return 0;
-                        }
-                        tiered(Job::Start(position, actions))
-                    }
-                    Job::UrgentLine(_) | Job::Line(_) => {
-                        if here || free {
-                            job.weight(total)
-                        } else {
-                            0
-                        }
-                    }
-                }
-            })
+            .map(|(j, job)| refine(pair_weight(j, job), unit, j))
             .collect::<Vec<_>>();
         weights[i] = row;
         reaches.push(reach);
     }
 
     // 最大重みの対応づけ = 費用 (BIG - 重み) の最小費用割当。実行できない組は割当なしより悪くする
-    const BIG: u64 = 1 << 50;
+    // 試験 `MEANINGFUL_TIES` では重みが下の桁の分だけ大きくなるので、費用の上限も上げる
+    let big: u64 = if ties { 1 << 60 } else { 1 << 50 };
     let costs = weights
         .iter()
         .map(|row| {
             row.iter()
-                .map(|&w| if w == 0 { BIG * 2 } else { BIG - w })
+                .map(|&w| if w == 0 { big * 2 } else { big - w })
                 .collect::<Vec<_>>()
         })
         .collect::<Vec<_>>();
     let matching = if jobs.is_empty() {
         vec![None; capturers.len()]
     } else {
-        // 割当なしの列（費用 BIG）を歩兵の数だけ足し、誰も無理に割り当てないようにする
+        // 割当なしの列（費用 big）を歩兵の数だけ足し、誰も無理に割り当てないようにする
         let padded = costs
             .iter()
             .map(|row| {
                 let mut row = row.clone();
-                row.extend(std::iter::repeat_n(BIG, capturers.len()));
+                row.extend(std::iter::repeat_n(big, capturers.len()));
                 row
             })
             .collect::<Vec<_>>();
-        crate::ai::assignment_solver::min_cost_assignment(&padded, BIG * 2)
+        crate::ai::assignment_solver::min_cost_assignment(&padded, big * 2)
             .into_iter()
             .map(|j| j.filter(|&j| j < jobs.len()))
             .collect()
@@ -1157,6 +1259,7 @@ fn sure_kill_from(
     tile: GridPosition,
 ) -> Option<Entity> {
     let chart = world.get_resource::<crate::resources::DamageChart>()?;
+    let ties = meaningful_ties();
     map.get_adjacent(tile.x, tile.y)
         .into_iter()
         .filter_map(|cell| by_position.get(&cell))
@@ -1180,7 +1283,7 @@ fn sure_kill_from(
         .max_by_key(|foe| {
             (
                 u64::from(foe.stats.cost) * u64::from(foe.hp),
-                std::cmp::Reverse(foe.entity.to_bits()),
+                std::cmp::Reverse(foe.tie_rank(ties)),
             )
         })
         .map(|foe| foe.entity)
@@ -1189,6 +1292,21 @@ fn sure_kill_from(
 #[cfg(test)]
 mod tiered_tests {
     use super::*;
+
+    /// 同点の最後の決着の順位: 試験がオンなら位置（行、列）の順で、部隊の番号にはよらない。
+    #[test]
+    fn tie_rank_orders_by_position_when_meaningful() {
+        let mut world = World::new();
+        let early = world.spawn_empty().id();
+        let late = world.spawn_empty().id();
+        let front = GridPosition { x: 5, y: 2 };
+        let back = GridPosition { x: 1, y: 3 };
+        // 位置: 行の小さい方が先（番号の大小と逆でも）
+        assert!(tie_rank(true, late, front) < tie_rank(true, early, back));
+        assert!(tie_rank(true, early, front) < tie_rank(true, late, back));
+        // オフなら従来どおり番号の順
+        assert!(tie_rank(false, early, back) < tie_rank(false, late, front));
+    }
 
     /// 段: 占領を終える > 生産拠点で始める > 急ぎの陣地線 > 生産拠点以外で始める。各段は下の段を
     /// 全員が受け持っても上回る（辞書式）。
