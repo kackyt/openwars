@@ -14,7 +14,7 @@ for t in range(5,14):
     pending=None
     for e in [x for x in ev if x['turn']==t and x['player']==2]:
         k=e['event']
-        if k=='UnitProduced': break
+        if k=='UnitProduced': continue
         if k=='UnitMoved':
             pending=e; continue
         if k=='UnitAttacked' and pending and pending['entity'] in units and e['defender'] in units:
@@ -47,7 +47,7 @@ for t in range(5,14):
     pending=None
     for e in [x for x in ev if x['turn']==t and x['player']==2]:
         k=e['event']
-        if k=='UnitProduced': break
+        if k=='UnitProduced': continue
         if k=='UnitMoved':
             pending=e
             continue

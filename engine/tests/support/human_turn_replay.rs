@@ -48,7 +48,8 @@ fn pos(value: &serde_json::Value) -> (usize, usize) {
     )
 }
 
-/// 指定手番の P2 の命令列を、UnitMoved とその直後の結果イベントの組から復元する。生産は含めない。
+/// 指定手番の P2 の命令列を、UnitMoved とその直後の結果イベントの組から復元する。生産は含めない
+/// （生産の後の命令も読む）。
 fn human_orders(path: &str, turn: u64) -> Vec<HumanOrder> {
     let mut orders = Vec::new();
     let mut pending: Option<(u64, (usize, usize))> = None;
@@ -89,7 +90,8 @@ fn human_orders(path: &str, turn: u64) -> Vec<HumanOrder> {
                     });
                 }
             }
-            "UnitProduced" => break,
+            // 人間は手番の途中でも生産する（T9 は移動 26 件のうち 13 件が最初の生産の後）。
+            // 生産した部隊はその手番に動けないので、生産は再生せずに読み進める
             _ => {}
         }
     }

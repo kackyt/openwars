@@ -33,7 +33,7 @@ for t in range(8,14):
         elif pending and e['event'] in ('UnitAttacked','UnitWaited','PropertyCaptureProgressed','PropertyCaptured','UnitMerged'):
             kind={'UnitAttacked':'attack','UnitWaited':'move','UnitMerged':'merge'}.get(e['event'],'capture')
             act[pending[0]]=(pending[1],kind); pending=None
-        elif e['event']=='UnitProduced': break
+        elif e['event']=='UnitProduced': continue
     ev_t=[e for e in ev if e['turn']==t and e['player']==2]
     merged={(e.get('x'),e.get('y')) for e in ev_t if e['event']=='UnitMerged'}
     endocc={(u['x'],u['y']):u for u in end}

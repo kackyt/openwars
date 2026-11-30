@@ -50,7 +50,7 @@ def human():
         moves={}; pending=None
         for e in ev:
             if e['turn']!=t or e['player']!=2: continue
-            if e['event']=='UnitProduced': break
+            if e['event']=='UnitProduced': continue
             if e['event']=='UnitMoved': pending=e
             elif pending and e['event'] in ('UnitAttacked','UnitWaited','PropertyCaptureProgressed','PropertyCaptured','UnitMerged'):
                 kind={'UnitAttacked':'attack','UnitWaited':'wait','UnitMerged':'merge'}.get(e['event'],'capture')
