@@ -550,8 +550,8 @@ fn evaluate_unit(
         && std::env::var("OPENWARS_TRACE_KEY_TERRAIN").is_ok_and(|v| v == "1");
     let mut beyond_front = BestAction::default();
     // 試験（安全な前進）: 前線より先でないマス（自陣側か前線上）での最良の待機
-    let safe_advance_on =
-        crate::ai::v4::capture_completion::safe_advance::enabled() && state.stats.min_range <= 1;
+    let safe_advance_on = crate::ai::v4::capture_completion::safe_advance::enabled()
+        && state.stats.movement_type != crate::resources::MovementType::Air;
     let mut rear_wait = BestAction::default();
 
     for &(x, y) in &unit.candidate_tiles {
@@ -768,9 +768,42 @@ fn evaluate_unit(
     best
 }
 
-/// 安全な前進（`OPENWARS_V4_SAFE_ADVANCE=1`）。最良の手が待機（守る必要のある前線のマス以外）で、
-/// 元気な直接攻撃の部隊なら、前線より先で占領できる拠点の上か隣のマスを、拠点に近い順・地形防御の
-/// 高い順に試し、次の敵手番に倒されない最初のマスへ待機先を替える。優先度と評価値は元の待機のまま。
+/// その部隊が敵 `enemy` に、距離 `distance` から損害を与えられるか（乱数の上乗せなし）。
+fn can_hit(
+    tactical: &TacticalBoard,
+    state: &UnitState,
+    enemy: &crate::ai::threat::EnemyThreatInfo,
+    distance: u32,
+) -> bool {
+    let Ok(stats) = tactical
+        .registry
+        .create_unit_stats(&crate::resources::master_data::UnitName(
+            enemy.unit_type.as_str().to_owned(),
+        ))
+    else {
+        return false;
+    };
+    crate::systems::combat::get_expected_damage(
+        &state.stats,
+        state.hp,
+        state.ammo,
+        &stats,
+        0,
+        distance,
+        &tactical.registry,
+        &tactical.damage_chart,
+        false,
+    ) > 0
+}
+
+/// 安全な前進（`OPENWARS_V4_SAFE_ADVANCE=1`）。最良の手が待機（守る必要のある前線のマス以外）になった
+/// 元気な部隊（航空部隊を除く）は、次の手番に占領・攻撃できる前のマスのうち、次の敵手番に倒されない
+/// 最初のマスへ待機先を替える。優先度と評価値は元の待機のまま。
+/// - 直接攻撃の部隊: 前線より先で、占領できる拠点の上か隣（占領できる部隊だけ）か、攻撃できる敵の隣へ
+///   次の手番に届くマス。拠点や敵に近い順、地形防御の高い順に試す。
+/// - 間接部隊: 次の手番に動かずに撃てる敵が射程に入るマス（射程に入る敵の多い順、地形防御の高い順）。
+///   今の待機先ですでに敵が射程に入るなら動かさない。
+///
 /// 安全な前のマスがなく、最良の待機が前線より先の倒されるマスなら、前線上か自陣側での最良の待機
 /// （`rear_wait`）に替える（人間は倒されるマスへ待機で出ない）。
 fn safe_advance(
@@ -782,9 +815,7 @@ fn safe_advance(
     best: &mut BestAction,
 ) {
     let state = &unit.state;
-    if state.stats.min_range > 1
-        || state.stats.movement_type == crate::resources::MovementType::Air
-        || state.combat_ineffective
+    if state.stats.movement_type == crate::resources::MovementType::Air || state.combat_ineffective
     {
         return;
     }
@@ -803,52 +834,85 @@ fn safe_advance(
     }
     let tactical = &board.tactical;
     let player = tactical.player_id;
-    // 占領できる拠点（自軍の所有でない）
-    let capturable = tactical
-        .properties
-        .iter()
-        .filter(|(_, _, owner)| *owner != Some(player))
-        .map(|(pos, ..)| *pos)
-        .collect::<Vec<_>>();
-    if capturable.is_empty() {
-        return;
-    }
     let map = &tactical.map;
-    let to_property = |pos: GridPosition| {
-        capturable
+    let indirect = state.stats.min_range > 1;
+    // 攻撃できる敵（直接攻撃は隣から、間接攻撃は最小射程から）
+    let targets = tactical
+        .enemies
+        .iter()
+        .filter(|enemy| {
+            can_hit(
+                tactical,
+                state,
+                enemy,
+                if indirect { state.stats.min_range } else { 1 },
+            )
+        })
+        .map(|enemy| enemy.position)
+        .collect::<Vec<_>>();
+    let in_range = |pos: GridPosition| {
+        targets
             .iter()
-            .map(|p| map.distance(pos.x, pos.y, p.x, p.y))
+            .filter(|t| {
+                (state.stats.min_range..=state.stats.max_range)
+                    .contains(&map.distance(pos.x, pos.y, t.x, t.y))
+            })
+            .count()
+    };
+    // 占領できる拠点（自軍の所有でない、占領できる部隊だけ）
+    let capturable = if state.stats.can_capture {
+        tactical
+            .properties
+            .iter()
+            .filter(|(_, _, owner)| *owner != Some(player))
+            .map(|(pos, ..)| *pos)
+            .collect::<Vec<_>>()
+    } else {
+        Vec::new()
+    };
+    let nearest = |pos: GridPosition, cells: &[GridPosition]| {
+        cells
+            .iter()
+            .map(|c| map.distance(pos.x, pos.y, c.x, c.y))
             .min()
             .unwrap_or(u32::MAX)
     };
+    if indirect && in_range(target_pos) > 0 {
+        return;
+    }
     let mut candidates = unit
         .candidate_tiles
         .iter()
         .map(|&(x, y)| GridPosition { x, y })
         .filter(|&pos| {
             pos != state.position
-                && !context.front_line.contains(&pos)
-                && !context.is_behind_front(map, pos)
                 && !board.own_production.contains((pos.x, pos.y))
-                && to_property(pos) <= 1
                 && tactical
                     .action_targets
                     .action_targets_at(state.entity, &state.stats, pos, true)
                     .can_wait
         })
+        .filter_map(|pos| {
+            let defense = std::cmp::Reverse(terrain_defense_bonus(tactical, pos));
+            if indirect {
+                let count = in_range(pos) as u32;
+                (count > 0).then_some(((u32::MAX - count, defense), pos))
+            } else {
+                if context.front_line.contains(&pos) || context.is_behind_front(map, pos) {
+                    return None;
+                }
+                let to_property = nearest(pos, &capturable);
+                let to_enemy = nearest(pos, &targets);
+                let objective = to_property <= 1 || to_enemy <= state.stats.max_movement + 1;
+                objective.then_some(((to_property.min(to_enemy), defense), pos))
+            }
+        })
         .collect::<Vec<_>>();
-    candidates.sort_by_key(|&pos| {
-        (
-            to_property(pos),
-            std::cmp::Reverse(terrain_defense_bonus(tactical, pos)),
-            pos.y,
-            pos.x,
-        )
-    });
+    candidates.sort_by_key(|&((key, defense), pos)| (key, defense, pos.y, pos.x));
     let survives = |tile: GridPosition| {
         crate::ai::v4::capture_completion::safe_advance::survives(world, player, state.entity, tile)
     };
-    if let Some(tile) = candidates.into_iter().find(|&tile| survives(tile)) {
+    if let Some((_, tile)) = candidates.into_iter().find(|&(_, tile)| survives(tile)) {
         best.replace(rank, AiCommand::Wait { target_pos: tile });
         return;
     }
@@ -936,6 +1000,11 @@ fn resolve_approach_goal(
         .tactical
         .enemies
         .iter()
+        // 試験（安全な前進）: その部隊が損害を与えられない敵は目標にしない
+        .filter(|enemy| {
+            !crate::ai::v4::capture_completion::safe_advance::enabled()
+                || can_hit(&board.tactical, state, enemy, state.stats.min_range.max(1))
+        })
         .map(|enemy| enemy.position)
         .min_by_key(|&pos| {
             board
