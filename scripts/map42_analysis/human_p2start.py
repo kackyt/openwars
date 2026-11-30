@@ -13,7 +13,11 @@ cap = {}
 hist, metrics = [], []
 for e in es:
     if e["event"] == "PropertyCaptureProgressed":
-        cap[(e["x"], e["y"])] = e["remaining_capture_points"]
+        # 占領完了は PropertyCaptured の後に「残り0」で出る。エンジンは完了で残りを最大に戻すので記録しない
+        if e.get("completed"):
+            cap.pop((e["x"], e["y"]), None)
+        else:
+            cap[(e["x"], e["y"])] = e["remaining_capture_points"]
     elif e["event"] == "PropertyCaptured":
         cap.pop((e["x"], e["y"]), None)
     elif e["event"] == "TurnSnapshot" and e["player"] == 2:

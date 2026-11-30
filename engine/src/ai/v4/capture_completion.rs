@@ -826,6 +826,18 @@ fn decide(world: &World, player: PlayerId, skip: &HashSet<Entity>) -> Option<Lin
                 (matches!(jobs[j], Job::UrgentLine(_) | Job::Line(_))
                     && capturers[i].position != jobs[j].position())
                 .then(|| {
+                    // 診断: 入線の仕事の種類（急ぎか）と、その時点の敵の数（行動は変えない）
+                    if std::env::var_os("OPENWARS_TRACE_LINE_ENTRY").is_some() {
+                        eprintln!(
+                            "TRACE_LINE_ENTRY {}",
+                            serde_json::json!({
+                                "unit": [capturers[i].position.x, capturers[i].position.y],
+                                "cell": [jobs[j].position().x, jobs[j].position().y],
+                                "urgent": matches!(jobs[j], Job::UrgentLine(_)),
+                                "enemies": all.iter().filter(|u| u.owner != player).count(),
+                            })
+                        );
+                    }
                     command_for(
                         capturers[i],
                         jobs[j],

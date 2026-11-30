@@ -9,7 +9,9 @@
 //! 標的がこの seed では既に撃破済み、または移動先が塞がって命令が通らない場合は、
 //! それぞれ `skipped`／`failed` として記録する（代わりの手は指さない）。
 
-use super::{MasterDataRegistry, enemies, place_p2_start, unit_states, units_after};
+use super::{
+    MasterDataRegistry, enemies, place_p2_start, properties_after, unit_states, units_after,
+};
 use bevy_ecs::prelude::*;
 use engine::ai::{AiCommand, AiVersion, PlayerAiSettings, execute_ai_command};
 use engine::components::*;
@@ -234,6 +236,7 @@ fn human_turn_replay() {
             "enemies_after": enemies(&mut world),
             "actions": actions,
             "units_after": units_after(&mut world),
+            "properties_after": properties_after(&mut world),
         })
     );
 }

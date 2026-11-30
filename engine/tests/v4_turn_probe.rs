@@ -197,6 +197,23 @@ fn run_forced(world: &mut World, schedule: &mut Schedule, spec: &str) -> Vec<ser
     out
 }
 
+/// 手番後の拠点（位置・所有者（なしは 0）・占領の残り・最大）。占領と拠点の確保の比較に使う。
+fn properties_after(world: &mut World) -> Vec<serde_json::Value> {
+    world
+        .query::<(&GridPosition, &Property)>()
+        .iter(world)
+        .map(|(pos, property)| {
+            serde_json::json!([
+                pos.x,
+                pos.y,
+                property.owner_id.map_or(0, |owner| owner.0),
+                property.capture_points,
+                property.max_capture_points
+            ])
+        })
+        .collect()
+}
+
 /// 手番後に残った部隊（所有者・兵種・位置・HP）。敵の残り方と自軍の状態の比較に使う。
 fn units_after(world: &mut World) -> Vec<serde_json::Value> {
     world
@@ -272,6 +289,7 @@ fn v4_turn_probe() {
             "thinking_ms": thinking.as_secs_f64() * 1_000.0,
             "actions": actions,
             "units_after": remaining,
+            "properties_after": properties_after(&mut world),
             "forced": forced,
         })
     );
