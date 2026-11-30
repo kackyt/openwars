@@ -522,6 +522,11 @@ fn evaluate_unit(
     let trace_indirect = state.stats.min_range > 1
         && std::env::var("OPENWARS_TRACE_INDIRECT").is_ok_and(|v| v == "1");
     let mut stationary_fire = BestAction::default();
+    // 診断: `OPENWARS_TRACE_KEY_TERRAIN=1` のとき、直接攻撃の部隊について、前線より先（自陣側でも
+    // 前線上でもないマス）での最良の待機・前進を別に記録する（行動は変えない）
+    let trace_advance = state.stats.min_range <= 1
+        && std::env::var("OPENWARS_TRACE_KEY_TERRAIN").is_ok_and(|v| v == "1");
+    let mut beyond_front = BestAction::default();
 
     for &(x, y) in &unit.candidate_tiles {
         let pos = GridPosition { x, y };
@@ -622,6 +627,26 @@ fn evaluate_unit(
             });
         }
 
+        if trace_advance && !on_front_line && !context.is_behind_front(&tactical.map, pos) {
+            evaluate_wait_candidate(
+                board,
+                context,
+                unit,
+                pos,
+                is_stationary,
+                actions.can_wait,
+                defense_bonus,
+                on_front_line,
+                on_battery,
+                on_own_production,
+                relieves_gridlock,
+                relieves_battery_site,
+                approach_goal,
+                distances,
+                &mut beyond_front,
+            );
+        }
+
         // 4. 待機・前進・要所保持の評価
         evaluate_wait_candidate(
             board,
@@ -639,6 +664,27 @@ fn evaluate_unit(
             approach_goal,
             distances,
             &mut best,
+        );
+    }
+
+    if trace_advance {
+        eprintln!(
+            "TRACE_KEY_TERRAIN {}",
+            serde_json::json!({
+                "turn": world.get_resource::<crate::resources::MatchState>().map(|m| m.current_turn_number.0),
+                "unit_type": state.stats.unit_type.as_str(),
+                "pos": [state.position.x, state.position.y],
+                "hp": state.hp,
+                "push_phase": context.is_push_phase,
+                "open_front_cells": context.open_front_cells.len(),
+                "own": tactical.occupancy.values().filter(|occ| occ.player_id == tactical.player_id).count(),
+                "enemies": tactical.enemies.len(),
+                "goal": approach_goal.map(|g| [g.x, g.y]),
+                "chosen_rank": best.rank().map(|r| format!("{r:?}")),
+                "chosen": best.command().map(|c| format!("{c:?}")),
+                "beyond_front_rank": beyond_front.rank().map(|r| format!("{r:?}")),
+                "beyond_front": beyond_front.command().map(|c| format!("{c:?}")),
+            })
         );
     }
 
