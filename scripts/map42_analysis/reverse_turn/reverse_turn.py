@@ -275,7 +275,7 @@ def cmd_human(args):
 def cmd_v4(args):
     work = Path(args.work)
     # 対照試験（--force）は別の名前（--name）で保存する
-    out = work / "runs" / (args.name or args.variant)
+    out = work / "runs" / (args.name or (args.variant + ("-o" if args.order else "")))
     out.mkdir(parents=True, exist_ok=True)
     switches = dict(BASE_SWITCHES)
     switches.update(VARIANTS[args.variant])
@@ -288,6 +288,11 @@ def cmd_v4(args):
                                  PROBE_WARMUP="0", PROBE_TURN=str(t), PROBE_SEED=str(s)))
             if args.force:
                 env["PROBE_FORCE"] = args.force
+            if args.order:
+                env["PROBE_ORDER"] = str(s)
+            # 診断: 呼び出し元の PROBE_SHIFT（部隊の番号だけをずらす）はそのまま渡す
+            if os.environ.get("PROBE_SHIFT"):
+                env["PROBE_SHIFT"] = os.environ["PROBE_SHIFT"]
             lines = cargo("v4_turn_probe", env, args.cargo_offline)
             row = next(line[len("PROBE "):] for line in lines if line.startswith("PROBE "))
             (out / f"t{t}-s{s}.json").write_text(row, encoding="utf-8")
@@ -388,6 +393,8 @@ def main():
         p.add_argument("--trace", action="store_true")
         p.add_argument("--force", default="", help="対照試験: V4 の前に出す命令（例 3,5>3,5@6,8;5,5>5,7@6,8）")
         p.add_argument("--name", default="", help="--force の結果を保存する名前（runs/<名前>）")
+        p.add_argument("--order", action="store_true",
+                       help="seed ごとに部隊を置く順（Entity の番号）も替える（PROBE_ORDER=seed）。既定の保存名は <版>-o")
     args = parser.parse_args()
     if args.command in ("prepare", "human", "all") and not args.human_log:
         parser.error("--human-log が必要")

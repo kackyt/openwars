@@ -47,7 +47,16 @@ fn place_p2_start(
     else {
         return false;
     };
-    branch_sim::place_snapshot(world, md, snapshot, entities);
+    // `PROBE_ORDER` があれば、部隊を置く順（＝ Entity の番号）をその値で並べ替える。V4 の判断は
+    // 部隊の番号に依存するので（HANDOFF「続き15」）、seed ごとに番号も替えて揺れを平均に含める
+    let snapshot = match std::env::var("PROBE_ORDER")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+    {
+        Some(order) => branch_sim::shuffled_units(snapshot, order),
+        None => snapshot.clone(),
+    };
+    branch_sim::place_snapshot(world, md, &snapshot, entities);
     branch_sim::place_funds(world, metrics, turn);
     let index = world
         .resource::<Players>()
@@ -259,6 +268,10 @@ fn v4_turn_probe() {
     settings.set_version(PlayerId(2), AiVersion::V4);
     world.insert_resource(settings);
     let mut entities = HashMap::<u64, Entity>::new();
+    // 診断: `PROBE_SHIFT=K` なら空の Entity を K 個先に作り、部隊を置く順は変えずに番号だけをずらす
+    for _ in 0..env_u32("PROBE_SHIFT", 0) {
+        world.spawn_empty();
+    }
 
     // 記憶を温める: 直前の手番の盤面で V4 の手番を再現する（盤面は毎回ログで上書き）
     for t in turn.saturating_sub(warmup)..turn {

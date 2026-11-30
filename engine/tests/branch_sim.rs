@@ -27,6 +27,25 @@ fn env_u32(name: &str, default: u32) -> u32 {
         .unwrap_or(default)
 }
 
+/// 盤面の部隊の並びを `order` から決まる順に並べ替えた盤面（Fisher–Yates、乱数は xorshift）。
+pub(crate) fn shuffled_units(snapshot: &serde_json::Value, order: u64) -> serde_json::Value {
+    let mut snapshot = snapshot.clone();
+    let mut state = order.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+    let mut next = || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state
+    };
+    if let Some(units) = snapshot["units"].as_array_mut() {
+        for i in (1..units.len()).rev() {
+            let j = (next() % (i as u64 + 1)) as usize;
+            units.swap(i, j);
+        }
+    }
+    snapshot
+}
+
 /// ログの1ラウンドの盤面を置く。同じ部隊（ログのunit_id）は同じEntityのまま更新する。
 pub(crate) fn place_snapshot(
     world: &mut World,

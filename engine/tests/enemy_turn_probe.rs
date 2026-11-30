@@ -8,6 +8,7 @@
 //! 入力: `PROBE_BOARDS`（`human_boards.py` の出力。部隊 ID は人間ログの番号の再利用を除いた一意な ID）、
 //! `PROBE_JOBS`（JSON 配列 `[{"turn": t, "seed": s, "warmup": w, "mode": "v4"|"human"}, ...]`）。
 //! - `v4`: P2 は V4 が指す（試験スイッチと購入列 `OPENWARS_FORCED_PURCHASES` は環境変数で与える）。
+//! - `order`（任意）: 部隊を置く順（Entity の番号）を並べ替える値（V4 の判断は番号に依存する。「続き15」）。
 //! - `force`（任意）: 対照試験。手番の最初に出す命令 `[[元の x, y], [移動先 x, y], [攻撃する敵の x, y] か null]` の列。
 //! - `human`: 人間の命令を同じ順で与え（標的が既に倒れていれば移動先で待機）、最後に人間の購入をする。
 //!
@@ -34,6 +35,7 @@ fn place_board(
     turn: u32,
     player: PlayerId,
     entities: &mut HashMap<u64, Entity>,
+    order: Option<u64>,
 ) -> bool {
     let result = &log["results"][0];
     let Some(snapshot) = result["strategic_history"]
@@ -44,7 +46,12 @@ fn place_board(
     else {
         return false;
     };
-    branch_sim::place_snapshot(world, md, snapshot, entities);
+    // 部隊を置く順（＝ Entity の番号）を `order` で並べ替える（V4 の判断は番号に依存する。「続き15」）
+    let snapshot = match order {
+        Some(order) => branch_sim::shuffled_units(snapshot, order),
+        None => snapshot.clone(),
+    };
+    branch_sim::place_snapshot(world, md, &snapshot, entities);
     branch_sim::place_funds(world, result["metrics"].as_array().unwrap(), turn);
     let index = world
         .resource::<Players>()
@@ -256,6 +263,7 @@ fn run_job(
                 t,
                 PlayerId(1),
                 &mut entities,
+                job["order"].as_u64(),
             )
             // 診断: `"warm_play": false` なら盤面だけを置き、V200 には指させない
             && job["warm_play"].as_bool() != Some(false)
@@ -271,7 +279,8 @@ fn run_job(
             &boards["p2start"],
             turn,
             PlayerId(2),
-            &mut entities
+            &mut entities,
+            job["order"].as_u64(),
         ),
         "盤面がログにない"
     );
