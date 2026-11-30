@@ -1,0 +1,55 @@
+diff --git a/engine/src/ai/v4/capture_completion/sure_kill.rs b/engine/src/ai/v4/capture_completion/sure_kill.rs
+index 2a06a98..157ff38 100644
+--- a/engine/src/ai/v4/capture_completion/sure_kill.rs
++++ b/engine/src/ai/v4/capture_completion/sure_kill.rs
+@@ -125,7 +125,24 @@ struct Plan {
+     first: (Entity, GridPosition),
+     finish: Option<(Entity, GridPosition)>,
+     target: Entity,
+-    key: (std::cmp::Reverse<u32>, u64, std::cmp::Reverse<u64>),
++    /// (温存価値の合計の小ささ, 使う部隊の少なさ, 敵の価値, 使う部隊の価格の小ささ)
++    key: (
++        std::cmp::Reverse<u32>,
++        std::cmp::Reverse<u32>,
++        u64,
++        std::cmp::Reverse<u64>,
++    ),
++}
++
++/// 試験（`OPENWARS_V4_SURE_KILL_FEWER_UNITS=1`）: 温存価値が同じなら、使う部隊の少ない案を先に選ぶ。
++/// 1体で倒せる敵と、2体の組で倒す敵がどちらも1体の撃破なら、残った1体の行動を別の撃破に回せる。
++fn fewer_units_enabled() -> bool {
++    std::env::var("OPENWARS_V4_SURE_KILL_FEWER_UNITS").as_deref() == Ok("1")
++}
++
++/// 撃破案が使う部隊の数（試験がオフのときは常に同じ値で、順序に影響しない）。
++fn units_used(count: u32) -> std::cmp::Reverse<u32> {
++    std::cmp::Reverse(if fewer_units_enabled() { count } else { 0 })
+ }
+ 
+ /// 確定撃破の次の1手。`holders` は陣地線のマスから動かさない部隊（その場からだけ撃つ）。
+@@ -284,6 +301,7 @@ fn next_kill(
+                     target: f.entity,
+                     key: (
+                         std::cmp::Reverse(strength[&a.entity]),
++                        units_used(1),
+                         value,
+                         std::cmp::Reverse(u64::from(a.stats.cost)),
+                     ),
+@@ -317,6 +335,7 @@ fn next_kill(
+                     target: f.entity,
+                     key: (
+                         std::cmp::Reverse(strength[&c.entity] + strength[&g.entity]),
++                        units_used(2),
+                         value,
+                         std::cmp::Reverse(u64::from(c.stats.cost + g.stats.cost)),
+                     ),
+@@ -335,7 +354,7 @@ fn next_kill(
+         serde_json::json!({
+             "first": at(plan.first.0), "first_tile": [plan.first.1.x, plan.first.1.y],
+             "finish": plan.finish.map(|(e, t)| (at(e), [t.x, t.y])),
+-            "target": at(plan.target), "strength": plan.key.0.0, "value": plan.key.1,
++            "target": at(plan.target), "strength": plan.key.0.0, "value": plan.key.2,
+         }),
+     );
+     if let Some((finisher, tile)) = plan.finish {

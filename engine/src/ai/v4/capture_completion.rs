@@ -27,6 +27,7 @@ use std::collections::BTreeSet;
 
 mod follow_up;
 mod indirect_value;
+mod line_relief;
 pub(crate) use follow_up::continue_attack;
 pub(crate) mod sure_kill;
 
@@ -694,6 +695,8 @@ fn decide(world: &World, player: PlayerId, skip: &HashSet<Entity>) -> Option<Lin
     let total = capturers.len() as u64;
     // 入れ替えが要る完了占領は、少しだけ軽くする（同数なら入れ替えの少ない割当）
     let mut needs_swap = vec![vec![false; jobs.len()]; capturers.len()];
+    // 歩兵ごとの到達マス（陣地線の交代でも使う）
+    let mut reaches = Vec::with_capacity(capturers.len());
     for (i, unit) in capturers.iter().enumerate() {
         let power = crate::ai::v4::property_control::capture_power_from_hp(unit.hp);
         let reach = reachable(map, registry, &occupied, unit);
@@ -759,6 +762,7 @@ fn decide(world: &World, player: PlayerId, skip: &HashSet<Entity>) -> Option<Lin
             })
             .collect::<Vec<_>>();
         weights[i] = row;
+        reaches.push(reach);
     }
 
     // 最大重みの対応づけ = 費用 (BIG - 重み) の最小費用割当。実行できない組は割当なしより悪くする
@@ -835,6 +839,21 @@ fn decide(world: &World, player: PlayerId, skip: &HashSet<Entity>) -> Option<Lin
         })
         .flatten();
 
+    // 試験: 弱った保持役を陣地線上の味方へ合流させ、空いたマスを仕事のない歩兵に渡す
+    let relief = line_relief::enabled()
+        .then(|| {
+            line_relief::decide(
+                world,
+                &all,
+                &capturers,
+                &reaches,
+                &pairs,
+                &jobs,
+                &line_cells,
+            )
+        })
+        .flatten();
+
     // 次の 1 手（保持役はここでは動かさない）
     let action = (|| -> Option<(Entity, AiCommand)> {
         // 実行順: 完了（入れ替え不要）→ 入れ替えの退去 → 陣地線 → 占領開始
@@ -896,6 +915,10 @@ fn decide(world: &World, player: PlayerId, skip: &HashSet<Entity>) -> Option<Lin
                     },
                 },
             ));
+        }
+        // 陣地線の交代（入線と占領開始より先に、空くマスを作る）
+        if let Some(action) = relief {
+            return Some(action);
         }
         for phase in 0..2 {
             for &(i, j) in &pairs {

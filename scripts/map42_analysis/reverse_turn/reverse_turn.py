@@ -69,12 +69,21 @@ VARIANTS = {
         "OPENWARS_V4_INDIRECT_KILLS_FIRST": "1",
         "OPENWARS_V4_LINE_ENTRY_AFTER_FIRE": "1",
     },
+    # ivkB＋陣地線の交代（弱った保持役を陣地線上の味方へ合流させ、仕事のない歩兵を入れる）
+    "ivkBR": {
+        "OPENWARS_V4_SURE_KILL": "1",
+        "OPENWARS_V4_INDIRECT_VALUE": "1",
+        "OPENWARS_V4_INDIRECT_KILLS_FIRST": "1",
+        "OPENWARS_V4_LINE_ENTRY_AFTER_FIRE": "1",
+        "OPENWARS_V4_LINE_RELIEF": "1",
+    },
 }
 TRACE_SWITCHES = {
     "OPENWARS_TRACE_SURE_KILL": "1",
     "OPENWARS_TRACE_SOFTENING": "1",
     "OPENWARS_TRACE_INDIRECT_VALUE": "1",
     "OPENWARS_TRACE_FOLLOW_UP": "1",
+    "OPENWARS_TRACE_LINE_RELIEF": "1",
 }
 
 
