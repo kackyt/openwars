@@ -58,7 +58,7 @@ fn trace(stage: &str, detail: serde_json::Value) {
 }
 
 /// 乱数の上乗せなしの基礎ダメージ（隣接マスから撃つ直接攻撃）。
-fn base(
+pub(super) fn base(
     map: &Map,
     registry: &MasterDataRegistry,
     chart: &DamageChart,

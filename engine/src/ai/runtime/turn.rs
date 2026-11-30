@@ -386,6 +386,17 @@ fn decide_normal_action(
             if let Some(action) = line_plan.action.take() {
                 return Some(action);
             }
+            // 試験: 守るべき陣地線のマスを作っている敵を、占領できない部隊で先に倒す
+            if completion
+                && crate::ai::v4::capture_completion::clear_blockers::enabled()
+                && let Some(action) = crate::ai::v4::capture_completion::clear_blockers::decide(
+                    world,
+                    step.player_id,
+                    skip,
+                )
+            {
+                return Some(action);
+            }
             // 試験: 保持役がとどめを刺せるように、間接部隊が先に削る
             if completion
                 && let Some(action) = crate::ai::v4::capture_completion::decide_softening_shot(

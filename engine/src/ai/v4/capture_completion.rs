@@ -25,6 +25,7 @@ use crate::systems::movement::{OccupantInfo, calculate_reachable_tiles};
 use bevy_ecs::prelude::*;
 use std::collections::BTreeSet;
 
+pub(crate) mod clear_blockers;
 mod follow_up;
 mod indirect_value;
 pub(crate) mod line_need;
@@ -700,6 +701,17 @@ fn decide(world: &World, player: PlayerId, skip: &HashSet<Entity>) -> Option<Lin
     }
     jobs.extend(start_jobs);
     let total = capturers.len() as u64;
+    // 試験（`OPENWARS_V4_CAPTURE_PRODUCTION_FIRST=1`）: 敵の生産拠点での占領を上の段にする。
+    // 段（重みの辞書式）: 生産拠点で占領を終える > 生産拠点で占領を始める（完了までの手番の少ない順）
+    // > 生産拠点以外で占領を終える > 急ぎの陣地線 > 生産拠点以外で占領を始める > 急がない陣地線。
+    // 敵の生産拠点の上にいれば敵はそこで生産できず、占領を終えれば生産拠点が減る（人間戦 T13: 人間は
+    // この手番で終えられる手前の都市 (2,9) より、敵の首都周りの生産拠点 (2,11)(3,10) へ歩兵を送った）。
+    let production_sites = if capture_production_first() {
+        enemy_production_cells(world, player)
+    } else {
+        Vec::new()
+    };
+    let tiered = |job: Job| -> u64 { tiered_weight(job, total, &production_sites) };
     // 入れ替えが要る完了占領は、少しだけ軽くする（同数なら入れ替えの少ない割当）
     let mut needs_swap = vec![vec![false; jobs.len()]; capturers.len()];
     // 歩兵ごとの到達マス（陣地線の交代でも使う）
@@ -725,7 +737,7 @@ fn decide(world: &World, player: PlayerId, skip: &HashSet<Entity>) -> Option<Lin
                             return 0;
                         }
                         if here || free {
-                            return job.weight(total);
+                            return tiered(*job);
                         }
                         // 乗っている味方を退かせれば入れるか
                         match by_position.get(&key) {
@@ -734,7 +746,7 @@ fn decide(world: &World, player: PlayerId, skip: &HashSet<Entity>) -> Option<Lin
                                 without.remove(&key);
                                 if reachable(map, registry, &without, unit).contains(&key) {
                                     needs_swap[i][j] = true;
-                                    job.weight(total) - 1
+                                    tiered(*job) - 1
                                 } else {
                                     0
                                 }
@@ -756,7 +768,7 @@ fn decide(world: &World, player: PlayerId, skip: &HashSet<Entity>) -> Option<Lin
                         if actions < 2 {
                             return 0;
                         }
-                        Job::Start(position, actions).weight(total)
+                        tiered(Job::Start(position, actions))
                     }
                     Job::UrgentLine(_) | Job::Line(_) => {
                         if here || free {
@@ -974,6 +986,28 @@ fn decide(world: &World, player: PlayerId, skip: &HashSet<Entity>) -> Option<Lin
     })
 }
 
+/// 仕事の重み。`sites`（敵の生産拠点）での占領は上の段にする（`sites` が空なら従来の重み）。
+/// 段: 生産拠点で占領を終える > 生産拠点で占領を始める > 生産拠点以外で占領を終える > 急ぎの陣地線
+/// > 生産拠点以外で占領を始める > 急がない陣地線。各段は下の段をすべて合わせたより重い（`units` 体まで）。
+fn tiered_weight(job: Job, units: u64, sites: &[GridPosition]) -> u64 {
+    if !sites.contains(&job.position()) {
+        return job.weight(units);
+    }
+    let step = units + 1;
+    match job {
+        // 開始の段は (8 − 手番数) が 1〜7 なので、8 倍して最も軽い開始でも下の段の全員分を上回るようにし、
+        // 終える段は開始の段の全員分（最大 7×8）を上回るように 64 倍する
+        Job::Complete(_) => step.pow(5) * 64,
+        Job::Start(_, actions) => step.pow(4) * 8 * (8 - u64::from(actions.min(7))),
+        _ => job.weight(units),
+    }
+}
+
+/// 試験（`OPENWARS_V4_CAPTURE_PRODUCTION_FIRST=1`）: 敵の生産拠点での占領を上の段にする。
+fn capture_production_first() -> bool {
+    std::env::var("OPENWARS_V4_CAPTURE_PRODUCTION_FIRST").as_deref() == Ok("1")
+}
+
 /// 陣地線のマス（初期の保持地点から求める）。
 pub(crate) fn line_cells(world: &World, player: PlayerId) -> Vec<GridPosition> {
     let (Some(map), Some(registry)) = (
@@ -1117,4 +1151,35 @@ fn sure_kill_from(
             )
         })
         .map(|foe| foe.entity)
+}
+
+#[cfg(test)]
+mod tiered_tests {
+    use super::*;
+
+    /// 生産拠点の占領の段は、ほかの仕事を全員が受け持っても上回る（辞書式）。
+    #[test]
+    fn production_site_captures_outrank_every_other_job() {
+        let units = 20;
+        let site = GridPosition { x: 1, y: 1 };
+        let other = GridPosition { x: 2, y: 2 };
+        let sites = [site];
+        let w = |job| tiered_weight(job, units, &sites);
+        let n = units;
+        // 生産拠点で終える > 生産拠点で始める（最も軽い7手番）を全員分
+        assert!(w(Job::Complete(site)) > n * w(Job::Start(site, 2)));
+        // 生産拠点で始める（7手番）> 生産拠点以外で終える を全員分
+        assert!(w(Job::Start(site, 7)) > n * w(Job::Complete(other)));
+        // 生産拠点以外の段は従来どおり
+        assert_eq!(w(Job::Complete(other)), Job::Complete(other).weight(units));
+        assert_eq!(
+            w(Job::UrgentLine(site)),
+            Job::UrgentLine(site).weight(units)
+        );
+        // 生産拠点がなければ従来の重み
+        assert_eq!(
+            tiered_weight(Job::Start(site, 2), units, &[]),
+            Job::Start(site, 2).weight(units)
+        );
+    }
 }
