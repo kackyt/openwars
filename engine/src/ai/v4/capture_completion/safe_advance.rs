@@ -178,6 +178,105 @@ pub(crate) fn kill_exposes_allies(
     losses(&kill) + usize::from(attacker_dead) > losses(&wait)
 }
 
+/// 部隊 `attacker` がマス `tile` から敵 `target` を乱数によらず倒したとき、同じマスで撃たずに待つ場合と
+/// 比べて「次の敵手番に倒されると予測される自軍の価値（価格×HP/最大HP）」がどれだけ純増するかを返す。
+/// 倒すことで助かる味方がいればその価値は差し引く。`target` の隣に攻撃者以外の自軍がいない場合は 0。
+pub(crate) fn kill_added_loss_value(
+    world: &World,
+    player: PlayerId,
+    attacker: Entity,
+    tile: GridPosition,
+    target: Entity,
+    counter: u32,
+) -> u64 {
+    let (Some(map), Some(registry), Some(chart)) = (
+        world.get_resource::<Map>(),
+        world.get_resource::<MasterDataRegistry>(),
+        world.get_resource::<DamageChart>(),
+    ) else {
+        return 0;
+    };
+    let base = units(world, &HashSet::default());
+    let (Some(a), Some(t)) = (
+        base.iter().find(|u| u.entity == attacker),
+        base.iter().find(|u| u.entity == target),
+    ) else {
+        return 0;
+    };
+    let (origin, at) = (a.position, t.position);
+    let neighbors = map.get_adjacent(at.x, at.y);
+    if !base.iter().any(|u| {
+        u.owner == player
+            && u.entity != attacker
+            && neighbors.contains(&(u.position.x, u.position.y))
+    }) {
+        return 0;
+    }
+    let occupied = occupancy(base.iter());
+    fill_base_reach(map, registry, &base, &occupied, player);
+    let board = |kill: bool| -> (Vec<UnitView>, bool) {
+        let mut views = units(world, &HashSet::default());
+        if kill {
+            views.retain(|u| u.entity != target);
+        }
+        let mut attacker_dead = false;
+        for u in views.iter_mut().filter(|u| u.entity == attacker) {
+            u.position = tile;
+            if kill {
+                u.hp = u.hp.saturating_sub(counter);
+                attacker_dead = u.hp == 0;
+            }
+        }
+        views.retain(|u| u.hp > 0);
+        (views, attacker_dead)
+    };
+    let moved = |enemy: &UnitView| {
+        [origin, tile, at].iter().any(|cell| {
+            map.distance(enemy.position.x, enemy.position.y, cell.x, cell.y)
+                <= enemy.stats.max_movement + 1
+        })
+    };
+    let losses =
+        |views: &[UnitView]| -> HashSet<Entity> {
+            BASE_REACH.with(|cache| {
+                let cache = cache.borrow();
+                let reaches = cache.as_ref().map(|(_, reaches)| reaches);
+                predicted_losses(map, registry, chart, views, player, |enemy, occupied| {
+                    match reaches.and_then(|reaches| reaches.get(&enemy.entity)) {
+                        Some(reach) if !moved(enemy) => reach.clone(),
+                        _ => reachable(map, registry, occupied, enemy),
+                    }
+                })
+            })
+        };
+    let (wait, _) = board(false);
+    let (kill, attacker_dead) = board(true);
+    let wait_losses = losses(&wait);
+    let mut kill_losses = losses(&kill);
+    if attacker_dead {
+        kill_losses.insert(attacker);
+    }
+    let unit_value = |entity: Entity| -> u64 {
+        let Some(u) = wait.iter().find(|v| v.entity == entity) else {
+            return 0;
+        };
+        let max_hp = world
+            .get::<crate::components::Health>(entity)
+            .map_or(100, |h| h.max)
+            .max(1);
+        u64::from(u.stats.cost) * u64::from(u.hp) / u64::from(max_hp)
+    };
+    let added: u64 = kill_losses
+        .difference(&wait_losses)
+        .map(|&e| unit_value(e))
+        .sum();
+    let saved: u64 = wait_losses
+        .difference(&kill_losses)
+        .map(|&e| unit_value(e))
+        .sum();
+    added.saturating_sub(saved)
+}
+
 /// 今の盤面での直接攻撃の敵ごとの到達を、使い回しの表に入れる（盤面が変わっていれば作り直す）。
 fn fill_base_reach(
     map: &Map,
@@ -615,6 +714,44 @@ mod tests {
         assert!(
             !kill_exposes_allies(&world, PlayerId(2), attacker, tile, cripple, 0),
             "倒しきれない攻撃は対象外"
+        );
+    }
+
+    /// 弱った敵（HP5）を倒してマスが空くと後ろの元気な敵に HP20 の味方が倒される場面では、
+    /// `kill_added_loss_value` が味方の価値（HP20 分）を返し、HP5 の敵の価値を上回る。
+    /// 後ろに敵がいなければ 0。
+    #[test]
+    fn kill_added_loss_value_exceeds_cripple_value_when_fresh_enemy_exposes_ally() {
+        let setup = |fresh: bool| {
+            let mut world = fixture();
+            let _holder = unit(&mut world, 2, (5, 5), 20);
+            for cell in [(4, 5), (6, 5), (5, 4)] {
+                unit(&mut world, 2, cell, 100);
+            }
+            let attacker = unit(&mut world, 2, (5, 3), 100);
+            let cripple = unit(&mut world, 1, (5, 6), 5);
+            if fresh {
+                unit(&mut world, 1, (5, 8), 100);
+            }
+            (world, attacker, cripple)
+        };
+        let tile = GridPosition { x: 6, y: 6 };
+        let (world, attacker, cripple) = setup(true);
+        let added = kill_added_loss_value(&world, PlayerId(2), attacker, tile, cripple, 0);
+        let cripple_cost = world
+            .get::<crate::components::UnitStats>(cripple)
+            .unwrap()
+            .cost;
+        let cripple_value = u64::from(cripple_cost) * 5 / 100;
+        assert!(
+            added > cripple_value,
+            "弱った敵を倒して増える自軍予測損失価値 ({added}) は、弱った敵の価値 ({cripple_value}) を上回る"
+        );
+        let (world, attacker, cripple) = setup(false);
+        assert_eq!(
+            kill_added_loss_value(&world, PlayerId(2), attacker, tile, cripple, 0),
+            0,
+            "後ろに敵がいなければ予測損失価値は増えない"
         );
     }
 

@@ -253,6 +253,8 @@ pub(crate) fn decide_holder_action(
     let hp = world
         .get::<Health>(entity)
         .map_or(0, |health| health.current);
+    let safe_kill = safe_sure_kill();
+    let territory = safe_kill.then(|| TerritoryScope::build(world, player));
     let mut best: Option<((bool, i64), Entity)> = None;
     for (x, y) in map.get_adjacent(position.x, position.y) {
         let Some(target) = world.iter_entities().find(|candidate| {
@@ -282,6 +284,22 @@ pub(crate) fn decide_holder_action(
             i64::from(exchange.damage_value_dealt) - i64::from(exchange.counter_value_received);
         if !lethal && margin <= 0 {
             continue;
+        }
+        let in_territory = territory
+            .as_ref()
+            .is_some_and(|scope| scope.contains(map, GridPosition { x, y }));
+        if safe_kill && lethal && !in_territory {
+            let added_loss = safe_advance::kill_added_loss_value(
+                world,
+                player,
+                entity,
+                position,
+                target.id(),
+                exchange.expected_counter_damage,
+            );
+            if added_loss > u64::from(exchange.damage_value_dealt) {
+                continue;
+            }
         }
         if survives_waiting
             && !lethal
@@ -1299,6 +1317,79 @@ fn capture_production_first() -> bool {
 /// （敵所有拠点には適用しない）。
 pub(crate) fn capture_contested_first() -> bool {
     std::env::var("OPENWARS_V4_CAPTURE_CONTESTED_FIRST").as_deref() == Ok("1")
+}
+
+/// 試験（`OPENWARS_V4_SAFE_SURE_KILL=1`、既定オフ）: 確定撃破の候補選び・保持役の攻撃で、
+/// 領土外の敵を倒すと敵のいたマスが空くこと等により自軍の予測損失価値が純増し、
+/// その増加分が倒す敵の価値を上回る低価値のとどめを候補から外す。
+pub(crate) fn safe_sure_kill() -> bool {
+    std::env::var("OPENWARS_V4_SAFE_SURE_KILL").as_deref() == Ok("1")
+}
+
+/// 陣地線のマスおよび陣地線より自陣側（領土内）を判定するためのスナップショット。
+pub(crate) struct TerritoryScope {
+    line: HashSet<GridPosition>,
+    line_vec: Vec<GridPosition>,
+    own_sites: Vec<GridPosition>,
+}
+
+impl TerritoryScope {
+    pub(crate) fn build(world: &World, player: PlayerId) -> Self {
+        let line_vec = line_cells(world, player);
+        let line = line_vec.iter().copied().collect::<HashSet<_>>();
+        let own_sites = if line_vec.is_empty() {
+            Vec::new()
+        } else {
+            world
+                .iter_entities()
+                .filter_map(|entity| {
+                    let property = entity.get::<Property>()?;
+                    (property.owner_id == Some(player))
+                        .then(|| entity.get::<GridPosition>().copied())
+                        .flatten()
+                })
+                .collect()
+        };
+        Self {
+            line,
+            line_vec,
+            own_sites,
+        }
+    }
+
+    /// マス `pos` が陣地線の上、または陣地線より自陣側（自軍所有拠点に最寄りの陣地線マスより近い）か。
+    pub(crate) fn contains(&self, map: &Map, pos: GridPosition) -> bool {
+        if self.line_vec.is_empty() {
+            return false;
+        }
+        if self.line.contains(&pos) {
+            return true;
+        }
+        if self.own_sites.is_empty() {
+            return false;
+        }
+        let Some(nearest_front) = self
+            .line_vec
+            .iter()
+            .copied()
+            .min_by_key(|front| map.distance(pos.x, pos.y, front.x, front.y))
+        else {
+            return false;
+        };
+        let dist_pos = self
+            .own_sites
+            .iter()
+            .map(|h| map.distance(h.x, h.y, pos.x, pos.y))
+            .min()
+            .unwrap_or(u32::MAX);
+        let dist_front = self
+            .own_sites
+            .iter()
+            .map(|h| map.distance(h.x, h.y, nearest_front.x, nearest_front.y))
+            .min()
+            .unwrap_or(u32::MAX);
+        dist_pos < dist_front
+    }
 }
 
 /// 陣地線のマス（初期の保持地点から求める）。

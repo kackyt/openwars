@@ -140,6 +140,10 @@ struct Plan {
     tie: (u32, std::cmp::Reverse<u64>),
     /// 試験: 攻撃マスのうち敵の生産拠点の上にある数（立てば次の敵手番にそこで生産されない）。
     sites: u32,
+    /// 標的の現在価値（価格×HP/最大HP）。`SAFE_SURE_KILL` の遅延判定に使う。
+    target_value: u64,
+    /// 標的が自軍領土内（陣地線上または自陣側）にいるか。
+    in_territory: bool,
 }
 
 impl Plan {
@@ -329,6 +333,8 @@ fn next_kill(
         valuer.value(f, f.hp).checked_sub(loss).filter(|v| *v > 0)
     };
     let ties = super::meaningful_ties();
+    let safe_kill = super::safe_sure_kill();
+    let territory = safe_kill.then(|| super::TerritoryScope::build(world, player));
     let mut plans: Vec<Plan> = Vec::new();
     let enemy_sites = if ties {
         super::enemy_production_cells(world, player)
@@ -338,6 +344,14 @@ fn next_kill(
     let on_site = |tile: Cell| enemy_sites.iter().any(|site| (site.x, site.y) == tile) as u32;
     let mut best: Option<Plan> = None;
     for f in foes.iter().copied() {
+        let in_territory = territory
+            .as_ref()
+            .is_some_and(|scope| scope.contains(map, f.position));
+        let target_max_hp = world
+            .get::<crate::components::Health>(f.entity)
+            .map_or(100, |h| h.max)
+            .max(1);
+        let target_value = u64::from(f.stats.cost) * u64::from(f.hp) / u64::from(target_max_hp);
         let options = attackers
             .iter()
             .copied()
@@ -348,7 +362,7 @@ fn next_kill(
             })
             .collect::<Vec<_>>();
         let mut consider = |plan: Plan| {
-            if ties {
+            if ties || safe_kill {
                 plans.push(plan);
             } else if best.as_ref().is_none_or(|b| plan.key > b.key) {
                 best = Some(plan);
@@ -371,6 +385,8 @@ fn next_kill(
                     ),
                     tie: (defense_of(tile), std::cmp::Reverse(a.tie_rank(true))),
                     sites: on_site(tile),
+                    target_value,
+                    in_territory,
                 });
             }
         }
@@ -409,11 +425,55 @@ fn next_kill(
                         std::cmp::Reverse(c.tie_rank(true).min(g.tie_rank(true))),
                     ),
                     sites: on_site(chip_tile) + on_site(finish_tile),
+                    target_value,
+                    in_territory,
                 });
             }
         }
     }
-    let plan = if ties { least_conflicting(plans) } else { best }?;
+    let plan = if safe_kill {
+        loop {
+            let candidate = if ties {
+                least_conflicting(plans.clone())
+            } else {
+                plans.iter().max_by_key(|p| p.key).cloned()
+            };
+            let Some(cand) = candidate else {
+                break None;
+            };
+            if cand.finish.is_none() && !cand.in_territory {
+                let counter = crate::ai::pruning::evaluate_attack_exchange(
+                    world,
+                    cand.first.0,
+                    cand.target,
+                    cand.first.1,
+                    chart,
+                )
+                .map_or(0, |ex| ex.expected_counter_damage);
+                let added_loss = super::safe_advance::kill_added_loss_value(
+                    world,
+                    player,
+                    cand.first.0,
+                    cand.first.1,
+                    cand.target,
+                    counter,
+                );
+                if added_loss > cand.target_value {
+                    plans.retain(|p| {
+                        !(p.first == cand.first
+                            && p.finish == cand.finish
+                            && p.target == cand.target)
+                    });
+                    continue;
+                }
+            }
+            break Some(cand);
+        }
+    } else if ties {
+        least_conflicting(plans)
+    } else {
+        best
+    }?;
     let at = |entity: Entity| {
         all.iter()
             .find(|u| u.entity == entity)
@@ -606,6 +666,8 @@ mod tests {
             key: (std::cmp::Reverse(0), 100, std::cmp::Reverse(0)),
             tie: (0, std::cmp::Reverse(0)),
             sites,
+            target_value: 100,
+            in_territory: false,
         };
         // p1 と p2 は同じ敵 t1 への同点の案。p1 の攻撃マスは、別の敵 t2 への案 p3 と同じ
         let p1 = plan(u1, at(1, 1), t1, 0);
