@@ -834,6 +834,14 @@ fn can_hit(
 ///
 /// 安全な前のマスがなく、最良の待機が前線より先の倒されるマスなら、前線上か自陣側での最良の待機
 /// （`rear_wait`）に替える（人間は倒されるマスへ待機で出ない）。
+/// 試験スイッチ（`OPENWARS_V4_PRODUCTION_BEFORE_REPAIR=1`、既定オフ）: 生産の枠が足りない手番は、損耗した
+/// 部隊も修理のために自軍の生産施設へ入って待機しない。map_42 では地上部隊を修理できる拠点（首都・都市・工場）は
+/// すべて生産施設で、人間の購入列を強制した通し対局では、買えなかった手番の終わりに損耗した歩兵が工場や都市で
+/// 待機していた（12局で8件）。人間は損耗した部隊を合流させ、生産施設には下げなかった。
+pub(crate) fn production_before_repair() -> bool {
+    std::env::var("OPENWARS_V4_PRODUCTION_BEFORE_REPAIR").as_deref() == Ok("1")
+}
+
 /// 試験（`OPENWARS_V4_HOLDER_SURVIVAL=1`）: 森（前線のマス）にいる部隊の選んだ手が倒しきれない攻撃なら、
 /// 1. 森の外のマスから撃つ手は、その場での最良の手（その場からの攻撃か待機）に替える（森のマスを空けない）。
 /// 2. その場から撃つ手は、待てば次の敵手番を生き延びるのに、反撃を受けた後の HP では生き延びられないなら
@@ -1429,7 +1437,10 @@ fn evaluate_wait_candidate(
                 && board.own_production.free_slots >= 2));
 
     // 健全なユニットは生産口を塞がない（ただし生産枠に余裕がある砲列帯の間接ユニットは除く）。
-    let healthy_blocks_production = !state.combat_ineffective
+    // 試験（`OPENWARS_V4_PRODUCTION_BEFORE_REPAIR=1`）: 生産の枠が足りないときは、損耗したユニットも
+    // 修理のために生産口を塞がない（生産口 1 つで 1 手番に、修理なら HP 数十、生産なら新しい部隊 1 体）
+    let healthy_blocks_production = (!state.combat_ineffective
+        || (production_before_repair() && needs_production_slot))
         && on_own_production
         && !indirect_uses_surplus_factory_battery
         && (unit.has_non_production_wait_destination || !unit.starts_on_own_production);

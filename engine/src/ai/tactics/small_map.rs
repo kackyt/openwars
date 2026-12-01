@@ -1675,6 +1675,11 @@ impl SmallMapUnit {
                     )
                 })
                 .flatten();
+        // 試験（`OPENWARS_V4_PRODUCTION_BEFORE_REPAIR=1`）: 生産の枠が足りない手番は、修理先から自軍の
+        // 生産施設を外す（首都から生産できる距離の外の都市で修理するか、合流する）
+        let spare_production =
+            crate::ai::tactics::small_map::key_terrain::production_before_repair()
+                && board.own_production.free_slots < board.own_production.demand_slots;
         let repair_sites = if state.combat_ineffective {
             // 健全な味方なら移動して道を譲れるが、既に他の損耗unitが修理滞在中の拠点は
             // 回復を受け入れられない。
@@ -1685,6 +1690,9 @@ impl SmallMapUnit {
                         .repairing_units
                         .iter()
                         .any(|(position, other)| position == site && *other != entity)
+                })
+                .filter(|site| {
+                    !(spare_production && board.own_production.contains((site.x, site.y)))
                 })
                 .collect()
         } else {
