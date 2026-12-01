@@ -834,6 +834,14 @@ fn can_hit(
 ///
 /// 安全な前のマスがなく、最良の待機が前線より先の倒されるマスなら、前線上か自陣側での最良の待機
 /// （`rear_wait`）に替える（人間は倒されるマスへ待機で出ない）。
+/// 試験スイッチ（`OPENWARS_V4_NO_WAIT_ON_PRODUCTION=1`、既定オフ）: 何か買える資金があるなら、自軍の
+/// 生産施設へ移動して待機しない。人間戦 T4〜T13 の人間の待機 64 回のうち、生産施設へ移って待機した手は 0 回
+/// （施設以外のマスへ 60 回、生産外の都市へ 4 回。後者はすべて間接部隊の砲座）。購入数は手番の最後に決まるので、
+/// 購入数の見積もりは使わない。
+pub(crate) fn no_wait_on_production() -> bool {
+    std::env::var("OPENWARS_V4_NO_WAIT_ON_PRODUCTION").as_deref() == Ok("1")
+}
+
 /// 試験スイッチ（`OPENWARS_V4_PRODUCTION_BEFORE_REPAIR=1`、既定オフ）: 生産の枠が足りない手番は、損耗した
 /// 部隊も修理のために自軍の生産施設へ入って待機しない。map_42 では地上部隊を修理できる拠点（首都・都市・工場）は
 /// すべて生産施設で、人間の購入列を強制した通し対局では、買えなかった手番の終わりに損耗した歩兵が工場や都市で
@@ -1445,6 +1453,16 @@ fn evaluate_wait_candidate(
         && !indirect_uses_surplus_factory_battery
         && (unit.has_non_production_wait_destination || !unit.starts_on_own_production);
     if healthy_blocks_production {
+        return;
+    }
+    // 試験（`OPENWARS_V4_NO_WAIT_ON_PRODUCTION=1`）: 何か買える資金があるなら、自軍の生産施設へ移動して
+    // 待機しない（そこで待機してもその手番の役に立たず、手番の最後の生産の枠を1つ消す）。すでに施設の上に
+    // いる部隊がその場で待つ・撃つのは従来どおり
+    if no_wait_on_production()
+        && on_own_production
+        && !is_stationary
+        && board.own_production.can_buy
+    {
         return;
     }
 

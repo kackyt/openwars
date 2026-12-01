@@ -1322,6 +1322,8 @@ struct OwnProductionSites {
     gridlocked: bool,
     /// 今ターンに空いている生産枠数（自軍生産施設のうち未占有のもの）。
     free_slots: usize,
+    /// 今の資金で最も安い部隊を買えるか（生産は手番の最後なので、資金は手番中に変わらない）。
+    can_buy: bool,
     /// 今ターンに購入し得る最大ユニット数（所持金 ÷ 最安ユニット価格）。
     /// 「枠が足りないか」を固定の定数ではなく、資金と価格の需給で判定するための値。
     demand_slots: usize,
@@ -1365,6 +1367,7 @@ impl OwnProductionSites {
             gridlocked,
             free_slots,
             demand_slots: planned_demand.unwrap_or((funds / CHEAPEST_UNIT_COST) as usize),
+            can_buy: funds >= CHEAPEST_UNIT_COST,
         }
     }
 
