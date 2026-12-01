@@ -27,6 +27,49 @@ struct ForcedPurchaseIssued {
     turn: u32,
 }
 
+/// 副作用なし（`ForcedPurchaseIssued` を書き換えない）で、今手番の未実行の強制購入予定
+/// `(指定施設座標, 兵種, コスト)` を返す。強制購入が無効な手番では `None`。
+pub(in crate::ai) fn planned_purchases_preview(
+    world: &World,
+    player_id: PlayerId,
+) -> Option<Vec<(GridPosition, UnitType, u32)>> {
+    let path = std::env::var("OPENWARS_FORCED_PURCHASES").ok()?;
+    let target: u32 = std::env::var("OPENWARS_FORCED_PLAYER").ok()?.parse().ok()?;
+    if player_id.0 != target {
+        return None;
+    }
+    let plan: BTreeMap<u32, Vec<(usize, usize, String)>> =
+        serde_json::from_str::<BTreeMap<String, Vec<(usize, usize, String)>>>(
+            &std::fs::read_to_string(path).ok()?,
+        )
+        .ok()?
+        .into_iter()
+        .filter_map(|(turn, rows)| Some((turn.parse().ok()?, rows)))
+        .collect();
+    let turn = world.get_resource::<MatchState>()?.current_turn_number.0;
+    let rows = plan.get(&turn)?;
+    if world
+        .get_resource::<ForcedPurchaseIssued>()
+        .is_some_and(|issued| issued.player_id == Some(player_id) && issued.turn == turn)
+    {
+        return Some(Vec::new());
+    }
+    let master_data = world.get_resource::<MasterDataRegistry>()?;
+    let mut items = Vec::with_capacity(rows.len());
+    for (x, y, name) in rows {
+        let Some(unit_type) = unit_type_by_debug_name(name) else {
+            continue;
+        };
+        let cost = master_data
+            .create_unit_stats(&crate::resources::master_data::UnitName(
+                unit_type.as_str().to_owned(),
+            ))
+            .map_or(0, |stats| stats.cost);
+        items.push((GridPosition { x: *x, y: *y }, unit_type, cost));
+    }
+    Some(items)
+}
+
 /// 強制購入が有効な手番なら `Some(命令列)` を返す。無効なら `None`（通常の V4 生産へ）。
 pub(in crate::ai::v4) fn forced_purchases(
     world: &mut World,

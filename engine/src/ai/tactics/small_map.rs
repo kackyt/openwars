@@ -1255,7 +1255,17 @@ impl SmallMapBoard {
             .get_resource::<crate::resources::Players>()
             .and_then(|players| players.0.iter().find(|p| p.id == player_id))
             .map_or(0, |p| p.funds);
-        let own_production = OwnProductionSites::observe(&tactical, funds);
+        let planned_demand =
+            crate::ai::v4::capture_completion::production_facility_relief_enabled()
+                .then(|| {
+                    crate::ai::v4::forced_production::planned_purchases_preview(
+                        world,
+                        tactical.player_id,
+                    )
+                })
+                .flatten()
+                .map(|plan| plan.len());
+        let own_production = OwnProductionSites::observe(&tactical, funds, planned_demand);
         let recapture_cities = forced_recapture_cities(world, &tactical, &own_production);
         let hold_line_cells = if crate::ai::v4::hold_line::forced::enabled()
             && crate::ai::v4::hold_line::forced::line_adjacent_target_enabled()
@@ -1321,7 +1331,7 @@ struct OwnProductionSites {
 const CHEAPEST_UNIT_COST: u32 = 1_000;
 
 impl OwnProductionSites {
-    fn observe(board: &TacticalBoard, funds: u32) -> Self {
+    fn observe(board: &TacticalBoard, funds: u32, planned_demand: Option<usize>) -> Self {
         let capitals = board
             .properties
             .iter()
@@ -1354,7 +1364,7 @@ impl OwnProductionSites {
             positions,
             gridlocked,
             free_slots,
-            demand_slots: (funds / CHEAPEST_UNIT_COST) as usize,
+            demand_slots: planned_demand.unwrap_or((funds / CHEAPEST_UNIT_COST) as usize),
         }
     }
 

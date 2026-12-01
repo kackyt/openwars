@@ -32,6 +32,7 @@ pub(crate) mod line_need;
 mod line_relief;
 pub(crate) mod safe_advance;
 pub(crate) use follow_up::continue_attack;
+pub(crate) use indirect_value::{continue_indirect_finish, production_facility_relief_enabled};
 pub(crate) mod sure_kill;
 
 /// 試験スイッチ（`OPENWARS_V4_CAPTURE_COMPLETION_FIRST=1`）。
@@ -449,7 +450,7 @@ pub(crate) fn decide_softening_shot(
     }
     if indirect_value::enabled() {
         // 試験: 1発の価値が最大の射撃を撃つ。価値のある射撃がなければ直接攻撃の削りへ進む
-        if let Some((shooter, position, target, _)) = indirect_value::best_shot(
+        if let Some(choice) = indirect_value::best_shot_detail(
             world,
             player,
             &all,
@@ -458,11 +459,36 @@ pub(crate) fn decide_softening_shot(
             indirect_value::kills_first(),
             indirect_value::kills_expected(),
         ) {
+            if indirect_value::production_facility_relief_enabled()
+                && let Some(destination) = indirect_value::vacate_for_production_if_needed(
+                    world, player, &choice, &all, &occupied,
+                )
+            {
+                return Some((
+                    choice.shooter,
+                    AiCommand::Wait {
+                        target_pos: destination,
+                    },
+                ));
+            }
+            if let Some((partner_shooter, partner_pos)) = choice.partner
+                && let Some(turn) = world
+                    .get_resource::<crate::resources::MatchState>()
+                    .map(|state| state.current_turn_number)
+            {
+                world.insert_resource(indirect_value::PendingIndirectFinish {
+                    player,
+                    turn,
+                    shooter: partner_shooter,
+                    position: partner_pos,
+                    target: choice.target,
+                });
+            }
             return Some((
-                shooter,
+                choice.shooter,
                 AiCommand::Attack {
-                    target_pos: position,
-                    target_entity: target,
+                    target_pos: choice.position,
+                    target_entity: choice.target,
                 },
             ));
         }
@@ -641,6 +667,22 @@ enum Lines {
 }
 
 fn decide(world: &World, player: PlayerId, skip: &HashSet<Entity>) -> Option<LinePlan> {
+    decide_with(
+        world,
+        player,
+        skip,
+        meaningful_ties(),
+        capture_contested_first(),
+    )
+}
+
+fn decide_with(
+    world: &World,
+    player: PlayerId,
+    skip: &HashSet<Entity>,
+    ties: bool,
+    contested_first: bool,
+) -> Option<LinePlan> {
     let map = world.get_resource::<Map>()?;
     let registry = world.get_resource::<MasterDataRegistry>()?;
     let all = units(world, skip);
@@ -666,19 +708,23 @@ fn decide(world: &World, player: PlayerId, skip: &HashSet<Entity>) -> Option<Lin
             (property.owner_id != Some(player)
                 && property.max_capture_points > 0
                 && property.capture_points > 0)
-                .then_some((position, property.capture_points))
+                .then_some((
+                    position,
+                    property.capture_points,
+                    property.owner_id.is_none(),
+                    property.terrain,
+                ))
         })
-        .filter(|(position, _)| {
+        .filter(|(position, _, _, _)| {
             by_position
                 .get(&(position.x, position.y))
                 .is_none_or(|unit| unit.owner == player)
         })
         .collect::<Vec<_>>();
-    properties.sort_unstable_by_key(|(position, _)| (position.y, position.x));
+    properties.sort_unstable_by_key(|(position, _, _, _)| (position.y, position.x));
 
     // 陣地線のマスと、次の敵手番に敵が入れるか（急ぎか）
     let line_cells = line_cells(world, player);
-    let ties = meaningful_ties();
     // 地上の敵ごとの到達マス（陣地線の急ぎの判定と、試験 `MEANINGFUL_TIES` の危険度の判定に使う）
     let enemy_reaches = all
         .iter()
@@ -726,7 +772,7 @@ fn decide(world: &World, player: PlayerId, skip: &HashSet<Entity>) -> Option<Lin
 
     let mut jobs = Vec::new();
     let max_power = crate::ai::v4::property_control::capture_power_from_hp(100);
-    for &(position, points) in &properties {
+    for &(position, points, _, _) in &properties {
         if points <= max_power {
             jobs.push(Job::Complete(position));
         }
@@ -758,7 +804,7 @@ fn decide(world: &World, player: PlayerId, skip: &HashSet<Entity>) -> Option<Lin
     let mut weights = vec![vec![0_u64; 0]; capturers.len()];
     let mut start_jobs: Vec<Job> = Vec::new();
     // 占領開始は歩兵ごとに完了手番数が違うので、拠点ごとに 1 列（手番数は最良の歩兵で表す）
-    for &(position, points) in &properties {
+    for &(position, points, _, _) in &properties {
         let actions = capturers
             .iter()
             .map(|unit| {
@@ -797,13 +843,85 @@ fn decide(world: &World, player: PlayerId, skip: &HashSet<Entity>) -> Option<Lin
     // 移動距離の短さ（近い仕事を近い歩兵へ。遠くの歩兵を引き抜くと、その歩兵の近くの仕事が空く）、
     // 次に「HP × 仕事のマスの危険度」（強い歩兵を危ないマスへ。弱った歩兵は次の敵手番にほぼ倒される）を、
     // 段の重みの下の桁に足す（段の辞書式の順は変えない）
+    // さらに `OPENWARS_V4_CAPTURE_NEUTRAL_FRONTIER=1` がオンのときは、現在安全かつ中立の占領開始
+    // （`Job::Start`）に限り、距離の短さより敵首都への近さを優先する（序盤の占領配置改善）。
     const THREAT_CAP: u64 = 10;
     const DISTANCE_CAP: u64 = 31;
-    let pair_unit = (DISTANCE_CAP + 1) * (100 * THREAT_CAP + 1);
+    let hp_threat_unit = 100 * THREAT_CAP + 1;
+    let dist_unit = (DISTANCE_CAP + 1) * hp_threat_unit;
+    let pair_unit = if contested_first {
+        (DISTANCE_CAP + 2) * dist_unit
+    } else {
+        dist_unit
+    };
     let scale = pair_unit * total + 1;
     let job_threat = if ties {
         jobs.iter()
             .map(|job| threat(job.position()).min(THREAT_CAP))
+            .collect::<Vec<_>>()
+    } else {
+        Vec::new()
+    };
+    let own_capitals = if ties && contested_first {
+        world
+            .iter_entities()
+            .filter_map(|entity| {
+                let property = entity.get::<Property>()?;
+                (property.terrain == crate::resources::Terrain::Capital
+                    && property.owner_id == Some(player))
+                .then(|| entity.get::<GridPosition>().copied())
+                .flatten()
+            })
+            .collect::<Vec<_>>()
+    } else {
+        Vec::new()
+    };
+    let enemy_capitals = if ties && contested_first {
+        world
+            .iter_entities()
+            .filter_map(|entity| {
+                let property = entity.get::<Property>()?;
+                (property.terrain == crate::resources::Terrain::Capital
+                    && property.owner_id.is_some_and(|owner| owner != player))
+                .then(|| entity.get::<GridPosition>().copied())
+                .flatten()
+            })
+            .collect::<Vec<_>>()
+    } else {
+        Vec::new()
+    };
+    let neutral_capital_priority = if ties && contested_first && !enemy_capitals.is_empty() {
+        jobs.iter()
+            .map(|job| {
+                let Job::Start(pos, _) = *job else {
+                    return 0;
+                };
+                let Some((_, _, neutral, terrain)) =
+                    properties.iter().find(|(p, _, _, _)| *p == pos)
+                else {
+                    return 0;
+                };
+                if !neutral {
+                    return 0;
+                }
+                let in_own_production = registry.is_production_facility(terrain.as_str())
+                    && crate::systems::production::is_within_production_range(
+                        &own_capitals,
+                        pos.x,
+                        pos.y,
+                        map.topology,
+                    );
+                if in_own_production {
+                    return DISTANCE_CAP + 1;
+                }
+                let dist_to_cap = enemy_capitals
+                    .iter()
+                    .map(|cap| u64::from(map.distance(pos.x, pos.y, cap.x, cap.y)))
+                    .min()
+                    .unwrap_or(DISTANCE_CAP)
+                    .min(DISTANCE_CAP);
+                DISTANCE_CAP - dist_to_cap
+            })
             .collect::<Vec<_>>()
     } else {
         Vec::new()
@@ -815,8 +933,10 @@ fn decide(world: &World, player: PlayerId, skip: &HashSet<Entity>) -> Option<Lin
         let cell = jobs[j].position();
         let distance = u64::from(map.distance(unit.position.x, unit.position.y, cell.x, cell.y))
             .min(DISTANCE_CAP);
+        let cap_bonus = neutral_capital_priority.get(j).copied().unwrap_or(0);
         base * scale
-            + (DISTANCE_CAP - distance) * (100 * THREAT_CAP + 1)
+            + cap_bonus * dist_unit
+            + (DISTANCE_CAP - distance) * hp_threat_unit
             + u64::from(unit.hp.min(100)) * job_threat[j]
     };
     // 入れ替えが要る完了占領は、少しだけ軽くする（同数なら入れ替えの少ない割当）
@@ -835,8 +955,8 @@ fn decide(world: &World, player: PlayerId, skip: &HashSet<Entity>) -> Option<Lin
                 Job::Complete(_) => {
                     let points = properties
                         .iter()
-                        .find(|(p, _)| *p == position)
-                        .map_or(u32::MAX, |(_, points)| *points);
+                        .find(|(p, _, _, _)| *p == position)
+                        .map_or(u32::MAX, |(_, points, _, _)| *points);
                     if power < points {
                         return 0;
                     }
@@ -865,8 +985,8 @@ fn decide(world: &World, player: PlayerId, skip: &HashSet<Entity>) -> Option<Lin
                     let actions = crate::ai::v4::property_control::capture_actions_needed(
                         properties
                             .iter()
-                            .find(|(p, _)| *p == position)
-                            .map_or(u32::MAX, |(_, points)| *points),
+                            .find(|(p, _, _, _)| *p == position)
+                            .map_or(u32::MAX, |(_, points, _, _)| *points),
                         power,
                     );
                     if actions < 2 {
@@ -1143,6 +1263,13 @@ fn capture_production_first() -> bool {
     std::env::var("OPENWARS_V4_CAPTURE_PRODUCTION_FIRST").as_deref() == Ok("1")
 }
 
+/// 試験（`OPENWARS_V4_CAPTURE_CONTESTED_FIRST=1`）: 中立拠点の占領開始に限り、
+/// 自軍生産範囲内の中立生産拠点を最優先したうえで、残る中立拠点は敵首都に近い方を先に選ぶ
+/// （敵所有拠点には適用しない）。
+pub(crate) fn capture_contested_first() -> bool {
+    std::env::var("OPENWARS_V4_CAPTURE_CONTESTED_FIRST").as_deref() == Ok("1")
+}
+
 /// 陣地線のマス（初期の保持地点から求める）。
 pub(crate) fn line_cells(world: &World, player: PlayerId) -> Vec<GridPosition> {
     let (Some(map), Some(registry)) = (
@@ -1348,5 +1475,156 @@ mod tiered_tests {
         // 生産拠点の試験がオフでも、開始は陣地線より上
         let w = |job| tiered_weight(job, units, None, true);
         assert!(w(Job::Start(other, 7)) > n * w(Job::UrgentLine(other)));
+    }
+
+    fn test_world() -> World {
+        let master = MasterDataRegistry::load().unwrap();
+        let (mut world, _) =
+            crate::setup::initialize_world_from_master_data(&master, "map_1").unwrap();
+        let entities: Vec<Entity> = world.query::<Entity>().iter(&world).collect();
+        for entity in entities {
+            world.despawn(entity);
+        }
+        world.insert_resource(Map {
+            width: 12,
+            height: 12,
+            tiles: vec![crate::resources::Terrain::Plains; 144],
+            topology: crate::resources::GridTopology::Square,
+        });
+        world.remove_resource::<crate::ai::v4::hold_line::planner::InitialHoldSites>();
+        world
+    }
+
+    fn spawn_test_unit(
+        world: &mut World,
+        player: u32,
+        kind: crate::resources::UnitType,
+        (x, y): (usize, usize),
+    ) -> Entity {
+        let stats = world
+            .resource::<MasterDataRegistry>()
+            .create_unit_stats(&crate::resources::master_data::UnitName(
+                kind.as_str().to_owned(),
+            ))
+            .unwrap();
+        let id =
+            crate::components::UnitId(uuid::Uuid::from_u128(world.entities().len() as u128 + 1000));
+        world
+            .spawn((
+                id,
+                Faction(PlayerId(player)),
+                GridPosition { x, y },
+                Fuel {
+                    current: stats.max_fuel,
+                    max: stats.max_fuel,
+                },
+                crate::components::Ammo {
+                    ammo1: stats.max_ammo1,
+                    max_ammo1: stats.max_ammo1,
+                    ammo2: stats.max_ammo2,
+                    max_ammo2: stats.max_ammo2,
+                },
+                stats,
+                Health {
+                    current: 100,
+                    max: 100,
+                },
+                HasMoved(false),
+                ActionCompleted(false),
+            ))
+            .id()
+    }
+
+    /// 中立の2都市が同段のとき、スイッチオンなら自軍生産範囲内を最優先し、
+    /// 生産範囲外同士なら敵首都に近い方を選ぶ。敵所有都市では距離優先を維持する。
+    #[test]
+    fn contested_first_prefers_enemy_capital_proximity_only_for_neutral_starts() {
+        use crate::resources::{Terrain, UnitType};
+        // ケース1: 生産範囲外の2中立都市（(5,3) は距離1で後方、(5,5) は距離2で敵首都(5,10)に近い）
+        let mut world = test_world();
+        world.spawn((
+            GridPosition { x: 5, y: 10 },
+            Property::new(Terrain::Capital, Some(PlayerId(1)), 400),
+        ));
+        world.spawn((
+            GridPosition { x: 5, y: 3 },
+            Property::new(Terrain::City, None, 200),
+        ));
+        world.spawn((
+            GridPosition { x: 5, y: 5 },
+            Property::new(Terrain::City, None, 200),
+        ));
+        spawn_test_unit(&mut world, 2, UnitType::Infantry, (4, 3));
+
+        let off_plan = decide_with(&world, PlayerId(2), &HashSet::default(), true, false).unwrap();
+        assert!(matches!(
+            off_plan.action,
+            Some((_, AiCommand::Capture { target_pos })) if target_pos == GridPosition { x: 5, y: 3 }
+        ));
+        let on_plan = decide_with(&world, PlayerId(2), &HashSet::default(), true, true).unwrap();
+        assert!(matches!(
+            on_plan.action,
+            Some((_, AiCommand::Capture { target_pos })) if target_pos == GridPosition { x: 5, y: 5 }
+        ));
+
+        // ケース2: 自軍首都(0,0)から生産範囲内の中立都市(1,0)は、範囲外の前線都市(4,0)より優先される
+        let mut own_prod_world = test_world();
+        own_prod_world.spawn((
+            GridPosition { x: 0, y: 0 },
+            Property::new(Terrain::Capital, Some(PlayerId(2)), 400),
+        ));
+        own_prod_world.spawn((
+            GridPosition { x: 10, y: 0 },
+            Property::new(Terrain::Capital, Some(PlayerId(1)), 400),
+        ));
+        own_prod_world.spawn((
+            GridPosition { x: 1, y: 0 },
+            Property::new(Terrain::City, None, 200),
+        ));
+        own_prod_world.spawn((
+            GridPosition { x: 4, y: 0 },
+            Property::new(Terrain::City, None, 200),
+        ));
+        spawn_test_unit(&mut own_prod_world, 2, UnitType::Infantry, (2, 0));
+        let own_prod_plan = decide_with(
+            &own_prod_world,
+            PlayerId(2),
+            &HashSet::default(),
+            true,
+            true,
+        )
+        .unwrap();
+        assert!(matches!(
+            own_prod_plan.action,
+            Some((_, AiCommand::Capture { target_pos })) if target_pos == GridPosition { x: 1, y: 0 }
+        ));
+
+        // ケース3: 敵所有の都市ではスイッチオンでも距離優先（近い (5,3) を選ぶ）
+        let mut enemy_owned_world = test_world();
+        enemy_owned_world.spawn((
+            GridPosition { x: 5, y: 10 },
+            Property::new(Terrain::Capital, Some(PlayerId(1)), 400),
+        ));
+        enemy_owned_world.spawn((
+            GridPosition { x: 5, y: 3 },
+            Property::new(Terrain::City, Some(PlayerId(1)), 200),
+        ));
+        enemy_owned_world.spawn((
+            GridPosition { x: 5, y: 5 },
+            Property::new(Terrain::City, Some(PlayerId(1)), 200),
+        ));
+        spawn_test_unit(&mut enemy_owned_world, 2, UnitType::Infantry, (4, 3));
+        let enemy_plan = decide_with(
+            &enemy_owned_world,
+            PlayerId(2),
+            &HashSet::default(),
+            true,
+            true,
+        )
+        .unwrap();
+        assert!(matches!(
+            enemy_plan.action,
+            Some((_, AiCommand::Capture { target_pos })) if target_pos == GridPosition { x: 5, y: 3 }
+        ));
     }
 }

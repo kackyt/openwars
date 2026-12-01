@@ -20,6 +20,7 @@
 
 ## ここから再開
 
+- **（2026-12-01 続き2で更新）推奨は試験版 `ivkBReSCPcLST_all`**（`ivkBReSCPcLST` ＋ `OPENWARS_V4_CAPTURE_CONTESTED_FIRST=1` ＋ `OPENWARS_V4_PRODUCTION_FACILITY_RELIEF=1` ＋ `OPENWARS_V4_INDIRECT_PAIR_KILL=1`、すべて既定オフ）。12 seed 通し対局で勝率 12/12・T14 敵残存 12.75 を維持したまま、指定購入未実行 6.08→3.08件/局、T7 自陣側侵入 2.58→2.00、T14 自軍数 24.92→27.42、`enemy_turn` T11 装甲車 `(6,10)` 残存 12/12→0/12 に改善。詳細は末尾「2026-12-01 続き2」を参照。
 - **（2026-11-30 続き16で更新）推奨は試験版 `ivkBReSCPcLST`（ivkBReSCPcLS＋`OPENWARS_V4_MEANINGFUL_TIES=1`: 同点の決着を部隊の番号ではなく意味のある基準で決める。V4 の判断が部隊の番号によらなくなった、「続き16」）。比較は `--order`（seed ごとに部隊を置く順も替える）で行うこと。**
 - **（2026-11-30 続き11で更新）推奨は試験版 `ivkBReSCPcLS`（ivkBReSCP＋占領の速度を人間と同等にする3つの変更＋間接部隊の前進先に敵の空いた生産拠点、「続き11」）。占領の速度（占領量・所有拠点）は T14〜T1 の全手番で人間の再生と同等以上。以下は以前の推奨。**
 - **（2026-11-30 続きで更新）推奨は試験版 `ivkBReSCP`（ivkBReS＋守るべきマスを作る敵を占領できない部隊で先に倒す＋敵の生産拠点の占領を上の段に、「続き9」）。その前は `ivkBReS`（ivkBReN＋部隊ごとの安全な前進、「続き7」）。その前は `ivkBReN`（ivkBRe＋陣地線は空けたら敵が入れるマスだけを守る。ivkBRe は ivkB＋陣地線の交代＋間接射撃の撃破成立を撃った後だけ期待値で判定）。「続き4」節を参照。ivkB は ivkA の入線時確定撃破を、入線を射撃の後へ回す版に替えたもの。下の「2026-11-30 続き」「続き2」節を先に読むこと（`ivkBRe` は続き2の末尾）。** 以下は ivkA 時点の記述。
@@ -792,3 +793,40 @@ T4〜T1 は戦闘がなく、全版で同じ。ただしこの物差しは敵残
 - 保存パッチ（`scripts/map42_analysis/wip/`）: `line-move-attack-wip.patch`, `finish-wip.patch`, `threat-value-wip.patch`,
   `line-attack-survive-wip.patch`, `attack-risk-wip.patch`, `capture-matching-wip.patch`。作成時の HEAD に対する差分なので、今の HEAD にはそのまま当たらないものがある。
 - 報告は日本語・結論先・確認済みと推測を分ける。測定は同じ数え方で、どの版の数字かを明記する。
+
+## 2026-12-01 続き: ローカル正本からの再現と3案の反証
+
+- 入力はリポジトリ直下の `battle_map42_v200_vs_human.jsonl`。`.tmp/map42_handoff_repro/` に開始盤面・購入列・人間命令の12 seed再生・最新版 `ivkBReSCPcLST` の逆順1手番比較（`--order`）を作り直した。T14〜T1 の各手番の敵残存はすべて人間の再生以下。通し対局（人間の購入列、12 seed、hex、後攻V4、T14上限）は全局判定勝ちだが、T14敵残存平均12.75体（人間ログは0体）、自軍24.92体、指定購入の未実行平均6.08件。
+- T3 の占領割当は、同段の都市 (9,3) と (9,5) で距離を先に比べ、後者の着手を1手番遅らせる。T5 の (9,5) 所有は人間12/12、V4 0/12。通し対局では T5 の敵軽戦車 (9,6) を12/12局で残し、T6の自陣側侵入につながる。`LINE_NEED` の複数マス同時退去が、この最初の差の原因だという証拠はない。
+- **不採用1: 同段の占領開始で、生存できる前線都市を距離より先にする。** T5 の (9,5) 所有は12/12に改善したが、T14敵残存12.75→14.17、自軍24.92→25.25、判定勝ち12/12→11/12、自陣側への侵入も増えた。占領役と攻撃役・射点を別々に決めているため、都市だけを早めても T5 の戦車撃破は2/12局しか成立しない。コードは撤回。結果は `.tmp/map42_handoff_repro/full_game_capture/`。
+- **不採用2: 施設上の間接射撃を最安の購入機会と比較し、低価値なら退去する。** 既存の `VACATE_PRODUCTION_INDIRECT` は、重自走砲が先の `softening` 層で撃つため届かない。試験版は seed 1 の T6 で重要な射撃を退去に替え、購入は増えたが T14敵残存11→23。コードは撤回し、`scripts/map42_analysis/wip/production-opportunity-wip.patch` に保存。T7・T8 の射撃価値6510・5332と、T11の価値50は区別できたが、単発の金額比較は後続の戦闘価値を捉えない。
+- **不採用3: 間接2砲の最小ダメージで確定撃破できる敵を組の候補にする。** 人間の盤面の T11 では装甲車 (6,10) を11/12局で撃破したが、通し対局の改善は T14敵残存12.75→12.00と小さく、seed 4 で敵+5・自軍−6、seed 7 で敵+5と大きく悪化。コードは撤回し、`scripts/map42_analysis/wip/indirect-pair-kill-wip.patch` に保存。結果は `.tmp/map42_handoff_repro/full_game_pair/`。
+- 次の実装範囲は、(1) 占領役と攻撃役の移動先を同じ手番計画で予約する、(2) 生産予定を射撃前に確定して施設利用を比較する、(3) 2砲の撃破を選ぶなら相方と標的を次の命令まで保持する、の順に分ける。現状の `runtime/turn.rs` は占領→射撃→通常行動→生産の順で、局所の同点順位や1発の価値だけではこの競合を解けない。いずれもマップ座標や任意の加点ではなく、命令後の成立と12 seed通し対局で採否を判定する。
+
+## 2026-12-01 続き2: 生産施設退去・間接2砲確定撃破・中立占領の係争側優先（試験版 `ivkBReSCPcLST_all`）
+
+`ivkBReSCPcLST` をベースラインとして、既定オフの3つの試験スイッチを追加し、12 seed 通し対局・逆順1手番比較・`enemy_turn` 比較で検証した。
+
+- **追加した試験スイッチ（すべて既定オフ）**:
+  1. `OPENWARS_V4_PRODUCTION_FACILITY_RELIEF=1`（[forced_production.rs](engine/src/ai/v4/forced_production.rs)、[indirect_value.rs](engine/src/ai/v4/capture_completion/indirect_value.rs)、[capture_completion.rs](engine/src/ai/v4/capture_completion.rs)、[small_map.rs](engine/src/ai/tactics/small_map.rs)、[key_terrain.rs](engine/src/ai/tactics/small_map/key_terrain.rs)）:
+     - `forced_production::planned_purchases_preview` で副作用なしに未実行購入予定を取得し、現在の空き生産施設だけでは買えない需要に対してこの施設を空ければ買えるユニットコスト `C` と比較する。撃破が不成立（`!enables_kill`）かつ射撃価値 `< C` のとき、安全な非生産マスへ退去する。`key_terrain.rs` でも空き枠不足時の `free_slots >= 2` 例外を無効化。
+     - 単独で指定購入未実行 6.08→3.08件/局、T14 自軍数 24.92→26.83（勝率 12/12, T14 敵残存 12.83）。
+  2. `OPENWARS_V4_INDIRECT_PAIR_KILL=1`（[indirect_value.rs](engine/src/ai/v4/capture_completion/indirect_value.rs)、[turn.rs](engine/src/ai/runtime/turn.rs)）:
+     - 陣地線上の敵への単発撃破を持つ砲を引き抜かず、両砲の他標的の機会費用合計（単発撃破は頭数差の 2 倍）を上回るときだけ間接2砲確定撃破を採用し、相方を `PendingIndirectFinish` に予約して次の手で実行する。
+     - `enemy_turn` プローブ（T5〜T13 × 12 seed, warmup 3）で T11 敵装甲車 `(6,10)` 残存が 12/12→0/12 に改善（全体損失は 34.67→34.92、統合版では 35.42）。
+     - なお高脅威の単独撃破阻止（`INDIRECT_THREAT_SAVE`）は T11 等で撃破数を減らし損失が悪化したため不採用とし削除した。
+  3. `OPENWARS_V4_CAPTURE_CONTESTED_FIRST=1`（[capture_completion.rs](engine/src/ai/v4/capture_completion.rs)）:
+     - 中立拠点の `Job::Start` に限り、自軍生産範囲内の中立生産拠点を最優先したうえで、範囲外は敵首都に近い方を距離優先より先に選ぶ（敵所有拠点には適用しない）。
+     - 範囲外で敵部隊への最短距離まで使って T3 の `(9,5)` を優先する案は `T5 (9,5)` 所有 12/12・未実行 2.25 まで改善したものの、T3〜T5 の戦線維持が崩れて 11/12 勝・T14 敵残存 14.92 に退行したため見送り、敵首都近接版を採用した。
+
+- **12 seed 通し対局比較（人間の購入列、hex、T14 上限）**:
+
+| 構成 | 勝率 | T5 `(9,5)` 所有 | T7 自陣側侵入 | 指定購入未実行 | T14 敵残存 | T14 自軍数 |
+|---|---:|---:|---:|---:|---:|---:|
+| `ivkBReSCPcLST`（ベースライン） | 12/12 | 0/12 | 2.58 | 6.08 | 12.75 | 24.92 |
+| `prod_relief`（1のみ） | 12/12 | 0/12 | 2.67 | 3.08 | 12.83 | 26.83 |
+| `two_cp`（1＋3） | 12/12 | 0/12 | 2.00 | 3.08 | **12.08** | **27.67** |
+| **`ivkBReSCPcLST_all`**（1＋2＋3） | **12/12** | 0/12 | **2.00** | **3.08** | **12.75** | **27.42** |
+
+- **逆順1手番比較（`ivkBReSCPcLST_all-o`, T14〜T1 × 12 seed）**: T14〜T5 の全手番で敵残存が人間の再生以下（T14: `0.00`, T13: `3.25 <= 5.42`, T12: `7.92 <= 8.50`, T11: `14.50 <= 16.00`, T10: `16.00 <= 18.00`, T9: `20.00 <= 21.92`, T8: `24.00 <= 25.33`, T7: `23.58 <= 25.33`, T6: `23.00 <= 25.08`, T5: `26.00 <= 26.58`）。
+- **品質ゲート**: `cargo fmt --all -- --check`、`cargo clippy --all-targets --all-features -- -D warnings`、`cargo test`（cli 16件、engine 1297件、doctest 12件）すべて通過。

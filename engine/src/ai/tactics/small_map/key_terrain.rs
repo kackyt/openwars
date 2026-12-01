@@ -1321,10 +1321,13 @@ fn evaluate_wait_candidate(
     let in_dynamic_battery_band = context.is_behind_front(&tactical.map, pos)
         && (1..=max_ideal_dist).contains(&min_dist_to_front)
         && (min_dist_to_front >= BATTERY_MIN_RANGE || front_line_solid);
+    let allow_surplus_factory =
+        !crate::ai::v4::capture_completion::production_facility_relief_enabled();
     let indirect_uses_surplus_factory_battery = state.stats.min_range > 1
         && (on_battery || in_dynamic_battery_band)
         && (!needs_production_slot
-            || (on_battery
+            || (allow_surplus_factory
+                && on_battery
                 && !board.own_production.gridlocked
                 && board.own_production.free_slots >= 2));
 

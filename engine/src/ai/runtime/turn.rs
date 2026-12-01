@@ -373,6 +373,16 @@ fn decide_normal_action(
             {
                 return traced(world, "sure_kill_finish", action);
             }
+            // 試験: 間接2砲確定撃破の1発目の後に2発目を撃つ
+            if completion
+                && let Some(action) = crate::ai::v4::capture_completion::continue_indirect_finish(
+                    world,
+                    step.player_id,
+                    skip,
+                )
+            {
+                return traced(world, "indirect_pair_finish", action);
+            }
             // 試験: 陣地線のマスを守る必要があるかを、この 1 手の盤面で 1 回だけ求めて保存する
             if completion && crate::ai::v4::capture_completion::line_need::enabled() {
                 crate::ai::v4::capture_completion::line_need::refresh(world, step.player_id);
