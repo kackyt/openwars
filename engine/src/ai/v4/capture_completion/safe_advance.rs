@@ -77,6 +77,107 @@ pub(crate) fn ground_enemy_stops(world: &World, player: PlayerId) -> HashMap<Cel
     })
 }
 
+/// 部隊 `attacker` がマス `tile` から敵 `target` を乱数によらず倒せる（基礎ダメージが敵の HP 以上）とき、
+/// 倒すと、同じマスで撃たずに待つ場合より、次の敵手番に倒されると予測される自軍が増えるか。
+/// 倒すと、その敵がいたマスが空き、後ろの元気な敵がそこから自軍を撃てる。弱った敵を残せば、
+/// そのマスは塞がったまま（その敵自身の攻撃は弱い）。倒す側は反撃を受ける（反撃は攻撃を受ける前の
+/// HP で決まる）。予測は [`survives`] と同じ割当（各敵は1回だけ攻撃、射点の取り合い、乱数の上乗せなし）。
+/// 倒しきれない攻撃、`target` の隣に攻撃する部隊のほかに自軍がいない場合は `false`。
+pub(crate) fn kill_exposes_allies(
+    world: &World,
+    player: PlayerId,
+    attacker: Entity,
+    tile: GridPosition,
+    target: Entity,
+    counter: u32,
+) -> bool {
+    let (Some(map), Some(registry), Some(chart)) = (
+        world.get_resource::<Map>(),
+        world.get_resource::<MasterDataRegistry>(),
+        world.get_resource::<DamageChart>(),
+    ) else {
+        return false;
+    };
+    let base = units(world, &HashSet::default());
+    let (Some(a), Some(t)) = (
+        base.iter().find(|u| u.entity == attacker),
+        base.iter().find(|u| u.entity == target),
+    ) else {
+        return false;
+    };
+    let (origin, at) = (a.position, t.position);
+    // 敵の隣に、攻撃する部隊のほかの自軍がいなければ、空くマスで危うくなる自軍はいない
+    let neighbors = map.get_adjacent(at.x, at.y);
+    if !base.iter().any(|u| {
+        u.owner == player
+            && u.entity != attacker
+            && neighbors.contains(&(u.position.x, u.position.y))
+    }) {
+        return false;
+    }
+    // 乱数によらず倒せるか（基礎ダメージ）
+    let defense = map
+        .get_terrain(at.x, at.y)
+        .map_or(0, |terrain| registry.get_terrain_defense_bonus(terrain));
+    let damage = crate::systems::combat::get_expected_damage(
+        &a.stats,
+        a.hp,
+        (u32::MAX, u32::MAX),
+        &t.stats,
+        defense,
+        map.distance(tile.x, tile.y, at.x, at.y),
+        registry,
+        chart,
+        false,
+    );
+    if damage < t.hp {
+        return false;
+    }
+    let occupied = occupancy(base.iter());
+    fill_base_reach(map, registry, &base, &occupied, player);
+    // 撃たずに待つ盤面と、倒した盤面（敵を除き、攻撃した部隊は反撃を受けた HP）
+    let board = |kill: bool| -> (Vec<UnitView>, bool) {
+        let mut views = units(world, &HashSet::default());
+        if kill {
+            views.retain(|u| u.entity != target);
+        }
+        let mut attacker_dead = false;
+        for u in views.iter_mut().filter(|u| u.entity == attacker) {
+            u.position = tile;
+            if kill {
+                u.hp = u.hp.saturating_sub(counter);
+                attacker_dead = u.hp == 0;
+            }
+        }
+        views.retain(|u| u.hp > 0);
+        (views, attacker_dead)
+    };
+    // 攻撃した部隊の元の位置・射点・空くマスから「移動力＋1」より遠い敵は、到達が変わらない
+    let moved = |enemy: &UnitView| {
+        [origin, tile, at].iter().any(|cell| {
+            map.distance(enemy.position.x, enemy.position.y, cell.x, cell.y)
+                <= enemy.stats.max_movement + 1
+        })
+    };
+    let losses =
+        |views: &[UnitView]| {
+            BASE_REACH.with(|cache| {
+                let cache = cache.borrow();
+                let reaches = cache.as_ref().map(|(_, reaches)| reaches);
+                predicted_losses(map, registry, chart, views, player, |enemy, occupied| {
+                    match reaches.and_then(|reaches| reaches.get(&enemy.entity)) {
+                        Some(reach) if !moved(enemy) => reach.clone(),
+                        _ => reachable(map, registry, occupied, enemy),
+                    }
+                })
+                .len()
+            })
+        };
+    let (wait, _) = board(false);
+    let (kill, attacker_dead) = board(true);
+    losses(&kill) + usize::from(attacker_dead) > losses(&wait)
+}
+
 /// 今の盤面での直接攻撃の敵ごとの到達を、使い回しの表に入れる（盤面が変わっていれば作り直す）。
 fn fill_base_reach(
     map: &Map,
@@ -475,6 +576,46 @@ mod tests {
         assert_eq!(stops.get(&(5, 5)), None, "部隊の乗ったマスは数えない");
         assert_eq!(stops.get(&(5, 4)), None, "自軍の ZOC の奥へは届かない");
         assert_eq!(stops.get(&(2, 3)), None, "空の敵の到達は数えない");
+    }
+
+    /// 弱った敵を倒すと、その敵がいたマスから後ろの元気な敵が弱った守り手を撃てるようになるなら、
+    /// 倒すと予測損失が増える。後ろに敵がいなければ増えない。倒しきれない攻撃は対象外。
+    #[test]
+    fn kill_exposes_allies_when_a_fresh_enemy_can_use_the_freed_tile() {
+        let setup = |fresh: bool, cripple_hp: u32| {
+            let mut world = fixture();
+            let holder = unit(&mut world, 2, (5, 5), 20); // 弱った守り手
+            for cell in [(4, 5), (6, 5), (5, 4)] {
+                unit(&mut world, 2, cell, 100); // 守り手の他の隣を塞ぐ味方
+            }
+            let attacker = unit(&mut world, 2, (5, 3), 100);
+            let cripple = unit(&mut world, 1, (5, 6), cripple_hp); // 守り手の正面の弱った敵
+            if fresh {
+                unit(&mut world, 1, (5, 8), 100); // 後ろの元気な敵
+            }
+            (world, holder, attacker, cripple)
+        };
+        // 射点 (6,6) から撃つ（反撃は小さいので 0 とする）
+        let tile = GridPosition { x: 6, y: 6 };
+        let (world, _, attacker, cripple) = setup(true, 5);
+        assert!(kill_exposes_allies(
+            &world,
+            PlayerId(2),
+            attacker,
+            tile,
+            cripple,
+            0
+        ));
+        let (world, _, attacker, cripple) = setup(false, 5);
+        assert!(
+            !kill_exposes_allies(&world, PlayerId(2), attacker, tile, cripple, 0),
+            "後ろに敵がいなければ、倒しても損失は増えない"
+        );
+        let (world, _, attacker, cripple) = setup(true, 100);
+        assert!(
+            !kill_exposes_allies(&world, PlayerId(2), attacker, tile, cripple, 0),
+            "倒しきれない攻撃は対象外"
+        );
     }
 
     /// HP を指定すると、その HP で生き延びられるかを判定する（攻撃で反撃を受けた後の HP を見るのに使う）。

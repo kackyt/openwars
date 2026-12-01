@@ -177,6 +177,8 @@ pub(crate) fn execute_turn_step(world: &mut World, player_id: PlayerId) -> Optio
     let decision_skip = decision_skip_entities(world, &step);
     crate::ai::wait_probe::stage(world, "normal_tactics");
     if let Some((entity, command)) = decide_normal_action(world, &step, &decision_skip) {
+        let command = spare_cripple_for_diagnosis(world, player_id, entity, command);
+        let command = spare_blocker(world, player_id, entity, command);
         return Some(issue_unit_command(world, entity, command));
     }
     if step.is_v4 {
@@ -467,6 +469,107 @@ fn decide_normal_action(
             }
             None
         }
+    }
+}
+
+/// 試験（`OPENWARS_V4_SPARE_BLOCKERS=1`、既定オフ）: 乱数によらず倒せる攻撃でも、倒すと次の敵手番に
+/// 倒されると予測される自軍が増えるなら、撃たずに同じマスで待つ（弱った敵を残して、自軍の隣のマスを
+/// 塞がせたままにする）。判定は [`crate::ai::v4::capture_completion::safe_advance::kill_exposes_allies`]。
+///
+/// 根拠（人間戦の盤面、自手番＋敵手番、12 seed）: 人間は森の守り手の隣に弱った敵（HP30以下）を T6〜T8 で
+/// 2〜3体残し、V4 は 0.6〜1.8体。守り手の正面の空きマスは V4 が約5、人間が約3で、守り手が倒される割合は
+/// 隣の空きマスが多いほど高い（HP61以上: 1マス 14%、2マス 25%、3マス 77%）。対照（森の自軍の隣の
+/// HP30以下の敵にとどめを刺さない）で、敵手番に倒された森の守り手は T6 3.08→1.50、T7 3.92→2.92、
+/// T8 4.17→3.00。ただし一律に残すと終盤（T11〜T13）は損失が増え、敵も多く残る。
+fn spare_blocker(
+    world: &World,
+    player_id: PlayerId,
+    attacker: Entity,
+    command: AiCommand,
+) -> AiCommand {
+    if std::env::var("OPENWARS_V4_SPARE_BLOCKERS").as_deref() != Ok("1") {
+        return command;
+    }
+    let AiCommand::Attack {
+        target_pos,
+        target_entity,
+    } = command
+    else {
+        return command;
+    };
+    let Some(chart) = world.get_resource::<crate::resources::DamageChart>() else {
+        return command;
+    };
+    let counter = crate::ai::pruning::evaluate_attack_exchange(
+        world,
+        attacker,
+        target_entity,
+        target_pos,
+        chart,
+    )
+    .map_or(0, |exchange| exchange.expected_counter_damage);
+    if crate::ai::v4::capture_completion::safe_advance::kill_exposes_allies(
+        world,
+        player_id,
+        attacker,
+        target_pos,
+        target_entity,
+        counter,
+    ) {
+        AiCommand::Wait { target_pos }
+    } else {
+        command
+    }
+}
+
+/// 診断（対照試験、`OPENWARS_DIAG_SPARE_CRIPPLES=1`、既定オフ）: 森のマスにいる自軍（攻撃する部隊を除く）の
+/// 隣の、HP30以下の敵への攻撃を、同じマスへの移動と待機に替える（弱った敵を倒さずに残して、守り手の
+/// 隣のマスを塞がせたままにすると、次の敵手番に倒される守り手が減るかを確かめる）。HP30 は人間戦の盤面で
+/// 人間が守り手の隣に残した弱った敵の HP（診断の閾値。行動の規則には使わない）。
+fn spare_cripple_for_diagnosis(
+    world: &World,
+    player_id: PlayerId,
+    attacker: Entity,
+    command: AiCommand,
+) -> AiCommand {
+    const CRIPPLE_HP: u32 = 30;
+    if std::env::var("OPENWARS_DIAG_SPARE_CRIPPLES").as_deref() != Ok("1") {
+        return command;
+    }
+    let AiCommand::Attack {
+        target_pos,
+        target_entity,
+    } = command
+    else {
+        return command;
+    };
+    let (Some(map), Some(target), Some(hp)) = (
+        world.get_resource::<crate::resources::Map>(),
+        world.get::<GridPosition>(target_entity).copied(),
+        world.get::<crate::components::Health>(target_entity),
+    ) else {
+        return command;
+    };
+    if hp.current > CRIPPLE_HP {
+        return command;
+    }
+    let forest_neighbor = map
+        .get_adjacent(target.x, target.y)
+        .into_iter()
+        .any(|(x, y)| {
+            map.get_terrain(x, y) == Some(crate::resources::Terrain::Forest)
+                && world.iter_entities().any(|e| {
+                    e.id() != attacker
+                        && e.get::<GridPosition>()
+                            .is_some_and(|p| (p.x, p.y) == (x, y))
+                        && e.get::<crate::components::Faction>()
+                            .is_some_and(|f| f.0 == player_id)
+                })
+        });
+    if forest_neighbor {
+        AiCommand::Wait { target_pos }
+    } else {
+        command
     }
 }
 
