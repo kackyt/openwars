@@ -43,6 +43,66 @@ pub(crate) fn free_enemy_sites(world: &World, player: PlayerId) -> Vec<GridPosit
         .collect()
 }
 
+/// 次の敵手番に、地上の直接攻撃の敵が止まれる空きマスと、そこへ届く敵の数（今の盤面での到達。ZOC・
+/// 通行不可を含む）。到達は [`survives`] と同じ使い回しの表から読む。
+pub(crate) fn ground_enemy_stops(world: &World, player: PlayerId) -> HashMap<Cell, u32> {
+    let (Some(map), Some(registry)) = (
+        world.get_resource::<Map>(),
+        world.get_resource::<MasterDataRegistry>(),
+    ) else {
+        return HashMap::default();
+    };
+    let all = units(world, &HashSet::default());
+    let occupied = occupancy(all.iter());
+    fill_base_reach(map, registry, &all, &occupied, player);
+    BASE_REACH.with(|cache| {
+        let cache = cache.borrow();
+        let mut stops: HashMap<Cell, u32> = HashMap::default();
+        let Some((_, reaches)) = cache.as_ref() else {
+            return stops;
+        };
+        // 地上の敵だけ（空の敵は拠点を占領できず、地上の部隊で塞いでも回り込める）
+        for enemy in all.iter().filter(|u| {
+            u.owner != player
+                && u.stats.min_range <= 1
+                && u.stats.movement_type != crate::resources::MovementType::Air
+        }) {
+            for cell in reaches.get(&enemy.entity).into_iter().flatten() {
+                if !occupied.contains_key(cell) {
+                    *stops.entry(*cell).or_default() += 1;
+                }
+            }
+        }
+        stops
+    })
+}
+
+/// 今の盤面での直接攻撃の敵ごとの到達を、使い回しの表に入れる（盤面が変わっていれば作り直す）。
+fn fill_base_reach(
+    map: &Map,
+    registry: &MasterDataRegistry,
+    all: &[UnitView],
+    occupied: &HashMap<Cell, crate::systems::movement::OccupantInfo>,
+    player: PlayerId,
+) {
+    let board = fingerprint(map, all);
+    BASE_REACH.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        if cache.as_ref().is_none_or(|(key, _)| *key != board) {
+            *cache = Some((board, HashMap::default()));
+        }
+        let (_, reaches) = cache.as_mut().unwrap();
+        for enemy in all
+            .iter()
+            .filter(|u| u.owner != player && u.stats.min_range <= 1)
+        {
+            reaches
+                .entry(enemy.entity)
+                .or_insert_with(|| reachable(map, registry, occupied, enemy));
+        }
+    });
+}
+
 /// 部隊 `unit` をマス `tile` に置いたとき、次の敵手番に倒されないか。
 pub(crate) fn survives(world: &World, player: PlayerId, unit: Entity, tile: GridPosition) -> bool {
     survives_with(world, player, unit, tile, None)
@@ -70,23 +130,8 @@ pub(crate) fn survives_with(
     };
     let origin = all[index].position;
     // 動かす前の盤面での敵ごとの到達マス（同じ盤面の間は使い回す）
-    let board = fingerprint(map, &all);
     let occupied = occupancy(all.iter());
-    BASE_REACH.with(|cache| {
-        let mut cache = cache.borrow_mut();
-        if cache.as_ref().is_none_or(|(key, _)| *key != board) {
-            *cache = Some((board, HashMap::default()));
-        }
-        let (_, reaches) = cache.as_mut().unwrap();
-        for enemy in all
-            .iter()
-            .filter(|u| u.owner != player && u.stats.min_range <= 1)
-        {
-            reaches
-                .entry(enemy.entity)
-                .or_insert_with(|| reachable(map, registry, &occupied, enemy));
-        }
-    });
+    fill_base_reach(map, registry, &all, &occupied, player);
     all[index].position = tile;
     if let Some(hp) = hp {
         if hp == 0 {
@@ -331,10 +376,20 @@ mod tests {
         world
     }
 
-    fn unit(world: &mut World, player: u32, (x, y): Cell, hp: u32) -> Entity {
+    fn unit(world: &mut World, player: u32, cell: Cell, hp: u32) -> Entity {
+        unit_of(world, player, cell, hp, UnitType::Infantry)
+    }
+
+    fn unit_of(
+        world: &mut World,
+        player: u32,
+        (x, y): Cell,
+        hp: u32,
+        unit_type: UnitType,
+    ) -> Entity {
         let stats: UnitStats = world
             .resource::<MasterDataRegistry>()
-            .create_unit_stats(&UnitName(UnitType::Infantry.as_str().to_owned()))
+            .create_unit_stats(&UnitName(unit_type.as_str().to_owned()))
             .unwrap();
         let id = UnitId(uuid::Uuid::from_u128(world.entities().len() as u128 + 1000));
         world
@@ -401,6 +456,25 @@ mod tests {
         unit(&mut world, 1, (6, 9), 100); // 敵が乗った拠点
         let sites = free_enemy_sites(&world, PlayerId(2));
         assert_eq!(sites, vec![GridPosition { x: 5, y: 10 }]);
+    }
+
+    /// 敵が止まれる空きマスは、地上の敵の到達（ZOC で止まる）から数え、部隊の乗ったマスと空の敵は数えない。
+    #[test]
+    fn ground_enemy_stops_count_ground_enemies_on_free_tiles() {
+        let mut world = fixture();
+        unit(&mut world, 2, (5, 5), 100); // 自軍
+        unit(&mut world, 1, (5, 8), 100); // 地上の敵 A
+        unit(&mut world, 1, (6, 8), 100); // 地上の敵 B
+        unit_of(&mut world, 1, (2, 2), 100, UnitType::Bcopters); // 空の敵（数えない）
+        let stops = ground_enemy_stops(&world, PlayerId(2));
+        assert_eq!(
+            stops.get(&(5, 6)),
+            Some(&2),
+            "自軍の隣の空きマスへは A も B も止まれる"
+        );
+        assert_eq!(stops.get(&(5, 5)), None, "部隊の乗ったマスは数えない");
+        assert_eq!(stops.get(&(5, 4)), None, "自軍の ZOC の奥へは届かない");
+        assert_eq!(stops.get(&(2, 3)), None, "空の敵の到達は数えない");
     }
 
     /// HP を指定すると、その HP で生き延びられるかを判定する（攻撃で反撃を受けた後の HP を見るのに使う）。

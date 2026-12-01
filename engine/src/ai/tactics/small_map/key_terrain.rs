@@ -754,6 +754,12 @@ fn evaluate_unit(
         safe_advance(world, board, context, unit, rear_wait, &mut best);
     }
 
+    // 試験（`OPENWARS_V4_PLUG_ENTRY=1`）: 待機を選んだ元気な直接攻撃の部隊は、次の敵手番に地上の敵が
+    // 自軍の拠点の隣へ入れる空きマスがあれば、倒されない限りそこを塞ぐ
+    if plug_entry() {
+        plug_entry_tile(world, board, context, unit, &mut best);
+    }
+
     if trace_advance {
         eprintln!(
             "TRACE_KEY_TERRAIN {}",
@@ -848,6 +854,162 @@ pub(crate) fn no_wait_on_production() -> bool {
 /// 待機していた（12局で8件）。人間は損耗した部隊を合流させ、生産施設には下げなかった。
 pub(crate) fn production_before_repair() -> bool {
     std::env::var("OPENWARS_V4_PRODUCTION_BEFORE_REPAIR").as_deref() == Ok("1")
+}
+
+/// 試験スイッチ（`OPENWARS_V4_PLUG_ENTRY=1`、既定オフ）: 侵入口を塞ぐ。[`plug_entry_tile`] を参照。
+pub(crate) fn plug_entry() -> bool {
+    std::env::var("OPENWARS_V4_PLUG_ENTRY").as_deref() == Ok("1")
+}
+
+/// 侵入口を塞ぐ: 攻撃も占領もせず待機を選んだ元気な直接攻撃の地上部隊（守る必要のある前線のマスで待つ
+/// 部隊と、強制保持の部隊は除く。占領に向かう部隊は、選んだ待機のマスより占領先から遠いマスは塞がない）は、
+/// 次の敵手番に地上の敵が止まれる「自軍の拠点の隣の空きマス」（侵入口）のうち、その部隊が今手番に待機でき、置いても次の敵手番に倒されないマスがあれば、そこで待機する。
+/// 複数あれば、届く敵の多いマスを先にする。自軍の生産施設の上は塞がない（生産の枠を空けておく）。
+///
+/// 根拠（人間の購入列を強制した通し対局 12 局、T7〜T13）: 森の奥（y≤6）へ新たに入った敵のうち、
+/// 森の敵の隣の空いた y=6 のマスへ入ったのが 37 件で、そのうち 28 件は、そのマスへ届く HP61 以上の歩兵が
+/// その手番に待機で終わっていた（多くは1つ後ろの行）。人間戦 T6 では人間が後ろの (9,3) の歩兵で (9,6) を
+/// 塞ぎ、V4 は (9,3) で待機した。V4 の手番に同じ塞ぎを強制すると、敵手番の後の y≤6 の敵は 12 seed 平均で
+/// 0.92 → 0.00、敵手番に失った自軍は 3.67 → 3.00（人間の命令の再生は 2.92）。座標・手番・調整定数は使わない。
+fn plug_entry_tile(
+    world: &World,
+    board: &SmallMapBoard,
+    context: &KeyTerrainContext,
+    unit: &SmallMapUnit,
+    best: &mut BestAction,
+) {
+    let state = &unit.state;
+    if state.stats.movement_type == crate::resources::MovementType::Air
+        || state.stats.min_range > 1
+        || state.combat_ineffective
+        || unit.is_forced_hold
+    {
+        return;
+    }
+    let Some((rank, AiCommand::Wait { target_pos })) = best.rank().zip(best.command().cloned())
+    else {
+        return;
+    };
+    let holds_needed = context
+        .needed_front
+        .as_ref()
+        .map_or(context.front_line.contains(&target_pos), |needed| {
+            needed.contains(&target_pos)
+        });
+    if holds_needed {
+        return;
+    }
+    let tactical = &board.tactical;
+    let map = &tactical.map;
+    let player = tactical.player_id;
+    let own_sites = tactical
+        .properties
+        .iter()
+        .filter(|(_, _, owner)| *owner == Some(player))
+        .map(|(pos, ..)| (pos.x, pos.y))
+        .collect::<HashSet<_>>();
+    let stops = safe_advance::ground_enemy_stops(world, player);
+    // 移動できるマス全体から探す（進軍の経路で候補が1マスに絞られた部隊も、塞ぐマスへは動ける）
+    let origin = (state.position.x, state.position.y);
+    let reachable = calculate_reachable_tiles(
+        map,
+        &tactical.occupancy,
+        origin,
+        state.stats.movement_type,
+        state.stats.max_movement,
+        state.fuel,
+        player,
+        state.stats.unit_type,
+        &tactical.registry,
+    )
+    .into_iter()
+    .filter(|cell| *cell == origin || !tactical.occupancy.contains_key(cell))
+    .filter(|&(x, y)| {
+        tactical
+            .action_targets
+            .action_targets_at(
+                state.entity,
+                &state.stats,
+                GridPosition { x, y },
+                (x, y) != origin,
+            )
+            .can_wait
+    });
+    let plug = PlugEntry {
+        map,
+        own_sites: &own_sites,
+        is_own_production: &|cell| board.own_production.contains(cell),
+        stops: &stops,
+    };
+    let candidates = plug.candidates(
+        reachable,
+        (target_pos.x, target_pos.y),
+        unit.capture_contract.map(|contract| contract.target),
+    );
+    if let Some((x, y)) = candidates
+        .into_iter()
+        .find(|&(x, y)| safe_advance::survives(world, player, state.entity, GridPosition { x, y }))
+    {
+        best.replace(
+            rank,
+            AiCommand::Wait {
+                target_pos: GridPosition { x, y },
+            },
+        );
+    }
+}
+
+/// 侵入口の判定（[`plug_entry_tile`] の盤面の事実だけを使う部分）。
+struct PlugEntry<'a> {
+    map: &'a crate::resources::Map,
+    /// 自軍の拠点のマス
+    own_sites: &'a HashSet<(usize, usize)>,
+    is_own_production: &'a dyn Fn((usize, usize)) -> bool,
+    /// 次の敵手番に地上の敵が止まれる空きマスと、届く敵の数
+    stops: &'a HashMap<(usize, usize), u32>,
+}
+
+impl PlugEntry<'_> {
+    /// 侵入口なら届く敵の数、そうでなければ 0。侵入口: 敵が止まれる、自軍の拠点の隣の空きマス
+    /// （自軍の生産施設の上は除く）。
+    fn enemies_at(&self, cell: (usize, usize)) -> u32 {
+        if (self.is_own_production)(cell)
+            || !self
+                .map
+                .get_adjacent(cell.0, cell.1)
+                .iter()
+                .any(|next| self.own_sites.contains(next))
+        {
+            return 0;
+        }
+        self.stops.get(&cell).copied().unwrap_or(0)
+    }
+
+    /// 待機先 `wait` の代わりに塞ぐマスの候補（届く敵の多い順、同数なら位置の順）。`wait` がすでに
+    /// 侵入口なら空。占領先 `capture_goal` がある部隊は、`wait` より占領先から遠いマスを候補にしない。
+    fn candidates(
+        &self,
+        tiles: impl IntoIterator<Item = (usize, usize)>,
+        wait: (usize, usize),
+        capture_goal: Option<GridPosition>,
+    ) -> Vec<(usize, usize)> {
+        if self.enemies_at(wait) > 0 {
+            return Vec::new();
+        }
+        let keeps_capture_pace = |cell: (usize, usize)| {
+            capture_goal.is_none_or(|goal| {
+                self.map.distance(cell.0, cell.1, goal.x, goal.y)
+                    <= self.map.distance(wait.0, wait.1, goal.x, goal.y)
+            })
+        };
+        let mut candidates = tiles
+            .into_iter()
+            .map(|cell| (self.enemies_at(cell), cell))
+            .filter(|&(enemies, cell)| enemies > 0 && keeps_capture_pace(cell))
+            .collect::<Vec<_>>();
+        candidates.sort_by_key(|&(enemies, (x, y))| (std::cmp::Reverse(enemies), y, x));
+        candidates.into_iter().map(|(_, cell)| cell).collect()
+    }
 }
 
 /// 試験（`OPENWARS_V4_HOLDER_SURVIVAL=1`）: 森（前線のマス）にいる部隊の選んだ手が倒しきれない攻撃なら、
@@ -1612,6 +1774,58 @@ fn evaluate_wait_candidate(
 mod tests {
     use super::*;
     use crate::resources::{GridTopology, Map, Terrain};
+
+    /// 侵入口は「敵が止まれる、自軍の拠点の隣の空きマス」で、生産施設の上は除き、届く敵の多い順。
+    /// 待機先がすでに侵入口なら替えない。占領に向かう部隊は占領先から遠ざかるマスを塞がない。
+    #[test]
+    fn plug_entry_picks_enemy_reachable_tiles_next_to_own_sites() {
+        let map = Map::new(10, 10, Terrain::Plains, GridTopology::Square);
+        // 自軍の拠点: (2,5) と (6,5)（(6,5) は生産施設ではないが、(6,6) を生産施設として扱う）
+        let own_sites = [(2, 5), (6, 5)].into_iter().collect::<HashSet<_>>();
+        let production = [(6, 6)].into_iter().collect::<HashSet<_>>();
+        let is_own_production = |cell: (usize, usize)| production.contains(&cell);
+        // 敵が止まれるマスと届く敵の数
+        let stops = [((2, 6), 1), ((6, 6), 3), ((6, 4), 2), ((8, 8), 4)]
+            .into_iter()
+            .collect::<HashMap<_, _>>();
+        let plug = PlugEntry {
+            map: &map,
+            own_sites: &own_sites,
+            is_own_production: &is_own_production,
+            stops: &stops,
+        };
+        assert_eq!(
+            plug.enemies_at((8, 8)),
+            0,
+            "拠点の隣でないマスは侵入口でない"
+        );
+        assert_eq!(plug.enemies_at((6, 6)), 0, "生産施設の上は塞がない");
+        assert_eq!(
+            plug.enemies_at((3, 5)),
+            0,
+            "敵が止まれないマスは侵入口でない"
+        );
+        let tiles = [(2, 6), (6, 6), (6, 4), (8, 8), (3, 5)];
+        assert_eq!(
+            plug.candidates(tiles, (0, 0), None),
+            vec![(6, 4), (2, 6)],
+            "届く敵の多い順"
+        );
+        assert!(
+            plug.candidates(tiles, (2, 6), None).is_empty(),
+            "待機先がすでに侵入口なら替えない"
+        );
+        // 占領先 (2,9): 待機先 (2,8) より遠い (2,6)・(6,4) は塞がない
+        assert!(
+            plug.candidates(tiles, (2, 8), Some(GridPosition { x: 2, y: 9 }))
+                .is_empty()
+        );
+        // 占領先 (2,7): 待機先 (2,9) より近い (2,6) は塞ぎ、遠い (6,4) は塞がない
+        assert_eq!(
+            plug.candidates(tiles, (2, 9), Some(GridPosition { x: 2, y: 7 })),
+            vec![(2, 6)]
+        );
+    }
 
     #[test]
     fn is_behind_front_identifies_home_side_and_front_cities_without_hardcoding() {
