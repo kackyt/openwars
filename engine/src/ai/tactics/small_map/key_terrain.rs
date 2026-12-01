@@ -554,6 +554,12 @@ fn evaluate_unit(
     let safe_advance_on = crate::ai::v4::capture_completion::safe_advance::enabled()
         && state.stats.movement_type != crate::resources::MovementType::Air;
     let mut rear_wait = BestAction::default();
+    // 試験（`OPENWARS_V4_HOLDER_SURVIVAL=1`）: 森（前線のマス）にいる直接攻撃の部隊の、その場での最良の手
+    // （選んだ手が反撃で生き延びられなくなる倒しきれない攻撃なら、こちらに替える）
+    let guard_holder = crate::ai::v4::capture_completion::holder_survival()
+        && state.stats.min_range <= 1
+        && context.front_line.contains(&state.position);
+    let mut stay = BestAction::default();
 
     for &(x, y) in &unit.candidate_tiles {
         let pos = GridPosition { x, y };
@@ -615,6 +621,23 @@ fn evaluate_unit(
                 relieves_gridlock,
                 &mut best,
             );
+            if guard_holder && is_stationary {
+                evaluate_attack_candidate(
+                    world,
+                    board,
+                    context,
+                    focus_targets,
+                    unit,
+                    pos,
+                    target,
+                    defense_bonus,
+                    on_front_line,
+                    on_battery,
+                    on_own_production,
+                    relieves_gridlock,
+                    &mut stay,
+                );
+            }
             // 診断: 間接部隊がその場から撃てる最良の射撃を別に記録する（既定オフ）
             if trace_indirect && is_stationary {
                 evaluate_attack_candidate(
@@ -721,6 +744,10 @@ fn evaluate_unit(
         );
     }
 
+    if guard_holder {
+        keep_holder_alive(world, board, context, state, stay, &mut best);
+    }
+
     // 試験: 攻撃も占領もせず待機を選んだ元気な直接攻撃の部隊は、次の手番に占領できる前のマスのうち
     // 次の敵手番に倒されないマスがあれば、そこへ出る（押し上げの局面の代わり。部隊ごとに決める）
     if safe_advance_on {
@@ -807,6 +834,76 @@ fn can_hit(
 ///
 /// 安全な前のマスがなく、最良の待機が前線より先の倒されるマスなら、前線上か自陣側での最良の待機
 /// （`rear_wait`）に替える（人間は倒されるマスへ待機で出ない）。
+/// 試験（`OPENWARS_V4_HOLDER_SURVIVAL=1`）: 森（前線のマス）にいる部隊の選んだ手が倒しきれない攻撃なら、
+/// 1. 森の外のマスから撃つ手は、その場での最良の手（その場からの攻撃か待機）に替える（森のマスを空けない）。
+/// 2. その場から撃つ手は、待てば次の敵手番を生き延びるのに、反撃を受けた後の HP では生き延びられないなら
+///    待機に替える。
+///
+/// 人間戦 T5〜T10: 森の部隊が森を出て攻撃したのは T9 の HP13 の歩兵の1回だけで、ほかはその場から撃つか
+/// 合流した。V4 は T8 に (4,7) の HP64 が森を出て (4,8) から倒しきれない攻撃をし、反撃で HP32 になって
+/// (4,7) を空けた（その場で待っても次の敵手番に倒されると予測される部隊でも、森のマスに居れば敵の攻撃を
+/// 引き付け、ZOC で足止めできる）。
+fn keep_holder_alive(
+    world: &World,
+    board: &SmallMapBoard,
+    context: &KeyTerrainContext,
+    state: &crate::ai::tactics::small_map::UnitState,
+    stay: BestAction,
+    best: &mut BestAction,
+) {
+    let tactical = &board.tactical;
+    let player = tactical.player_id;
+    // 倒しきれない攻撃なら、反撃を受けた後の HP
+    let chip = |command: &AiCommand| -> Option<(GridPosition, u32)> {
+        let AiCommand::Attack {
+            target_pos,
+            target_entity,
+        } = *command
+        else {
+            return None;
+        };
+        let exchange = crate::ai::pruning::evaluate_attack_exchange(
+            world,
+            state.entity,
+            target_entity,
+            target_pos,
+            &tactical.damage_chart,
+        )?;
+        let target_hp = world
+            .get::<crate::components::Health>(target_entity)
+            .map_or(0, |health| health.current);
+        (exchange.expected_damage < target_hp).then_some((
+            target_pos,
+            state.hp.saturating_sub(exchange.expected_counter_damage),
+        ))
+    };
+    let Some((rank, command)) = best.rank().zip(best.command().cloned()) else {
+        return;
+    };
+    let Some((tile, hp_after)) = chip(&command) else {
+        return;
+    };
+    let wait = AiCommand::Wait {
+        target_pos: state.position,
+    };
+    if tile != state.position && !context.front_line.contains(&tile) {
+        // 森を出て撃つ: その場での最良の手（倒しきれない攻撃でも、その場からなら 2. の判定に回す）
+        match stay.into_inner() {
+            Some((stay_rank, stay_command)) => {
+                best.replace(stay_rank, stay_command);
+                keep_holder_alive(world, board, context, state, BestAction::default(), best);
+            }
+            None => best.replace(rank, wait),
+        }
+        return;
+    }
+    if safe_advance::survives(world, player, state.entity, state.position)
+        && !safe_advance::survives_with(world, player, state.entity, tile, Some(hp_after))
+    {
+        best.replace(rank, wait);
+    }
+}
+
 fn safe_advance(
     world: &World,
     board: &SmallMapBoard,
