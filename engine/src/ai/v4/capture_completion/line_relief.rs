@@ -67,6 +67,10 @@ pub(super) fn decide(
         {
             continue;
         }
+        // 試験（`OPENWARS_V4_HOLDER_SURVIVAL=1`）: 今の HP では次の敵手番に倒される保持役は、行動を終えた
+        // 合流先へなら、上限を超える分を捨てる合流も行う（倒されればその HP はすべて失われる）
+        let doomed = super::holder_survival()
+            && !super::safe_advance::survives(world, holder.owner, holder.entity, holder.position);
         // 合流先: 陣地線の別のマスにいる同じ兵種の味方（保持役か行動済み）で、HP の合計が上限以内
         let receiver = all
             .iter()
@@ -81,10 +85,13 @@ pub(super) fn decide(
                             .iter()
                             .position(|c| c.entity == unit.entity)
                             .is_some_and(is_holder))
-                    && unit.hp + holder.hp
+                    && (unit.hp + holder.hp
                         <= world
                             .get::<Health>(unit.entity)
                             .map_or(0, |health| health.max)
+                        // 上限を超える合流は、合流先がもう行動を終えているときだけ（合流先の行動を
+                        // 失わない。撃破の済んだ手番の後半にだけ起きる）
+                        || (doomed && !unit.available))
                     && reaches[h].contains(&(unit.position.x, unit.position.y))
             })
             .max_by_key(|unit| {

@@ -45,6 +45,18 @@ pub(crate) fn free_enemy_sites(world: &World, player: PlayerId) -> Vec<GridPosit
 
 /// 部隊 `unit` をマス `tile` に置いたとき、次の敵手番に倒されないか。
 pub(crate) fn survives(world: &World, player: PlayerId, unit: Entity, tile: GridPosition) -> bool {
+    survives_with(world, player, unit, tile, None)
+}
+
+/// [`survives`] の HP を指定できる版（`hp` が `Some` なら、その部隊の HP をその値に置き換えて判定する。
+/// 攻撃で反撃を受けた後に生き延びられるかを見るのに使う）。
+pub(crate) fn survives_with(
+    world: &World,
+    player: PlayerId,
+    unit: Entity,
+    tile: GridPosition,
+    hp: Option<u32>,
+) -> bool {
     let (Some(map), Some(registry), Some(chart)) = (
         world.get_resource::<Map>(),
         world.get_resource::<MasterDataRegistry>(),
@@ -76,6 +88,12 @@ pub(crate) fn survives(world: &World, player: PlayerId, unit: Entity, tile: Grid
         }
     });
     all[index].position = tile;
+    if let Some(hp) = hp {
+        if hp == 0 {
+            return false;
+        }
+        all[index].hp = hp;
+    }
     BASE_REACH.with(|cache| {
         let cache = cache.borrow();
         let base = cache.as_ref().map(|(_, reaches)| reaches);
@@ -383,6 +401,26 @@ mod tests {
         unit(&mut world, 1, (6, 9), 100); // 敵が乗った拠点
         let sites = free_enemy_sites(&world, PlayerId(2));
         assert_eq!(sites, vec![GridPosition { x: 5, y: 10 }]);
+    }
+
+    /// HP を指定すると、その HP で生き延びられるかを判定する（攻撃で反撃を受けた後の HP を見るのに使う）。
+    #[test]
+    fn survives_with_uses_the_given_hp() {
+        let mut world = fixture();
+        let damage = infantry_damage(&world);
+        assert!(damage > 0 && damage < 100);
+        let me = unit(&mut world, 2, (5, 5), 100);
+        unit(&mut world, 1, (5, 7), 100); // 1体だけ届く敵
+        let tile = GridPosition { x: 5, y: 5 };
+        assert!(
+            survives(&world, PlayerId(2), me, tile),
+            "HP100 なら敵1体では倒されない"
+        );
+        assert!(
+            !survives_with(&world, PlayerId(2), me, tile, Some(damage / 2)),
+            "敵1体の基礎ダメージの半分の HP なら倒される"
+        );
+        assert!(!survives_with(&world, PlayerId(2), me, tile, Some(0)));
     }
 
     /// 敵2体で倒せる部隊でも、敵の1体が1体で倒せる弱った味方に回るなら、倒されない（各敵の攻撃は1回）。

@@ -246,6 +246,13 @@ pub(crate) fn decide_holder_action(
     });
     let entity = *ordered.first()?;
     let position = *world.get::<GridPosition>(entity)?;
+    // 試験（`OPENWARS_V4_HOLDER_SURVIVAL=1`）: 待てば次の敵手番を生き延びる保持役は、倒しきれない攻撃で
+    // 反撃を受けて生き延びられなくなるなら攻撃しない（撃破する攻撃は反撃を受けても行う）
+    let guard = holder_survival();
+    let survives_waiting = guard && safe_advance::survives(world, player, entity, position);
+    let hp = world
+        .get::<Health>(entity)
+        .map_or(0, |health| health.current);
     let mut best: Option<((bool, i64), Entity)> = None;
     for (x, y) in map.get_adjacent(position.x, position.y) {
         let Some(target) = world.iter_entities().find(|candidate| {
@@ -274,6 +281,18 @@ pub(crate) fn decide_holder_action(
         let margin =
             i64::from(exchange.damage_value_dealt) - i64::from(exchange.counter_value_received);
         if !lethal && margin <= 0 {
+            continue;
+        }
+        if survives_waiting
+            && !lethal
+            && !safe_advance::survives_with(
+                world,
+                player,
+                entity,
+                position,
+                Some(hp.saturating_sub(exchange.expected_counter_damage)),
+            )
+        {
             continue;
         }
         let key = (
@@ -1250,6 +1269,18 @@ fn tiered_weight(job: Job, units: u64, sites: Option<&[GridPosition]>, capture_f
         }
         _ => job.weight(units),
     }
+}
+
+/// 試験スイッチ（`OPENWARS_V4_HOLDER_SURVIVAL=1`、既定オフ）: 陣地線の保持役を次の敵手番に生き延びさせる。
+/// 1. 待てば生き延びる保持役は、倒しきれない攻撃で反撃を受けて生き延びられなくなるなら攻撃しない。
+/// 2. 陣地線の交代で、保持役が今の HP では次の敵手番に倒されるなら、行動を終えた合流先へ、HP の上限を
+///    超える分を捨てる合流も行う（倒されればその HP はすべて失われる。合流先の行動は失わない）。
+///
+/// 人間戦 T8: 人間は (1,7) の HP58 で攻撃せず HP58 のまま残し、(5,7) の HP38 を (4,7) の HP64 へ合流させて
+/// （合計 102、2 は上限で捨てる）空いた (5,7) へ HP100 の歩兵を入れた。V4 は (1,7) で倒しきれない攻撃をして
+/// 反撃で HP31〜34 になり、(5,7) の HP38 を残した。
+pub(crate) fn holder_survival() -> bool {
+    std::env::var("OPENWARS_V4_HOLDER_SURVIVAL").as_deref() == Ok("1")
 }
 
 /// 試験（`OPENWARS_V4_CAPTURE_BEFORE_LINE=1`）: 占領の開始を急ぎの陣地線より上の段にする。人間戦の序盤

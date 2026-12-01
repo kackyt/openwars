@@ -205,10 +205,19 @@ fn next_kill(
     let all = units(world, skip);
     let board = occupancy(all.iter());
     let foes = all.iter().filter(|u| u.owner != player).collect::<Vec<_>>();
+    // 試験（`OPENWARS_V4_HOLDER_SURVIVAL=1`）: 今の HP では次の敵手番に倒される陣地線の保持役は、倒し手に
+    // 使わない（行動を残し、ほかの部隊が撃った後に行動済みの味方へ合流できるようにする。人間戦 T8: 人間は
+    // (4,7) でロケットを倒してから、HP38 の (5,7) を (4,7) へ合流させた）
+    let guard = super::holder_survival();
     let attackers = all
         .iter()
         .filter(|u| {
             u.owner == player && u.available && u.stats.min_range <= 1 && u.stats.max_range >= 1
+        })
+        .filter(|u| {
+            !(guard
+                && holders.contains(&u.entity)
+                && !super::safe_advance::survives(world, player, u.entity, u.position))
         })
         .collect::<Vec<_>>();
     if foes.is_empty() || attackers.is_empty() {
