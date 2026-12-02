@@ -768,6 +768,12 @@ fn evaluate_unit(
         plug_entry_tile(world, board, context, unit, &mut best);
     }
 
+    // 試験（`OPENWARS_V4_AIR_STRIKE_APPROACH=1`）: 目標へ近づくだけの航空部隊は、次の手番にその目標を
+    // 撃てるマスを選ぶ
+    if air_strike_approach() {
+        air_strike_approach_tile(world, board, unit, approach_goal, &mut best);
+    }
+
     if trace_advance {
         eprintln!(
             "TRACE_KEY_TERRAIN {}",
@@ -862,6 +868,207 @@ pub(crate) fn no_wait_on_production() -> bool {
 /// 待機していた（12局で8件）。人間は損耗した部隊を合流させ、生産施設には下げなかった。
 pub(crate) fn production_before_repair() -> bool {
     std::env::var("OPENWARS_V4_PRODUCTION_BEFORE_REPAIR").as_deref() == Ok("1")
+}
+
+/// 試験スイッチ（`OPENWARS_V4_AIR_STRIKE_APPROACH=1`、既定オフ）: [`air_strike_approach_tile`] を参照。
+pub(crate) fn air_strike_approach() -> bool {
+    std::env::var("OPENWARS_V4_AIR_STRIKE_APPROACH").as_deref() == Ok("1")
+}
+
+/// 目標へ近づくだけの待機を選んだ航空部隊（直接攻撃）は、今手番に目標の隣へ動けるならそこから撃つ
+/// （次の敵手番に受けうる損害の価値が最小のマスから。それが与える価値を上回るなら撃たない）。撃たなければ、
+/// 待機先を「次の手番にその目標の隣の空きマスへ
+/// 実際に動ける（今の盤面の ZOC・占有で求める）マス」から、受けうる損害の価値が小さい順（同じなら目標に
+/// 近い順）に選ぶ。損害は、間接攻撃の敵は今の位置からの射程、直接攻撃の敵は「移動力＋1」以内で、基礎ダメージ。
+///
+/// 根拠（人間戦 T10〜T13）: 人間の爆撃機は (3,4) → 海側の (0,9) → 敵の後ろの (4,12) と回り込み、T11 から
+/// 砲台・重自走砲を撃ち続けた。V4 は目標の砲台 (4,11) へ直線距離で近い (3,8)（敵の前線の隣）へ出て、
+/// 次の手番も ZOC で止まり、砲台に届くのは T12〜T13（T10 の人間の盤面から V4 が T14 まで指す 12 seed）。
+fn air_strike_approach_tile(
+    world: &World,
+    board: &SmallMapBoard,
+    unit: &SmallMapUnit,
+    approach_goal: Option<GridPosition>,
+    best: &mut BestAction,
+) {
+    let state = &unit.state;
+    if state.stats.movement_type != crate::resources::MovementType::Air
+        || state.stats.min_range > 1
+        || state.stats.can_capture
+        || state.combat_ineffective
+    {
+        return;
+    }
+    let (Some(goal), Some((rank, AiCommand::Wait { target_pos }))) =
+        (approach_goal, best.rank().zip(best.command().cloned()))
+    else {
+        return;
+    };
+    let tactical = &board.tactical;
+    let map = &tactical.map;
+    let player = tactical.player_id;
+    // 目標は敵のいるマス
+    if !tactical.enemies.iter().any(|enemy| enemy.position == goal) {
+        return;
+    }
+    let origin = (state.position.x, state.position.y);
+    // 目標の隣の空きマス（攻撃する位置）
+    let strike_tiles = map
+        .get_adjacent(goal.x, goal.y)
+        .into_iter()
+        .filter(|cell| *cell == origin || !tactical.occupancy.contains_key(cell))
+        .collect::<Vec<_>>();
+    if strike_tiles.is_empty() {
+        return;
+    }
+    // 自分が元の位置からいなくなった盤面の占有（次の手番の移動に使う）
+    let mut occupancy = tactical.occupancy.clone();
+    occupancy.remove(&origin);
+    let reach = |from: (usize, usize)| {
+        calculate_reachable_tiles(
+            map,
+            &occupancy,
+            from,
+            state.stats.movement_type,
+            state.stats.max_movement,
+            state.fuel,
+            player,
+            state.stats.unit_type,
+            &tactical.registry,
+        )
+    };
+    let strikes_next_turn = |cell: (usize, usize)| {
+        let next = reach(cell);
+        strike_tiles.iter().any(|tile| next.contains(tile))
+    };
+    // 次の敵手番にそのマスで受けうる損害の価値（価格×HP）。間接攻撃の敵は今の位置からの射程、直接攻撃の
+    // 敵は「移動力＋1」以内なら撃てるとみなし、乱数の上乗せなしの基礎ダメージを足す（その部隊の HP まで）
+    let threats = tactical
+        .enemies
+        .iter()
+        .filter(|enemy| enemy.hp > 0)
+        .filter_map(|enemy| {
+            let stats = tactical
+                .registry
+                .create_unit_stats(&crate::resources::master_data::UnitName(
+                    enemy.unit_type.as_str().to_owned(),
+                ))
+                .ok()?;
+            Some((enemy, stats))
+        })
+        .collect::<Vec<_>>();
+    let loss_at = |(x, y): (usize, usize)| -> u64 {
+        let damage = threats
+            .iter()
+            .map(|(enemy, stats)| {
+                let d = map.distance(x, y, enemy.position.x, enemy.position.y);
+                let reaches = if enemy.min_range > 1 {
+                    (enemy.min_range..=enemy.max_range).contains(&d)
+                } else {
+                    d <= enemy.max_movement + 1
+                };
+                if !reaches {
+                    return 0;
+                }
+                crate::systems::combat::get_expected_damage(
+                    stats,
+                    enemy.hp,
+                    enemy.ammo,
+                    &state.stats,
+                    0,
+                    if enemy.min_range > 1 { d } else { 1 },
+                    &tactical.registry,
+                    &tactical.damage_chart,
+                    false,
+                )
+            })
+            .sum::<u32>()
+            .min(state.hp);
+        u64::from(state.stats.cost) * u64::from(damage) / 100
+    };
+    let target = world.iter_entities().find(|e| {
+        e.get::<GridPosition>() == Some(&goal)
+            && e.get::<crate::components::Faction>()
+                .is_some_and(|f| f.0 != player)
+            && e.get::<crate::components::Health>()
+                .is_some_and(|h| h.current > 0)
+    });
+    // 今手番に目標の隣へ動けるなら、そこから撃つ（進軍の経路で移動候補が絞られた部隊も、目標は撃てる）。
+    // 受けうる損害の価値が最小のマスから撃ち、それが与える価値を上回るなら撃たない
+    let now = reach(origin);
+    let strike_now = strike_tiles
+        .iter()
+        .copied()
+        .filter(|tile| now.contains(tile))
+        .min_by_key(|&(x, y)| (loss_at((x, y)), y, x));
+    if let (Some((x, y)), Some(target)) = (strike_now, target) {
+        let dealt = (|| {
+            let stats = target.get::<crate::components::UnitStats>()?;
+            let hp = target.get::<crate::components::Health>()?.current;
+            let defense = map
+                .get_terrain(goal.x, goal.y)
+                .map_or(0, |t| tactical.registry.get_terrain_defense_bonus(t));
+            let damage = crate::systems::combat::get_expected_damage(
+                &state.stats,
+                state.hp,
+                state.ammo,
+                stats,
+                defense,
+                1,
+                &tactical.registry,
+                &tactical.damage_chart,
+                false,
+            );
+            Some(u64::from(stats.cost) * u64::from(damage.min(hp)) / 100)
+        })()
+        .unwrap_or(0);
+        if dealt >= loss_at((x, y)) {
+            best.replace(
+                rank,
+                AiCommand::Attack {
+                    target_pos: GridPosition { x, y },
+                    target_entity: target.id(),
+                },
+            );
+            return;
+        }
+    }
+    // 近づく: 次の手番に目標を撃てるマスのうち、受けうる損害の価値が最小のマス（同じなら目標に近い順）
+    let mut candidates = now
+        .into_iter()
+        .filter(|cell| *cell == origin || !tactical.occupancy.contains_key(cell))
+        .filter(|&(x, y)| {
+            tactical
+                .action_targets
+                .action_targets_at(
+                    state.entity,
+                    &state.stats,
+                    GridPosition { x, y },
+                    (x, y) != origin,
+                )
+                .can_wait
+        })
+        .filter(|&cell| strikes_next_turn(cell))
+        .map(|cell| {
+            (
+                loss_at(cell),
+                map.distance(cell.0, cell.1, goal.x, goal.y),
+                cell,
+            )
+        })
+        .collect::<Vec<_>>();
+    candidates.sort_by_key(|&(loss, d, (x, y))| (loss, d, y, x));
+    let current = (target_pos.x, target_pos.y);
+    if let Some(&(loss, _, (x, y))) = candidates.first()
+        && (!strikes_next_turn(current) || loss < loss_at(current))
+    {
+        best.replace(
+            rank,
+            AiCommand::Wait {
+                target_pos: GridPosition { x, y },
+            },
+        );
+    }
 }
 
 /// 試験スイッチ（`OPENWARS_V4_PLUG_ENTRY=1`、既定オフ）: 侵入口を塞ぐ。[`plug_entry_tile`] を参照。

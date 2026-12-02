@@ -337,7 +337,13 @@ fn next_kill_with_vpt(
     // 撃破案の価値: 敵の価格×HP。反撃を考えるときは、価値と反撃を同じ単位（価格×HP/最大HP）で差し引く
     let net = |f: &UnitView, costs: &[(&UnitView, u32, Cell)]| -> Option<u64> {
         let Some(valuer) = valuer.as_ref() else {
-            return Some(u64::from(f.stats.cost) * u64::from(f.hp));
+            // 試験（`OPENWARS_V4_PROTECT_AIR=1`）: 自軍の航空部隊を撃てる敵は、その損害の価値も足す（同じ単位: ×100）
+            let threat = if super::indirect_value::protect_air() {
+                super::indirect_value::air_threat_value(world, f) * 100
+            } else {
+                0
+            };
+            return Some(u64::from(f.stats.cost) * u64::from(f.hp) + threat);
         };
         let loss = costs
             .iter()
