@@ -197,6 +197,25 @@ fn next_kill(
     holders: &HashSet<Entity>,
     entrants: &HashMap<Entity, GridPosition>,
 ) -> Option<Action> {
+    next_kill_with_vpt(
+        world,
+        player,
+        skip,
+        holders,
+        entrants,
+        super::value_per_turn(),
+    )
+}
+
+/// [`next_kill`] の本体（`vpt_enabled` を引数で受け取り、環境変数競合なしに単体テスト可能にする）。
+fn next_kill_with_vpt(
+    world: &mut World,
+    player: PlayerId,
+    skip: &HashSet<Entity>,
+    holders: &HashSet<Entity>,
+    entrants: &HashMap<Entity, GridPosition>,
+    vpt_enabled: bool,
+) -> Option<Action> {
     let map = world.get_resource::<Map>()?;
     let registry = world.get_resource::<MasterDataRegistry>()?;
     let chart = world.get_resource::<DamageChart>()?;
@@ -328,7 +347,68 @@ fn next_kill(
     };
     let ties = super::meaningful_ties();
     let safe_kill = super::safe_sure_kill();
-    let territory = safe_kill.then(|| super::TerritoryScope::build(world, player));
+    let territory = (safe_kill || vpt_enabled).then(|| super::TerritoryScope::build(world, player));
+    // 試験（`OPENWARS_V4_VALUE_PER_TURN=1`）: 各非占領ユニットが敵ごとに得られる
+    // 「（期待与損害価値 − 期待反撃価値）÷ 到達ターン数」を見積もる。
+    // 地上ユニットは今手番に実際に届く敵（1ターン）のみ、空中ユニットは地形・ZOCを飛び越えられるため
+    // 距離ベースの複数ターン先の敵も含める。
+    const MEAN_BONUS: u32 = 5;
+    let unit_net_vpt = |a: &UnitView, h: &UnitView, turns: u32| -> u64 {
+        let base_dmg = damage[&(a.entity, h.entity)];
+        if base_dmg == 0 || turns == 0 {
+            return 0;
+        }
+        let h_max_hp = world
+            .get::<crate::components::Health>(h.entity)
+            .map_or(100, |hp| hp.max)
+            .max(1);
+        let dealt = u64::from(h.stats.cost) * u64::from((base_dmg + MEAN_BONUS).min(h.hp))
+            / u64::from(h_max_hp);
+        let counter_val = if h.stats.min_range <= 1 && h.stats.max_range >= 1 {
+            let a_max_hp = world
+                .get::<crate::components::Health>(a.entity)
+                .map_or(100, |hp| hp.max)
+                .max(1);
+            let c_base = get_expected_damage(
+                &h.stats, h.hp, h.ammo, &a.stats, 0, 1, registry, chart, true,
+            );
+            if c_base > 0 {
+                u64::from(a.stats.cost) * u64::from((c_base + MEAN_BONUS).min(a.hp))
+                    / u64::from(a_max_hp)
+            } else {
+                0
+            }
+        } else {
+            0
+        };
+        dealt.saturating_sub(counter_val) / u64::from(turns)
+    };
+    let best_other_vpt = |a: &UnitView, exclude: Entity| -> u64 {
+        if !vpt_enabled || a.stats.can_capture {
+            return 0;
+        }
+        let is_air = a.stats.movement_type == crate::resources::MovementType::Air
+            && !holders.contains(&a.entity)
+            && !entrants.contains_key(&a.entity)
+            && a.stats.max_movement > 0;
+        foes.iter()
+            .copied()
+            .filter(|h| h.entity != exclude)
+            .filter_map(|h| {
+                let turns = if !tiles_for(a, h).is_empty() {
+                    1
+                } else if is_air {
+                    // 今手番に攻撃できない敵（ZOCや経路封鎖を含む）は、距離が近くても最短2ターン先として扱う。
+                    let d = map.distance(a.position.x, a.position.y, h.position.x, h.position.y);
+                    d.saturating_sub(1).div_ceil(a.stats.max_movement).max(2)
+                } else {
+                    return None;
+                };
+                Some(unit_net_vpt(a, h, turns))
+            })
+            .max()
+            .unwrap_or(0)
+    };
     let mut plans: Vec<Plan> = Vec::new();
     let enemy_sites = if ties {
         super::enemy_production_cells(world, player)
@@ -368,6 +448,12 @@ fn next_kill(
                 let Some(value) = net(f, &[(a, f.hp, tile)]) else {
                     continue;
                 };
+                if vpt_enabled && !in_territory && !a.stats.can_capture {
+                    let kill_net = unit_net_vpt(a, f, 1);
+                    if best_other_vpt(a, f.entity) > kill_net {
+                        continue;
+                    }
+                }
                 consider(Plan {
                     first: (a.entity, pos(tile)),
                     finish: None,
@@ -405,6 +491,13 @@ fn next_kill(
                 else {
                     continue;
                 };
+                if vpt_enabled
+                    && !in_territory
+                    && ((!c.stats.can_capture && best_other_vpt(c, f.entity) > target_value)
+                        || (!g.stats.can_capture && best_other_vpt(g, f.entity) > target_value))
+                {
+                    continue;
+                }
                 consider(Plan {
                     first: (c.entity, pos(chip_tile)),
                     finish: Some((g.entity, pos(finish_tile))),
@@ -693,5 +786,67 @@ mod tests {
         let p1_site = plan(u1, at(1, 1), t1, 1);
         let chosen = least_conflicting(vec![p1_site, p2, p3]).unwrap();
         assert_eq!(chosen.first.0, u1, "敵の生産拠点の上");
+    }
+
+    /// 試験（`OPENWARS_V4_VALUE_PER_TURN=1`）: 非占領ユニットが安い敵を確定撃破できるときでも、
+    /// 別の高価値目標に対する1ターンあたり期待交換価値の方が高ければ、確定撃破の横取りをスキップする。
+    #[test]
+    fn value_per_turn_skips_cheap_sure_kill_when_higher_value_target_exists() {
+        let mut world = fixture();
+        let bomber = unit(&mut world, 1, UnitType::Bomber, (1, 1), 100);
+        let cheap_inf = unit(&mut world, 2, UnitType::Infantry, (2, 1), 100);
+        let base_dmg = base_of(&mut world, bomber, cheap_inf);
+        assert!(base_dmg > 0);
+        world.get_mut::<Health>(cheap_inf).unwrap().current = base_dmg;
+        let _arty = unit(&mut world, 2, UnitType::Artillery, (6, 6), 100);
+
+        // VPT無効時は従来の確定撃破が爆撃機で軽歩兵を撃つ。
+        let action_off = next_kill_with_vpt(
+            &mut world,
+            PlayerId(1),
+            &HashSet::default(),
+            &HashSet::default(),
+            &HashMap::default(),
+            false,
+        )
+        .expect("VPT無効時は軽歩兵の確定撃破を選ぶ");
+        assert_eq!(action_off.0, bomber);
+        assert_eq!(target_of(&action_off), cheap_inf);
+
+        // VPT有効時は高価値目標（砲台）のターンあたり価値が上回るため、軽歩兵の確定撃破をスキップする。
+        let action_on = next_kill_with_vpt(
+            &mut world,
+            PlayerId(1),
+            &HashSet::default(),
+            &HashSet::default(),
+            &HashMap::default(),
+            true,
+        );
+        assert!(
+            action_on.is_none(),
+            "VPT有効時は高価値目標より低い確定撃破をスキップすべき"
+        );
+    }
+
+    /// 試験（`OPENWARS_V4_VALUE_PER_TURN=1`）: 占領可能ユニット（歩兵）はVPT横取り抑止の対象外で、
+    /// 従来どおり確定撃破を実行する。
+    #[test]
+    fn value_per_turn_keeps_sure_kill_for_capturing_unit() {
+        let mut world = fixture();
+        let inf = unit(&mut world, 1, UnitType::Infantry, (1, 1), 100);
+        let weak_inf = unit(&mut world, 2, UnitType::Infantry, (2, 1), 10);
+        let _arty = unit(&mut world, 2, UnitType::Artillery, (6, 6), 100);
+
+        let action = next_kill_with_vpt(
+            &mut world,
+            PlayerId(1),
+            &HashSet::default(),
+            &HashSet::default(),
+            &HashMap::default(),
+            true,
+        )
+        .expect("占領ユニットはVPT有効時でも確定撃破を実行する");
+        assert_eq!(action.0, inf);
+        assert_eq!(target_of(&action), weak_inf);
     }
 }

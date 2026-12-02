@@ -954,3 +954,21 @@ T4〜T1 は戦闘がなく、全版で同じ。ただしこの物差しは敵残
 
 - **逆順1手番比較（`ivkBReSCPcLST_all-o`, T14〜T1 × 12 seed）**: T14〜T5 の全手番で敵残存が人間の再生以下（T14: `0.00`, T13: `3.25 <= 5.42`, T12: `7.92 <= 8.50`, T11: `14.50 <= 16.00`, T10: `16.00 <= 18.00`, T9: `20.00 <= 21.92`, T8: `24.00 <= 25.33`, T7: `23.58 <= 25.33`, T6: `23.00 <= 25.08`, T5: `26.00 <= 26.58`）。
 - **品質ゲート**: `cargo fmt --all -- --check`、`cargo clippy --all-targets --all-features -- -D warnings`、`cargo test`（cli 16件、engine 1297件、doctest 12件）すべて通過。
+
+## 2026-12-01 続き11: 1ターンあたり期待交換価値による標的選択（`OPENWARS_V4_VALUE_PER_TURN=1`、`ivkBReSCPcLST_cpRWP_VPT`）
+
+- **背景（確認済み）**: 3ターン先比較プローブ（`enemy_turn_probe.rs` `horizon=3`）で、爆撃機などの高火力ユニットが安い前線の敵（軽歩兵 1,000）を1撃で確定撃破することに引き抜かれ、後方の高価値目標（砲台 20,000・重自走砲 16,500）へ向かわない構造問題を確認。原因は (1) `sure_kill.rs` が1手番確定撃破を常に最優先し、2撃かかる高価値目標への削り・接近より安い1撃撃破を優先する、(2) `key_terrain.rs` の `is_survivable_lethal` が確定撃破を `AssaultSupportFire` へ引き上げ、`resolve_approach_goal` も最寄り敵を距離のみで選ぶ、の2点。
+- **実装（既定オフ、兵種・座標・ターン・定数のハードコードなし）**:
+  - `OPENWARS_V4_VALUE_PER_TURN=1`（[capture_completion.rs](engine/src/ai/v4/capture_completion.rs)、[sure_kill.rs](engine/src/ai/v4/capture_completion/sure_kill.rs)、[key_terrain.rs](engine/src/ai/tactics/small_map/key_terrain.rs)）。
+  - 非占領の直接攻撃ユニットが自陣防衛以外の敵を狙うとき、敵ごとの「（期待与損害価値 − 期待反撃価値）÷ 到達ターン数」を比較する。今手番に実際に攻撃できる敵は `turns=1`、攻撃できない敵（ZOC・経路封鎖を含む）は航空ユニットのみ距離ベースで `turns >= 2` として比較（地上ユニットは今手番に届く敵のみ）。
+  - 別の敵の1ターンあたり期待交換価値の方が高ければ、`sure_kill.rs` では確定撃破の横取りをスキップし、`key_terrain.rs` では `is_survivable_lethal` の無条件引き上げを止めて `ActionPriority::Normal` に下げ、`resolve_approach_goal` は最高価値/ターンの敵座標を目標にする。
+  - 単体テスト2件追加（`sure_kill.rs`: `value_per_turn_skips_cheap_sure_kill_when_higher_value_target_exists`、`value_per_turn_keeps_sure_kill_for_capturing_unit`）。
+- **3ターン先比較プローブ（T5・T7・T10 × 12 seed、warmup=3、`--order`、`cpRWP_VPT` vs `cpRWP`）**:
+  - T5・T7 はほぼ変化なし（退行なし）。
+  - T10 step 3（T12）: 敵総価値 `61.3k → 59.7k (-1.7k)`、自軍総価値(P1後) `142.2k → 148.8k (+6.6k)`、森自軍 `5.50 → 6.83 (+1.33)`、爆撃機HP(P1後) `132.5 → 184.8 (+52.3)`、砲台系HP `203.2 → 192.5 (-10.7)`（seed 5 では強制手なしで爆撃機が砲台 `(4,11)` を HP48 まで削った）。
+- **12 seed 通し対局比較（人間の購入列、`map_42` hex 後攻、T14 上限、同スイープ `cpRWP_VPT` vs `cpRWP`）**:
+  - 勝率: `12/12` 維持。
+  - 総価値・重要ユニット: **T14敵総価値 `65.0k → 56.6k (-8.4k±4.5k, +8/-4)`**、**T14自軍総価値 `127.5k → 139.9k (+12.4k±2.8k, +9/-3)`**（T14総戦力差 **+20.8k**）、T8–13敵総価値 `73.5k → 71.9k (-1.6k, +9/-3)`、**T8–13自軍総価値 `124.5k → 128.6k (+4.2k±0.7k, +12/-0)`**、**T14砲台系HP `186.2 → 136.2 (-50.1±20.1, +6/-1)`**、**T14爆撃機HP `103.4 → 140.8 (+37.3±9.6, +10/-2)`**、**T8–13爆撃機HP `86.8 → 101.7 (+14.9±3.1, +12/-0)`**。
+  - 頭数・防衛指標: `t14_e` `13.00 → 13.67 (+0.67)`（安い歩兵より高価値目標を優先した結果）、`o813` `30.53 → 30.65 (+0.12)`、`forO611` `4.74 → 4.83 (+0.10)`、`deep713` `10.08 → 10.08 (+0.00)`、`forE511` `13.08 → 13.17 (+0.08)`。
+  - なお `cpRWPS_VPT`（`SAFE_SURE_KILL` 併用）は `t14_e` `+2.25`、`t14_arty` `-27.9` と `cpRWP_VPT` より劣ったため、`ivkBReSCPcLST_cpRWP_VPT` を採用。
+

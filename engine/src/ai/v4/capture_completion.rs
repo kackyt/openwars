@@ -1328,6 +1328,13 @@ pub(crate) fn safe_sure_kill() -> bool {
     std::env::var("OPENWARS_V4_SAFE_SURE_KILL").as_deref() == Ok("1")
 }
 
+/// 試験（`OPENWARS_V4_VALUE_PER_TURN=1`、既定オフ）: 1ターンあたりの正味期待交換価値
+/// （（期待与損害価値 − 期待反撃価値）÷ 到達ターン数）で、安い敵への確定撃破が
+/// 高価値目標への削り・接近を横取りするのを防ぎ、接近目標も同基準で選ぶ。
+pub(crate) fn value_per_turn() -> bool {
+    std::env::var("OPENWARS_V4_VALUE_PER_TURN").as_deref() == Ok("1")
+}
+
 /// 陣地線のマスおよび陣地線より自陣側（領土内）を判定するためのスナップショット。
 pub(crate) struct TerritoryScope {
     line: HashSet<GridPosition>,

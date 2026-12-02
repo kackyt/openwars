@@ -529,8 +529,13 @@ fn evaluate_unit(
     let tactical = &board.tactical;
     let state = &unit.state;
 
+    let vpt_top = if crate::ai::v4::capture_completion::value_per_turn() {
+        top_two_vpt_enemies(world, board, unit)
+    } else {
+        [(None, 0), (None, 0)]
+    };
     // 各ユニットが目指す基本の接近目標を決定する。
-    let approach_goal = resolve_approach_goal(board, context, unit, distances);
+    let approach_goal = resolve_approach_goal(board, context, unit, distances, vpt_top);
     let starts_on_battery_non_indirect = state.stats.min_range <= 1
         && !state.combat_ineffective
         && has_waiting_indirect
@@ -619,6 +624,7 @@ fn evaluate_unit(
                 on_battery,
                 on_own_production,
                 relieves_gridlock,
+                vpt_top,
                 &mut best,
             );
             if guard_holder && is_stationary {
@@ -635,6 +641,7 @@ fn evaluate_unit(
                     on_battery,
                     on_own_production,
                     relieves_gridlock,
+                    vpt_top,
                     &mut stay,
                 );
             }
@@ -653,6 +660,7 @@ fn evaluate_unit(
                     on_battery,
                     on_own_production,
                     relieves_gridlock,
+                    vpt_top,
                     &mut stationary_fire,
                 );
             }
@@ -1239,12 +1247,123 @@ fn safe_advance(
     }
 }
 
+/// 試験（`OPENWARS_V4_VALUE_PER_TURN=1`）: 直接攻撃の非占領ユニット `state` について、
+/// 敵ごとの「（期待与損害価値 − 期待反撃価値）÷ 到達ターン数」を計算し、上位 2 件 `(GridPosition, vpt)` を返す。
+fn top_two_vpt_enemies(
+    world: &World,
+    board: &SmallMapBoard,
+    unit: &SmallMapUnit,
+) -> [(Option<GridPosition>, u64); 2] {
+    let tactical = &board.tactical;
+    let state = &unit.state;
+    if state.stats.can_capture || state.stats.min_range > 1 {
+        return [(None, 0), (None, 0)];
+    }
+    const MEAN_BONUS: u32 = 5;
+    const DEFAULT_MAX_HP: u32 = 100;
+    let a_max_hp = world
+        .get::<crate::components::Health>(state.entity)
+        .map_or(DEFAULT_MAX_HP, |h| h.max)
+        .max(1);
+    let is_air = state.stats.movement_type == crate::resources::MovementType::Air;
+    let origin = (state.position.x, state.position.y);
+    let mut top = [(None, 0_u64), (None, 0_u64)];
+    for enemy in &tactical.enemies {
+        if enemy.hp == 0 {
+            continue;
+        }
+        let attackable_this_turn = unit.candidate_tiles.iter().any(|&(x, y)| {
+            ((x, y) == origin || !tactical.occupancy.contains_key(&(x, y)))
+                && tactical
+                    .map
+                    .distance(x, y, enemy.position.x, enemy.position.y)
+                    == 1
+        });
+        let turns = if attackable_this_turn {
+            1
+        } else if is_air && state.stats.max_movement > 0 {
+            // 今手番に攻撃できない敵（ZOCや経路封鎖を含む）は、距離が近くても最短2ターン先として扱う。
+            let d = tactical.map.distance(
+                state.position.x,
+                state.position.y,
+                enemy.position.x,
+                enemy.position.y,
+            );
+            d.saturating_sub(1)
+                .div_ceil(state.stats.max_movement)
+                .max(2)
+        } else {
+            // 地上ユニットは今手番（1ターン）で実際に攻撃できる敵だけを高価値比較に使う。
+            continue;
+        };
+        let Ok(e_stats) =
+            tactical
+                .registry
+                .create_unit_stats(&crate::resources::master_data::UnitName(
+                    enemy.unit_type.as_str().to_owned(),
+                ))
+        else {
+            continue;
+        };
+        let defense = tactical
+            .map
+            .get_terrain(enemy.position.x, enemy.position.y)
+            .map_or(0, |t| tactical.registry.get_terrain_defense_bonus(t));
+        let base_dmg = crate::systems::combat::get_expected_damage(
+            &state.stats,
+            state.hp,
+            state.ammo,
+            &e_stats,
+            defense,
+            1,
+            &tactical.registry,
+            &tactical.damage_chart,
+            false,
+        );
+        if base_dmg == 0 {
+            continue;
+        }
+        let dealt = u64::from(e_stats.cost) * u64::from((base_dmg + MEAN_BONUS).min(enemy.hp))
+            / u64::from(DEFAULT_MAX_HP);
+        let counter_val = if e_stats.min_range <= 1 && e_stats.max_range >= 1 {
+            let c_base = crate::systems::combat::get_expected_damage(
+                &e_stats,
+                enemy.hp,
+                enemy.ammo,
+                &state.stats,
+                0,
+                1,
+                &tactical.registry,
+                &tactical.damage_chart,
+                true,
+            );
+            if c_base > 0 {
+                u64::from(state.stats.cost) * u64::from((c_base + MEAN_BONUS).min(state.hp))
+                    / u64::from(a_max_hp)
+            } else {
+                0
+            }
+        } else {
+            0
+        };
+        let vpt = dealt.saturating_sub(counter_val) / u64::from(turns);
+        if vpt > top[0].1 {
+            top[1] = top[0];
+            top[0] = (Some(enemy.position), vpt);
+        } else if vpt > top[1].1 {
+            top[1] = (Some(enemy.position), vpt);
+        }
+    }
+    top
+}
+
 /// ユニットが今ターン非戦闘時に近づくべき目標座標を決定する。
 fn resolve_approach_goal(
     board: &SmallMapBoard,
     context: &KeyTerrainContext,
     unit: &SmallMapUnit,
     distances: &mut ApproachDistances,
+    vpt_top: [(Option<GridPosition>, u64); 2],
 ) -> Option<GridPosition> {
     let state = &unit.state;
     // 損耗ユニットは最寄り修理拠点へ向かう。
@@ -1308,6 +1427,11 @@ fn resolve_approach_goal(
             .copied()
             .min_by_key(|&pos| distances.turns(&state.stats, state.position, pos, 0));
     }
+    if crate::ai::v4::capture_completion::value_per_turn()
+        && let Some(pos) = vpt_top[0].0
+    {
+        return Some(pos);
+    }
     board
         .tactical
         .enemies
@@ -1341,6 +1465,7 @@ fn evaluate_attack_candidate(
     on_battery: bool,
     on_own_production: bool,
     relieves_gridlock: bool,
+    vpt_top: [(Option<GridPosition>, u64); 2],
     best: &mut BestAction,
 ) {
     let tactical = &board.tactical;
@@ -1513,9 +1638,32 @@ fn evaluate_attack_candidate(
         return;
     };
 
+    // 試験（`OPENWARS_V4_VALUE_PER_TURN=1`）: 非占領の直接攻撃ユニットが、自陣防衛以外の安い敵へ攻撃するとき、
+    // 別の敵に対する1ターンあたりの正味期待交換価値の方が高ければ、確定撃破の無条件引き上げを止め、
+    // 高価値目標への削りや前進（`RouteAdvance`）より下げる。
+    let dominated_by_higher_vpt = crate::ai::v4::capture_completion::value_per_turn()
+        && !state.stats.can_capture
+        && state.stats.min_range <= 1
+        && !enemy_behind_front
+        && {
+            let best_other = if vpt_top[0].0 == Some(attack.target_position) {
+                vpt_top[1].1
+            } else {
+                vpt_top[0].1
+            };
+            let this_net = u64::from(
+                exchange
+                    .damage_value_dealt
+                    .saturating_sub(exchange.counter_value_received),
+            );
+            best_other > this_net
+        };
+
     // 試験（`OPENWARS_V4_CAPTURE_COMPLETION_FIRST=1`）: 倒しきれる攻撃は、移動・待機や削りの攻撃より先に行う。
     // 倒しきる攻撃は反撃を受けず、倒した敵は次の手番に攻撃も占領もできない（削っただけの敵は拠点で回復する）。
-    let priority = if crate::ai::v4::capture_completion::enabled() && is_survivable_lethal {
+    let priority = if dominated_by_higher_vpt {
+        ActionPriority::Normal
+    } else if crate::ai::v4::capture_completion::enabled() && is_survivable_lethal {
         priority.max(ActionPriority::AssaultSupportFire)
     } else {
         priority
