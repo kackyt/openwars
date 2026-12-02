@@ -582,7 +582,7 @@ fn evaluate_unit(
         let relieves_battery_site = starts_on_battery_non_indirect
             && !context.battery_sites.contains(&pos)
             && !context.battery_line.contains(&pos);
-        let defense_bonus = terrain_defense_bonus(tactical, pos);
+        let defense_bonus = unit_terrain_defense_bonus(tactical, pos, state.stats.movement_type);
         let on_front_line = context.front_line.contains(&pos);
         let on_battery = state.stats.min_range > 1
             && (context.battery_sites.contains(&pos)

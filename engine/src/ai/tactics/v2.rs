@@ -11,7 +11,7 @@ use super::scoring::{
     assess_merge, attack_serves_campaign, blocks_own_production, capture_or_hunt_score,
     direct_threat_terrain_score, empty_transport_return_score, reference_point_approach_score,
     reference_reach, repair_site_at, solo_enemy_approach_score, squad_target_approach_score,
-    squad_target_path_approach_score, stranded_infantry_score, terrain_defense_bonus,
+    squad_target_path_approach_score, stranded_infantry_score, unit_terrain_defense_bonus,
     v3_positioning_score, v3_positioning_score_accepting_exposure, wait_recovery_score,
 };
 use super::unit::UnitState;
@@ -400,7 +400,7 @@ fn best_action_for_unit(
                     board,
                     state,
                     position,
-                    terrain_defense_bonus(board, position),
+                    unit_terrain_defense_bonus(board, position, state.stats.movement_type),
                 )
             })
             .unwrap_or_default();
@@ -497,7 +497,7 @@ fn tile_score(
     detailed: bool,
 ) -> (i32, Option<ScoreParts>) {
     let state = &unit.state;
-    let defense_bonus = terrain_defense_bonus(board, position);
+    let defense_bonus = unit_terrain_defense_bonus(board, position, state.stats.movement_type);
     let terrain = defense_bonus as i32 * 10;
     let mut score = terrain;
     let positioning = if board.uses_v3_tactics {

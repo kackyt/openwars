@@ -229,7 +229,9 @@ pub(crate) fn decide_ai_action(
 
             // 基本スコア
             let mut base_tile_score = 0;
-            if let Some(terrain) = map.get_terrain(current_grid.x, current_grid.y) {
+            if stats.movement_type != crate::resources::MovementType::Air
+                && let Some(terrain) = map.get_terrain(current_grid.x, current_grid.y)
+            {
                 base_tile_score += registry.get_terrain_defense_bonus(terrain) as i32 * 10;
             }
 
