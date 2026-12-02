@@ -319,35 +319,83 @@ fn run_job(
         execute_ai_command(&mut world, actor, command);
         schedule.run(&mut world);
     }
-    match job["mode"].as_str().unwrap() {
-        "human" => replay_human(&mut world, &mut schedule, md, boards, turn, &entities),
-        _ => {
-            play(&mut world, &mut schedule, PlayerId(2));
-        }
+    let properties_of = |world: &mut World| -> Vec<serde_json::Value> {
+        world
+            .query::<(&GridPosition, &Property)>()
+            .iter(world)
+            .map(|(pos, property)| {
+                serde_json::json!([pos.x, pos.y, property.owner_id.map_or(0, |owner| owner.0)])
+            })
+            .collect()
+    };
+    let horizon = job["horizon"].as_u64().unwrap_or(1).max(1) as u32;
+    let is_human = job["mode"].as_str() == Some("human");
+    if is_human {
+        replay_human(&mut world, &mut schedule, md, boards, turn, &entities);
+    } else {
+        play(&mut world, &mut schedule, PlayerId(2));
     }
     end_turn(&mut world, &mut schedule, PlayerId(2));
     let after_p2 = units(&mut world, &entities);
+    let props_after_p2 = properties_of(&mut world);
     let p1_trace = play_traced(&mut world, &mut schedule, PlayerId(1));
     let p1_commands = p1_trace
         .iter()
         .map(|step| step["command"].clone())
         .collect::<Vec<_>>();
     let after_p1 = units(&mut world, &entities);
-    let properties = world
-        .query::<(&GridPosition, &Property)>()
-        .iter(&world)
-        .map(|(pos, property)| {
-            serde_json::json!([pos.x, pos.y, property.owner_id.map_or(0, |owner| owner.0)])
-        })
-        .collect::<Vec<_>>();
-    serde_json::json!({
+    let properties = properties_of(&mut world);
+
+    let mut result = serde_json::json!({
         "job": job,
         "after_p2": after_p2,
         "after_p1": after_p1,
         "properties_after_p1": properties,
         "p1_commands": p1_commands,
         "p1_trace": p1_trace,
-    })
+    });
+    if horizon > 1 {
+        let mut snapshots = vec![serde_json::json!({
+            "step": 1,
+            "turn": turn,
+            "after_p2": after_p2,
+            "properties_after_p2": props_after_p2,
+            "after_p1": after_p1,
+            "properties_after_p1": properties,
+        })];
+        end_turn(&mut world, &mut schedule, PlayerId(1));
+        for step in 2..=horizon {
+            if world.resource::<MatchState>().game_over.is_some() {
+                break;
+            }
+            let cur_turn = turn + step - 1;
+            if is_human {
+                replay_human(&mut world, &mut schedule, md, boards, cur_turn, &entities);
+            } else {
+                play(&mut world, &mut schedule, PlayerId(2));
+            }
+            end_turn(&mut world, &mut schedule, PlayerId(2));
+            let s_after_p2 = units(&mut world, &entities);
+            let s_props_p2 = properties_of(&mut world);
+            let (s_after_p1, s_props_p1) = if world.resource::<MatchState>().game_over.is_some() {
+                (s_after_p2.clone(), s_props_p2.clone())
+            } else {
+                play(&mut world, &mut schedule, PlayerId(1));
+                end_turn(&mut world, &mut schedule, PlayerId(1));
+                (units(&mut world, &entities), properties_of(&mut world))
+            };
+            snapshots.push(serde_json::json!({
+                "step": step,
+                "turn": cur_turn,
+                "after_p2": s_after_p2,
+                "properties_after_p2": s_props_p2,
+                "after_p1": s_after_p1,
+                "properties_after_p1": s_props_p1,
+            }));
+        }
+        result["snapshots"] = serde_json::Value::Array(snapshots);
+    }
+    result
 }
 
 #[test]
