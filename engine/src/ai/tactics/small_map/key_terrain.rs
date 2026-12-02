@@ -1644,7 +1644,8 @@ fn evaluate_attack_candidate(
     let dominated_by_higher_vpt = crate::ai::v4::capture_completion::value_per_turn()
         && !state.stats.can_capture
         && state.stats.min_range <= 1
-        && !enemy_behind_front
+        && (!enemy_behind_front
+            || crate::ai::v4::capture_completion::air_vpt_in_territory(&state.stats))
         && {
             let best_other = if vpt_top[0].0 == Some(attack.target_position) {
                 vpt_top[1].1

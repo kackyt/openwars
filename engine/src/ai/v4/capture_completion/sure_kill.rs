@@ -448,7 +448,10 @@ fn next_kill_with_vpt(
                 let Some(value) = net(f, &[(a, f.hp, tile)]) else {
                     continue;
                 };
-                if vpt_enabled && !in_territory && !a.stats.can_capture {
+                if vpt_enabled
+                    && (!in_territory || super::air_vpt_in_territory(&a.stats))
+                    && !a.stats.can_capture
+                {
                     let kill_net = unit_net_vpt(a, f, 1);
                     if best_other_vpt(a, f.entity) > kill_net {
                         continue;
@@ -491,10 +494,15 @@ fn next_kill_with_vpt(
                 else {
                     continue;
                 };
+                // 試験（`OPENWARS_V4_AIR_VPT_IN_TERRITORY=1`）: 航空部隊は自陣側の敵でも価値で比べる
+                let compare = |u: &UnitView| !in_territory || super::air_vpt_in_territory(&u.stats);
                 if vpt_enabled
-                    && !in_territory
-                    && ((!c.stats.can_capture && best_other_vpt(c, f.entity) > target_value)
-                        || (!g.stats.can_capture && best_other_vpt(g, f.entity) > target_value))
+                    && ((compare(c)
+                        && !c.stats.can_capture
+                        && best_other_vpt(c, f.entity) > target_value)
+                        || (compare(g)
+                            && !g.stats.can_capture
+                            && best_other_vpt(g, f.entity) > target_value))
                 {
                     continue;
                 }
