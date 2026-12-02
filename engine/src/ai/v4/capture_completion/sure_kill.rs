@@ -69,15 +69,9 @@ pub(super) fn base(
         .get_terrain(f.position.x, f.position.y)
         .map_or(0, |terrain| registry.get_terrain_defense_bonus(terrain));
     get_expected_damage(
-        &a.stats,
-        a.hp,
-        (u32::MAX, u32::MAX),
-        &f.stats,
-        defense,
-        1,
-        registry,
-        chart,
-        false,
+        &a.stats, a.hp,
+        // 敵手番の反撃でも弾を消費するため、攻撃時点の残弾で武器を選ぶ。
+        a.ammo, &f.stats, defense, 1, registry, chart, false,
     )
 }
 
@@ -555,6 +549,26 @@ mod tests {
                 ActionCompleted(false),
             ))
             .id()
+    }
+
+    #[test]
+    fn bomber_without_bombs_cannot_be_assigned_a_sure_kill() {
+        let mut world = fixture();
+        let bomber = unit(&mut world, 2, UnitType::Bomber, (3, 2), 100);
+        let victim = unit(&mut world, 1, UnitType::Infantry, (3, 3), 1);
+        assert!(base_of(&mut world, bomber, victim) >= 1);
+        world.get_mut::<Ammo>(bomber).unwrap().ammo1 = 0;
+        assert_eq!(base_of(&mut world, bomber, victim), 0);
+        assert!(
+            next_kill(
+                &mut world,
+                PlayerId(2),
+                &HashSet::default(),
+                &HashSet::default(),
+                &HashMap::default()
+            )
+            .is_none()
+        );
     }
 
     /// 乱数の上乗せなしの基礎ダメージ（平地の敵へ）。

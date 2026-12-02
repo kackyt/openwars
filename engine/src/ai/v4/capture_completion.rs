@@ -16,7 +16,7 @@
 use crate::ai::command::AiCommand;
 use crate::collections::{HashMap, HashSet};
 use crate::components::{
-    ActionCompleted, CargoCapacity, Faction, Fuel, GridPosition, HasMoved, Health, PlayerId,
+    ActionCompleted, Ammo, CargoCapacity, Faction, Fuel, GridPosition, HasMoved, Health, PlayerId,
     Property, Transporting, UnitStats,
 };
 use crate::resources::Map;
@@ -67,6 +67,7 @@ struct UnitView {
     owner: PlayerId,
     stats: UnitStats,
     hp: u32,
+    ammo: (u32, u32),
     fuel: u32,
     available: bool,
 }
@@ -89,6 +90,7 @@ fn units(world: &World, skip: &HashSet<Entity>) -> Vec<UnitView> {
                 entity: entity.id(),
                 position,
                 owner,
+                ammo: entity.get::<Ammo>().map_or((0, 0), |a| (a.ammo1, a.ammo2)),
                 fuel: entity
                     .get::<Fuel>()
                     .map_or(stats.max_fuel, |fuel| fuel.current),
