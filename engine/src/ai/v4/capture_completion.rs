@@ -817,6 +817,27 @@ fn decide_with(
     }
     // 試験: 空けたら次の敵手番に敵が入れるマスだけを陣地線の仕事にする
     let needed = line_need::enabled().then(|| line_need::needed_cells(world, player, &line_cells));
+    // 診断: 陣地線の各マスの状態（自軍・敵・空き）と、守る必要の判定（行動は変えない）
+    if std::env::var_os("OPENWARS_TRACE_LINE_JOBS").is_some() {
+        let cells = line_cells
+            .iter()
+            .map(|cell| {
+                let (state, hp) = match by_position.get(&(cell.x, cell.y)) {
+                    Some(unit) if unit.owner == player => ("own", unit.hp),
+                    Some(unit) => ("enemy", unit.hp),
+                    None => ("empty", 0),
+                };
+                serde_json::json!({
+                    "cell": [cell.x, cell.y],
+                    "state": state,
+                    "hp": hp,
+                    "needed": needed.as_ref().map(|n| n.contains(cell)),
+                    "enemy_reach": enemy_reach.contains(&(cell.x, cell.y)),
+                })
+            })
+            .collect::<Vec<_>>();
+        eprintln!("TRACE_LINE_JOBS {}", serde_json::json!(cells));
+    }
     for &cell in &line_cells {
         let key = (cell.x, cell.y);
         if by_position
