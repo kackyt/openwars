@@ -1414,6 +1414,33 @@ impl TerritoryScope {
     }
 }
 
+/// 敵部隊または敵の生産拠点を射程に収めた重自走砲は、生産枠を作るための退去対象から外す。
+pub(crate) fn holds_front_battery(
+    world: &World,
+    player: PlayerId,
+    position: GridPosition,
+    stats: &UnitStats,
+) -> bool {
+    if stats.unit_type != crate::resources::UnitType::HeavySpGun {
+        return false;
+    }
+    let map = world.resource::<Map>();
+    let registry = world.resource::<MasterDataRegistry>();
+    world.iter_entities().any(|e| {
+        let Some(cell) = e.get::<GridPosition>() else {
+            return false;
+        };
+        let distance = map.distance(position.x, position.y, cell.x, cell.y);
+        (stats.min_range..=stats.max_range).contains(&distance)
+            && ((e.get::<Faction>().is_some_and(|f| f.0 != player)
+                && !e.contains::<Transporting>())
+                || e.get::<Property>().is_some_and(|p| {
+                    p.owner_id.is_some_and(|owner| owner != player)
+                        && registry.is_production_facility(p.terrain.as_str())
+                }))
+    })
+}
+
 /// 陣地線のマス（初期の保持地点から求める）。
 pub(crate) fn line_cells(world: &World, player: PlayerId) -> Vec<GridPosition> {
     let (Some(map), Some(registry)) = (

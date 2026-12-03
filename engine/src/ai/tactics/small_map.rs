@@ -1412,6 +1412,7 @@ struct SmallMapUnit {
     /// 味方の退去後にも、通常と同じ移動候補制約を再利用するための事実。
     has_capture_target: bool,
     is_solo: bool,
+    holds_front_battery: bool,
     starts_on_own_production: bool,
     candidate_tiles: Vec<(usize, usize)>,
     /// 現在位置以外に、自軍生産口ではないWait先がある。
@@ -1596,13 +1597,21 @@ impl SmallMapUnit {
         let starts_on_own_production = board
             .own_production
             .contains((state.position.x, state.position.y));
+        let holds_front_battery = board.is_v4
+            && starts_on_own_production
+            && crate::ai::v4::capture_completion::holds_front_battery(
+                world,
+                player_id,
+                state.position,
+                &state.stats,
+            );
         let candidate_tiles = candidate_tiles(
             world,
             board,
             &state,
             &route,
             small_map_capture_target.is_some(),
-            starts_on_own_production,
+            starts_on_own_production && !holds_front_battery,
             deployment_target,
             &reachable,
         );
@@ -1712,6 +1721,7 @@ impl SmallMapUnit {
             capture_contract,
             has_capture_target: small_map_capture_target.is_some(),
             is_solo,
+            holds_front_battery,
             starts_on_own_production,
             candidate_tiles,
             has_non_production_wait_destination,
@@ -1919,7 +1929,8 @@ impl TileCandidate {
             position,
             !is_stationary,
         );
-        let relieves_gridlock = board.own_production.gridlocked
+        let relieves_gridlock = !unit.holds_front_battery
+            && board.own_production.gridlocked
             && unit.starts_on_own_production
             && !state.combat_ineffective
             && !board.own_production.contains((position.x, position.y));
@@ -2288,6 +2299,7 @@ fn consider_attacks(
             .own_production
             .contains((tile.position.x, tile.position.y));
         if board.is_v4
+            && !unit.holds_front_battery
             && crate::ai::v4::hold_line::forced::vacate_production_indirect_enabled()
             && on_own_facility
             && unit.starts_on_own_production
@@ -2322,7 +2334,7 @@ fn consider_attacks(
                 attack_score += 500;
             }
         }
-        let slot_cost = if board.production_block_trial
+        let slot_cost = if !unit.holds_front_battery && board.production_block_trial
             && on_own_facility
             && unit.can_end_turn_off_production
             // 退去して1枠増やしても使う余地がなければ減点しない。
@@ -2579,7 +2591,8 @@ fn consider_wait(
         && unit.can_end_turn_off_production;
     // 健全なunitが行動終了できる非生産セルを持つなら、工場へ入る／残る必要はない。
     // 減点だけではSquad接近点に負けて翌手番の生産枠を失うため、物理的な排他条件にする。
-    let healthy_unit_blocks_production = !state.combat_ineffective
+    let healthy_unit_blocks_production = !unit.holds_front_battery
+        && !state.combat_ineffective
         && occupies_own_production
         && (unit.has_non_production_wait_destination || !unit.starts_on_own_production);
     if enters_production_for_recovery || healthy_unit_blocks_production {
@@ -2718,9 +2731,11 @@ fn prefer_fire_in_place(
     best: &mut BestAction,
 ) {
     let state = &unit.state;
-    let fire_in_place_blocks_production =
-        unit.starts_on_own_production && unit.can_end_turn_off_production;
-    let can_relocate_off_factory_to_supply_battery = unit.starts_on_own_production
+    let fire_in_place_blocks_production = !unit.holds_front_battery
+        && unit.starts_on_own_production
+        && unit.can_end_turn_off_production;
+    let can_relocate_off_factory_to_supply_battery = !unit.holds_front_battery
+        && unit.starts_on_own_production
         && unit.can_end_turn_off_production
         && unit.candidate_tiles.iter().any(|&(x, y)| {
             let pos = GridPosition { x, y };
