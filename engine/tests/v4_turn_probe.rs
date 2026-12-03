@@ -8,6 +8,7 @@
 //! 対照試験: `PROBE_FORCE`（例 `3,5>3,5@6,8;5,5>5,7@6,8`）を与えると、V4 の手番の前に、
 //! 「元の位置>移動先@攻撃する敵の位置」の命令を順に出す（`@` なしは待機）。敵が既にいなければ移動先で待機する。
 //! 座標は再現データの識別にだけ使う。
+//! 生産だけを比べる: `PROBE_EXHAUST=1` で P2 の部隊をすべて行動済みにする（`human_p2end.py` の盤面と組み合わせる）。
 //! 出力: 標準出力に `PROBE {"turn":..,"seed":..,"enemies_before":..,"enemies_after":..,"actions":[..]}`
 #[path = "branch_sim.rs"]
 mod branch_sim;
@@ -285,6 +286,21 @@ fn v4_turn_probe() {
         place_p2_start(&mut world, &md, &history, &metrics, turn, &mut entities),
         "盤面がログにない"
     );
+    // `PROBE_EXHAUST=1`: P2 の部隊をすべて行動済みにして、生産だけを指させる
+    // （`human_p2end.py` の「移動・攻撃を終えて生産する直前の盤面」と組み合わせ、人間と同じ時点の生産判断を比べる）
+    if std::env::var("PROBE_EXHAUST").as_deref() == Ok("1") {
+        let own = world
+            .query::<(Entity, &Faction)>()
+            .iter(&world)
+            .filter(|(_, faction)| faction.0 == PlayerId(2))
+            .map(|(entity, _)| entity)
+            .collect::<Vec<_>>();
+        for entity in own {
+            world
+                .entity_mut(entity)
+                .insert((HasMoved(true), ActionCompleted(true)));
+        }
+    }
     let before = enemies(&mut world);
     let forced = std::env::var("PROBE_FORCE")
         .map(|spec| run_forced(&mut world, &mut schedule, &spec))

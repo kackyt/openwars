@@ -29,7 +29,14 @@ pub(in crate::ai::v4) struct UnifiedBoardExtras {
     /// 陣地線のマスのうち、空けたら次の敵手番に敵の地上部隊が入れるマスの数
     /// （役割で決める生産のスイッチが有効なときだけ求める。無効なら 0）。
     pub(in crate::ai::v4) needed_line_cells: usize,
+    /// これまでの手番の始めに持っていた歩兵の数の最大（役割で決める生産のスイッチが有効なときだけ求める）。
+    /// やられた歩兵を補充して、一度そろえた前線の頭数を保つために使う。
+    pub(in crate::ai::v4) foot_peak: usize,
 }
+
+/// 役割で決める生産: プレイヤーごとに、手番の始めに持っていた歩兵の数の最大を覚える。
+#[derive(bevy_ecs::prelude::Resource, Default)]
+struct RoleFootPeak(HashMap<PlayerId, usize>);
 
 /// `World` から統合生産評価用の所有物件一覧と実残弾を収集する。
 pub(in crate::ai::v4) fn collect_board_extras(
@@ -59,6 +66,20 @@ pub(in crate::ai::v4) fn collect_board_extras(
         extras.needed_line_cells =
             crate::ai::v4::capture_completion::line_need::needed_cells(world, player_id, &cells)
                 .len();
+        // 今持っている歩兵（移動タイプが歩兵の部隊）を数え、これまでの最大を更新する
+        let foot_now = {
+            let mut q =
+                world.query::<(&crate::components::Faction, &crate::components::UnitStats)>();
+            q.iter(world)
+                .filter(|(f, s)| {
+                    f.0 == player_id && s.movement_type == crate::resources::MovementType::Infantry
+                })
+                .count()
+        };
+        let mut peaks = world.get_resource_or_insert_with(RoleFootPeak::default);
+        let peak = peaks.0.entry(player_id).or_insert(0);
+        *peak = (*peak).max(foot_now);
+        extras.foot_peak = *peak;
     }
     extras
 }
