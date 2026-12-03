@@ -617,6 +617,9 @@ pub(super) fn vacate_for_production_if_needed(
         return None;
     }
     let shooter = all.iter().find(|unit| unit.entity == choice.shooter)?;
+    if super::holds_front_battery(world, player, shooter.position, &shooter.stats) {
+        return None;
+    }
     let map = world.get_resource::<Map>()?;
     let registry = world.get_resource::<MasterDataRegistry>()?;
     let position = shooter.position;
@@ -1150,6 +1153,45 @@ mod tests {
         assert!(
             vacate_for_production_if_needed(&world, PlayerId(1), &choice, &all, &occupied)
                 .is_none()
+        );
+    }
+
+    #[test]
+    fn production_relief_keeps_front_heavy_sp_gun_even_for_a_low_value_shot() {
+        let mut world = fixture();
+        for (x, terrain) in [(0, Terrain::Capital), (1, Terrain::Factory)] {
+            world.spawn((
+                GridPosition { x, y: 0 },
+                Property::new(terrain, Some(PlayerId(1)), 200),
+            ));
+        }
+        world
+            .resource_mut::<Players>()
+            .0
+            .iter_mut()
+            .find(|p| p.id == PlayerId(1))
+            .unwrap()
+            .funds = 2_000;
+        let gun = unit(&mut world, 1, UnitType::HeavySpGun, (1, 0), 100);
+        let foe = unit(&mut world, 2, UnitType::Infantry, (4, 0), 100);
+        let all = units(&world, &HashSet::default());
+        let choice = ShotChoice {
+            shooter: gun,
+            position: GridPosition { x: 1, y: 0 },
+            target: foe,
+            enables_kill: false,
+            value: 500,
+            partner: None,
+        };
+        assert!(
+            vacate_for_production_if_needed(
+                &world,
+                PlayerId(1),
+                &choice,
+                &all,
+                &occupancy(all.iter())
+            )
+            .is_none()
         );
     }
 

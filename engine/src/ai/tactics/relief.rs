@@ -377,6 +377,13 @@ fn select_relief_action_for_unit(
         return None;
     }
     let stats = world.get::<UnitStats>(entity)?;
+    if stats.unit_type == crate::resources::UnitType::HeavySpGun
+        && crate::ai::resolve_player_ai_version(world, player_id)
+            == crate::ai::ai_version::AiVersion::V4
+        && crate::ai::v4::capture_completion::holds_front_battery(world, player_id, position, stats)
+    {
+        return None;
+    }
     let fuel = world
         .get::<crate::components::Fuel>(entity)
         .map_or(u32::MAX, |fuel| fuel.current);
