@@ -505,6 +505,7 @@ fn allocate_anti_air_phase(
         })
         .collect();
 
+    let use_aa_loss_cost = std::env::var_os("OPENWARS_V4_AA_LOSS_COST").is_some();
     while deficit > 0 && purchased_this_turn < max_purchases_this_turn {
         let mut best_choice: Option<AntiAirCandidate<'_>> = None;
 
@@ -559,15 +560,17 @@ fn allocate_anti_air_phase(
                         continue;
                     }
                     // 生産後の実行動は次ターン以降のため、実到達・射撃開始までのターン数と安全性を評価する
-                    let ready_turns = if is_ind {
+                    let (ready_turns, unit_loss_gold) = if is_ind {
                         let d_fac = map.distance(fac.x, fac.y, et.pos_proj.x, et.pos_proj.y);
-                        if d_fac >= stats.min_range && d_fac <= stats.max_range {
+                        let rt = if d_fac >= stats.min_range && d_fac <= stats.max_range {
                             1
                         } else if d_fac <= stats.max_range.saturating_add(stats.max_movement) {
                             2
                         } else {
                             continue;
-                        }
+                        };
+                        let loss = if use_aa_loss_cost { 0 } else { stats.cost };
+                        (rt, loss)
                     } else {
                         let best_adj = map
                             .get_adjacent(et.pos_proj.x, et.pos_proj.y)
@@ -588,12 +591,11 @@ fn allocate_anti_air_phase(
                             .min_by_key(|&(t, tdef, adj)| {
                                 (t, std::cmp::Reverse(tdef), adj.y, adj.x)
                             });
-                        let Some((mt, atk_def, _)) = best_adj else {
+                        let Some((mt, atk_def, atk_tile)) = best_adj else {
                             continue;
                         };
-                        // 撃ち漏らし時の敵反撃で自軍対空ユニットが即死する候補は除外
-                        let post_hp = et.hp.saturating_sub(dmg);
-                        if post_hp > 0 {
+                        if use_aa_loss_cost {
+                            // 同時解決ルール：反撃は攻撃前 HP (et.hp) で計算し、射撃位置での 1T 被弾も資産損耗に加算
                             let c100 = expected_damage(
                                 chart,
                                 profiles,
@@ -605,19 +607,49 @@ fn allocate_anti_air_phase(
                                 1,
                                 true,
                             );
-                            let counter_dmg = c100.saturating_mul(post_hp) / FULL_UNIT_HP;
+                            let counter_dmg = c100.saturating_mul(et.hp) / FULL_UNIT_HP;
                             if counter_dmg >= FULL_UNIT_HP {
                                 continue;
                             }
+                            let exposed_1t = aa_exposed_1t_damage_pct(
+                                scan, profiles, threat_ctx, ut, atk_tile, atk_def, et,
+                            );
+                            let loss_pct = counter_dmg.saturating_add(exposed_1t).min(FULL_UNIT_HP);
+                            let mut loss = stats.cost.saturating_mul(loss_pct) / FULL_UNIT_HP;
+                            if loss_pct >= 80 {
+                                loss = loss.saturating_add(stats.cost);
+                            }
+                            (mt.max(1), loss)
+                        } else {
+                            // 撃ち漏らし時の敵反撃で自軍対空ユニットが即死する候補は除外
+                            let post_hp = et.hp.saturating_sub(dmg);
+                            if post_hp > 0 {
+                                let c100 = expected_damage(
+                                    chart,
+                                    profiles,
+                                    et.stats.unit_type,
+                                    FULL_UNIT_HP,
+                                    et.ammo,
+                                    ut,
+                                    atk_def,
+                                    1,
+                                    true,
+                                );
+                                let counter_dmg = c100.saturating_mul(post_hp) / FULL_UNIT_HP;
+                                if counter_dmg >= FULL_UNIT_HP {
+                                    continue;
+                                }
+                            }
+                            (mt.max(1), stats.cost)
                         }
-                        mt.max(1)
                     };
                     let strikes_to_kill = rem_hp.div_ceil(dmg.max(1));
                     let total_turns = ready_turns.saturating_add(strikes_to_kill);
-                    // 撃墜までに敵航空機が与える期待損害額 ＋ 購入額（同一 Gold 単位）を最小化する
+                    // 撃墜までに敵航空機が与える期待損害額 ＋ 資産損耗（既定オフ時は購入額）を最小化する
                     let expected_loss_until_kill_gold =
                         enemy_air_dmg_gold_per_turn[ei].saturating_mul(total_turns);
-                    let total_cost_gold = expected_loss_until_kill_gold.saturating_add(stats.cost);
+                    let total_cost_gold =
+                        expected_loss_until_kill_gold.saturating_add(unit_loss_gold);
                     let cand_key = (
                         total_cost_gold,
                         stats.cost,
@@ -2239,4 +2271,45 @@ fn nearest_open_property_or(scan: &BoardScan, fallback_origin: GridPosition) -> 
         })
         .copied()
         .unwrap_or(fallback_origin)
+}
+
+/// 対空ユニットが射撃位置で次の敵ターンに受ける 1T 集中被弾ダメージ合計（%）を見積もる。
+fn aa_exposed_1t_damage_pct(
+    scan: &BoardScan,
+    profiles: &WeaponProfileTable,
+    threat_ctx: &ThreatContext,
+    ut: UnitType,
+    atk_tile: GridPosition,
+    atk_def: u32,
+    target_enemy: &super::threats::ObservedEnemy,
+) -> u32 {
+    let map = &scan.map;
+    let chart = &scan.damage_chart;
+    threat_ctx
+        .live_reaches
+        .iter()
+        .filter_map(|lr| {
+            let eu = lr.unit.stats.unit_type;
+            if lr.unit.pos == target_enemy.pos0 && lr.unit.entity == target_enemy.entity {
+                return None;
+            }
+            let edist = if profiles.is_indirect(eu) {
+                let d = map.distance(lr.unit.pos.x, lr.unit.pos.y, atk_tile.x, atk_tile.y);
+                (d >= lr.unit.stats.min_range && d <= lr.unit.stats.max_range).then_some(d)
+            } else if lr.unit.stats.movement_type == MovementType::Air {
+                (map.distance(lr.unit.pos.x, lr.unit.pos.y, atk_tile.x, atk_tile.y)
+                    <= lr.unit.stats.max_movement.saturating_add(1))
+                .then_some(1)
+            } else {
+                map.get_adjacent(atk_tile.x, atk_tile.y)
+                    .into_iter()
+                    .any(|(ax, ay)| lr.reach_1t.contains(GridPosition { x: ax, y: ay }))
+                    .then_some(1)
+            }?;
+            let d = expected_damage(
+                chart, profiles, eu, lr.unit.hp, lr.ammo, ut, atk_def, edist, false,
+            );
+            (d > 0).then_some(d)
+        })
+        .sum()
 }

@@ -1,0 +1,96 @@
+# Handoff: V4 生産ロジック改善（2026-12-03）
+
+- **作業ブランチ**: `wip/work-20261202`（ベース: `codex/map42-produce-plan` / `df42759`）
+- **対象**: `engine/src/ai/v4/unified_production/scoring.rs` の生産判断改善（`map_42` hex P2 後攻を主軸に、汎用ロジックで改善）
+
+---
+
+## 1. ここまでの実施済み事項と結論
+
+1. **手順 1（現行 V4 の購入実態計測）**: [measure_v4_production.py](scripts/map42_analysis/measure_v4_production.py)
+   - 人間（1 局）vs 現行 V4 自前生産（`ivkBReSCPcLST_cp` + `OPENWARS_UNIFIED_PRODUCTION=1`, 12 seed 平均）を比較。
+   - **結果**: 人間は支出率 `73.4%`・繰越平均 `5,473`・施設稼働率 `63.0%`（計 80 体）で重自走砲 (2)・対空ミサイル (2)・中戦車 (2)・爆撃機 (2)・ロケット (4) を買う。V4 は支出率 `95.3%`・繰越 `646`・稼働率 `85.7%`（計 111.9 体）で、**重自走砲 0・対空ミサイル 0**、装甲車 `17.25`・重歩兵 `5.92`・軽歩兵 `75.83` に偏り、未稼働率 `31.5%`（人間 `18.8%`）。
+2. **手順 2（分岐シミュレーション評価器の作成）**: [eval_production_branches.py](scripts/map42_analysis/eval_production_branches.py)
+   - 77 盤面（人間 11 盤面 + AI 同士 66 盤面: Seed 1〜6 × T2〜T12）で 3〜4 手番後を `HANDOFF.md` 準拠メトリクス（敵残存・自軍数・HP<50・森 `y=7`・進出 `y>=8`・敵侵入 `y<=6`・拠点差・価値差）で評価。
+   - **注意**: `branch_sim.rs` に AI ログの `metrics[t].p1_funds` をそのまま渡すと P1 収入が二重加算されるため、AI 盤面は T1 から通し再現（`T1..T-1` を `OPENWARS_FORCED_PURCHASES` で固定し、`T` 以降に試験スイッチを適用）する方式を採用。人間盤面のみ `human_to_sweep.py`（資金補正済み）＋ `branch_sim` を使用。
+3. **手順 3（`scoring.rs` の 4 つの根本原因の特定）**
+   - ① 重自走砲 0 体: `allocate_indirect_phase`（L1332-1338）の `cost * 2 > rem_funds` 一律拒否。
+   - ② 対空ミサイル 0 体: `allocate_anti_air_phase`（L615-629）が購入額のみで比較し、反撃（`post_hp` 誤用）＋前線 1T 被弾損耗を無視。
+   - ③ 中戦車・爆撃機不可＆貯蓄ゼロ: `allocate_direct_combat_phase`（L1644-1676）の全空き工場 `reserve` と、`has_mobile_ground_combat` 未配備時の装甲車強制解除。
+   - ④ 装甲車過剰＆局面切替不可: 直接評価（L1883-1897）が敵単価無視の HP% 差 `deal - 0.75 * counter_dmg`。
+4. **手順 4（3 分割試作の不採用 → 最小差分方針への転換）**
+   - ゼロからの 3 分割再設計（`three_phase/` v1〜v3）は Stage 1 で 3T 敵残存 `18.81 → 21.66〜21.81` に悪化したため削除・撤回。
+   - 現行 `scoring.rs` をベースに、1 点ずつ試験スイッチで修正・検証する方針へ切り替え。
+5. **最小修正第 1 弾：`OPENWARS_V4_AA_LOSS_COST=1`（既定オフ、実装済み）**
+   - `scoring.rs` の `allocate_anti_air_phase` に「同時解決反撃（攻撃前 HP 基準）＋射撃位置 1T 被弾による実質資産損耗（80% 以上損耗は再展開不能ペナルティ加算）」を実装。
+   - Stage 1 結果（77 盤面）:
+     - 人間盤面 (11): 3T 敵残存 `14.73 → 14.55`、敵侵入 `0.18 → 0.00`、価値差 `+83,767 → +88,641`。
+     - AI 盤面 (66): 3T 価値差 `+14,827 → +16,714`（4T `+18,794 → +23,439`）、敵侵入 `0.17 → 0.14` 改善、3T 敵残存 `19.48 → 21.42`。
+
+---
+
+## 2. クラウドセッションでの再現・継続手順
+
+### 事前準備（クラウド環境）
+1. **バイナリのビルド**:
+   ```bash
+   cargo build --release -p mcp-server
+   ```
+2. **AI ベースラインログ（Seed 1〜6, 12）の生成**（`.tmp/` はリポジトリに含まれないため初回のみ実行）:
+   ```bash
+   python -X utf8 scripts/map42_analysis/sweep_rec.py \
+     --variant v4_self_prod=target/release/mcp-server \
+     --env v4_self_prod:OPENWARS_V4_CAPTURE_COMPLETION_FIRST=1 \
+     --env v4_self_prod:OPENWARS_UNIFIED_PRODUCTION=1 \
+     --env v4_self_prod:OPENWARS_V4_FORCE_LINE_HOLD=1 \
+     --env v4_self_prod:OPENWARS_PRODUCTION_BLOCK_TRIAL=1 \
+     --env v4_self_prod:OPENWARS_V4_HOLD_HOME_CAPTURES_ONLY=1 \
+     --env v4_self_prod:OPENWARS_V4_CAPTURE_NEAREST_FRONT_FIRST=1 \
+     --env v4_self_prod:OPENWARS_V4_KEY_TERRAIN_PLAN=1 \
+     --env v4_self_prod:OPENWARS_V4_SURE_KILL=1 \
+     --env v4_self_prod:OPENWARS_V4_INDIRECT_VALUE=1 \
+     --env v4_self_prod:OPENWARS_V4_INDIRECT_KILLS_FIRST=1 \
+     --env v4_self_prod:OPENWARS_V4_INDIRECT_KILLS_EXPECTED=1 \
+     --env v4_self_prod:OPENWARS_V4_LINE_ENTRY_AFTER_FIRE=1 \
+     --env v4_self_prod:OPENWARS_V4_LINE_RELIEF=1 \
+     --env v4_self_prod:OPENWARS_V4_LINE_NEED=1 \
+     --env v4_self_prod:OPENWARS_V4_SAFE_ADVANCE=1 \
+     --env v4_self_prod:OPENWARS_V4_CLEAR_FOR_CAPTURERS=1 \
+     --env v4_self_prod:OPENWARS_V4_CAPTURE_PRODUCTION_FIRST=1 \
+     --env v4_self_prod:OPENWARS_V4_LINE_NEED_IGNORE_CAPTURING=1 \
+     --env v4_self_prod:OPENWARS_V4_CAPTURE_BEFORE_LINE=1 \
+     --env v4_self_prod:OPENWARS_V4_INDIRECT_ADVANCE_TO_SITES=1 \
+     --env v4_self_prod:OPENWARS_V4_MEANINGFUL_TIES=1 \
+     --env v4_self_prod:OPENWARS_V4_CAPTURE_CONTESTED_FIRST=1 \
+     --env v4_self_prod:OPENWARS_V4_PRODUCTION_FACILITY_RELIEF=1 \
+     --map map_42 --seeds 1,2,3,4,5,6,7,8,9,10,11,12 \
+     --p1 V4 --p2 V200 --player-order swapped --max-turns 14 --grid-type hex --jobs 4 \
+     --out-dir .tmp/v4_prod_measure/full_game
+   ```
+3. **人間ログ（任意）**:
+   - Google ドライブ `openwars/map_42/battle_map42_v200_vs_human.jsonl` をリポジトリ直下に配置すれば人間盤面も含めて評価可能。配置しない場合は `--ai-only` で AI 66 盤面のみ評価できる。
+
+### Stage 1 評価コマンド（`OPENWARS_V4_AA_LOSS_COST=1` 等）
+```bash
+python -X utf8 scripts/map42_analysis/eval_production_branches.py \
+  --eval-3phase --ai-only \
+  --trial-env OPENWARS_V4_AA_LOSS_COST=1 \
+  --jobs 4
+```
+出力先: `.tmp/prod_branch_eval/stage1_3phase_summary.md`
+
+---
+
+## 3. 次に進めるタスク候補
+
+1. **Stage 2（12 seed 通し対局）で `OPENWARS_V4_AA_LOSS_COST=1` の効果確認**:
+   - `sweep_rec.py` に `--env ...:OPENWARS_V4_AA_LOSS_COST=1` を足して 12 seed（T14 上限）を回し、基準（勝率 12/12, T14 敵残存 14.00, 価値差 +40,182）と比較。
+2. **第 2 弾（間接フェーズの最小修正・別スイッチ）**:
+   - `allocate_indirect_phase` の `cost * 2 > rem_funds` 制限緩和＋敵単価込み Gold 評価を入れ、重自走砲が選ばれるようにして Stage 1 / Stage 2 で検証。
+3. **第 3 弾（直接フェーズの最小修正・別スイッチ）**:
+   - `reserve` 適正化・序盤装甲車強制枠の撤廃・Gold 価値交換化を検証。
+
+## 制約・注意事項
+- ルール前提: 生産は首都から 3 マス以内の拠点のみ可能。戦闘は同時解決（攻撃前 HP 基準の反撃）。
+- 複雑性を増やさない（既定オフの最小差分で 1 つずつ効果検証し、効かない案は撤回する）。
+- 単体テスト全件実行・内部スコア依存の脆いテスト追加は不要。品質確認は `cargo fmt --all -- --check` と `cargo clippy --all-targets --all-features -- -D warnings` を使用。
