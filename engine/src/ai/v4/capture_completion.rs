@@ -25,6 +25,7 @@ use crate::systems::movement::{OccupantInfo, calculate_reachable_tiles};
 use bevy_ecs::prelude::*;
 use std::collections::BTreeSet;
 
+pub(crate) mod chip_intruder;
 pub(crate) mod clear_blockers;
 mod follow_up;
 mod indirect_value;

@@ -501,14 +501,14 @@ fn next_kill(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::components::{ActionCompleted, Ammo, Faction, Fuel, HasMoved, Health, UnitId};
     use crate::resources::master_data::UnitName;
     use crate::resources::{GridTopology, Terrain, UnitType};
 
     /// 平地だけの 8x7 の盤面（部隊なし）。
-    fn fixture() -> World {
+    pub(in crate::ai::v4::capture_completion) fn fixture() -> World {
         let master = MasterDataRegistry::load().unwrap();
         let (mut world, _) =
             crate::setup::initialize_world_from_master_data(&master, "map_1").unwrap();
@@ -525,7 +525,13 @@ mod tests {
         world
     }
 
-    fn unit(world: &mut World, player: u32, kind: UnitType, (x, y): Cell, hp: u32) -> Entity {
+    pub(in crate::ai::v4::capture_completion) fn unit(
+        world: &mut World,
+        player: u32,
+        kind: UnitType,
+        (x, y): Cell,
+        hp: u32,
+    ) -> Entity {
         let stats = world
             .resource::<MasterDataRegistry>()
             .create_unit_stats(&UnitName(kind.as_str().to_owned()))

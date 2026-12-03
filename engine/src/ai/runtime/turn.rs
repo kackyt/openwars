@@ -442,6 +442,18 @@ fn decide_normal_action(
             {
                 return traced(world, "sure_kill", action);
             }
+            // 試験: 自陣の奥に入った敵を、この手番に倒せなくても削る（確定撃破の後、入線の前）
+            if completion
+                && let Some(action) = crate::ai::v4::capture_completion::chip_intruder::decide(
+                    world,
+                    step.player_id,
+                    skip,
+                    &holders,
+                    &entrants,
+                )
+            {
+                return traced(world, "chip_intruder", action);
+            }
             // 試験: 後回しにした陣地線への入線（入線先から確定撃破できれば攻撃）
             if defer_lines && let Some(action) = line_plan.entry.take() {
                 return traced(world, "line_entry", action);
