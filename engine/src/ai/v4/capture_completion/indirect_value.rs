@@ -59,16 +59,6 @@ pub(crate) fn pair_kill_enabled() -> bool {
     std::env::var("OPENWARS_V4_INDIRECT_PAIR_KILL").as_deref() == Ok("1")
 }
 
-/// 試験（`OPENWARS_V4_INDIRECT_THREAT=1`）: 1発の価値に、撃つ敵が次の敵手番に自軍へ与えられる損害の減り分を足し、
-/// 「撃破が成立する射撃を先に選ぶ」順位（[`kills_first`]）の代わりに、この価値だけで撃ち手と標的を選ぶ。
-///
-/// 損害は、敵が今の位置から 1 手番で届く自軍の部隊（直接攻撃は移動して隣に入れるマス、間接攻撃は今の位置からの射程）
-/// への、乱数の期待値（+5）での最大の損害の価値（価格×HP）。敵の実際の動きは予想しない。
-/// 減り分は、撃つ前の HP での損害から、撃った後の HP（倒しきれるなら 0）での損害を引いた値。
-pub(crate) fn threat_enabled() -> bool {
-    std::env::var("OPENWARS_V4_INDIRECT_THREAT").as_deref() == Ok("1")
-}
-
 /// 2砲確定撃破の1発目が撃たれた後に、同じ手番で2発目を撃つ予約。
 #[derive(Resource)]
 pub(crate) struct PendingIndirectFinish {
@@ -233,57 +223,6 @@ impl<'a> Valuer<'a> {
                 tile == own || (reach.contains(&tile) && !self.occupied.contains_key(&tile))
             })
             .max_by_key(|&(x, y)| (self.defense((x, y)), std::cmp::Reverse((y, x))))
-    }
-
-    /// HP `hp` の敵 `foe` が、次の敵手番に今の位置から届く自軍（`player`）の部隊へ与えられる最大の損害の価値。
-    /// 直接攻撃の敵は `reach`（移動できるマス）から隣に入れる部隊、間接攻撃の敵は今の位置から射程内の部隊を狙える。
-    fn threat(&self, foe: &UnitView, hp: u32, reach: &BTreeSet<Cell>, own: &[&UnitView]) -> u64 {
-        if hp == 0 {
-            return 0;
-        }
-        let ammo = self
-            .world
-            .get::<Ammo>(foe.entity)
-            .map_or((0, 0), |ammo| (ammo.ammo1, ammo.ammo2));
-        let foe_cell = (foe.position.x, foe.position.y);
-        own.iter()
-            .filter_map(|unit| {
-                let distance = self.map.distance(
-                    foe.position.x,
-                    foe.position.y,
-                    unit.position.x,
-                    unit.position.y,
-                );
-                let in_reach = if foe.stats.min_range > 1 {
-                    // 間接攻撃は移動した後には撃てないので、今の位置からの射程だけ
-                    (foe.stats.min_range..=foe.stats.max_range).contains(&distance)
-                } else {
-                    self.map
-                        .get_adjacent(unit.position.x, unit.position.y)
-                        .into_iter()
-                        .any(|tile| {
-                            tile == foe_cell
-                                || (reach.contains(&tile) && !self.occupied.contains_key(&tile))
-                        })
-                };
-                if !in_reach {
-                    return None;
-                }
-                let damage = get_expected_damage(
-                    &foe.stats,
-                    hp,
-                    ammo,
-                    &unit.stats,
-                    self.defense((unit.position.x, unit.position.y)),
-                    if foe.stats.min_range > 1 { distance } else { 1 },
-                    self.registry,
-                    self.chart,
-                    false,
-                );
-                (damage > 0).then(|| self.value(unit, (damage + MEAN_BONUS).min(unit.hp)))
-            })
-            .max()
-            .unwrap_or(0)
     }
 
     /// HP `hp` の敵を、直接攻撃の部隊で乱数が最小でも倒しきるときの正味の価値（最良の案）。
@@ -494,10 +433,6 @@ pub(super) fn best_shot_detail(
     let mut minimums = HashMap::<(Entity, Entity), u32>::default();
     // 敵ごとの「撃たない場合」の正味の価値は撃ち手によらないので1回だけ求める
     let mut without = HashMap::<Entity, u64>::default();
-    // 試験: 敵ごとの移動できるマスと、撃つ前の HP での脅威（撃ち手によらないので1回だけ求める）
-    let threat = threat_enabled();
-    let own: Vec<&UnitView> = all.iter().filter(|u| u.owner == player).collect();
-    let mut threats = HashMap::<Entity, (BTreeSet<Cell>, u64)>::default();
     for shooter in all
         .iter()
         .filter(|u| u.owner == player && u.available && u.stats.min_range > 1)
@@ -533,30 +468,7 @@ pub(super) fn best_shot_detail(
                 .entry(foe.entity)
                 .or_insert_with(|| valuer.net_direct_kill(foe, foe.hp));
             let after = valuer.net_direct_kill(foe, foe.hp.saturating_sub(minimum));
-            let mut value = (dealt + after).saturating_sub(before);
-            // 試験: 撃つ敵が次の敵手番に自軍へ与えられる損害の減り分を足す
-            let threat_cut = if threat {
-                let (reach, full) = threats.entry(foe.entity).or_insert_with(|| {
-                    let reach = if foe.stats.min_range > 1 {
-                        BTreeSet::new()
-                    } else {
-                        super::reachable(valuer.map, valuer.registry, valuer.occupied, foe)
-                    };
-                    let full = valuer.threat(foe, foe.hp, &reach, &own);
-                    (reach, full)
-                });
-                let full = *full;
-                // この1発（と後の直接攻撃）で倒しきれるなら脅威はなくなる
-                let left = if minimum >= foe.hp || after > 0 {
-                    0
-                } else {
-                    foe.hp.saturating_sub(exchange.expected_damage)
-                };
-                full.saturating_sub(valuer.threat(foe, left, reach, &own))
-            } else {
-                0
-            };
-            value += threat_cut;
+            let value = (dealt + after).saturating_sub(before);
             trace(
                 shooter,
                 foe,
@@ -582,8 +494,7 @@ pub(super) fn best_shot_detail(
                                 MEAN_BONUS,
                             ) > 0
                     }));
-            // 試験: 脅威を足すときは、撃破の成立を先に比べず価値だけで選ぶ（撃破の有無は退去の判定にだけ使う）
-            let rank = (enables_kill && !threat, value);
+            let rank = (enables_kill, value);
             if value > 0 {
                 candidates.push((rank, shooter, foe));
             }
@@ -954,38 +865,6 @@ mod tests {
             kills_expected,
         )
         .map(|(_, _, target, value)| (target, value))
-    }
-
-    /// 敵の脅威: 1 手番で隣に入れる自軍の部隊への損害の価値。届かなければ 0、HP が減れば小さくなる。
-    #[test]
-    fn threat_counts_reachable_allies_and_shrinks_with_hp() {
-        let mut world = fixture();
-        let ally = unit(&mut world, 1, UnitType::Infantry, (2, 2), 100);
-        let near = unit(&mut world, 2, UnitType::Recon, (5, 2), 100);
-        let far = unit(&mut world, 2, UnitType::Infantry, (11, 11), 100);
-        let all = units(&world, &HashSet::default());
-        let find = |e: Entity| all.iter().find(|u| u.entity == e).unwrap();
-        let occupied = occupancy(all.iter());
-        let valuer = Valuer::new(&world, &[], &occupied).unwrap();
-        let own = vec![find(ally)];
-        let reach = |e: Entity| {
-            super::super::reachable(
-                world.resource::<Map>(),
-                world.resource::<MasterDataRegistry>(),
-                &occupied,
-                find(e),
-            )
-        };
-        let full = valuer.threat(find(near), 100, &reach(near), &own);
-        let weak = valuer.threat(find(near), 20, &reach(near), &own);
-        assert!(full > 0, "装甲車は歩兵の隣に入れる");
-        assert!(weak < full, "HP が減ると損害も減る");
-        assert_eq!(valuer.threat(find(near), 0, &reach(near), &own), 0);
-        assert_eq!(
-            valuer.threat(find(far), 100, &reach(far), &own),
-            0,
-            "届かない"
-        );
     }
 
     /// 撃破を先に比べると、高価な敵を倒さずに削るより、この1発で倒せる敵を撃つ。

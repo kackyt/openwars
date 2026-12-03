@@ -968,7 +968,7 @@ T4〜T1 は戦闘がなく、全版で同じ。ただしこの物差しは敵残
   - どちらの価値にも、撃つ敵が次の敵手番に自軍へ与える損害（占領中の歩兵、T12 なら爆撃機）が入っていない。2 門で倒す組（`INDIRECT_PAIR_KILL`）は、どちらかの砲に陣地線上の単発撃破があると候補から外れる。
 - **`nokf` の全体**（自手番＋敵手番）: 失った自軍 31.75（cpRWP 34.50、人間の再生 31.83）。T12 2.42、T10 4.42、T8 4.08 は減るが、T11 5.75、T7 4.92 は減らない。通し対局は未確認。
 
-## 2026-12-03 続き2: 射撃の価値に敵の脅威を足す（試験 `OPENWARS_V4_INDIRECT_THREAT=1`、試験版 `ivkBReSCPcLST_cpRWPT`、不採用）
+## 2026-12-03 続き2: 射撃の価値に敵の脅威を足す（試験 `OPENWARS_V4_INDIRECT_THREAT=1`、試験版 `ivkBReSCPcLST_cpRWPT`、不採用・コードは削除済み）
 
 - **中身**（[indirect_value.rs](engine/src/ai/v4/capture_completion/indirect_value.rs) `Valuer::threat`）:
   - 1 発の価値に、撃つ敵が次の敵手番に自軍へ与えられる損害の減り分を足す。
