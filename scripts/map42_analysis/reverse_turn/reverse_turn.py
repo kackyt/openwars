@@ -319,6 +319,29 @@ VARIANTS = {
         "OPENWARS_V4_NO_WAIT_ON_PRODUCTION": "1",
         "OPENWARS_V4_PLUG_ENTRY": "1",
     },
+    # 対照: cpRWP から「撃破が成立する射撃を価値より先に選ぶ」（KILLS_FIRST・KILLS_EXPECTED）を外す
+    "ivkBReSCPcLST_cpRWP_nokf": {
+        k: v
+        for k, v in {
+            "OPENWARS_V4_SURE_KILL": "1",
+            "OPENWARS_V4_INDIRECT_VALUE": "1",
+            "OPENWARS_V4_LINE_ENTRY_AFTER_FIRE": "1",
+            "OPENWARS_V4_LINE_RELIEF": "1",
+            "OPENWARS_V4_LINE_NEED": "1",
+            "OPENWARS_V4_SAFE_ADVANCE": "1",
+            "OPENWARS_V4_CLEAR_FOR_CAPTURERS": "1",
+            "OPENWARS_V4_CAPTURE_PRODUCTION_FIRST": "1",
+            "OPENWARS_V4_LINE_NEED_IGNORE_CAPTURING": "1",
+            "OPENWARS_V4_CAPTURE_BEFORE_LINE": "1",
+            "OPENWARS_V4_INDIRECT_ADVANCE_TO_SITES": "1",
+            "OPENWARS_V4_MEANINGFUL_TIES": "1",
+            "OPENWARS_V4_CAPTURE_CONTESTED_FIRST": "1",
+            "OPENWARS_V4_PRODUCTION_FACILITY_RELIEF": "1",
+            "OPENWARS_V4_PRODUCTION_BEFORE_REPAIR": "1",
+            "OPENWARS_V4_NO_WAIT_ON_PRODUCTION": "1",
+            "OPENWARS_V4_PLUG_ENTRY": "1",
+        }.items()
+    },
     # cpRWP＋領土外の低価値とどめを候補から外す（倒すことで増える自軍の予測損失価値 > 倒す敵の価値）
     "ivkBReSCPcLST_cpRWPS": {
         "OPENWARS_V4_SURE_KILL": "1",
