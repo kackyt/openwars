@@ -26,6 +26,9 @@ pub(in crate::ai::v4) struct UnifiedBoardExtras {
     pub(in crate::ai::v4) friendly_properties: Vec<(GridPosition, Terrain)>,
     pub(in crate::ai::v4) enemy_properties: Vec<(GridPosition, Terrain)>,
     pub(in crate::ai::v4) unit_ammo: HashMap<Entity, (u32, u32)>,
+    /// 陣地線のマスのうち、空けたら次の敵手番に敵の地上部隊が入れるマスの数
+    /// （役割で決める生産のスイッチが有効なときだけ求める。無効なら 0）。
+    pub(in crate::ai::v4) needed_line_cells: usize,
 }
 
 /// `World` から統合生産評価用の所有物件一覧と実残弾を収集する。
@@ -49,6 +52,13 @@ pub(in crate::ai::v4) fn collect_board_extras(
     let mut ammo_query = world.query::<(Entity, &Ammo)>();
     for (entity, ammo) in ammo_query.iter(world) {
         extras.unit_ammo.insert(entity, (ammo.ammo1, ammo.ammo2));
+    }
+    // 役割で決める生産（試験スイッチ）では、線を埋める歩兵の数と、間接を買う前提（線が埋まる）に使う
+    if scoring::role_indirect_enabled() || scoring::role_direct_enabled() {
+        let cells = crate::ai::v4::capture_completion::line_cells(world, player_id);
+        extras.needed_line_cells =
+            crate::ai::v4::capture_completion::line_need::needed_cells(world, player_id, &cells)
+                .len();
     }
     extras
 }
