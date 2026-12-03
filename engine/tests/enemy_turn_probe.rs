@@ -11,10 +11,13 @@
 //! - `order`（任意）: 部隊を置く順（Entity の番号）を並べ替える値（V4 の判断は番号に依存する。「続き15」）。
 //! - `force`（任意）: 対照試験。手番の最初に出す命令 `[[元の x, y], [移動先 x, y], [攻撃する敵の x, y] か null]` の列。
 //! - `human`: 人間の命令を同じ順で与え（標的が既に倒れていれば移動先で待機）、最後に人間の購入をする。
+//! - `extra_rounds`（任意）: 敵手番の後も、P2（V4）と P1（V200）の手番をこの回数だけ続けて指させる
+//!   （1手番の比較では見えない、数手番先の盤面への影響を測る）。
 //!
 //! 出力: 1 件ごとに `PROBE {"job":..., "after_p2": [[ID|null, 陣営, 兵種, x, y, HP]...],
 //! "after_p1": [...], "properties_after_p1": [[x, y, 所有者]...], "p1_commands": [...],
-//! "p1_trace": [{"command", "changed": [HP か位置が変わった部隊]}...]}`。
+//! "p1_trace": [{"command", "changed": [HP か位置が変わった部隊]}...],
+//! "rounds": [{"after_p2": [...], "after_p1": [...]}...]}`（`rounds` は `extra_rounds` の各回の盤面）。
 #[path = "branch_sim.rs"]
 mod branch_sim;
 
@@ -333,6 +336,17 @@ fn run_job(
         .map(|step| step["command"].clone())
         .collect::<Vec<_>>();
     let after_p1 = units(&mut world, &entities);
+    // 続きの手番: P2（V4）と P1（V200）を交互に `extra_rounds` 回指させ、各手番の終わりの盤面を残す
+    let mut rounds = Vec::new();
+    for _ in 0..job["extra_rounds"].as_u64().unwrap_or(0) {
+        end_turn(&mut world, &mut schedule, PlayerId(1));
+        play(&mut world, &mut schedule, PlayerId(2));
+        end_turn(&mut world, &mut schedule, PlayerId(2));
+        let p2 = units(&mut world, &entities);
+        play(&mut world, &mut schedule, PlayerId(1));
+        let p1 = units(&mut world, &entities);
+        rounds.push(serde_json::json!({"after_p2": p2, "after_p1": p1}));
+    }
     let properties = world
         .query::<(&GridPosition, &Property)>()
         .iter(&world)
@@ -347,6 +361,7 @@ fn run_job(
         "properties_after_p1": properties,
         "p1_commands": p1_commands,
         "p1_trace": p1_trace,
+        "rounds": rounds,
     })
 }
 

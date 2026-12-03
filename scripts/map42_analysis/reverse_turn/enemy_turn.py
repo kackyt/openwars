@@ -59,6 +59,9 @@ def cmd_run(args):
         if args.order:
             for job in jobs:
                 job["order"] = job["seed"]
+        if args.extra_rounds:
+            for job in jobs:
+                job["extra_rounds"] = args.extra_rounds
         if args.force:
             for job in jobs:
                 job["force"] = json.loads(args.force)
@@ -145,6 +148,8 @@ def main():
     p.add_argument("--warmup", type=int, default=3)
     p.add_argument("--force", help='対照試験の命令（JSON: [[[x,y],[x,y],[x,y]|null], ...]）')
     p.add_argument("--name", help="出力名（既定は版の名前）")
+    p.add_argument("--extra-rounds", type=int, default=0,
+                   help="敵手番の後も P2（V4）と P1（V200）をこの回数だけ続けて指させる")
     p.add_argument("--order", action="store_true", help="seed ごとに部隊を置く順（Entity の番号）も替える。既定の出力名は <版>-o")
     p = sub.add_parser("table")
     p.add_argument("--work", required=True)
