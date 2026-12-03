@@ -1694,3 +1694,29 @@ fn facility_assignment_has_no_improving_pair_swap() {
         }
     }
 }
+
+#[test]
+fn precontact_check_detects_enemy_reaching_next_to_own_units_or_properties() {
+    // 接敵の判定: 敵の 1 手番の到達範囲が自軍の部隊・拠点の隣に届くかで決まる
+    let (mut scan, avail) = flat_combat_scan(14, 14, 10000);
+    let extras = UnifiedBoardExtras {
+        friendly_properties: vec![(pos(1, 1), Terrain::Factory)],
+        ..Default::default()
+    };
+    scan.my_units = vec![unit_snap(&avail, UnitType::Infantry, 2, 2, 100)];
+    let profiles = super::WeaponProfileTable::from_scan(&scan);
+
+    // 遠くの歩兵（移動 3）は次の敵手番に自軍の隣へ入れない → 接敵前
+    scan.enemy_units = vec![unit_snap(&avail, UnitType::Infantry, 12, 12, 100)];
+    let far = super::threats::ThreatContext::build(&scan, &extras, &profiles);
+    assert!(!super::scoring::enemy_can_reach_own_side_next_turn(
+        &scan, &extras, &far
+    ));
+
+    // 自軍の歩兵から 4 マスの敵歩兵は隣へ入れる → 接敵
+    scan.enemy_units = vec![unit_snap(&avail, UnitType::Infantry, 6, 2, 100)];
+    let near = super::threats::ThreatContext::build(&scan, &extras, &profiles);
+    assert!(super::scoring::enemy_can_reach_own_side_next_turn(
+        &scan, &extras, &near
+    ));
+}

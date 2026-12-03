@@ -1106,7 +1106,15 @@ fn allocate_capture_and_airlift_phase(
             !alloc.used_facs.contains(&fac) && is_ground_fac(terrain, &scan.master_data)
         })
         .count();
-    let reserve_combat_fac = usize::from(!scan.enemy_units.is_empty() && free_ground_fac_cnt >= 2);
+    // 試験スイッチ（既定オフ）: 接敵前（次の敵手番にどの敵も自軍の部隊・拠点の隣へ入れない）は、
+    // 戦闘用の工場と資金を確保せず、空き工場を占領要員に回す（確保した資金で毎手番装甲車を買い、
+    // 占領要員が足りなくなるのを避ける）。
+    let precontact_no_reserve = std::env::var_os("OPENWARS_V4_NO_PRECONTACT_COMBAT_RESERVE")
+        .is_some()
+        && !enemy_can_reach_own_side_next_turn(scan, extras, threat_ctx);
+    let reserve_combat_fac = usize::from(
+        !scan.enemy_units.is_empty() && free_ground_fac_cnt >= 2 && !precontact_no_reserve,
+    );
     let max_capture_slots = free_ground_fac_cnt.saturating_sub(reserve_combat_fac);
     let reserve_combat_funds = if reserve_combat_fac > 0 {
         available_types
@@ -2260,6 +2268,34 @@ fn is_non_combat_transport(chart: &crate::resources::DamageChart, stats: &UnitSt
     stats.max_cargo > 0
         && (matches!(stats.movement_type, MovementType::Air | MovementType::Ship)
             || !can_hit_ground(chart, stats.unit_type))
+}
+
+/// 次の敵手番に、どれかの敵が自軍の部隊または自軍の拠点の隣（またはそのマス）へ入れるか（接敵の判定）。
+/// 敵ごとの 1 手番の到達範囲（`reach_1t`）で判定し、座標や手番には依存しない。
+pub(super) fn enemy_can_reach_own_side_next_turn(
+    scan: &BoardScan,
+    extras: &UnifiedBoardExtras,
+    threat_ctx: &ThreatContext,
+) -> bool {
+    let map = &scan.map;
+    let own_positions = scan
+        .my_units
+        .iter()
+        .map(|u| u.pos)
+        .chain(extras.friendly_properties.iter().map(|(p, _)| *p));
+    for pos in own_positions {
+        let touches = |lr: &super::threats::LiveEnemyReach| {
+            lr.reach_1t.contains(pos)
+                || map
+                    .get_adjacent(pos.x, pos.y)
+                    .into_iter()
+                    .any(|(ax, ay)| lr.reach_1t.contains(GridPosition { x: ax, y: ay }))
+        };
+        if threat_ctx.live_reaches.iter().any(touches) {
+            return true;
+        }
+    }
+    false
 }
 
 fn nearest_open_property_or(scan: &BoardScan, fallback_origin: GridPosition) -> GridPosition {
