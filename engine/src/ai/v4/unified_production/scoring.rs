@@ -27,6 +27,10 @@ use crate::resources::{MovementType, Terrain, UnitType};
 use crate::systems::production::PRODUCTION_RANGE;
 use bevy_ecs::prelude::Entity;
 
+#[path = "front_first.rs"]
+mod front_first;
+pub(in crate::ai::v4) use front_first::front_first_enabled;
+
 /// ユニットの満タン HP（生産時の初期 HP）。
 const FULL_UNIT_HP: u32 = 100;
 
@@ -210,6 +214,25 @@ pub(in crate::ai::v4) fn plan_unified_production(
     allow_structural_slots: bool,
     _recent_enemy: &[(u32, UnitType)],
 ) -> (Vec<PlannedProduction>, ProductionPlanTrace) {
+    plan_unified_production_with(
+        scan,
+        extras,
+        player_id,
+        turn,
+        allow_structural_slots,
+        front_first_enabled(),
+    )
+}
+
+/// `plan_unified_production` の本体。`front_first` で占領の段の後の割り当て方を選ぶ（テストからも直接選べる）。
+pub(super) fn plan_unified_production_with(
+    scan: &BoardScan,
+    extras: &UnifiedBoardExtras,
+    player_id: PlayerId,
+    turn: u32,
+    allow_structural_slots: bool,
+    front_first: bool,
+) -> (Vec<PlannedProduction>, ProductionPlanTrace) {
     let start_instant = std::time::Instant::now();
     let plan_trace = ProductionPlanTrace::new(player_id, scan.funds, scan.free_facilities.len());
     if scan.free_facilities.is_empty() || scan.funds == 0 {
@@ -273,36 +296,27 @@ pub(in crate::ai::v4) fn plan_unified_production(
         );
     }
 
-    // Phase 2: 対空・制空枠（敵戦闘航空脅威があり既存対空で不足している分だけ）
-    allocate_anti_air_phase(
-        &mut alloc,
-        &free_facilities,
-        &available_types,
-        &profiles,
-        &threat_ctx,
-        &mut dist_cache,
-    );
-
-    // Phase 3 & Phase 4: 前衛安全チェックと間接火網枠（安全な射点・有効目標があるとき）
-    allocate_indirect_phase(
-        &mut alloc,
-        extras,
-        &free_facilities,
-        &available_types,
-        &profiles,
-        &threat_ctx,
-    );
-
-    // Phase 5: 直接戦闘・対地航空枠（残りの空き施設と予算の配分）
-    allocate_direct_combat_phase(
-        &mut alloc,
-        extras,
-        &free_facilities,
-        &available_types,
-        &profiles,
-        &threat_ctx,
-        &mut dist_cache,
-    );
+    // 試験スイッチ: 占領の段の後を、前線の手当てを先にする 6 段で決める（対空・間接・直接の段の代わり）
+    if front_first {
+        front_first::allocate_front_first_phase(
+            &mut alloc,
+            extras,
+            &free_facilities,
+            &available_types,
+            &profiles,
+            &threat_ctx,
+        );
+    } else {
+        allocate_legacy_combat_phases(
+            &mut alloc,
+            extras,
+            &free_facilities,
+            &available_types,
+            &profiles,
+            &threat_ctx,
+            &mut dist_cache,
+        );
+    }
 
     // 同一ターン内の施設割り当てねじれをコスト0のペア入替で解消し、展開到着ターンを最小化する
     optimize_unified_facility_assignments(
@@ -340,6 +354,48 @@ pub(in crate::ai::v4) fn plan_unified_production(
     }
 
     (alloc.commands, alloc.plan_trace)
+}
+
+/// 従来の対空・間接・直接の段（前線優先スイッチがオフのとき）。
+fn allocate_legacy_combat_phases(
+    alloc: &mut AllocationContext<'_>,
+    extras: &UnifiedBoardExtras,
+    free_facilities: &[(GridPosition, Terrain)],
+    available_types: &[(UnitType, &UnitStats)],
+    profiles: &WeaponProfileTable,
+    threat_ctx: &ThreatContext,
+    dist_cache: &mut TurnDistCache,
+) {
+    // Phase 2: 対空・制空枠（敵戦闘航空脅威があり既存対空で不足している分だけ）
+    allocate_anti_air_phase(
+        alloc,
+        free_facilities,
+        available_types,
+        profiles,
+        threat_ctx,
+        dist_cache,
+    );
+
+    // Phase 3 & Phase 4: 前衛安全チェックと間接火網枠（安全な射点・有効目標があるとき）
+    allocate_indirect_phase(
+        alloc,
+        extras,
+        free_facilities,
+        available_types,
+        profiles,
+        threat_ctx,
+    );
+
+    // Phase 5: 直接戦闘・対地航空枠（残りの空き施設と予算の配分）
+    allocate_direct_combat_phase(
+        alloc,
+        extras,
+        free_facilities,
+        available_types,
+        profiles,
+        threat_ctx,
+        dist_cache,
+    );
 }
 
 /// Phase 1: 攻撃力を持つ敵航空ユニットに対して、既存対空戦力で不足している枠のみ対空／迎撃兵を割り当てる。

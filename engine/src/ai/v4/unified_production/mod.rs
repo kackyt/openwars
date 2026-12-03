@@ -12,6 +12,8 @@ mod threats;
 mod tests;
 
 pub(in crate::ai::v4) use scoring::plan_unified_production;
+#[cfg(test)]
+use scoring::plan_unified_production_with;
 
 use crate::ai::v4::BoardScan;
 use crate::collections::HashMap;
@@ -61,7 +63,10 @@ pub(in crate::ai::v4) fn collect_board_extras(
         extras.unit_ammo.insert(entity, (ammo.ammo1, ammo.ammo2));
     }
     // 役割で決める生産（試験スイッチ）では、線を埋める歩兵の数と、間接を買う前提（線が埋まる）に使う
-    if scoring::role_indirect_enabled() || scoring::role_direct_enabled() {
+    if scoring::role_indirect_enabled()
+        || scoring::role_direct_enabled()
+        || scoring::front_first_enabled()
+    {
         let cells = crate::ai::v4::capture_completion::line_cells(world, player_id);
         extras.needed_line_cells =
             crate::ai::v4::capture_completion::line_need::needed_cells(world, player_id, &cells)
