@@ -768,9 +768,9 @@ fn evaluate_unit(
         plug_entry_tile(world, board, context, unit, &mut best);
     }
 
-    // 試験（`OPENWARS_V4_AIR_STRIKE_APPROACH=1`）: 目標へ近づくだけの航空部隊は、次の手番にその目標を
-    // 撃てるマスを選ぶ
-    if air_strike_approach() {
+    // 試験（`OPENWARS_V4_AIR_STRIKE_APPROACH=1` / `OPENWARS_V4_AIR_STRIKE_SAFE_APPROACH=1`）:
+    // 目標へ近づくだけの航空部隊は、次の手番にその目標を撃てるマスを選ぶ
+    if air_strike_approach() || air_strike_safe_approach() {
         air_strike_approach_tile(world, board, unit, approach_goal, &mut best);
     }
 
@@ -875,6 +875,143 @@ pub(crate) fn air_strike_approach() -> bool {
     std::env::var("OPENWARS_V4_AIR_STRIKE_APPROACH").as_deref() == Ok("1")
 }
 
+/// 試験スイッチ（`OPENWARS_V4_AIR_STRIKE_SAFE_APPROACH=1`、既定オフ）:
+/// `AIR_STRIKE_APPROACH` の改良版。直接攻撃の敵は実到達（地形・海・ZOC 込み）で脅威を判定し、
+/// 撃墜時の損失を機体価格全額で評価したうえで、近づく待機にも生存・2手収支チェックを課す。
+pub(crate) fn air_strike_safe_approach() -> bool {
+    std::env::var("OPENWARS_V4_AIR_STRIKE_SAFE_APPROACH").as_deref() == Ok("1")
+}
+
+/// 安全な航空アプローチ用の敵脅威情報（実到達マスク付き）。
+struct AirStrikeThreat<'a> {
+    enemy: &'a crate::ai::threat::EnemyThreatInfo,
+    stats: crate::components::UnitStats,
+    /// 直接攻撃の敵（`min_range <= 1`）が次ターンに到達できるマスの集合。間接攻撃は `None`。
+    reach: Option<std::collections::BTreeSet<(usize, usize)>>,
+}
+
+/// 航空部隊（`state`）が座標 `(x, y)` で次の敵手番に受けうる総ダメージと損失価値を計算する。
+/// `safe_mode` が `true` のときは実到達（`reach`）を使い、撃墜時（`damage >= hp`）は機体価格全額を損失とする。
+fn eval_air_strike_risk(
+    map: &crate::resources::Map,
+    registry: &crate::resources::master_data::MasterDataRegistry,
+    damage_chart: &crate::resources::DamageChart,
+    state: &UnitState,
+    threats: &[AirStrikeThreat<'_>],
+    (x, y): (usize, usize),
+    safe_mode: bool,
+) -> (u32, u64) {
+    let damage = threats
+        .iter()
+        .map(|threat| {
+            let enemy = threat.enemy;
+            let d = map.distance(x, y, enemy.position.x, enemy.position.y);
+            let reaches = if enemy.min_range > 1 {
+                (enemy.min_range..=enemy.max_range).contains(&d)
+            } else if safe_mode {
+                let Some(reach) = threat.reach.as_ref() else {
+                    return 0;
+                };
+                map.get_adjacent(x, y)
+                    .into_iter()
+                    .any(|adj| adj == (enemy.position.x, enemy.position.y) || reach.contains(&adj))
+            } else {
+                d <= enemy.max_movement + 1
+            };
+            if !reaches {
+                return 0;
+            }
+            crate::systems::combat::get_expected_damage(
+                &threat.stats,
+                enemy.hp,
+                enemy.ammo,
+                &state.stats,
+                0,
+                if enemy.min_range > 1 { d } else { 1 },
+                registry,
+                damage_chart,
+                false,
+            )
+        })
+        .sum::<u32>();
+    let loss = if safe_mode && damage >= state.hp {
+        u64::from(state.stats.cost)
+    } else {
+        u64::from(state.stats.cost) * u64::from(damage.min(state.hp)) / 100
+    };
+    (damage.min(state.hp), loss)
+}
+
+/// 敵一覧から航空部隊に対する脅威リストを構築する。`safe_mode` 時は基礎ダメージが正の直接攻撃敵のみ実到達を計算する。
+#[allow(clippy::too_many_arguments)]
+fn build_air_strike_threats<'a>(
+    map: &crate::resources::Map,
+    registry: &crate::resources::master_data::MasterDataRegistry,
+    damage_chart: &crate::resources::DamageChart,
+    occupancy: &HashMap<(usize, usize), OccupantInfo>,
+    player: PlayerId,
+    state: &UnitState,
+    enemies: &'a [crate::ai::threat::EnemyThreatInfo],
+    safe_mode: bool,
+) -> Vec<AirStrikeThreat<'a>> {
+    let fallback_enemy_player = PlayerId(if player.0 == 1 { 2 } else { 1 });
+    enemies
+        .iter()
+        .filter(|enemy| enemy.hp > 0)
+        .filter_map(|enemy| {
+            let stats = registry
+                .create_unit_stats(&crate::resources::master_data::UnitName(
+                    enemy.unit_type.as_str().to_owned(),
+                ))
+                .ok()?;
+            if safe_mode {
+                let d_kind = if enemy.min_range > 1 {
+                    enemy.min_range
+                } else {
+                    1
+                };
+                let potential = crate::systems::combat::get_expected_damage(
+                    &stats,
+                    enemy.hp,
+                    enemy.ammo,
+                    &state.stats,
+                    0,
+                    d_kind,
+                    registry,
+                    damage_chart,
+                    false,
+                );
+                if potential == 0 {
+                    return None;
+                }
+            }
+            let reach = if safe_mode && enemy.min_range <= 1 {
+                let enemy_owner = occupancy
+                    .get(&(enemy.position.x, enemy.position.y))
+                    .map_or(fallback_enemy_player, |occ| occ.player_id);
+                Some(calculate_reachable_tiles(
+                    map,
+                    occupancy,
+                    (enemy.position.x, enemy.position.y),
+                    stats.movement_type,
+                    enemy.max_movement,
+                    stats.max_fuel,
+                    enemy_owner,
+                    enemy.unit_type,
+                    registry,
+                ))
+            } else {
+                None
+            };
+            Some(AirStrikeThreat {
+                enemy,
+                stats,
+                reach,
+            })
+        })
+        .collect()
+}
+
 /// 目標へ近づくだけの待機を選んだ航空部隊（直接攻撃）は、今手番に目標の隣へ動けるならそこから撃つ
 /// （次の敵手番に受けうる損害の価値が最小のマスから。それが与える価値を上回るなら撃たない）。撃たなければ、
 /// 待機先を「次の手番にその目標の隣の空きマスへ
@@ -907,6 +1044,7 @@ fn air_strike_approach_tile(
     let tactical = &board.tactical;
     let map = &tactical.map;
     let player = tactical.player_id;
+    let safe_mode = air_strike_safe_approach();
     // 目標は敵のいるマス
     if !tactical.enemies.iter().any(|enemy| enemy.position == goal) {
         return;
@@ -937,55 +1075,28 @@ fn air_strike_approach_tile(
             &tactical.registry,
         )
     };
-    let strikes_next_turn = |cell: (usize, usize)| {
-        let next = reach(cell);
-        strike_tiles.iter().any(|tile| next.contains(tile))
+    let threats = build_air_strike_threats(
+        map,
+        &tactical.registry,
+        &tactical.damage_chart,
+        &tactical.occupancy,
+        player,
+        state,
+        &tactical.enemies,
+        safe_mode,
+    );
+    let eval_risk = |cell: (usize, usize)| -> (u32, u64) {
+        eval_air_strike_risk(
+            map,
+            &tactical.registry,
+            &tactical.damage_chart,
+            state,
+            &threats,
+            cell,
+            safe_mode,
+        )
     };
-    // 次の敵手番にそのマスで受けうる損害の価値（価格×HP）。間接攻撃の敵は今の位置からの射程、直接攻撃の
-    // 敵は「移動力＋1」以内なら撃てるとみなし、乱数の上乗せなしの基礎ダメージを足す（その部隊の HP まで）
-    let threats = tactical
-        .enemies
-        .iter()
-        .filter(|enemy| enemy.hp > 0)
-        .filter_map(|enemy| {
-            let stats = tactical
-                .registry
-                .create_unit_stats(&crate::resources::master_data::UnitName(
-                    enemy.unit_type.as_str().to_owned(),
-                ))
-                .ok()?;
-            Some((enemy, stats))
-        })
-        .collect::<Vec<_>>();
-    let loss_at = |(x, y): (usize, usize)| -> u64 {
-        let damage = threats
-            .iter()
-            .map(|(enemy, stats)| {
-                let d = map.distance(x, y, enemy.position.x, enemy.position.y);
-                let reaches = if enemy.min_range > 1 {
-                    (enemy.min_range..=enemy.max_range).contains(&d)
-                } else {
-                    d <= enemy.max_movement + 1
-                };
-                if !reaches {
-                    return 0;
-                }
-                crate::systems::combat::get_expected_damage(
-                    stats,
-                    enemy.hp,
-                    enemy.ammo,
-                    &state.stats,
-                    0,
-                    if enemy.min_range > 1 { d } else { 1 },
-                    &tactical.registry,
-                    &tactical.damage_chart,
-                    false,
-                )
-            })
-            .sum::<u32>()
-            .min(state.hp);
-        u64::from(state.stats.cost) * u64::from(damage) / 100
-    };
+    let loss_at = |cell: (usize, usize)| -> u64 { eval_risk(cell).1 };
     let target = world.iter_entities().find(|e| {
         e.get::<GridPosition>() == Some(&goal)
             && e.get::<crate::components::Faction>()
@@ -993,21 +1104,13 @@ fn air_strike_approach_tile(
             && e.get::<crate::components::Health>()
                 .is_some_and(|h| h.current > 0)
     });
-    // 今手番に目標の隣へ動けるなら、そこから撃つ（進軍の経路で移動候補が絞られた部隊も、目標は撃てる）。
-    // 受けうる損害の価値が最小のマスから撃ち、それが与える価値を上回るなら撃たない
-    let now = reach(origin);
-    let strike_now = strike_tiles
-        .iter()
-        .copied()
-        .filter(|tile| now.contains(tile))
-        .min_by_key(|&(x, y)| (loss_at((x, y)), y, x));
-    if let (Some((x, y)), Some(target)) = (strike_now, target) {
-        let dealt = (|| {
-            let stats = target.get::<crate::components::UnitStats>()?;
-            let hp = target.get::<crate::components::Health>()?.current;
-            let defense = map
-                .get_terrain(goal.x, goal.y)
-                .map_or(0, |t| tactical.registry.get_terrain_defense_bonus(t));
+    let dealt = target
+        .and_then(|t| {
+            let stats = t.get::<crate::components::UnitStats>()?;
+            let hp = t.get::<crate::components::Health>()?.current;
+            let defense = map.get_terrain(goal.x, goal.y).map_or(0, |terrain| {
+                tactical.registry.get_terrain_defense_bonus(terrain)
+            });
             let damage = crate::systems::combat::get_expected_damage(
                 &state.stats,
                 state.hp,
@@ -1020,9 +1123,20 @@ fn air_strike_approach_tile(
                 false,
             );
             Some(u64::from(stats.cost) * u64::from(damage.min(hp)) / 100)
-        })()
+        })
         .unwrap_or(0);
-        if dealt >= loss_at((x, y)) {
+    // 今手番に目標の隣へ動けるなら、そこから撃つ（進軍の経路で移動候補が絞られた部隊も、目標は撃てる）。
+    // 受けうる損害の価値が最小のマスから撃ち、それが与える価値を上回る（または safe_mode で撃墜される）なら撃たない
+    let now = reach(origin);
+    let strike_now = strike_tiles
+        .iter()
+        .copied()
+        .filter(|tile| now.contains(tile))
+        .min_by_key(|&(x, y)| (loss_at((x, y)), y, x));
+    if let (Some((x, y)), Some(target)) = (strike_now, target) {
+        let (dmg, loss) = eval_risk((x, y));
+        let survives = !safe_mode || dmg < state.hp;
+        if survives && dealt >= loss {
             best.replace(
                 rank,
                 AiCommand::Attack {
@@ -1033,7 +1147,16 @@ fn air_strike_approach_tile(
             return;
         }
     }
-    // 近づく: 次の手番に目標を撃てるマスのうち、受けうる損害の価値が最小のマス（同じなら目標に近い順）
+    // 近づく: 次の手番に目標を撃てるマスのうち、受けうる損害の価値が最小のマス（同じなら目標に近い順）。
+    // safe_mode では、待機先で撃墜されず、かつ「待機先損失 + 次ターン最小射点損失 <= 与損害価値」のみ許可する。
+    let strikes_next_turn_min_loss = |cell: (usize, usize)| -> Option<u64> {
+        let next = reach(cell);
+        strike_tiles
+            .iter()
+            .filter(|tile| next.contains(tile))
+            .map(|&tile| loss_at(tile))
+            .min()
+    };
     let mut candidates = now
         .into_iter()
         .filter(|cell| *cell == origin || !tactical.occupancy.contains_key(cell))
@@ -1048,19 +1171,27 @@ fn air_strike_approach_tile(
                 )
                 .can_wait
         })
-        .filter(|&cell| strikes_next_turn(cell))
-        .map(|cell| {
-            (
-                loss_at(cell),
+        .filter_map(|cell| {
+            let min_strike_loss = strikes_next_turn_min_loss(cell)?;
+            let (dmg, wait_loss) = eval_risk(cell);
+            if safe_mode && (dmg >= state.hp || wait_loss + min_strike_loss > dealt) {
+                return None;
+            }
+            Some((
+                wait_loss,
                 map.distance(cell.0, cell.1, goal.x, goal.y),
                 cell,
-            )
+            ))
         })
         .collect::<Vec<_>>();
     candidates.sort_by_key(|&(loss, d, (x, y))| (loss, d, y, x));
     let current = (target_pos.x, target_pos.y);
+    let current_ok = strikes_next_turn_min_loss(current).is_some_and(|min_strike_loss| {
+        let (dmg, wait_loss) = eval_risk(current);
+        !safe_mode || (dmg < state.hp && wait_loss + min_strike_loss <= dealt)
+    });
     if let Some(&(loss, _, (x, y))) = candidates.first()
-        && (!strikes_next_turn(current) || loss < loss_at(current))
+        && (!current_ok || loss < loss_at(current))
     {
         best.replace(
             rank,
@@ -2303,5 +2434,160 @@ mod tests {
             &collapsed_enemies,
             &registry
         ));
+    }
+
+    fn make_bomber_state(hp: u32) -> UnitState {
+        let registry = crate::resources::master_data::MasterDataRegistry::load().unwrap();
+        let stats = registry
+            .create_unit_stats(&crate::resources::master_data::UnitName(
+                crate::resources::UnitType::Bomber.as_str().to_owned(),
+            ))
+            .unwrap();
+        UnitState {
+            entity: Entity::PLACEHOLDER,
+            position: GridPosition { x: 1, y: 1 },
+            hp,
+            ammo: (stats.max_ammo1, stats.max_ammo2),
+            fuel: stats.max_fuel,
+            stats,
+            combat_ineffective: false,
+            threat_nearby: false,
+        }
+    }
+
+    /// 地上対空戦車が届かない海上マスを damage = 0 と正しく評価できること。
+    #[test]
+    fn air_strike_safe_approach_prefers_sea_tile_unreachable_by_ground_aa() {
+        use crate::resources::{DamageChart, UnitType};
+        let mut map = Map::new(10, 10, Terrain::Plains, GridTopology::Square);
+        for x in 0..=2 {
+            for y in 0..10 {
+                map.set_terrain(x, y, Terrain::Sea).unwrap();
+            }
+        }
+        let registry = crate::resources::master_data::MasterDataRegistry::load().unwrap();
+        let damage_chart = DamageChart::new();
+        let bomber = make_bomber_state(100);
+        // 対空戦車 (6,5) は移動力6なので、直線距離 d=6 <= 7 の (0,5) を従来版は脅威ありと誤判定する。
+        // 実到達では x<=2 が海のため (3,5) で止まり、(0,5) には隣接できない。
+        let aa = crate::ai::threat::EnemyThreatInfo {
+            position: GridPosition { x: 6, y: 5 },
+            unit_type: UnitType::AntiAir,
+            strategic_value: 8_000,
+            hp: 100,
+            min_range: 1,
+            max_range: 1,
+            max_movement: 6,
+            ammo: (10, 10),
+        };
+        let mut occupancy = HashMap::default();
+        occupancy.insert(
+            (6, 5),
+            OccupantInfo {
+                player_id: PlayerId(1),
+                is_transport: false,
+                unit_type: UnitType::AntiAir,
+                loadable_types: Vec::new(),
+                free_slots: 0,
+            },
+        );
+        let enemies = [aa];
+        let unsafe_threats = build_air_strike_threats(
+            &map,
+            &registry,
+            &damage_chart,
+            &occupancy,
+            PlayerId(2),
+            &bomber,
+            &enemies,
+            false,
+        );
+        let safe_threats = build_air_strike_threats(
+            &map,
+            &registry,
+            &damage_chart,
+            &occupancy,
+            PlayerId(2),
+            &bomber,
+            &enemies,
+            true,
+        );
+        // 従来版は距離判定のため海上 (0,5) にも対空戦車が届くと誤判定する
+        let (dmg_old, _) = eval_air_strike_risk(
+            &map,
+            &registry,
+            &damage_chart,
+            &bomber,
+            &unsafe_threats,
+            (0, 5),
+            false,
+        );
+        assert!(dmg_old > 0);
+        // 改良版は実到達を使うため海上 (0,5) の脅威は 0 になる
+        let (dmg_safe, loss_safe) = eval_air_strike_risk(
+            &map,
+            &registry,
+            &damage_chart,
+            &bomber,
+            &safe_threats,
+            (0, 5),
+            true,
+        );
+        assert_eq!(dmg_safe, 0);
+        assert_eq!(loss_safe, 0);
+    }
+
+    /// 撃墜確定（damage >= hp）のときは機体価格全額が損失になり、2手収支チェックで弾かれること。
+    #[test]
+    fn air_strike_safe_approach_rejects_lethal_loss_value() {
+        use crate::resources::{DamageChart, UnitType};
+        let map = Map::new(10, 10, Terrain::Plains, GridTopology::Square);
+        let registry = crate::resources::master_data::MasterDataRegistry::load().unwrap();
+        let damage_chart = DamageChart::new();
+        let bomber = make_bomber_state(50);
+        let aa = crate::ai::threat::EnemyThreatInfo {
+            position: GridPosition { x: 5, y: 5 },
+            unit_type: UnitType::AntiAir,
+            strategic_value: 8_000,
+            hp: 100,
+            min_range: 1,
+            max_range: 1,
+            max_movement: 6,
+            ammo: (10, 10),
+        };
+        let mut occupancy = HashMap::default();
+        occupancy.insert(
+            (5, 5),
+            OccupantInfo {
+                player_id: PlayerId(1),
+                is_transport: false,
+                unit_type: UnitType::AntiAir,
+                loadable_types: Vec::new(),
+                free_slots: 0,
+            },
+        );
+        let enemies = [aa];
+        let safe_threats = build_air_strike_threats(
+            &map,
+            &registry,
+            &damage_chart,
+            &occupancy,
+            PlayerId(2),
+            &bomber,
+            &enemies,
+            true,
+        );
+        let (dmg, loss) = eval_air_strike_risk(
+            &map,
+            &registry,
+            &damage_chart,
+            &bomber,
+            &safe_threats,
+            (5, 4),
+            true,
+        );
+        assert_eq!(dmg, 50);
+        // HP50 でも撃墜時は機体価格全額 22,000 が損失として計上される
+        assert_eq!(loss, u64::from(bomber.stats.cost));
     }
 }

@@ -555,6 +555,11 @@ VARIANTS = {
 
 # cpRWP＋自陣の奥に入った敵を、倒せなくても交換が得なら削る（確定撃破の後、入線の前）
 VARIANTS["ivkBReSCPcLST_cpRWPI"] = {**VARIANTS["ivkBReSCPcLST_cpRWP"], "OPENWARS_V4_CHIP_INTRUDER": "1"}
+# VPTA＋安全な航空アプローチ（実到達ベースの脅威計算・撃墜価格評価・近づき時の2手収支チェック）
+VARIANTS["ivkBReSCPcLST_cpRWP_VPTA_SA"] = {
+    **VARIANTS["ivkBReSCPcLST_cpRWP_VPTA"],
+    "OPENWARS_V4_AIR_STRIKE_SAFE_APPROACH": "1",
+}
 TRACE_SWITCHES = {
     "OPENWARS_TRACE_SURE_KILL": "1",
     "OPENWARS_TRACE_SOFTENING": "1",
