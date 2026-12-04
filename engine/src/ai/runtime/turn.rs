@@ -410,6 +410,19 @@ fn decide_normal_action(
             if let Some(action) = line_plan.action.take() {
                 return traced(world, "capture_plan", action);
             }
+            // 試験: 航空部隊の進路上の ZOC ブロッカーを陸・間接部隊で先に排除する
+            if completion
+                && crate::ai::v4::capture_completion::air_corridor::enabled()
+                && let Some(action) = crate::ai::v4::capture_completion::air_corridor::decide(
+                    world,
+                    step.player_id,
+                    skip,
+                    &line_plan.holders,
+                    &line_plan.entrants,
+                )
+            {
+                return traced(world, "air_corridor", action);
+            }
             // 試験: 保持役がとどめを刺せるように、間接部隊が先に削る
             if completion
                 && let Some(action) = crate::ai::v4::capture_completion::decide_softening_shot(

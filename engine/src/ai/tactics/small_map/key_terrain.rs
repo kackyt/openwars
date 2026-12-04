@@ -768,9 +768,13 @@ fn evaluate_unit(
         plug_entry_tile(world, board, context, unit, &mut best);
     }
 
-    // 試験（`OPENWARS_V4_AIR_STRIKE_APPROACH=1` / `OPENWARS_V4_AIR_STRIKE_SAFE_APPROACH=1`）:
-    // 目標へ近づくだけの航空部隊は、次の手番にその目標を撃てるマスを選ぶ
-    if air_strike_approach() || air_strike_safe_approach() {
+    // 試験（`OPENWARS_V4_AIR_STRIKE_APPROACH=1` / `OPENWARS_V4_AIR_STRIKE_SAFE_APPROACH=1` /
+    // `OPENWARS_V4_AIR_CORRIDOR_COOP=1`）:
+    // 目標へ近づくだけの航空部隊は、次の手番にその目標を撃てるマス（または多ターン迂回マス）を選ぶ
+    if air_strike_approach()
+        || air_strike_safe_approach()
+        || crate::ai::v4::capture_completion::air_corridor::enabled()
+    {
         air_strike_approach_tile(world, board, unit, approach_goal, &mut best);
     }
 
@@ -1044,7 +1048,8 @@ fn air_strike_approach_tile(
     let tactical = &board.tactical;
     let map = &tactical.map;
     let player = tactical.player_id;
-    let safe_mode = air_strike_safe_approach();
+    let corridor_coop = crate::ai::v4::capture_completion::air_corridor::enabled();
+    let safe_mode = air_strike_safe_approach() || corridor_coop;
     // 目標は敵のいるマス
     if !tactical.enemies.iter().any(|enemy| enemy.position == goal) {
         return;
@@ -1157,8 +1162,9 @@ fn air_strike_approach_tile(
             .map(|&tile| loss_at(tile))
             .min()
     };
-    let mut candidates = now
-        .into_iter()
+    let mut waitable = now
+        .iter()
+        .copied()
         .filter(|cell| *cell == origin || !tactical.occupancy.contains_key(cell))
         .filter(|&(x, y)| {
             tactical
@@ -1171,6 +1177,11 @@ fn air_strike_approach_tile(
                 )
                 .can_wait
         })
+        .collect::<Vec<_>>();
+    waitable.sort_unstable();
+    let mut candidates = waitable
+        .iter()
+        .copied()
         .filter_map(|cell| {
             let min_strike_loss = strikes_next_turn_min_loss(cell)?;
             let (dmg, wait_loss) = eval_risk(cell);
@@ -1199,6 +1210,137 @@ fn air_strike_approach_tile(
                 target_pos: GridPosition { x, y },
             },
         );
+        return;
+    }
+
+    // 1ターン先で目標に届かないとき、corridor_coop がオンなら 2ターン先到達圏(ring1)や
+    // 非 ZOC 安全マスへの多ターン迂回を選ぶ。
+    if corridor_coop
+        && candidates.is_empty()
+        && !current_ok
+        && let Some((x, y)) = pick_multi_turn_air_detour(
+            map,
+            &occupancy,
+            player,
+            state,
+            &strike_tiles,
+            &waitable,
+            current,
+            dealt,
+            &reach,
+            &eval_risk,
+        )
+    {
+        best.replace(
+            rank,
+            AiCommand::Wait {
+                target_pos: GridPosition { x, y },
+            },
+        );
+    }
+}
+
+/// 1 ターン先で目標を撃てないときの多ターン迂回先を選ぶ（2 ターン先到達圏 `ring1` 優先、
+/// 次いで敵 ZOC に掛からない安全マスを優先して目標側へ近づける）。
+#[allow(clippy::too_many_arguments)]
+fn pick_multi_turn_air_detour(
+    map: &crate::resources::Map,
+    occupancy: &HashMap<(usize, usize), OccupantInfo>,
+    player: PlayerId,
+    state: &UnitState,
+    strike_tiles: &[(usize, usize)],
+    waitable: &[(usize, usize)],
+    current: (usize, usize),
+    dealt: u64,
+    reach: &impl Fn((usize, usize)) -> std::collections::BTreeSet<(usize, usize)>,
+    eval_risk: &impl Fn((usize, usize)) -> (u32, u64),
+) -> Option<(usize, usize)> {
+    let min_strike_loss_at = |cell: (usize, usize)| -> Option<u64> {
+        let next = reach(cell);
+        strike_tiles
+            .iter()
+            .filter(|tile| next.contains(tile))
+            .map(|&tile| eval_risk(tile).1)
+            .min()
+    };
+    let mut ring1 = Vec::new();
+    for y in 0..map.height {
+        for x in 0..map.width {
+            let cell = (x, y);
+            if occupancy.contains_key(&cell) {
+                continue;
+            }
+            if !strike_tiles
+                .iter()
+                .any(|&(sx, sy)| map.distance(x, y, sx, sy) <= state.stats.max_movement)
+            {
+                continue;
+            }
+            let Some(min_strike_loss) = min_strike_loss_at(cell) else {
+                continue;
+            };
+            let (dmg, wait_loss) = eval_risk(cell);
+            if dmg < state.hp && wait_loss + min_strike_loss <= dealt {
+                ring1.push(cell);
+            }
+        }
+    }
+    let min_dist_to = |cell: (usize, usize), targets: &[(usize, usize)]| -> u32 {
+        targets
+            .iter()
+            .map(|&(tx, ty)| map.distance(cell.0, cell.1, tx, ty))
+            .min()
+            .unwrap_or(u32::MAX)
+    };
+    let safe_waitable = waitable
+        .iter()
+        .copied()
+        .filter(|&cell| {
+            let (dmg, loss) = eval_risk(cell);
+            dmg < state.hp && loss <= dealt
+        })
+        .collect::<Vec<_>>();
+
+    // ステップ A: 2ターン先到達圏 (ring1) へ次ターンで確実に入れるマス
+    if !ring1.is_empty() {
+        let mut eta2 = safe_waitable
+            .iter()
+            .copied()
+            .filter(|&cell| {
+                let next = reach(cell);
+                ring1.iter().any(|r| next.contains(r))
+            })
+            .map(|cell| {
+                let (_, loss) = eval_risk(cell);
+                (loss, min_dist_to(cell, &ring1), cell.1, cell.0, cell)
+            })
+            .collect::<Vec<_>>();
+        eta2.sort_unstable();
+        if let Some(&(_, _, _, _, chosen)) = eta2.first()
+            && chosen != current
+        {
+            return Some(chosen);
+        }
+    }
+
+    // ステップ B: 3ターン以上かかる場合、敵 ZOC に掛からない安全な外周マスを優先して近づく
+    let targets = if ring1.is_empty() {
+        strike_tiles
+    } else {
+        ring1.as_slice()
+    };
+    let zoc_key = |cell: (usize, usize)| {
+        let in_zoc = crate::systems::movement::is_enemy_zoc(map, occupancy, player, cell.0, cell.1);
+        let (_, loss) = eval_risk(cell);
+        (in_zoc, loss, min_dist_to(cell, targets), cell.1, cell.0)
+    };
+    let best_fallback = safe_waitable.into_iter().min_by_key(|&c| zoc_key(c))?;
+    let (cur_dmg, cur_loss) = eval_risk(current);
+    let current_unsafe = cur_dmg >= state.hp || cur_loss > dealt;
+    if best_fallback != current && (current_unsafe || zoc_key(best_fallback) < zoc_key(current)) {
+        Some(best_fallback)
+    } else {
+        None
     }
 }
 
@@ -2589,5 +2731,94 @@ mod tests {
         assert_eq!(dmg, 50);
         // HP50 でも撃墜時は機体価格全額 22,000 が損失として計上される
         assert_eq!(loss, u64::from(bomber.stats.cost));
+    }
+
+    /// 1 ターン先で目標を撃てないとき、多ターン迂回が敵 ZOC を避けて 2 ターン先到達圏へ入れる安全マスを選ぶこと。
+    #[test]
+    fn air_strike_multi_turn_approach_picks_safe_detour_when_one_turn_unavailable() {
+        use crate::resources::{DamageChart, UnitType};
+        let mut map = Map::new(10, 12, Terrain::Plains, GridTopology::Square);
+        for y in 0..12 {
+            map.set_terrain(0, y, Terrain::Sea).unwrap();
+        }
+        let registry = crate::resources::master_data::MasterDataRegistry::load().unwrap();
+        let damage_chart = DamageChart::new();
+        let bomber = make_bomber_state(100);
+        // 目標 (4,11) の隣 (4,10) へ、(3,2) からは距離 9 で 1 ターン先(最大移動力6)では届かない。
+        // 敵歩兵を (3,6) に置き、正面 (3,5) に ZOC を張る。海側 (0,5) は ZOC 外かつ 2 ターン先到達圏に入る。
+        let mut occupancy = HashMap::default();
+        occupancy.insert(
+            (3, 6),
+            OccupantInfo {
+                player_id: PlayerId(1),
+                is_transport: false,
+                unit_type: UnitType::Infantry,
+                loadable_types: Vec::new(),
+                free_slots: 0,
+            },
+        );
+        let enemies = [crate::ai::threat::EnemyThreatInfo {
+            position: GridPosition { x: 3, y: 6 },
+            unit_type: UnitType::Infantry,
+            strategic_value: 1_000,
+            hp: 100,
+            min_range: 1,
+            max_range: 1,
+            max_movement: 3,
+            ammo: (10, 10),
+        }];
+        let threats = build_air_strike_threats(
+            &map,
+            &registry,
+            &damage_chart,
+            &occupancy,
+            PlayerId(2),
+            &bomber,
+            &enemies,
+            true,
+        );
+        let reach = |from: (usize, usize)| {
+            calculate_reachable_tiles(
+                &map,
+                &occupancy,
+                from,
+                bomber.stats.movement_type,
+                bomber.stats.max_movement,
+                bomber.fuel,
+                PlayerId(2),
+                bomber.stats.unit_type,
+                &registry,
+            )
+        };
+        let eval_risk = |cell: (usize, usize)| {
+            eval_air_strike_risk(
+                &map,
+                &registry,
+                &damage_chart,
+                &bomber,
+                &threats,
+                cell,
+                true,
+            )
+        };
+        let waitable = reach((3, 2))
+            .into_iter()
+            .filter(|c| !occupancy.contains_key(c))
+            .collect::<Vec<_>>();
+        let chosen = pick_multi_turn_air_detour(
+            &map,
+            &occupancy,
+            PlayerId(2),
+            &bomber,
+            &[(4, 10)],
+            &waitable,
+            (3, 5), // 元は敵ZOC隣 (3,5) で停止
+            20_000,
+            &reach,
+            &eval_risk,
+        )
+        .expect("安全な多ターン迂回先が選ばれるべき");
+        // 敵歩兵から離れた安全マス（損害0）が選ばれる
+        assert_eq!(eval_risk(chosen).0, 0);
     }
 }
