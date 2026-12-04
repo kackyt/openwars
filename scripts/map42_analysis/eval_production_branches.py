@@ -1,3 +1,5 @@
+# 廃止: このスクリプトは購入列の強制（OPENWARS_FORCED_PURCHASES）と削除済みの試験スイッチに依存していた。実験フラグ一本化で engine 側が無くなったため動かない。必要ならコミット履歴（一本化の直前）から読む。
+raise SystemExit("廃止: OPENWARS_FORCED_PURCHASES と試験スイッチは engine から削除済み。scripts/map42_analysis/README.md を参照")
 """生産ロジック改善 手順2：分岐シミュレーション評価器（案1）。
 
 AI同士の通し対局盤面（T1から通し再現し、分岐手番Tのみ OPENWARS_FORCED_PURCHASES で差し替え）と

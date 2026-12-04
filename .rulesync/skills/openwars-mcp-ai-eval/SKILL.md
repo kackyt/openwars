@@ -27,7 +27,7 @@ python -X utf8 scripts/run_matchup_sweep.py --variant "base=$before" --variant "
   --games 1 --repeats 1 --max-turns 14 --grid-type hex --jobs 8 --out-dir "$out"
 ```
 
-この例は通常生産。人間生産再現には[購入列・環境変数を固定する手順](./references/map42-replay.md)を使う。スイッチは `--env 変種名:KEY=VALUE` で各変種に指定する。`OPENWARS_TRACE_AI_STEPS=1` を設定した変種は `logs/servers/` の stderr を対局ログと照合できる。
+この例は通常生産。AIの実験スイッチ（`OPENWARS_V4_*` など）は常時オンに一本化済みで、環境変数で切り替えない。人間の購入列を強制して再生する機能（`OPENWARS_FORCED_PURCHASES`）も廃止した（旧手順は[廃止の記録](./references/map42-replay.md)）。環境変数は診断用（`OPENWARS_TRACE_*`）だけで、 `--env 変種名:KEY=VALUE` で各変種に指定する。`OPENWARS_TRACE_AI_STEPS=1` を設定した変種は `logs/servers/` の stderr を対局ログと照合できる。
 
 - `summary.json` の `metadata` で条件を照合する。`games/<変種>/<map>_<実P1>-<実P2>_r0/seed<N>.json` の `results[0].error`、件数、`result`、`turns` を確認する。この例は各12局、計24局。未完やエラーを敗戦に換算しない。
 - 強さは対応するseedごとの差、平均差、改善/悪化局、外れ値で見る。通常決着と `*_Win_MaxTurns` を分ける。上限勝ちで飽和するなら途中の敵残存・実生産・決着条件を主指標にする。ZOC・収入・拠点・思考時間は目的に応じて併記する。

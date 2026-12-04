@@ -9,7 +9,7 @@
   - `human-branch/seed0.json`: `human_to_sweep.py` の出力（人間戦の各ラウンドの終わりの盤面）
   - `human-branch/p2start.json`: `human_p2start.py` の出力（人間戦の P2 手番開始の盤面）
   - 対局ログは `sweep_rec.py` の出力（`<out>/games/<変種>/map_42_V200-V4_r0/seed*.json`）
-- 購入列 `purchases.json` も Google ドライブ `openwars/map_42/` にある（`OPENWARS_FORCED_PURCHASES` に絶対パスで渡す）。
+- 購入列 `purchases.json` を AI に強制する機能（`OPENWARS_FORCED_PURCHASES`）は廃止した。これを使う `eval_production_branches.py`、`reverse_turn/reverse_turn.py`、`reverse_turn/enemy_turn.py` は廃止（実行すると終了する。復元はコミット履歴から）。
 - 他のスクリプトは同じディレクトリの `breakthrough.py` を import する。
 
 ## 主なスクリプト
@@ -46,4 +46,4 @@
 `softening-tile-matching-wip.patch`、`line-finisher-chip-wip.patch`、
 `early-softening-line-chip-wip.patch` に保存した。結果は `HANDOFF.md` の「続き」を参照。
 
-- `reverse_turn/`: 逆順1手番比較（人間の命令の再生と V4 試験版の比較）。人間ログ1つから再現できる。説明は `reverse_turn/README.md`。
+- `reverse_turn/`: 逆順1手番比較の集計・盤面生成スクリプト。実行側の `reverse_turn.py` / `enemy_turn.py` は購入列強制と試験スイッチに依存していたため廃止。説明は `reverse_turn/README.md`。

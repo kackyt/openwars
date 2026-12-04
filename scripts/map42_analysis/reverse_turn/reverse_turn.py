@@ -1,3 +1,5 @@
+# 廃止: このスクリプトは購入列の強制（OPENWARS_FORCED_PURCHASES）と削除済みの試験スイッチに依存していた。実験フラグ一本化で engine 側が無くなったため動かない。必要ならコミット履歴（一本化の直前）から読む。
+raise SystemExit("廃止: OPENWARS_FORCED_PURCHASES と試験スイッチは engine から削除済み。scripts/map42_analysis/README.md を参照")
 """map_42 後攻（P2）の逆順1手番比較を、人間ログ1つから再現する（診断用）。
 
 人間戦の各手番の P2 開始盤面を置き、(a) 人間がその手番に出した命令を seed だけ替えて再生した結果と、

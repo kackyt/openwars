@@ -599,7 +599,7 @@ def build_markdown_report(human: GameAnalysis, v4_games: list[GameAnalysis], uni
     lines.append("")
     lines.append("- **比較対象**:")
     lines.append("  - **人間**: `battle_map42_v200_vs_human.jsonl`（map_42, hex, P2後攻, 1局）")
-    lines.append(f"  - **現行V4（自前生産）**: `ivkBReSCPcLST_cp` + `OPENWARS_UNIFIED_PRODUCTION=1`（`OPENWARS_FORCED_PURCHASES` なし, map_42, hex, P2後攻, {n_v4} seeds）")
+    lines.append(f"  - **現行V4（自前生産）**: 現行の既定構成（実験スイッチは常時オン, map_42, hex, P2後攻, {n_v4} seeds）")
     lines.append("- **前提ルール**: 生産は自軍首都 `(5, 3)` からヘックス距離 3 マス以内の拠点のみ可能（地上施設最大12＋空港2＝計14箇所）。")
     lines.append("")
 

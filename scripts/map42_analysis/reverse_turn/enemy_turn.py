@@ -1,3 +1,5 @@
+# 廃止: このスクリプトは購入列の強制（OPENWARS_FORCED_PURCHASES）と削除済みの試験スイッチに依存していた。実験フラグ一本化で engine 側が無くなったため動かない。必要ならコミット履歴（一本化の直前）から読む。
+raise SystemExit("廃止: OPENWARS_FORCED_PURCHASES と試験スイッチは engine から削除済み。scripts/map42_analysis/README.md を参照")
 """自分の手番＋次の敵（V200）の手番の比較（`engine/tests/enemy_turn_probe.rs` の実行と集計、診断用）。
 
 人間戦の P2 手番開始の盤面から、P2 の1手番（人間の命令の再生 / V4 の各版）と、続く V200 の1手番を指させる。
