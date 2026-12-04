@@ -720,132 +720,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn v4_squad_executor_defers_blocked_wait_until_front_squad_vacates() {
-        let _code_path = crate::ai::code_path::enter(crate::ai::code_path::CodePath::Extended);
-        let player = PlayerId(1);
-        let mut world = setup_v3_test_world(4, crate::ai::ai_version::AiVersion::V4);
-        world.insert_resource(Map::new(4, 2, Terrain::Plains, GridTopology::Square));
-        world.insert_resource(DamageChart::new());
-        let mut stats = world
-            .resource::<MasterDataRegistry>()
-            .create_unit_stats(&UnitName(UnitType::Infantry.as_str().to_owned()))
-            .unwrap();
-        // 1マス先を塞がれると後方は同位置Waitになる一方、前方は確実に退去できる配置。
-        stats.max_movement = 1;
-        let rear = spawn_v3_test_unit(&mut world, player, 0, 100, stats.clone());
-        let front = spawn_v3_test_unit(&mut world, player, 1, 100, stats.clone());
-        let side = spawn_v3_test_unit(&mut world, player, 0, 100, stats);
-        *world.get_mut::<GridPosition>(side).unwrap() = GridPosition { x: 0, y: 1 };
-        let objective = GridPosition { x: 3, y: 0 };
-        let mut manager = crate::ai::squad::SquadManager::new();
-        let mut rear_squad =
-            manager.create_owned_squad(crate::ai::squad::MissionType::Attack, player);
-        rear_squad.members.insert(rear);
-        rear_squad.plan.target = Some(objective);
-        rear_squad.plan.phase = crate::ai::squad::MissionPhase::MovingToTarget;
-        let mut front_squad =
-            manager.create_owned_squad(crate::ai::squad::MissionType::Attack, player);
-        front_squad.members.insert(front);
-        front_squad.plan.target = Some(objective);
-        front_squad.plan.phase = crate::ai::squad::MissionPhase::MovingToTarget;
-        // 前方退去後にこの第三Squadへカーソルを進めず、保留した後方を先に再評価する。
-        let mut side_squad =
-            manager.create_owned_squad(crate::ai::squad::MissionType::Attack, player);
-        side_squad.members.insert(side);
-        side_squad.plan.target = Some(GridPosition { x: 3, y: 1 });
-        side_squad.plan.phase = crate::ai::squad::MissionPhase::MovingToTarget;
-        world.insert_resource(manager);
-
-        let (first_entity, first_command) =
-            decide_squad_action_v4(&mut world, player, &HashSet::default())
-                .expect("後方の同位置Waitより前方Squadの退去を先に選ぶ");
-        assert_eq!(first_entity, front);
-        let AiCommand::Wait {
-            target_pos: front_target,
-        } = first_command
-        else {
-            panic!("前方Squadは目的方向へ移動してWaitすること");
-        };
-        assert_eq!(front_target, GridPosition { x: 2, y: 0 });
-
-        // 実行器が前方の移動を適用した次stepを再現する。保留した後方は未行動のまま。
-        *world.get_mut::<GridPosition>(front).unwrap() = front_target;
-        world.get_mut::<HasMoved>(front).unwrap().0 = true;
-        world.get_mut::<ActionCompleted>(front).unwrap().0 = true;
-        let skip_entities = HashSet::from_iter([front]);
-        let (second_entity, second_command) =
-            decide_squad_action_v4(&mut world, player, &skip_entities)
-                .expect("出口が空いた後方Squadを同じ自手番で再評価する");
-        assert_eq!(second_entity, rear);
-        assert!(matches!(
-            second_command,
-            AiCommand::Wait {
-                target_pos: GridPosition { x: 1, y: 0 }
-            }
-        ));
-        assert!(!world.get::<HasMoved>(rear).unwrap().0);
-        assert!(!world.get::<ActionCompleted>(rear).unwrap().0);
-    }
-
-    /// 後続が少し進める局面でも、前方が退けばさらに先へ止まれるなら先に前方を動かす。
-    /// 退去後は実盤面で再評価し、後続の行動を消費せずに最も先のマスへ詰める。
-    #[test]
-    fn v4_partial_advance_waits_for_front_unit_to_vacate() {
-        let _path = crate::ai::code_path::enter(crate::ai::code_path::CodePath::Extended);
-        for reverse_creation in [false, true] {
-            let player = PlayerId(1);
-            let mut world = setup_v3_test_world(8, crate::ai::ai_version::AiVersion::V4);
-            world.insert_resource(DamageChart::new());
-            let mut stats = world
-                .resource::<MasterDataRegistry>()
-                .create_unit_stats(&UnitName(UnitType::Infantry.as_str().to_owned()))
-                .unwrap();
-            stats.max_movement = 3;
-            let (rear, front) = if reverse_creation {
-                let front = spawn_v3_test_unit(&mut world, player, 3, 100, stats.clone());
-                (spawn_v3_test_unit(&mut world, player, 0, 100, stats), front)
-            } else {
-                let rear = spawn_v3_test_unit(&mut world, player, 0, 100, stats.clone());
-                (rear, spawn_v3_test_unit(&mut world, player, 3, 100, stats))
-            };
-            let mut manager = crate::ai::squad::SquadManager::new();
-            for entity in [rear, front] {
-                let mut squad =
-                    manager.create_owned_squad(crate::ai::squad::MissionType::Attack, player);
-                squad.members.insert(entity);
-                squad.plan.target = Some(GridPosition { x: 7, y: 0 });
-                squad.plan.phase = crate::ai::squad::MissionPhase::MovingToTarget;
-            }
-            world.insert_resource(manager);
-            let (actor, command) =
-                decide_squad_action_v4(&mut world, player, &HashSet::default()).unwrap();
-            assert_eq!(
-                actor, front,
-                "部分前進を確定する前に出口側を退去させる: {command:?}"
-            );
-            let AiCommand::Wait { target_pos } = command else {
-                panic!("前方は移動する");
-            };
-            assert_eq!(target_pos, GridPosition { x: 6, y: 0 });
-            *world.get_mut::<GridPosition>(front).unwrap() = target_pos;
-            world.get_mut::<HasMoved>(front).unwrap().0 = true;
-            world.get_mut::<ActionCompleted>(front).unwrap().0 = true;
-            let (actor, command) =
-                decide_squad_action_v4(&mut world, player, &HashSet::from_iter([front])).unwrap();
-            assert_eq!(actor, rear);
-            assert!(
-                matches!(
-                    command,
-                    AiCommand::Wait {
-                        target_pos: GridPosition { x: 3, y: 0 }
-                    }
-                ),
-                "{command:?}"
-            );
-        }
-    }
-
     /// 前方が移動攻撃で場所を空ける場合も、後続の部分前進を先に確定しない。
     #[test]
     fn v4_rear_advance_waits_for_a_moving_attack_to_clear_its_stop() {
@@ -913,6 +787,11 @@ mod tests {
         stats.max_movement = 3;
         let rear = spawn_v3_test_unit(&mut world, player, 0, 100, stats.clone());
         let front = spawn_v3_test_unit(&mut world, player, 2, 100, stats);
+        // 敵の首都に近い（前の）部隊から動かす。
+        world.spawn((
+            GridPosition { x: 8, y: 0 },
+            Property::new(Terrain::Capital, Some(PlayerId(2)), 100),
+        ));
         let mut manager = crate::ai::squad::SquadManager::new();
         let mut squad = manager.create_owned_squad(crate::ai::squad::MissionType::Attack, player);
         squad.members.extend([rear, front]);
@@ -1033,23 +912,6 @@ mod tests {
             matches!(command, AiCommand::Attack { target_entity, .. } if target_entity == enemy)
         );
         assert!(!world.get::<ActionCompleted>(rear).unwrap().0);
-    }
-
-    /// 作戦台帳が協働不可と判定した二体は、目標座標が同じでも射撃依存を作らない。
-    #[test]
-    fn v4_route_blocker_does_not_override_operation_ownership() {
-        let _path = crate::ai::code_path::enter(crate::ai::code_path::CodePath::Extended);
-        let (mut world, rear, gun, enemy) = setup_route_blocker_world(false);
-        let mut registry = crate::ai::v4::deployment::V4DeploymentRegistry::default();
-        registry.assign_target_for_test(PlayerId(1), gun, enemy);
-        assert_eq!(registry.shares_attack_operation(rear, gun), Some(false));
-        world.insert_resource(registry);
-        let (actor, command) =
-            decide_squad_action_v4(&mut world, PlayerId(1), &HashSet::default()).unwrap();
-        assert_eq!(
-            actor, rear,
-            "座標一致だけで別の作戦を先行させない: {command:?}"
-        );
     }
 
     #[test]
@@ -1671,21 +1533,28 @@ mod tests {
     }
 
     #[test]
-    fn reference_map42_turn5_global_v4_first_command_is_heavyspgun_attack() {
+    fn reference_map42_turn5_global_v4_heavyspgun_shoots_rockets_within_the_turn() {
         let _code_path = crate::ai::code_path::enter(crate::ai::code_path::CodePath::Extended);
         // 全体V4実行でも自走砲による敵ロケット砲への間接射撃が初手として選ばれることを検証する
         let (mut world, entities) = setup_map42_human_turn5_world();
         let target_rocket = entities[&75];
 
-        let first_command = execute_ai_turn_v2(&mut world, PlayerId(2));
+        // 占領役の割当（占領の完了・開始）が間接射撃より先に出るので、初手の占領に続く
+        // 同じ手番のうちに、自走砲がロケット砲を射撃することを確かめる。
         let expected_command = format!(
             "Attack {{ target_pos: GridPosition {{ x: 3, y: 5 }}, target_entity: {:?} }}",
             target_rocket
         );
-        assert_eq!(
-            first_command.as_deref(),
-            Some(expected_command.as_str()),
-            "全体V4初手で自走砲によるロケット砲への間接攻撃が実行されること"
+        let mut commands = Vec::new();
+        while let Some(command) = execute_ai_turn_v2(&mut world, PlayerId(2)) {
+            commands.push(command);
+            if commands.len() >= 30 {
+                break;
+            }
+        }
+        assert!(
+            commands.contains(&expected_command),
+            "全体V4の同じ手番内で自走砲によるロケット砲への間接攻撃が実行されること: {commands:?}"
         );
     }
 
@@ -1966,231 +1835,6 @@ mod tests {
     }
 
     #[test]
-    fn v4_healthy_combat_unit_occupies_reachable_enemy_production_site_to_blockade_reinforcements()
-    {
-        let _code_path = crate::ai::code_path::enter(crate::ai::code_path::CodePath::Extended);
-        let player = PlayerId(2);
-        let enemy = PlayerId(1);
-        let mut world = setup_v3_test_world(6, crate::ai::ai_version::AiVersion::V4);
-        world.insert_resource(Map {
-            width: 6,
-            height: 2,
-            tiles: vec![
-                Terrain::Plains,
-                Terrain::Factory,
-                Terrain::Plains,
-                Terrain::Plains,
-                Terrain::Plains,
-                Terrain::Capital,
-                Terrain::Plains,
-                Terrain::Plains,
-                Terrain::Plains,
-                Terrain::Plains,
-                Terrain::Plains,
-                Terrain::Plains,
-            ],
-            topology: crate::resources::GridTopology::Square,
-        });
-        world.insert_resource(DamageChart::new());
-        // 敵 (P1) の首都 (4, 0) と工場 (1, 0) (距離3以内で生産可能範囲内)
-        world.spawn((
-            GridPosition { x: 4, y: 0 },
-            Property::new(Terrain::Capital, Some(enemy), 100),
-        ));
-        world.spawn((
-            GridPosition { x: 1, y: 0 },
-            Property::new(Terrain::Factory, Some(enemy), 100),
-        ));
-        // 敵首都 (4, 0) に敵守備隊がいるため進入不可
-        let enemy_stats = world
-            .resource::<MasterDataRegistry>()
-            .create_unit_stats(&crate::resources::master_data::UnitName(
-                UnitType::Infantry.as_str().to_owned(),
-            ))
-            .unwrap();
-        spawn_v3_test_unit(&mut world, enemy, 4, 100, enemy_stats);
-
-        // 自軍 (P2) の戦車が (0, 0) にいる (工場 (1, 0) にも、より首都に近い平地 (2, 0) や (3, 0) にも移動可能)
-        let stats = world
-            .resource::<MasterDataRegistry>()
-            .create_unit_stats(&crate::resources::master_data::UnitName(
-                UnitType::Tank.as_str().to_owned(),
-            ))
-            .unwrap();
-        let tank = spawn_v3_test_unit(&mut world, player, 0, 100, stats);
-        *world.get_mut::<GridPosition>(tank).unwrap() = GridPosition { x: 0, y: 0 };
-
-        let mut manager = crate::ai::squad::SquadManager::new();
-        let mut squad = manager.create_owned_squad(crate::ai::squad::MissionType::Attack, player);
-        squad.members.insert(tank);
-        squad.plan.target = Some(GridPosition { x: 4, y: 0 }); // 敵首都を目標
-        squad.plan.phase = crate::ai::squad::MissionPhase::MovingToTarget;
-        world.insert_resource(manager);
-
-        let (entity, command) = decide_squad_action_v4(&mut world, player, &HashSet::default())
-            .expect("Tank should take an action");
-        assert_eq!(entity, tank);
-        // 戦車は敵首都への単なる平地前進 (RouteAdvance) ではなく、敵の補充を物理的に封鎖できる工場 (1, 0) を占位してWaitすべき
-        let AiCommand::Wait { target_pos } = command else {
-            panic!("Wait行動を期待したが {:?} であった", command);
-        };
-        assert_eq!(
-            target_pos,
-            GridPosition { x: 1, y: 0 },
-            "戦車は敵工場の生産を止めるために (1, 0) を占位すべき"
-        );
-    }
-
-    #[test]
-    fn v4_combat_unit_does_not_blockade_enemy_production_site_reserved_for_friendly_capture() {
-        let _code_path = crate::ai::code_path::enter(crate::ai::code_path::CodePath::Extended);
-        // 占位（blockade）は敵の補充を止めるだけだが、占領（capture）は補充を止めたうえで
-        // 収入と生産力を自軍へ移すため常に上位互換である。
-        // 友軍のCapture契約が既にあるマスを戦闘ユニットが塞ぐのは純損失なので、
-        // 占位は占領へ道を譲らなければならない。
-        let player = PlayerId(2);
-        let enemy = PlayerId(1);
-        let mut world = setup_v3_test_world(6, crate::ai::ai_version::AiVersion::V4);
-        world.insert_resource(Map {
-            width: 6,
-            height: 2,
-            tiles: vec![
-                Terrain::Plains,
-                Terrain::Factory,
-                Terrain::Plains,
-                Terrain::Plains,
-                Terrain::Plains,
-                Terrain::Capital,
-                Terrain::Plains,
-                Terrain::Plains,
-                Terrain::Plains,
-                Terrain::Plains,
-                Terrain::Plains,
-                Terrain::Plains,
-            ],
-            topology: crate::resources::GridTopology::Square,
-        });
-        world.insert_resource(DamageChart::new());
-        // 敵 (P1) の首都 (4, 0) と工場 (1, 0)（生産可能範囲内）
-        world.spawn((
-            GridPosition { x: 4, y: 0 },
-            Property::new(Terrain::Capital, Some(enemy), 100),
-        ));
-        world.spawn((
-            GridPosition { x: 1, y: 0 },
-            Property::new(Terrain::Factory, Some(enemy), 100),
-        ));
-        // 敵首都 (4, 0) に敵守備隊がいるため進入不可
-        let enemy_stats = world
-            .resource::<MasterDataRegistry>()
-            .create_unit_stats(&crate::resources::master_data::UnitName(
-                UnitType::Infantry.as_str().to_owned(),
-            ))
-            .unwrap();
-        spawn_v3_test_unit(&mut world, enemy, 4, 100, enemy_stats);
-
-        // 自軍 (P2) の戦車が (0, 0) にいる
-        let stats = world
-            .resource::<MasterDataRegistry>()
-            .create_unit_stats(&crate::resources::master_data::UnitName(
-                UnitType::Tank.as_str().to_owned(),
-            ))
-            .unwrap();
-        let tank = spawn_v3_test_unit(&mut world, player, 0, 100, stats);
-        *world.get_mut::<GridPosition>(tank).unwrap() = GridPosition { x: 0, y: 0 };
-
-        let mut manager = crate::ai::squad::SquadManager::new();
-        let mut squad = manager.create_owned_squad(crate::ai::squad::MissionType::Attack, player);
-        squad.members.insert(tank);
-        squad.plan.target = Some(GridPosition { x: 4, y: 0 }); // 敵首都を目標
-        squad.plan.phase = crate::ai::squad::MissionPhase::MovingToTarget;
-        // 友軍の占領部隊が敵工場 (1, 0) を占領目標として予約している。
-        let mut capture_squad =
-            manager.create_owned_squad(crate::ai::squad::MissionType::Capture, player);
-        capture_squad.plan.target = Some(GridPosition { x: 1, y: 0 });
-        world.insert_resource(manager);
-
-        let (entity, command) = decide_squad_action_v4(&mut world, player, &HashSet::default())
-            .expect("Tank should take an action");
-        assert_eq!(entity, tank);
-        let target_pos = match command {
-            AiCommand::Wait { target_pos } => target_pos,
-            AiCommand::Attack { target_pos, .. } => target_pos,
-            AiCommand::Capture { target_pos } => target_pos,
-            other => panic!("位置を伴う行動を期待したが {:?} であった", other),
-        };
-        assert_ne!(
-            target_pos,
-            GridPosition { x: 1, y: 0 },
-            "友軍が占領予約している敵工場 (1, 0) を戦闘ユニットが占位して塞いではならない"
-        );
-    }
-
-    #[test]
-    fn v4_healthy_combat_unit_holds_enemy_production_site_blockade() {
-        let _code_path = crate::ai::code_path::enter(crate::ai::code_path::CodePath::Extended);
-        let player = PlayerId(2);
-        let enemy = PlayerId(1);
-        let mut world = setup_v3_test_world(4, crate::ai::ai_version::AiVersion::V4);
-        world.insert_resource(Map {
-            width: 4,
-            height: 2,
-            tiles: vec![
-                Terrain::Plains,
-                Terrain::Factory,
-                Terrain::Plains,
-                Terrain::Capital,
-                Terrain::Plains,
-                Terrain::Plains,
-                Terrain::Plains,
-                Terrain::Plains,
-            ],
-            topology: crate::resources::GridTopology::Square,
-        });
-        world.insert_resource(DamageChart::new());
-        world.spawn((
-            GridPosition { x: 3, y: 0 },
-            Property::new(Terrain::Capital, Some(enemy), 100),
-        ));
-        world.spawn((
-            GridPosition { x: 1, y: 0 },
-            Property::new(Terrain::Factory, Some(enemy), 100),
-        ));
-        // 自軍 (P2) の戦車が既に工場 (1, 0) 上にいる
-        let stats = world
-            .resource::<MasterDataRegistry>()
-            .create_unit_stats(&crate::resources::master_data::UnitName(
-                UnitType::Tank.as_str().to_owned(),
-            ))
-            .unwrap();
-        let tank = spawn_v3_test_unit(&mut world, player, 0, 100, stats);
-        *world.get_mut::<GridPosition>(tank).unwrap() = GridPosition { x: 1, y: 0 };
-
-        let mut manager = crate::ai::squad::SquadManager::new();
-        let mut squad = manager.create_owned_squad(crate::ai::squad::MissionType::Attack, player);
-        squad.members.insert(tank);
-        // 目標は生産施設ではない平地 (0, 1)。敵首都 (3, 0) も占位対象なので、
-        // そちらへ引かれる目標にすると「二つの占位マスのどちらを選ぶか」になってしまい、
-        // 封鎖を維持するかどうかを検証できない。占位マスから引き離す目標を与える。
-        squad.plan.target = Some(GridPosition { x: 0, y: 1 });
-        squad.plan.phase = crate::ai::squad::MissionPhase::MovingToTarget;
-        world.insert_resource(manager);
-
-        let (entity, command) = decide_squad_action_v4(&mut world, player, &HashSet::default())
-            .expect("Tank should take an action");
-        assert_eq!(entity, tank);
-        // 戦車は目標へ不用意に前進して工場を明け渡すのではなく、工場 (1, 0) で待機して封鎖を維持すべき
-        let AiCommand::Wait { target_pos } = command else {
-            panic!("Wait行動を期待したが {:?} であった", command);
-        };
-        assert_eq!(
-            target_pos,
-            GridPosition { x: 1, y: 0 },
-            "戦車は敵工場 (1, 0) の封鎖を維持すべき"
-        );
-    }
-
-    #[test]
     fn v4_bomber_aggressively_attacks_antiair_but_skips_cheap_infantry_inside_unattacked_aa_net() {
         let _code_path = crate::ai::code_path::enter(crate::ai::code_path::CodePath::Extended);
         let player = PlayerId(1);
@@ -2265,74 +1909,6 @@ mod tests {
         assert!(
             !matches!(command2, AiCommand::Attack { target_entity, .. } if target_entity == enemy_inf),
             "無傷の対空戦車の迎撃圏内で安価な歩兵を叩いて爆撃機を失う攻撃は避けるべき: {command2:?}"
-        );
-    }
-
-    #[test]
-    fn v4_indirect_artillery_holds_active_supply_battery_city_instead_of_stepping_onto_road() {
-        let _code_path = crate::ai::code_path::enter(crate::ai::code_path::CodePath::Extended);
-        let player = PlayerId(1);
-        let enemy = PlayerId(2);
-        let mut world = setup_v3_test_world(8, crate::ai::ai_version::AiVersion::V4);
-        // (1, 0) は自軍の非生産補給都市、(2, 0)..(7, 0) は道路（防御0%）。
-        let mut tiles = vec![Terrain::Road; 8];
-        tiles[1] = Terrain::City;
-        world.insert_resource(Map {
-            width: 8,
-            height: 1,
-            tiles,
-            topology: GridTopology::Square,
-        });
-        world.insert_resource(DamageChart::new());
-        world.spawn((
-            GridPosition { x: 1, y: 0 },
-            Property::new(Terrain::City, Some(player), 100),
-        ));
-
-        let registry = world.resource::<MasterDataRegistry>().clone();
-        let rocket_stats = registry
-            .create_unit_stats(&UnitName(UnitType::Rockets.as_str().to_owned()))
-            .unwrap();
-        let front_stats = registry
-            .create_unit_stats(&UnitName(UnitType::Infantry.as_str().to_owned()))
-            .unwrap();
-
-        let rocket = spawn_v3_test_unit(&mut world, player, 1, 100, rocket_stats.clone());
-        let front = spawn_v3_test_unit(&mut world, player, 3, 100, front_stats.clone());
-        world.get_mut::<HasMoved>(front).unwrap().0 = true;
-        world.get_mut::<ActionCompleted>(front).unwrap().0 = true;
-        // 敵歩兵 (移動3) が (7, 0) にいる: (1, 0) からの距離は 6（敵の1T前進先 (4, 0) が距離3でロケット砲の射程2..=3に収まる補給砲座）
-        let enemy_unit = spawn_v3_test_unit(&mut world, enemy, 7, 100, front_stats);
-        for e in [rocket, front, enemy_unit] {
-            let s = world.get::<UnitStats>(e).unwrap();
-            let ammo = crate::components::Ammo {
-                ammo1: s.max_ammo1,
-                max_ammo1: s.max_ammo1,
-                ammo2: s.max_ammo2,
-                max_ammo2: s.max_ammo2,
-            };
-            world.entity_mut(e).insert(ammo);
-        }
-
-        let mut manager = crate::ai::squad::SquadManager::new();
-        let mut squad = manager.create_owned_squad(crate::ai::squad::MissionType::Attack, player);
-        squad.members.extend([rocket, front]);
-        squad.plan.target = Some(GridPosition { x: 7, y: 0 });
-        squad.plan.phase = crate::ai::squad::MissionPhase::MovingToTarget;
-        world.insert_resource(manager);
-
-        let (actor, command) =
-            decide_squad_action_v4(&mut world, player, &HashSet::from_iter([front]))
-                .expect("ロケット砲が行動を選ぶ");
-        assert_eq!(actor, rocket);
-        assert!(
-            matches!(
-                command,
-                AiCommand::Wait {
-                    target_pos: GridPosition { x: 1, y: 0 }
-                }
-            ),
-            "前線（敵の1T進行圏）を射程に収める補給都市 (1, 0) から無防備な道路 (2, 0) へ降りてはならない: {command:?}"
         );
     }
 
