@@ -98,6 +98,19 @@ pub(crate) fn terrain_defense_bonus(board: &TacticalBoard, position: GridPositio
         .unwrap_or(0)
 }
 
+/// ユニット種別を考慮した地形防御ボーナス（航空ユニットは地形防御を受けないため常に 0）。
+pub(crate) fn unit_terrain_defense_bonus(
+    board: &TacticalBoard,
+    position: GridPosition,
+    movement_type: crate::resources::MovementType,
+) -> u32 {
+    if movement_type == crate::resources::MovementType::Air {
+        0
+    } else {
+        terrain_defense_bonus(board, position)
+    }
+}
+
 /// V3以降の位置取り（呼出元がV3以降に限って加える）。
 ///
 /// - #44: HPが低下しているほど防御地形を高く評価する。ただし敵の脅威が近い場合に限る

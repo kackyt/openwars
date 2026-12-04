@@ -16,7 +16,7 @@
 use crate::ai::command::AiCommand;
 use crate::collections::{HashMap, HashSet};
 use crate::components::{
-    ActionCompleted, CargoCapacity, Faction, Fuel, GridPosition, HasMoved, Health, PlayerId,
+    ActionCompleted, Ammo, CargoCapacity, Faction, Fuel, GridPosition, HasMoved, Health, PlayerId,
     Property, Transporting, UnitStats,
 };
 use crate::resources::Map;
@@ -68,6 +68,7 @@ struct UnitView {
     owner: PlayerId,
     stats: UnitStats,
     hp: u32,
+    ammo: (u32, u32),
     fuel: u32,
     available: bool,
 }
@@ -90,6 +91,7 @@ fn units(world: &World, skip: &HashSet<Entity>) -> Vec<UnitView> {
                 entity: entity.id(),
                 position,
                 owner,
+                ammo: entity.get::<Ammo>().map_or((0, 0), |a| (a.ammo1, a.ammo2)),
                 fuel: entity
                     .get::<Fuel>()
                     .map_or(stats.max_fuel, |fuel| fuel.current),
@@ -1346,6 +1348,23 @@ pub(crate) fn capture_contested_first() -> bool {
 /// その増加分が倒す敵の価値を上回る低価値のとどめを候補から外す。
 pub(crate) fn safe_sure_kill() -> bool {
     std::env::var("OPENWARS_V4_SAFE_SURE_KILL").as_deref() == Ok("1")
+}
+
+/// 試験（`OPENWARS_V4_VALUE_PER_TURN=1`、既定オフ）: 1ターンあたりの正味期待交換価値
+/// （（期待与損害価値 − 期待反撃価値）÷ 到達ターン数）で、安い敵への確定撃破が
+/// 高価値目標への削り・接近を横取りするのを防ぎ、接近目標も同基準で選ぶ。
+/// 試験（`OPENWARS_V4_AIR_VPT_IN_TERRITORY=1`、既定オフ、[`value_per_turn`] と併用）: 航空部隊は、
+/// 自陣側（陣地線上・自陣側）に入った敵を撃つときも、1ターンあたりの正味期待交換価値でほかの敵と比べる
+/// （地上部隊は従来どおり自陣側の敵を比べずに優先する）。通し対局（cpRWP_VPT、T10〜T12）の爆撃機の行動
+/// 36 回のうち、敵の砲台系を撃ったのは 1 回、森・自陣側の敵を撃ったのが 28 回（敵の砲台系の HP は
+/// T9 192 → T12 183）。人間は T11〜T13 に爆撃機で砲台と重自走砲を倒した。
+pub(crate) fn air_vpt_in_territory(stats: &crate::components::UnitStats) -> bool {
+    stats.movement_type == crate::resources::MovementType::Air
+        && std::env::var("OPENWARS_V4_AIR_VPT_IN_TERRITORY").as_deref() == Ok("1")
+}
+
+pub(crate) fn value_per_turn() -> bool {
+    std::env::var("OPENWARS_V4_VALUE_PER_TURN").as_deref() == Ok("1")
 }
 
 /// 陣地線のマスおよび陣地線より自陣側（領土内）を判定するためのスナップショット。

@@ -65,6 +65,9 @@ def cmd_run(args):
         if args.force:
             for job in jobs:
                 job["force"] = json.loads(args.force)
+        if args.horizon > 1:
+            for job in jobs:
+                job["horizon"] = args.horizon
         procs = []
         for i in range(JOBS):
             job_file = out / f".jobs-{name}-{i}.json"
@@ -150,6 +153,7 @@ def main():
     p.add_argument("--name", help="出力名（既定は版の名前）")
     p.add_argument("--extra-rounds", type=int, default=0,
                    help="敵手番の後も P2（V4）と P1（V200）をこの回数だけ続けて指させる")
+    p.add_argument("--horizon", type=int, default=1, help="自手番＋敵手番を何手番先まで続けるか（2以上で snapshots を出す）")
     p.add_argument("--order", action="store_true", help="seed ごとに部隊を置く順（Entity の番号）も替える。既定の出力名は <版>-o")
     p = sub.add_parser("table")
     p.add_argument("--work", required=True)

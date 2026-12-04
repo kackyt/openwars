@@ -755,6 +755,22 @@ mod tests {
         );
     }
 
+    /// 自軍の航空部隊を撃てる距離の敵（対空戦車）は航空部隊への損害の価値を持ち、届かない敵は持たない。
+    #[test]
+    fn air_threat_value_counts_enemies_that_can_hit_own_aircraft() {
+        let mut world = fixture();
+        unit_of(&mut world, 2, (5, 5), 100, UnitType::Bomber);
+        let anti_air = unit_of(&mut world, 1, (5, 7), 100, UnitType::AntiAir);
+        let far = unit(&mut world, 1, (5, 11), 100); // 歩兵: 移動力＋1 より遠い
+        let views = units(&world, &HashSet::default());
+        let view = |e: Entity| views.iter().find(|u| u.entity == e).unwrap();
+        assert!(super::super::indirect_value::air_threat_value(&world, view(anti_air)) > 0);
+        assert_eq!(
+            super::super::indirect_value::air_threat_value(&world, view(far)),
+            0
+        );
+    }
+
     /// HP を指定すると、その HP で生き延びられるかを判定する（攻撃で反撃を受けた後の HP を見るのに使う）。
     #[test]
     fn survives_with_uses_the_given_hp() {

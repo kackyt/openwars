@@ -112,6 +112,61 @@ pub(crate) fn continue_indirect_finish(
     ))
 }
 
+/// 試験スイッチ（`OPENWARS_V4_PROTECT_AIR=1`、既定オフ）: 敵を撃つ価値に、その敵が次の敵手番に自軍の航空部隊へ
+/// 与えうる損害の価値を足す（人間戦 T12〜T14: 人間は敵の対空ミサイル・対空戦車・戦闘機を、出た手番のうちに
+/// 重自走砲・装甲車・自軍の対空ミサイルで倒し、爆撃機は砲台・重自走砲を撃ち続けた）。
+pub(crate) fn protect_air() -> bool {
+    std::env::var("OPENWARS_V4_PROTECT_AIR").as_deref() == Ok("1")
+}
+
+/// 敵 `foe` が次の敵手番に、自軍（`foe` の敵）の航空部隊へ与えうる損害の価値（価格×基礎ダメージ/100 の和）。
+/// 間接攻撃の敵は今の位置からの射程、直接攻撃の敵は「移動力＋1」以内の航空部隊を撃てるとみなす。
+pub(crate) fn air_threat_value(world: &World, foe: &UnitView) -> u64 {
+    let (Some(map), Some(registry), Some(chart)) = (
+        world.get_resource::<Map>(),
+        world.get_resource::<MasterDataRegistry>(),
+        world.get_resource::<DamageChart>(),
+    ) else {
+        return 0;
+    };
+    world
+        .iter_entities()
+        .filter_map(|e| {
+            let faction = e.get::<crate::components::Faction>()?;
+            let stats = e.get::<crate::components::UnitStats>()?;
+            let pos = e.get::<GridPosition>()?;
+            let hp = e.get::<Health>()?.current;
+            (faction.0 != foe.owner
+                && hp > 0
+                && stats.movement_type == crate::resources::MovementType::Air)
+                .then_some((stats, *pos, hp))
+        })
+        .map(|(stats, pos, hp)| {
+            let d = map.distance(foe.position.x, foe.position.y, pos.x, pos.y);
+            let reaches = if foe.stats.min_range > 1 {
+                (foe.stats.min_range..=foe.stats.max_range).contains(&d)
+            } else {
+                d <= foe.stats.max_movement + 1
+            };
+            if !reaches {
+                return 0;
+            }
+            let damage = get_expected_damage(
+                &foe.stats,
+                foe.hp,
+                foe.ammo,
+                stats,
+                0,
+                if foe.stats.min_range > 1 { d } else { 1 },
+                registry,
+                chart,
+                false,
+            );
+            u64::from(stats.cost) * u64::from(damage.min(hp)) / 100
+        })
+        .sum()
+}
+
 /// 乱数の期待値（上乗せ 0〜10 の平均）。既存の `evaluate_attack_exchange` と同じ見積もり。
 const MEAN_BONUS: u32 = 5;
 
@@ -157,6 +212,17 @@ impl<'a> Valuer<'a> {
     /// HP `hp` の部隊 `unit` の価値（価格×HP/最大HP）。
     pub(super) fn value(&self, unit: &UnitView, hp: u32) -> u64 {
         u64::from(unit.stats.cost) * u64::from(hp) / u64::from(self.max_hp(unit))
+    }
+
+    /// 敵 `foe` の HP を `hp` 減らす（倒すなら残り HP 全部）価値。試験（`OPENWARS_V4_PROTECT_AIR=1`）では、
+    /// その敵が次の敵手番に自軍の航空部隊へ与えうる損害の価値（[`air_threat_value`]）も、減らす HP の割合で足す。
+    pub(super) fn foe_value(&self, foe: &UnitView, hp: u32) -> u64 {
+        let threat = if protect_air() {
+            air_threat_value(self.world, foe) * u64::from(hp.min(foe.hp)) / u64::from(foe.hp.max(1))
+        } else {
+            0
+        };
+        self.value(foe, hp) + threat
     }
 
     /// 直接攻撃の基礎ダメージ（乱数の上乗せなし）。
@@ -236,7 +302,7 @@ impl<'a> Valuer<'a> {
         if hp == 0 {
             return 0;
         }
-        let kill = self.value(foe, hp);
+        let kill = self.foe_value(foe, hp);
         let options = self
             .directs
             .iter()
@@ -404,7 +470,7 @@ fn promote_pair_kills(
             .filter_map(|(_, p, _)| {
                 let alt_partner = best_other(p.entity, foe.entity);
                 let net = valuer
-                    .value(foe, foe.hp)
+                    .foe_value(foe, foe.hp)
                     .saturating_sub(alt_shooter.saturating_add(alt_partner));
                 (net > 0).then_some((net, p.entity, p.position))
             })
@@ -463,7 +529,7 @@ pub(super) fn best_shot_detail(
             if minimum > 0 {
                 minimums.insert((shooter.entity, foe.entity), minimum);
             }
-            let dealt = valuer.value(foe, exchange.expected_damage.min(foe.hp));
+            let dealt = valuer.foe_value(foe, exchange.expected_damage.min(foe.hp));
             let before = *without
                 .entry(foe.entity)
                 .or_insert_with(|| valuer.net_direct_kill(foe, foe.hp));

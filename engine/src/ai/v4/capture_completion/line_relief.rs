@@ -157,6 +157,7 @@ mod tests {
             owner: PlayerId(1),
             stats: stats(),
             hp,
+            ammo: (0, 0),
             fuel: 99,
             available,
         }

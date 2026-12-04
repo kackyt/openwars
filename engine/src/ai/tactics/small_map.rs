@@ -17,7 +17,7 @@ use super::scoring::{
     attack_serves_campaign, capture_or_hunt_score, empty_transport_return_score,
     frontline_threat_terrain_score, is_active_supply_battery_at, repair_site_at,
     solo_enemy_approach_score, squad_target_approach_score, stranded_infantry_score,
-    terrain_defense_bonus, v3_positioning_score, wait_recovery_score,
+    terrain_defense_bonus, unit_terrain_defense_bonus, v3_positioning_score, wait_recovery_score,
 };
 use super::unit::UnitState;
 use crate::ai::command::AiCommand;
@@ -1939,7 +1939,8 @@ impl TileCandidate {
                 || distances.turns(&state.stats, position, contract.target, 0)
                     < contract.turns_before
         });
-        let defense_bonus = terrain_defense_bonus(tactical, position);
+        let defense_bonus =
+            unit_terrain_defense_bonus(tactical, position, state.stats.movement_type);
         let blockade = board
             .blockade
             .as_ref()
@@ -2211,7 +2212,11 @@ fn consider_attacks(
             .state
             .hp
             .saturating_sub(exchange.expected_counter_damage);
-        let attack_def_bonus = terrain_defense_bonus(&board.tactical, tile.position);
+        let attack_def_bonus = unit_terrain_defense_bonus(
+            &board.tactical,
+            tile.position,
+            unit.state.stats.movement_type,
+        );
         let post_attack_loss_value = if board.is_v4
             && unit.state.stats.movement_type == crate::resources::MovementType::Air
             && crate::ai::v4::hold_line::forced::air_actual_reach_loss_enabled()
