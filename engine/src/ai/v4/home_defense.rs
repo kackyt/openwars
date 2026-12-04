@@ -168,14 +168,10 @@ fn threats(
         })?
         .0;
     let home_island = islands.get_island_at(&home)?.id;
-    // 試験（`OPENWARS_V4_CAPTURE_COMPLETION_FIRST=1`）: 敵の到着手番を実際の盤面（自軍の部隊・ZOC）で求める。
+    // 敵の到着手番を実際の盤面（自軍の部隊・ZOC）で求める。
     // 空の盤面では、陣地線の向こうの敵もすべて最短で拠点へ来ることになり、
     // 森の攻防中でも自陣防衛が間接部隊を射点へ出発させ続ける。
-    let empty = if crate::ai::v4::capture_completion::enabled() {
-        occupancy(units)
-    } else {
-        HashMap::default()
-    };
+    let empty = occupancy(units);
     let mut result = Vec::new();
     for enemy in units.iter().filter(|unit| {
         unit.owner != player

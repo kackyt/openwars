@@ -1,4 +1,4 @@
-//! 試験（`OPENWARS_V4_INDIRECT_VALUE=1`、既定オフ）: 間接部隊の1発を、その射撃が生む価値で選ぶ。
+//! 間接部隊の1発を、その射撃が生む価値で選ぶ。
 //!
 //! 1発の価値 = 削る敵の価値 + ( 撃った後に直接攻撃で倒す正味の価値 − 撃たない場合の正味の価値 )
 //!
@@ -14,7 +14,7 @@ use super::UnitView;
 use crate::collections::{HashMap, HashSet};
 use crate::components::{Ammo, GridPosition, Health, PlayerId, Property};
 use crate::resources::{
-    DamageChart, Map, MatchState, Players, Terrain, TurnNumber, UNIT_TYPE_MAP,
+    DamageChart, Map, Players, Terrain, UNIT_TYPE_MAP,
     master_data::{MasterDataRegistry, UnitName},
 };
 use crate::systems::combat::get_expected_damage;
@@ -22,150 +22,6 @@ use bevy_ecs::prelude::*;
 use std::collections::BTreeSet;
 
 type Cell = (usize, usize);
-
-pub(crate) fn enabled() -> bool {
-    std::env::var("OPENWARS_V4_INDIRECT_VALUE").as_deref() == Ok("1")
-}
-
-/// 試験（`OPENWARS_V4_INDIRECT_KILLS_FIRST=1`）: この1発でこの手番の撃破が成立するかを、価値より先に比べる。
-/// 削っただけの敵は修理して戻るが、撃破した敵は行動そのものがなくなる。
-pub(crate) fn kills_first() -> bool {
-    std::env::var("OPENWARS_V4_INDIRECT_KILLS_FIRST").as_deref() == Ok("1")
-}
-
-/// 試験（`OPENWARS_V4_INDIRECT_KILLS_EXPECTED=1`）: [`kills_first`] の「この1発で撃破が成立するか」のうち、
-/// 「撃った後に倒しきれるか」を期待値（+5）でも認める。「撃たなければ倒せない」は従来どおり確定
-/// （乱数が最小）で判定する。1発の価値の式は変えない。
-///
-/// 「撃たなければ倒せない」まで期待値にすると、直接攻撃の部隊2体で期待値なら倒せる敵への射撃が
-/// 成立から外れる（人間戦 T12 で、ロケットが (8,7) の歩兵を撃たなくなり、その奥の爆撃機が残った）。
-///
-/// 最小で判定すると、乱数次第でほぼ仕上がる射撃（例: 重自走砲の最小81でロケットが HP19 残り、
-/// 歩兵の基礎15では最小で届かないが、期待値では 86 と 20 で仕上がる）を「成立しない」とみなし、
-/// 価値の小さい確定の撃破を選んでしまう。
-pub(crate) fn kills_expected() -> bool {
-    std::env::var("OPENWARS_V4_INDIRECT_KILLS_EXPECTED").as_deref() == Ok("1")
-}
-
-/// 試験（`OPENWARS_V4_PRODUCTION_FACILITY_RELIEF=1`）: 生産需要に対して空き施設が不足しているとき、
-/// 撃破が成立せず生産コストより価値の低い間接射撃を見送って安全な非生産マスへ退去する。
-pub(crate) fn production_facility_relief_enabled() -> bool {
-    std::env::var("OPENWARS_V4_PRODUCTION_FACILITY_RELIEF").as_deref() == Ok("1")
-}
-
-/// 試験（`OPENWARS_V4_INDIRECT_PAIR_KILL=1`）: 間接部隊2体の最小ダメージ合計で確定撃破できる敵を、
-/// 両砲の他標的の機会費用合計を上回るときだけ組として選び、2発目を予約する。
-pub(crate) fn pair_kill_enabled() -> bool {
-    std::env::var("OPENWARS_V4_INDIRECT_PAIR_KILL").as_deref() == Ok("1")
-}
-
-/// 2砲確定撃破の1発目が撃たれた後に、同じ手番で2発目を撃つ予約。
-#[derive(Resource)]
-pub(crate) struct PendingIndirectFinish {
-    pub(crate) player: PlayerId,
-    pub(crate) turn: TurnNumber,
-    pub(crate) shooter: Entity,
-    pub(crate) position: GridPosition,
-    pub(crate) target: Entity,
-}
-
-/// 予約された2砲目の射撃を実盤面で確認して実行する。
-pub(crate) fn continue_indirect_finish(
-    world: &mut World,
-    player: PlayerId,
-    skip: &HashSet<Entity>,
-) -> Option<(Entity, crate::ai::command::AiCommand)> {
-    if !pair_kill_enabled() {
-        return None;
-    }
-    let pending = world.remove_resource::<PendingIndirectFinish>()?;
-    if pending.player != player
-        || pending.turn != world.resource::<MatchState>().current_turn_number
-    {
-        return None;
-    }
-    let map = world.get_resource::<Map>()?;
-    let all = super::units(world, skip);
-    let shooter = all
-        .iter()
-        .find(|u| u.entity == pending.shooter && u.available && u.position == pending.position)?;
-    let target = all.iter().find(|u| u.entity == pending.target)?;
-    let d = map.distance(
-        shooter.position.x,
-        shooter.position.y,
-        target.position.x,
-        target.position.y,
-    );
-    if !(shooter.stats.min_range..=shooter.stats.max_range).contains(&d) {
-        return None;
-    }
-    let minimum = indirect_base(world, shooter, target);
-    if minimum < target.hp {
-        return None;
-    }
-    Some((
-        shooter.entity,
-        crate::ai::command::AiCommand::Attack {
-            target_pos: pending.position,
-            target_entity: pending.target,
-        },
-    ))
-}
-
-/// 試験スイッチ（`OPENWARS_V4_PROTECT_AIR=1`、既定オフ）: 敵を撃つ価値に、その敵が次の敵手番に自軍の航空部隊へ
-/// 与えうる損害の価値を足す（人間戦 T12〜T14: 人間は敵の対空ミサイル・対空戦車・戦闘機を、出た手番のうちに
-/// 重自走砲・装甲車・自軍の対空ミサイルで倒し、爆撃機は砲台・重自走砲を撃ち続けた）。
-pub(crate) fn protect_air() -> bool {
-    std::env::var("OPENWARS_V4_PROTECT_AIR").as_deref() == Ok("1")
-}
-
-/// 敵 `foe` が次の敵手番に、自軍（`foe` の敵）の航空部隊へ与えうる損害の価値（価格×基礎ダメージ/100 の和）。
-/// 間接攻撃の敵は今の位置からの射程、直接攻撃の敵は「移動力＋1」以内の航空部隊を撃てるとみなす。
-pub(crate) fn air_threat_value(world: &World, foe: &UnitView) -> u64 {
-    let (Some(map), Some(registry), Some(chart)) = (
-        world.get_resource::<Map>(),
-        world.get_resource::<MasterDataRegistry>(),
-        world.get_resource::<DamageChart>(),
-    ) else {
-        return 0;
-    };
-    world
-        .iter_entities()
-        .filter_map(|e| {
-            let faction = e.get::<crate::components::Faction>()?;
-            let stats = e.get::<crate::components::UnitStats>()?;
-            let pos = e.get::<GridPosition>()?;
-            let hp = e.get::<Health>()?.current;
-            (faction.0 != foe.owner
-                && hp > 0
-                && stats.movement_type == crate::resources::MovementType::Air)
-                .then_some((stats, *pos, hp))
-        })
-        .map(|(stats, pos, hp)| {
-            let d = map.distance(foe.position.x, foe.position.y, pos.x, pos.y);
-            let reaches = if foe.stats.min_range > 1 {
-                (foe.stats.min_range..=foe.stats.max_range).contains(&d)
-            } else {
-                d <= foe.stats.max_movement + 1
-            };
-            if !reaches {
-                return 0;
-            }
-            let damage = get_expected_damage(
-                &foe.stats,
-                foe.hp,
-                foe.ammo,
-                stats,
-                0,
-                if foe.stats.min_range > 1 { d } else { 1 },
-                registry,
-                chart,
-                false,
-            );
-            u64::from(stats.cost) * u64::from(damage.min(hp)) / 100
-        })
-        .sum()
-}
 
 /// 乱数の期待値（上乗せ 0〜10 の平均）。既存の `evaluate_attack_exchange` と同じ見積もり。
 const MEAN_BONUS: u32 = 5;
@@ -214,15 +70,9 @@ impl<'a> Valuer<'a> {
         u64::from(unit.stats.cost) * u64::from(hp) / u64::from(self.max_hp(unit))
     }
 
-    /// 敵 `foe` の HP を `hp` 減らす（倒すなら残り HP 全部）価値。試験（`OPENWARS_V4_PROTECT_AIR=1`）では、
-    /// その敵が次の敵手番に自軍の航空部隊へ与えうる損害の価値（[`air_threat_value`]）も、減らす HP の割合で足す。
+    /// 敵 `foe` の HP を `hp` 減らす（倒すなら残り HP 全部）価値。
     pub(super) fn foe_value(&self, foe: &UnitView, hp: u32) -> u64 {
-        let threat = if protect_air() {
-            air_threat_value(self.world, foe) * u64::from(hp.min(foe.hp)) / u64::from(foe.hp.max(1))
-        } else {
-            0
-        };
-        self.value(foe, hp) + threat
+        self.value(foe, hp)
     }
 
     /// 直接攻撃の基礎ダメージ（乱数の上乗せなし）。
@@ -382,105 +232,19 @@ pub(super) struct ShotChoice {
     pub(super) target: Entity,
     pub(super) enables_kill: bool,
     pub(super) value: u64,
-    pub(super) partner: Option<(Entity, GridPosition)>,
 }
 
 /// 間接部隊の撃ち手と標的のうち、価値が最大の組（価値 0 の射撃は撃たない）。
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(test)]
 pub(super) fn best_shot(
     world: &World,
     player: PlayerId,
     all: &[UnitView],
     directs: &[(&UnitView, BTreeSet<Cell>)],
     occupied: &HashMap<Cell, crate::systems::movement::OccupantInfo>,
-    kills_first: bool,
-    kills_expected: bool,
 ) -> Option<(Entity, crate::components::GridPosition, Entity, u64)> {
-    best_shot_detail(
-        world,
-        player,
-        all,
-        directs,
-        occupied,
-        kills_first,
-        kills_expected,
-    )
-    .map(|c| (c.shooter, c.position, c.target, c.value))
-}
-
-/// 2砲の最小ダメージ合計で確定撃破できる敵について、両砲の他標的の機会費用合計を上回るときだけ
-/// `enables_kill = true` に昇格させ、相方の `(Entity, GridPosition)` を返す。
-/// 陣地線上の敵への単発撃破を持つ砲は引き抜かない。
-fn promote_pair_kills(
-    candidates: &mut [Shot<'_>],
-    minimums: &HashMap<(Entity, Entity), u32>,
-    direct_before: &HashMap<Entity, u64>,
-    valuer: &Valuer<'_>,
-    line_cells: &HashSet<GridPosition>,
-) -> HashMap<(Entity, Entity), (Entity, GridPosition)> {
-    let original = candidates.to_vec();
-    let has_line_solo_kill = |unit: Entity| {
-        original
-            .iter()
-            .any(|((ek, _), s, f)| s.entity == unit && *ek && line_cells.contains(&f.position))
-    };
-    /// 単発撃破を2つ取るときと2砲で1体倒すときの頭数差を反映する機会費用倍率。
-    const SOLO_KILL_OPPORTUNITY_FACTOR: u64 = 2;
-    let best_other = |unit: Entity, foe: Entity| {
-        original
-            .iter()
-            .filter(|(_, s, f)| s.entity == unit && f.entity != foe)
-            .map(|((ek, val), ..)| {
-                if *ek {
-                    val.saturating_mul(SOLO_KILL_OPPORTUNITY_FACTOR)
-                } else {
-                    *val
-                }
-            })
-            .max()
-            .unwrap_or(0)
-    };
-    let mut partners = HashMap::default();
-    for (rank, shooter, foe) in candidates.iter_mut() {
-        if rank.0
-            || direct_before.get(&foe.entity).copied().unwrap_or(0) > 0
-            || has_line_solo_kill(shooter.entity)
-        {
-            continue;
-        }
-        let first = minimums
-            .get(&(shooter.entity, foe.entity))
-            .copied()
-            .unwrap_or(0);
-        if first == 0 || first >= foe.hp {
-            continue;
-        }
-        let alt_shooter = best_other(shooter.entity, foe.entity);
-        let best_partner = original
-            .iter()
-            .filter(|(_, p, t)| {
-                p.entity != shooter.entity
-                    && t.entity == foe.entity
-                    && !has_line_solo_kill(p.entity)
-            })
-            .filter(|(_, p, _)| {
-                first.saturating_add(minimums.get(&(p.entity, foe.entity)).copied().unwrap_or(0))
-                    >= foe.hp
-            })
-            .filter_map(|(_, p, _)| {
-                let alt_partner = best_other(p.entity, foe.entity);
-                let net = valuer
-                    .foe_value(foe, foe.hp)
-                    .saturating_sub(alt_shooter.saturating_add(alt_partner));
-                (net > 0).then_some((net, p.entity, p.position))
-            })
-            .max_by_key(|(net, e, pos)| (*net, std::cmp::Reverse((pos.y, pos.x, e.to_bits()))));
-        if let Some((net, partner_entity, partner_pos)) = best_partner {
-            *rank = (true, net);
-            partners.insert((shooter.entity, foe.entity), (partner_entity, partner_pos));
-        }
-    }
-    partners
+    best_shot_detail(world, player, all, directs, occupied)
+        .map(|c| (c.shooter, c.position, c.target, c.value))
 }
 
 /// 間接部隊の最良射撃と、撃破成立フラグ・価値を返す。
@@ -490,13 +254,10 @@ pub(super) fn best_shot_detail(
     all: &[UnitView],
     directs: &[(&UnitView, BTreeSet<Cell>)],
     occupied: &HashMap<Cell, crate::systems::movement::OccupantInfo>,
-    kills_first: bool,
-    kills_expected: bool,
 ) -> Option<ShotChoice> {
     let valuer = Valuer::new(world, directs, occupied)?;
     let chart = valuer.chart;
     let mut candidates: Vec<Shot> = Vec::new();
-    let mut minimums = HashMap::<(Entity, Entity), u32>::default();
     // 敵ごとの「撃たない場合」の正味の価値は撃ち手によらないので1回だけ求める
     let mut without = HashMap::<Entity, u64>::default();
     for shooter in all
@@ -526,9 +287,6 @@ pub(super) fn best_shot_detail(
                 continue;
             }
             let minimum = indirect_base(world, shooter, foe);
-            if minimum > 0 {
-                minimums.insert((shooter.entity, foe.entity), minimum);
-            }
             let dealt = valuer.foe_value(foe, exchange.expected_damage.min(foe.hp));
             let before = *without
                 .entry(foe.entity)
@@ -546,61 +304,31 @@ pub(super) fn best_shot_detail(
                 value,
             );
             // 撃破が成立する: 乱数が最小でも1発で倒すか、撃った後に直接攻撃で倒しきれる（撃たなければ倒せない）
-            let enables_kill = kills_first
-                && before == 0
-                && (minimum >= foe.hp
-                    || after > 0
-                    // 試験: 撃った後は期待値で倒しきれれば成立とみなす
-                    || (kills_expected && {
-                        let shot = exchange.expected_damage;
-                        shot >= foe.hp
-                            || valuer.net_direct_kill_with(
-                                foe,
-                                foe.hp.saturating_sub(shot),
-                                MEAN_BONUS,
-                            ) > 0
-                    }));
+            // 削っただけの敵は修理して戻るが、撃破した敵は行動そのものがなくなるので、価値より先に比べる。
+            // 撃った後に倒しきれるかは、期待値（+5）でも認める（「撃たなければ倒せない」は確定（乱数が最小）で判定する）。
+            // 最小で判定すると、乱数次第でほぼ仕上がる射撃（例: 重自走砲の最小81でロケットが HP19 残り、
+            // 歩兵の基礎15では最小で届かないが、期待値では 86 と 20 で仕上がる）を「成立しない」とみなし、
+            // 価値の小さい確定の撃破を選んでしまう。
+            let enables_kill = before == 0
+                && (minimum >= foe.hp || after > 0 || {
+                    let shot = exchange.expected_damage;
+                    shot >= foe.hp
+                        || valuer.net_direct_kill_with(foe, foe.hp.saturating_sub(shot), MEAN_BONUS)
+                            > 0
+                });
             let rank = (enables_kill, value);
             if value > 0 {
                 candidates.push((rank, shooter, foe));
             }
         }
     }
-    let partners = if kills_first && pair_kill_enabled() {
-        let line_cells: HashSet<GridPosition> =
-            super::line_cells(world, player).into_iter().collect();
-        promote_pair_kills(&mut candidates, &minimums, &without, &valuer, &line_cells)
-    } else {
-        HashMap::default()
-    };
-    if super::meaningful_ties() {
-        return break_ties(&candidates).map(|((enables_kill, value), shooter, foe)| ShotChoice {
-            shooter: shooter.entity,
-            position: shooter.position,
-            target: foe.entity,
-            enables_kill,
-            value,
-            partner: partners.get(&(shooter.entity, foe.entity)).copied(),
-        });
-    }
-    candidates
-        .iter()
-        .enumerate()
-        .max_by_key(|(index, (rank, shooter, _))| {
-            (
-                *rank,
-                std::cmp::Reverse(shooter.entity.to_bits()),
-                std::cmp::Reverse(*index),
-            )
-        })
-        .map(|(_, ((enables_kill, value), shooter, foe))| ShotChoice {
-            shooter: shooter.entity,
-            position: shooter.position,
-            target: foe.entity,
-            enables_kill: *enables_kill,
-            value: *value,
-            partner: partners.get(&(shooter.entity, foe.entity)).copied(),
-        })
+    break_ties(&candidates).map(|((enables_kill, value), shooter, foe)| ShotChoice {
+        shooter: shooter.entity,
+        position: shooter.position,
+        target: foe.entity,
+        enables_kill,
+        value,
+    })
 }
 
 /// 生産施設上の間接部隊について、撃破が成立せず（`!enables_kill`）かつ今の空き施設だけでは
@@ -668,66 +396,36 @@ pub(super) fn vacate_for_production_if_needed(
         })
         .collect();
 
-    let needed_cost = if let Some(planned) =
-        crate::ai::v4::forced_production::planned_purchases_preview(world, player)
-    {
-        // 強制購入予定がある場合: 現在の空き施設だけで割り当てて買えない予定があり、
-        // かつ shooter の施設で生産できるものが残っていればその最大コストを返す。
-        let mut used = vec![false; free_sites.len()];
-        let mut unfilled_max_cost = 0_u32;
-        for (req_pos, unit_type, cost) in planned {
-            let mut candidates: Vec<usize> = (0..free_sites.len())
-                .filter(|&i| {
-                    !used[i] && registry.can_produce_unit(free_sites[i].1.as_str(), unit_type)
-                })
-                .collect();
-            candidates.sort_by_key(|&i| {
-                let p = free_sites[i].0;
-                (map.distance(p.x, p.y, req_pos.x, req_pos.y), p.y, p.x)
-            });
-            if let Some(&chosen) = candidates.first() {
-                used[chosen] = true;
-            } else if registry.can_produce_unit(site.terrain.as_str(), unit_type) {
-                unfilled_max_cost = unfilled_max_cost.max(cost);
-            }
-        }
-        if unfilled_max_cost == 0 {
-            return None;
-        }
-        unfilled_max_cost
-    } else {
-        // 通常 V4 生産: この施設で買える最安ユニットの資金があり、同種空き施設数が需要未満か
-        let (kind, cost) = UNIT_TYPE_MAP
-            .iter()
-            .filter(|(kind, _)| registry.can_produce_unit(site.terrain.as_str(), *kind))
-            .filter_map(|(kind, name)| {
-                registry
-                    .create_unit_stats(&UnitName((*name).to_owned()))
-                    .ok()
-                    .map(|stats| (*kind, stats.cost))
-            })
-            .min_by_key(|(_, cost)| *cost)?;
-        let funds = world
-            .get_resource::<Players>()?
-            .0
-            .iter()
-            .find(|p| p.id == player)?
-            .funds;
-        if funds < cost || cost == 0 {
-            return None;
-        }
-        let matching_free = free_sites
-            .iter()
-            .filter(|(_, terrain)| registry.can_produce_unit(terrain.as_str(), kind))
-            .count();
-        let demand = (funds / cost) as usize;
-        if matching_free >= demand {
-            return None;
-        }
-        cost
-    };
+    // この施設で買える最安ユニットの資金があり、同種空き施設数が需要未満か
+    let (kind, cost) = UNIT_TYPE_MAP
+        .iter()
+        .filter(|(kind, _)| registry.can_produce_unit(site.terrain.as_str(), *kind))
+        .filter_map(|(kind, name)| {
+            registry
+                .create_unit_stats(&UnitName((*name).to_owned()))
+                .ok()
+                .map(|stats| (*kind, stats.cost))
+        })
+        .min_by_key(|(_, cost)| *cost)?;
+    let funds = world
+        .get_resource::<Players>()?
+        .0
+        .iter()
+        .find(|p| p.id == player)?
+        .funds;
+    if funds < cost || cost == 0 {
+        return None;
+    }
+    let matching_free = free_sites
+        .iter()
+        .filter(|(_, terrain)| registry.can_produce_unit(terrain.as_str(), kind))
+        .count();
+    let demand = (funds / cost) as usize;
+    if matching_free >= demand {
+        return None;
+    }
 
-    if choice.value >= u64::from(needed_cost) {
+    if choice.value >= u64::from(cost) {
         return None;
     }
 
@@ -782,7 +480,7 @@ pub(super) fn vacate_for_production_if_needed(
 /// 射撃の候補（順位、撃ち手、標的）。
 type Shot<'a> = ((bool, u64), &'a UnitView, &'a UnitView);
 
-/// 試験（`OPENWARS_V4_MEANINGFUL_TIES=1`）: 順位が最大の射撃のうち、同点を意味のある基準で選ぶ。
+/// 順位が最大の射撃のうち、同点を意味のある基準で選ぶ。
 /// 1. 撃ち手の機会費用が小さい: その撃ち手がほかの敵を撃った場合の最良の順位が低い（ほかに撃つ先の
 ///    ない撃ち手を先に使い、ほかでも役に立つ撃ち手を残す）。
 /// 2. 標的の取り合いが少ない: その敵を撃てるほかの撃ち手が少ない（今撃たないと撃てなくなる敵を先に）。
@@ -804,12 +502,7 @@ fn break_ties<'a>(candidates: &[Shot<'a>]) -> Option<Shot<'a>> {
                 .map(|(_, s, _)| s.entity)
                 .collect::<HashSet<_>>()
                 .len();
-            (
-                opportunity,
-                others,
-                shooter.tie_rank(true),
-                foe.tie_rank(true),
-            )
+            (opportunity, others, shooter.tie_rank(), foe.tie_rank())
         })
         .copied()
 }
@@ -904,11 +597,7 @@ mod tests {
             .id()
     }
 
-    fn shoot(world: &World, kills_first: bool) -> Option<(Entity, u64)> {
-        shoot_with(world, kills_first, false)
-    }
-
-    fn shoot_with(world: &World, kills_first: bool, kills_expected: bool) -> Option<(Entity, u64)> {
+    fn shoot(world: &World) -> Option<(Entity, u64)> {
         let all = units(world, &HashSet::default());
         let occupied = occupancy(all.iter());
         let reach = |u: &UnitView| {
@@ -924,20 +613,11 @@ mod tests {
             .filter(|u| u.owner == PlayerId(1) && u.stats.min_range <= 1 && u.stats.max_range >= 1)
             .map(|u| (u, reach(u)))
             .collect::<Vec<_>>();
-        best_shot(
-            world,
-            PlayerId(1),
-            &all,
-            &directs,
-            &occupied,
-            kills_first,
-            kills_expected,
-        )
-        .map(|(_, _, target, value)| (target, value))
+        best_shot(world, PlayerId(1), &all, &directs, &occupied)
+            .map(|(_, _, target, value)| (target, value))
     }
 
-    /// 撃破を先に比べると、高価な敵を倒さずに削るより、この1発で倒せる敵を撃つ。
-    /// 価値だけで比べると、高価な敵への削りを選ぶ。
+    /// 撃破を先に比べるので、高価な敵を倒さずに削るより、この1発で倒せる敵を撃つ。
     #[test]
     fn kills_first_prefers_a_kill_over_a_larger_chip() {
         let mut world = fixture();
@@ -952,8 +632,8 @@ mod tests {
         assert!(minimum > 0);
         world.get_mut::<Health>(infantry).unwrap().current = minimum;
 
-        assert_eq!(shoot(&world, true).map(|(t, _)| t), Some(infantry));
-        assert_eq!(shoot(&world, false).map(|(t, _)| t), Some(tank));
+        assert_ne!(infantry, tank);
+        assert_eq!(shoot(&world).map(|(t, _)| t), Some(infantry));
     }
 
     /// 直接攻撃で倒しきれる敵にも、先に削ると仕上げ役が受ける反撃が減る分の価値がある。
@@ -981,14 +661,13 @@ mod tests {
         let saved = valuer.counter_value(find(foe), hp, find(finisher), tile)
             - valuer.counter_value(find(foe), hp - minimum, find(finisher), tile);
         assert!(saved > 0, "先に削ると反撃が減る");
-        let (target, value) = shoot(&world, true).expect("撃つ価値がある");
+        let (target, value) = shoot(&world).expect("撃つ価値がある");
         assert_eq!(target, foe);
         assert!(value > 0);
     }
 
     /// 撃った後の仕上げが期待値なら届く高価な敵（乱数が最小だと1足りない）と、1発で確定撃破できる
-    /// 安い敵。確定だけで判定すると安い敵を撃ち、期待値も認めると高価な敵を撃つ。
-    /// どちらも、撃たなければ直接攻撃だけでは確定で倒せない。
+    /// 安い敵。期待値も認めるので高価な敵を撃つ。どちらも、撃たなければ直接攻撃だけでは確定で倒せない。
     #[test]
     fn expected_follow_up_kill_counts_as_a_kill() {
         let mut world = fixture();
@@ -1011,10 +690,10 @@ mod tests {
         let cheap_shot = indirect_base(&world, find(shooter), find(cheap));
         world.get_mut::<Health>(cheap).unwrap().current = cheap_shot;
 
-        assert_eq!(shoot_with(&world, true, false).map(|(t, _)| t), Some(cheap));
-        assert_eq!(shoot_with(&world, true, true).map(|(t, _)| t), Some(costly));
+        assert_ne!(cheap, costly);
+        assert_eq!(shoot(&world).map(|(t, _)| t), Some(costly));
     }
-    /// 同点の決着（`OPENWARS_V4_MEANINGFUL_TIES`）のための盤面: ロケット2台と敵3体。`swap` なら部隊を
+    /// 同点の決着のための盤面: ロケット2台と敵3体。`swap` なら部隊を
     /// 作る順を入れ替える（部隊の番号が逆になる）。
     fn tie_board(swap: bool) -> (World, [Entity; 5]) {
         let mut world = fixture();
@@ -1126,7 +805,6 @@ mod tests {
             target: foe,
             enables_kill: false,
             value: 500,
-            partner: None,
         };
         let dest = vacate_for_production_if_needed(&world, PlayerId(1), &choice, &all, &occupied);
         assert!(dest.is_some());
@@ -1181,7 +859,6 @@ mod tests {
             target: foe,
             enables_kill: false,
             value: 500,
-            partner: None,
         };
         assert!(
             vacate_for_production_if_needed(
@@ -1193,84 +870,5 @@ mod tests {
             )
             .is_none()
         );
-    }
-
-    /// 2砲確定撃破は両砲の他標的の機会費用合計を上回るときだけ昇格し、
-    /// 陣地線上の敵への単発撃破を持つ砲は引き抜かない。
-    #[test]
-    fn pair_kill_checks_combined_opportunity_cost_and_solo_kills() {
-        let mut world = fixture();
-        let first = unit(&mut world, 1, UnitType::HeavySpGun, (0, 0), 100);
-        let second = unit(&mut world, 1, UnitType::HeavySpGun, (1, 0), 100);
-        let costly = unit(&mut world, 2, UnitType::Recon, (3, 2), 100);
-        let other = unit(&mut world, 2, UnitType::Infantry, (0, 3), 100);
-        let all = units(&world, &HashSet::default());
-        let view = |entity| all.iter().find(|u| u.entity == entity).unwrap();
-        let occupied = occupancy(all.iter());
-        let valuer = Valuer::new(&world, &[], &occupied).unwrap();
-        let mut minimums = HashMap::default();
-        minimums.insert((first, costly), 81);
-        minimums.insert((second, costly), 81);
-        let empty_line = HashSet::default();
-
-        // 両砲にそれぞれ 2500 の代替削りがあると、合計 5000 >= Recon価値 4000 なので昇格しない
-        let mut shots = vec![
-            ((false, 3_600), view(first), view(costly)),
-            ((false, 3_600), view(second), view(costly)),
-            ((false, 2_500), view(first), view(other)),
-            ((false, 2_500), view(second), view(other)),
-        ];
-        let partners = promote_pair_kills(
-            &mut shots,
-            &minimums,
-            &HashMap::default(),
-            &valuer,
-            &empty_line,
-        );
-        assert!(partners.is_empty());
-
-        // 単発撃破（enables_kill = true, 価値 1500）が両砲にあると、2倍の機会費用 (3000 + 3000) >= 4000 で昇格しない
-        let mut shots = vec![
-            ((false, 3_600), view(first), view(costly)),
-            ((false, 3_600), view(second), view(costly)),
-            ((true, 1_500), view(first), view(other)),
-            ((true, 1_500), view(second), view(other)),
-        ];
-        let partners = promote_pair_kills(
-            &mut shots,
-            &minimums,
-            &HashMap::default(),
-            &valuer,
-            &empty_line,
-        );
-        assert!(partners.is_empty());
-
-        // 代替が陣地線外かつ各 600（2倍で合計 2400 < 4000）なら、単発撃破より高価な2砲撃破が選ばれる
-        let mut shots = vec![
-            ((false, 3_600), view(first), view(costly)),
-            ((false, 3_600), view(second), view(costly)),
-            ((true, 600), view(first), view(other)),
-            ((true, 600), view(second), view(other)),
-        ];
-        let partners = promote_pair_kills(
-            &mut shots,
-            &minimums,
-            &HashMap::default(),
-            &valuer,
-            &empty_line,
-        );
-        assert_eq!(partners.get(&(first, costly)).map(|p| p.0), Some(second));
-
-        // other が陣地線上にあり単発撃破できるなら、引き抜かない
-        let line = HashSet::from_iter([GridPosition { x: 0, y: 3 }]);
-        let mut shots = vec![
-            ((false, 3_600), view(first), view(costly)),
-            ((false, 3_600), view(second), view(costly)),
-            ((true, 600), view(first), view(other)),
-            ((true, 600), view(second), view(other)),
-        ];
-        let partners =
-            promote_pair_kills(&mut shots, &minimums, &HashMap::default(), &valuer, &line);
-        assert!(partners.is_empty());
     }
 }

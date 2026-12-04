@@ -79,9 +79,9 @@ impl ProductionPolicy {
         }
     }
 
-    /// 小規模マップで模擬戦を使わない単一統合生産評価を使うか。`enabled` は環境変数による切替。
-    pub(in crate::ai::v4) fn unified_production(self, enabled: bool) -> bool {
-        self == Self::SmallMap && enabled
+    /// 小規模マップで模擬戦を使わない単一統合生産評価を使うか。
+    pub(in crate::ai::v4) fn unified_production(self) -> bool {
+        self == Self::SmallMap
     }
 
     pub(in crate::ai::v4) fn allocates_surplus(self) -> bool {
@@ -324,11 +324,9 @@ mod unified_production_tests {
     use super::ProductionPolicy;
 
     #[test]
-    fn unified_production_is_only_for_small_map_when_enabled() {
-        // 小規模マップかつ統合評価フラグが有効なときだけ、統合生産評価を使う。
-        assert!(ProductionPolicy::SmallMap.unified_production(true));
-        assert!(!ProductionPolicy::SmallMap.unified_production(false));
-        assert!(!ProductionPolicy::Standard.unified_production(true));
-        assert!(!ProductionPolicy::Standard.unified_production(false));
+    fn unified_production_is_only_for_small_map() {
+        // 統合生産評価は小規模マップだけで使う。
+        assert!(ProductionPolicy::SmallMap.unified_production());
+        assert!(!ProductionPolicy::Standard.unified_production());
     }
 }

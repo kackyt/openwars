@@ -30,17 +30,13 @@ use bevy_ecs::prelude::Entity;
 
 #[path = "balanced.rs"]
 mod balanced;
-pub(in crate::ai::v4) use balanced::balanced_prod_enabled;
 
-#[path = "front_first.rs"]
-mod front_first;
-pub(in crate::ai::v4) use front_first::front_first_enabled;
-
-/// 占領フェーズ後の戦闘生産割り当てモード。
+/// 占領フェーズ後の戦闘生産割り当てモード。本番はバランス型だけを使う。
+/// 旧配分（`Legacy`）は、バランス型が敵に陸路で届かない盤面で使う戦闘フェーズの単体テスト用。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum CombatAllocationMode {
+    #[cfg(test)]
     Legacy,
-    FrontFirst,
     Balanced,
 }
 
@@ -227,32 +223,14 @@ pub(in crate::ai::v4) fn plan_unified_production(
     allow_structural_slots: bool,
     _recent_enemy: &[(u32, UnitType)],
 ) -> (Vec<PlannedProduction>, ProductionPlanTrace) {
-    let mode = if front_first_enabled() {
-        CombatAllocationMode::FrontFirst
-    } else if balanced_prod_enabled() {
-        CombatAllocationMode::Balanced
-    } else {
-        CombatAllocationMode::Legacy
-    };
-    plan_unified_production_with_mode(scan, extras, player_id, turn, allow_structural_slots, mode)
-}
-
-/// `plan_unified_production` の互換入口。`front_first` で占領の段の後の割り当て方を選ぶ（テストからも直接選べる）。
-#[cfg(test)]
-pub(super) fn plan_unified_production_with(
-    scan: &BoardScan,
-    extras: &UnifiedBoardExtras,
-    player_id: PlayerId,
-    turn: u32,
-    allow_structural_slots: bool,
-    front_first: bool,
-) -> (Vec<PlannedProduction>, ProductionPlanTrace) {
-    let mode = if front_first {
-        CombatAllocationMode::FrontFirst
-    } else {
-        CombatAllocationMode::Legacy
-    };
-    plan_unified_production_with_mode(scan, extras, player_id, turn, allow_structural_slots, mode)
+    plan_unified_production_with_mode(
+        scan,
+        extras,
+        player_id,
+        turn,
+        allow_structural_slots,
+        CombatAllocationMode::Balanced,
+    )
 }
 
 /// 戦闘フェーズの割り当てモードを明示指定して統合生産を実行する本体（テストからも直接選べる）。
@@ -358,16 +336,7 @@ pub(super) fn plan_unified_production_with_mode(
                 );
             }
         }
-        CombatAllocationMode::FrontFirst => {
-            front_first::allocate_front_first_phase(
-                &mut alloc,
-                extras,
-                &free_facilities,
-                &available_types,
-                &profiles,
-                &threat_ctx,
-            );
-        }
+        #[cfg(test)]
         CombatAllocationMode::Legacy => {
             allocate_legacy_combat_phases(
                 &mut alloc,
@@ -442,7 +411,6 @@ fn allocate_legacy_combat_phases(
     // Phase 3 & Phase 4: 前衛安全チェックと間接火網枠（安全な射点・有効目標があるとき）
     allocate_indirect_phase(
         alloc,
-        extras,
         free_facilities,
         available_types,
         profiles,
@@ -645,7 +613,6 @@ fn allocate_anti_air_phase(
         })
         .collect();
 
-    let use_aa_loss_cost = std::env::var_os("OPENWARS_V4_AA_LOSS_COST").is_some();
     while deficit > 0 && purchased_this_turn < max_purchases_this_turn {
         let mut best_choice: Option<AntiAirCandidate<'_>> = None;
 
@@ -709,8 +676,7 @@ fn allocate_anti_air_phase(
                         } else {
                             continue;
                         };
-                        let loss = if use_aa_loss_cost { 0 } else { stats.cost };
-                        (rt, loss)
+                        (rt, stats.cost)
                     } else {
                         let best_adj = map
                             .get_adjacent(et.pos_proj.x, et.pos_proj.y)
@@ -731,30 +697,18 @@ fn allocate_anti_air_phase(
                             .min_by_key(|&(t, tdef, adj)| {
                                 (t, std::cmp::Reverse(tdef), adj.y, adj.x)
                             });
-                        let Some((mt, atk_def, atk_tile)) = best_adj else {
+                        let Some((mt, atk_def, _)) = best_adj else {
                             continue;
                         };
                         let counter_dmg = direct_counter_damage(scan, et, stats, atk_def);
                         if counter_dmg >= FULL_UNIT_HP {
                             continue;
                         }
-                        if use_aa_loss_cost {
-                            let exposed_1t = aa_exposed_1t_damage_pct(
-                                scan, profiles, threat_ctx, ut, atk_tile, atk_def, et,
-                            );
-                            let loss_pct = counter_dmg.saturating_add(exposed_1t).min(FULL_UNIT_HP);
-                            let mut loss = stats.cost.saturating_mul(loss_pct) / FULL_UNIT_HP;
-                            if loss_pct >= 80 {
-                                loss = loss.saturating_add(stats.cost);
-                            }
-                            (mt.max(1), loss)
-                        } else {
-                            (mt.max(1), stats.cost)
-                        }
+                        (mt.max(1), stats.cost)
                     };
                     let strikes_to_kill = rem_hp.div_ceil(dmg.max(1));
                     let total_turns = ready_turns.saturating_add(strikes_to_kill);
-                    // 撃墜までに敵航空機が与える期待損害額 ＋ 資産損耗（既定オフ時は購入額）を最小化する
+                    // 撃墜までに敵航空機が与える期待損害額 ＋ 資産損耗（購入額）を最小化する
                     let expected_loss_until_kill_gold =
                         enemy_air_dmg_gold_per_turn[ei].saturating_mul(total_turns);
                     let total_cost_gold =
@@ -1217,12 +1171,11 @@ fn allocate_capture_and_airlift_phase(
             !alloc.used_facs.contains(&fac) && is_ground_fac(terrain, &scan.master_data)
         })
         .count();
-    // 試験スイッチ（既定オフ）: 接敵前（次の敵手番にどの敵も自軍の部隊・拠点の隣へ入れない）は、
+    // バランス型では、接敵前（次の敵手番にどの敵も自軍の部隊・拠点の隣へ入れない）は、
     // 戦闘用の工場と資金を確保せず、空き工場を占領要員に回す（確保した資金で毎手番装甲車を買い、
     // 占領要員が足りなくなるのを避ける）。
-    let precontact_no_reserve = (disable_precontact_reserve
-        || std::env::var_os("OPENWARS_V4_NO_PRECONTACT_COMBAT_RESERVE").is_some())
-        && !enemy_can_reach_own_side_next_turn(scan, extras, threat_ctx);
+    let precontact_no_reserve =
+        disable_precontact_reserve && !enemy_can_reach_own_side_next_turn(scan, extras, threat_ctx);
     let reserve_combat_fac = usize::from(
         !scan.enemy_units.is_empty() && free_ground_fac_cnt >= 2 && !precontact_no_reserve,
     );
@@ -1403,56 +1356,6 @@ fn allocate_capture_and_airlift_phase(
     }
 }
 
-/// 試験スイッチ `OPENWARS_V4_ROLE_INDIRECT`（既定オフ）: 間接フェーズを「線の後ろから一方的に撃つ」役割で決める。
-/// 門数の上限・1 手番 1 門・価格の門の代わりに、線が埋まっていることと、安全で目標のある射点の空きで止める。
-pub(super) fn role_indirect_enabled() -> bool {
-    std::env::var_os("OPENWARS_V4_ROLE_INDIRECT").is_some()
-}
-
-/// 試験スイッチ `OPENWARS_V4_ROLE_DIRECT`（既定オフ）: 直接戦闘フェーズの歩兵を線と敵歩兵に見合う頭数までにし、
-/// 空港を地上工場の後に回して、航空部隊は線の後ろの間接が撃てていない敵の間接部隊を狙うときだけ買う。
-pub(super) fn role_direct_enabled() -> bool {
-    std::env::var_os("OPENWARS_V4_ROLE_DIRECT").is_some()
-}
-
-/// 役割で決める生産で歩兵が足りない数: 目標の頭数（守る必要のある線のマス数・敵の歩兵の数・
-/// これまでの手番の始めに持っていた歩兵の最大のうち最も大きい値）から、
-/// 今いる歩兵とこの手番に買った歩兵を引いた数。
-fn foot_shortfall(
-    alloc: &AllocationContext<'_>,
-    extras: &UnifiedBoardExtras,
-    available_types: &[(UnitType, &UnitStats)],
-) -> usize {
-    // 盤面にいる敵の歩兵すべて（遠くの部隊も前線へ来る頭数として数える）
-    let enemy_foot = alloc
-        .scan
-        .enemy_units
-        .iter()
-        .filter(|e| e.stats.movement_type == MovementType::Infantry)
-        .count();
-    let target = extras
-        .needed_line_cells
-        .max(enemy_foot)
-        .max(extras.foot_peak);
-    let own_foot = alloc
-        .scan
-        .my_units
-        .iter()
-        .filter(|u| u.stats.movement_type == MovementType::Infantry)
-        .count();
-    let bought_foot = alloc
-        .commands
-        .iter()
-        .filter(|p| {
-            available_types
-                .iter()
-                .find(|(ut, _)| *ut == p.command.unit_type)
-                .is_some_and(|(_, s)| s.movement_type == MovementType::Infantry)
-        })
-        .count();
-    target.saturating_sub(own_foot + bought_foot)
-}
-
 /// 地上の直接部隊（間接・航空・艦船以外）か。
 fn is_ground_direct(profiles: &WeaponProfileTable, stats: &UnitStats) -> bool {
     !profiles.is_indirect(stats.unit_type)
@@ -1469,112 +1372,23 @@ const MAX_INDIRECT_UNITS: usize = 4;
 /// Phase 3 & Phase 4: 前衛安全条件を満たし安全な射点と有効目標がある場合のみ間接火網を 1 門割り当てる。
 fn allocate_indirect_phase(
     alloc: &mut AllocationContext<'_>,
-    extras: &UnifiedBoardExtras,
     free_facilities: &[(GridPosition, Terrain)],
     available_types: &[(UnitType, &UnitStats)],
     profiles: &WeaponProfileTable,
     threat_ctx: &ThreatContext,
 ) {
     let scan = alloc.scan;
-    let role = role_indirect_enabled();
     if threat_ctx.enemies.is_empty() {
         return;
     }
-    if role {
-        // 線の後ろから撃つ前提: 守る必要のある線のマスを、今いる地上の直接部隊で埋められること
-        let ground_direct = scan
-            .my_units
-            .iter()
-            .filter(|u| is_ground_direct(profiles, &u.stats))
-            .count();
-        if ground_direct < extras.needed_line_cells {
-            return;
-        }
-    } else {
-        if alloc.my_indirect_cnt >= MAX_INDIRECT_UNITS {
-            return;
-        }
-        // 既存間接が前衛比上限に達している（砲1門あたり前衛2体未満になる）場合は新規追加しない
-        if alloc.my_direct_cnt < (alloc.my_indirect_cnt + 1) * MIN_SCREEN_UNITS_PER_INDIRECT {
-            return;
-        }
+    if alloc.my_indirect_cnt >= MAX_INDIRECT_UNITS {
+        return;
     }
-    // 役割モード: 新しい砲の目標は、前線の歩兵では手当てできない敵だけ。歩兵以外の地上部隊（車両・間接）は常に、
-    // 敵の歩兵は、敵の歩兵が自軍の歩兵より多い（前線の歩兵だけでは押し返せない）ときだけ。
-    // 前線の歩兵が押されている: 敵の歩兵が次の手番に自軍の部隊へ攻撃できる距離にいて（接敵している）、
-    // 盤面の敵の歩兵が自軍の歩兵より多い。このときだけ、敵の歩兵も新しい砲の目標にする
-    // （人間は T7 に「やられた歩兵の補充と敵の歩兵の数を見て」ロケットを買った。接敵前の T4 は車両を狙う重自走砲）
-    let foot_outnumbered = {
-        let own = scan
-            .my_units
-            .iter()
-            .filter(|u| u.stats.movement_type == MovementType::Infantry)
-            .count();
-        let enemy = scan
-            .enemy_units
-            .iter()
-            .filter(|e| e.stats.movement_type == MovementType::Infantry)
-            .count();
-        let foot_contact = threat_ctx.live_reaches.iter().any(|lr| {
-            lr.unit.stats.movement_type == MovementType::Infantry
-                && scan.my_units.iter().any(|u| {
-                    scan.map
-                        .get_adjacent(u.pos.x, u.pos.y)
-                        .into_iter()
-                        .any(|(ax, ay)| lr.reach_1t.contains(GridPosition { x: ax, y: ay }))
-                })
-        });
-        foot_contact && enemy > own
-    };
-    let front_cannot_handle =
-        |et: &crate::ai::v4::unified_production::threats::ObservedEnemy| -> bool {
-            !et.is_air && (et.stats.movement_type != MovementType::Infantry || foot_outnumbered)
-        };
-    if role {
-        // 既に置いてある間接部隊は、次の手番までに撃てる位置へ行ける（移動力＋最大射程の距離にいる）目標のうち
-        // 最も削れる 1 体を撃つとみなし、
-        // その分を目標の残り HP から先に引く（既存の部隊で足りる目標には新しい砲を足さない）
-        for u in scan.my_units.iter() {
-            if !profiles.is_indirect(u.stats.unit_type)
-                || !can_hit_ground(&scan.damage_chart, u.stats.unit_type)
-            {
-                continue;
-            }
-            let best = threat_ctx
-                .enemies
-                .iter()
-                .enumerate()
-                .filter(|(ei, et)| alloc.enemy_rem_hp[*ei] > 0 && front_cannot_handle(et))
-                .filter_map(|(ei, et)| {
-                    let d = scan.map.distance(u.pos.x, u.pos.y, et.pos0.x, et.pos0.y);
-                    if d > u.stats.max_movement.saturating_add(u.stats.max_range) {
-                        return None;
-                    }
-                    let d = d.clamp(u.stats.min_range, u.stats.max_range);
-                    let dmg = expected_damage(
-                        &scan.damage_chart,
-                        profiles,
-                        u.stats.unit_type,
-                        u.hp,
-                        (u.stats.max_ammo1, u.stats.max_ammo2),
-                        et.stats.unit_type,
-                        et.def0,
-                        d,
-                        false,
-                    )
-                    .min(alloc.enemy_rem_hp[ei]);
-                    (dmg > 0).then_some((dmg, ei))
-                })
-                .max_by_key(|&(dmg, ei)| (dmg, std::cmp::Reverse(ei)));
-            if let Some((dmg, ei)) = best {
-                alloc.enemy_rem_hp[ei] -= dmg;
-                alloc.assigned_enemy_counts[ei] += 1;
-            }
-        }
+    // 既存間接が前衛比上限に達している（砲1門あたり前衛2体未満になる）場合は新規追加しない
+    if alloc.my_direct_cnt < (alloc.my_indirect_cnt + 1) * MIN_SCREEN_UNITS_PER_INDIRECT {
+        return;
     }
-    // 役割モードでは、射点と目標が残る限り 1 手番に複数門を買う（選んだ射点は次の候補から外す）
-    let mut taken_anchors: HashSet<GridPosition> = HashSet::default();
-    loop {
+    {
         let map = &scan.map;
         let chart = &scan.damage_chart;
         let total_ground_facs = threat_ctx.ground_facility_set.len();
@@ -1618,51 +1432,37 @@ fn allocate_indirect_phase(
             if !profiles.is_indirect(ut) || !can_hit_ground(chart, ut) || stats.cost == 0 {
                 continue;
             }
-            if role {
-                // 役割モード: 価格の門は使わず、線と補充の歩兵の分（残りの地上工場の口数まで）を残して買えるかを見る
-                let foot_reserve = min_ground_cost.saturating_mul(
-                    foot_shortfall(alloc, extras, available_types)
-                        .min(free_ground_fac_cnt.saturating_sub(1)) as u32,
-                );
-                if stats.cost.saturating_add(foot_reserve) > alloc.rem_funds
-                    || (is_immobile_unit(stats) && free_ground_fac_cnt < 2)
-                {
-                    continue;
-                }
+            // Phase 3 前衛安全チェック：数的劣勢時は残資金の過半を使う高価間接を買わない
+            if outnumbered
+                && (stats.cost.saturating_mul(2) > alloc.rem_funds
+                    || stats.cost.saturating_add(min_ground_cost) > alloc.rem_funds)
+            {
+                continue;
+            }
+            // 数が同等以下の場合も、高価な間接1門で全予算を使い切って残りの空き地上工場をすべて遊ばせないよう、
+            // 空き地上工場が2つ以上ある場合は少なくとも残りの空き地上工場数（上限3）分の最低地上兵生産費を残す。
+            // また、敵に直接戦闘車両（戦車以上）が1両もおらず歩兵・間接中心の段階では、残資金の過半を1門の間接砲に投じない。
+            let has_enemy_heavy_armor = threat_ctx
+                .enemies
+                .iter()
+                .any(|e| !e.is_indirect && !e.is_air && e.stats.cost >= 10_000);
+            if !has_enemy_heavy_armor && stats.cost.saturating_mul(2) > alloc.rem_funds {
+                continue;
+            }
+            let min_remaining_ground_fills = if outnumbered || free_ground_fac_cnt >= 3 {
+                (free_ground_fac_cnt.saturating_sub(1).min(3)) as u32
             } else {
-                // Phase 3 前衛安全チェック：数的劣勢時は残資金の過半を使う高価間接を買わない
-                if outnumbered
-                    && (stats.cost.saturating_mul(2) > alloc.rem_funds
-                        || stats.cost.saturating_add(min_ground_cost) > alloc.rem_funds)
-                {
-                    continue;
-                }
-                // 数が同等以下の場合も、高価な間接1門で全予算を使い切って残りの空き地上工場をすべて遊ばせないよう、
-                // 空き地上工場が2つ以上ある場合は少なくとも残りの空き地上工場数（上限3）分の最低地上兵生産費を残す。
-                // また、敵に直接戦闘車両（戦車以上）が1両もおらず歩兵・間接中心の段階では、残資金の過半を1門の間接砲に投じない。
-                let has_enemy_heavy_armor = threat_ctx
-                    .enemies
-                    .iter()
-                    .any(|e| !e.is_indirect && !e.is_air && e.stats.cost >= 10_000);
-                if !has_enemy_heavy_armor && stats.cost.saturating_mul(2) > alloc.rem_funds {
-                    continue;
-                }
-                let min_remaining_ground_fills = if outnumbered || free_ground_fac_cnt >= 3 {
-                    (free_ground_fac_cnt.saturating_sub(1).min(3)) as u32
-                } else {
-                    0
-                };
-                if stats
-                    .cost
-                    .saturating_add(min_ground_cost.saturating_mul(min_remaining_ground_fills))
-                    > alloc.rem_funds
-                {
-                    continue;
-                }
-                let immobile = is_immobile_unit(stats);
-                if immobile && free_ground_fac_cnt < 2 {
-                    continue;
-                }
+                0
+            };
+            if stats
+                .cost
+                .saturating_add(min_ground_cost.saturating_mul(min_remaining_ground_fills))
+                > alloc.rem_funds
+            {
+                continue;
+            }
+            if is_immobile_unit(stats) && free_ground_fac_cnt < 2 {
+                continue;
             }
             let immobile = is_immobile_unit(stats);
 
@@ -1700,9 +1500,6 @@ fn allocate_indirect_phase(
                 if is_immobile_unit(stats) && threat_ctx.ground_facility_set.contains(&fpos) {
                     continue;
                 }
-                if taken_anchors.contains(&fpos) {
-                    continue;
-                }
                 let tile_threat = threat_ctx.firing_tile_threat(scan, profiles, fpos, stats);
                 // 1T 敵直接被弾があるタイル、または対砲兵で即死圏のタイルは拒否
                 if tile_threat.direct_1t_dmg > 0 || tile_threat.counter_battery_dmg >= 60 {
@@ -1725,7 +1522,7 @@ fn allocate_indirect_phase(
 
                 for (ei, et) in threat_ctx.enemies.iter().enumerate() {
                     let rem_hp = alloc.enemy_rem_hp[ei];
-                    if rem_hp == 0 || (role && !front_cannot_handle(et)) {
+                    if rem_hp == 0 {
                         continue;
                     }
                     // 移動を伴う間接配置 (delay > 0) では移動後攻撃不可ルールのために初撃が 2T 後となり、
@@ -1794,9 +1591,7 @@ fn allocate_indirect_phase(
                 let off_facility = !threat_ctx.ground_facility_set.contains(&fpos);
                 // 生産施設ではない補給都市（補給砲座）から射撃できる配置は毎ターン弾薬・HP補給と地形防御30%を得られるため遅延ペナルティを軽減する
                 let delay_weight = if is_supply && off_facility { 5 } else { 15 };
-                // 役割モード: 1 門は 1 手番に 1 回しか撃たないので、射程内の合計ではなく最も削れる 1 体の値で比べる
-                let shot_value = if role { max_single_dmg } else { weighted_dmg };
-                let eff_score = shot_value * 100 / (100 + delay * delay_weight);
+                let eff_score = weighted_dmg * 100 / (100 + delay * delay_weight);
                 let cand_key = (eff_score, is_supply, off_facility, u32::MAX - delay);
                 let replace = best_indirect.as_ref().is_none_or(|b| {
                     let b_key = (
@@ -1831,7 +1626,6 @@ fn allocate_indirect_phase(
         {
             let fac = chosen.fac;
             let anchor = chosen.fpos;
-            taken_anchors.insert(anchor);
             let stats = chosen.stats;
             let best_ei = chosen.best_ei;
             let dep = PlannedDeployment {
@@ -1878,9 +1672,6 @@ fn allocate_indirect_phase(
                 alloc.assigned_enemy_counts[best_ei] += 1;
             }
         }
-        if !role {
-            return;
-        }
     }
 }
 
@@ -1926,24 +1717,7 @@ fn allocate_direct_combat_phase(
             })
             .unwrap_or(0)
     };
-    let role = role_direct_enabled();
-    if role {
-        // 役割モード: 地上工場を先に処理し、空港は残りの資金で最後に回す
-        rem_facs
-            .sort_by_key(|&(fac, _, is_air_fac)| (is_air_fac, dist_to_front(fac), fac.y, fac.x));
-    } else {
-        rem_facs
-            .sort_by_key(|&(fac, _, is_air_fac)| (!is_air_fac, dist_to_front(fac), fac.y, fac.x));
-    }
-    // 役割モード: 線の後ろの自軍間接が今の位置から撃てる敵（敵の間接部隊のうち、航空部隊で狙う必要がないもの）
-    let covered_by_own_indirect = |et_pos: GridPosition| -> bool {
-        scan.my_units.iter().any(|u| {
-            profiles.is_indirect(u.stats.unit_type) && can_hit_ground(chart, u.stats.unit_type) && {
-                let d = map.distance(u.pos.x, u.pos.y, et_pos.x, et_pos.y);
-                d >= u.stats.min_range && d <= u.stats.max_range
-            }
-        })
-    };
+    rem_facs.sort_by_key(|&(fac, _, is_air_fac)| (!is_air_fac, dist_to_front(fac), fac.y, fac.x));
 
     // 最安価な対地地上戦闘兵コスト（多工場時・頭数不足時の残スロット確保基準）
     let min_ground_cost = available_types
@@ -2027,61 +1801,7 @@ fn allocate_direct_combat_phase(
         let any_enemy_left = alloc.enemy_rem_hp.iter().any(|&h| h > 0);
 
         let mut best_cand: Option<DirectCandidate<'_>> = None;
-        // 役割モード: 歩兵は線と敵の歩兵に見合う頭数まで
-        let foot_need = if role {
-            foot_shortfall(alloc, extras, available_types)
-        } else {
-            0
-        };
-        let foot_full = role && foot_need == 0;
-        // 役割モード: 歩兵が足りなければ、この工場で作れる最安の歩兵を先に買う（線と補充は採点より先）
-        if foot_need > 0
-            && let Some(&(_, stats)) = available_types
-                .iter()
-                .filter(|(ut, s)| {
-                    s.movement_type == MovementType::Infantry
-                        && s.cost > 0
-                        && s.cost <= alloc.rem_funds
-                        && scan.can_produce(terrain, *ut)
-                })
-                .min_by_key(|(ut, s)| (s.cost, ut.as_str()))
-        {
-            let anchor = threat_ctx
-                .enemies
-                .iter()
-                .map(|e| e.pos_proj)
-                .min_by_key(|p| map.distance(fac.x, fac.y, p.x, p.y))
-                .unwrap_or_else(|| nearest_open_property_or(scan, fac));
-            let dep = PlannedDeployment {
-                anchor,
-                staging_anchor: anchor,
-                posture: deployment::DeploymentPosture::Execute,
-                slot_kind: SlotKind::Combat,
-                priority_enemies: Vec::new(),
-                threat_horizon: 4,
-                forecast: deployment::DeploymentForecast::default(),
-                plan_step: None,
-                operation_binding: None,
-            };
-            alloc.record_purchase(
-                PurchaseOrder {
-                    fac,
-                    stats,
-                    role: SlotKind::Combat,
-                    purpose: PurchasePurpose::ImmediateReinforcement,
-                    op_anchor: anchor,
-                    deployment: Some(dep),
-                    capture_intent: None,
-                },
-                profiles,
-            );
-            continue;
-        }
-
         for &(ut, stats) in available_types {
-            if foot_full && stats.movement_type == MovementType::Infantry {
-                continue;
-            }
             if stats.cost == 0
                 || stats.cost > max_spend
                 || !scan.can_produce(terrain, ut)
@@ -2173,17 +1893,6 @@ fn allocate_direct_combat_phase(
                 if deal == 0 {
                     continue;
                 }
-                // 役割モード: 航空部隊は、自軍の間接が今撃てない敵の間接部隊だけを狙う
-                if role && is_air && !(et.is_indirect && !covered_by_own_indirect(et.pos0)) {
-                    continue;
-                }
-                // 役割モード: 地上の直接部隊は、前線の歩兵で手当てできない敵（歩兵以外の地上部隊）だけを狙う
-                if role
-                    && !is_air
-                    && (et.is_air || et.stats.movement_type == MovementType::Infantry)
-                {
-                    continue;
-                }
                 let best_adj = map
                     .get_adjacent(et.pos_proj.x, et.pos_proj.y)
                     .into_iter()
@@ -2204,10 +1913,6 @@ fn allocate_direct_combat_phase(
                 let Some((move_turns, atk_def, atk_tile)) = best_adj else {
                     continue;
                 };
-                // 役割モード: 地上の直接部隊は、次の手番に隣へ届く前線の敵だけを狙う（敵陣奥の敵は航空部隊の役目）
-                if role && !is_air && move_turns > 1 {
-                    continue;
-                }
 
                 // 航空ユニットは攻撃対象（`et`）を今回の攻撃（`deal`）で削った・撃破した後の盤面において、
                 // 攻撃地点周囲で 1T 以内に残存敵から受ける対空／迎撃ダメージ合計が重大（>= 80%）なら特攻出撃させない。
@@ -2268,8 +1973,7 @@ fn allocate_direct_combat_phase(
                     }
                 }
 
-                let rem_hp = if any_enemy_left || role {
-                    // 役割モード: 既存・購入済みの部隊で足りている（残り HP がない）敵には重ねて買わない
+                let rem_hp = if any_enemy_left {
                     alloc.enemy_rem_hp[ei]
                 } else {
                     et.hp / (1 + alloc.assigned_enemy_counts[ei] as u32)
@@ -2306,10 +2010,6 @@ fn allocate_direct_combat_phase(
             }
 
             if best_target_score <= 0.0 {
-                // 役割モード: 歩兵の補充以外の穴埋めはしない（残りの資金は次の手番へ残す）
-                if role {
-                    continue;
-                }
                 // 既存の有利目標がない場合でも頭数劣勢または多工場時は廉価前衛で埋める
                 if alloc.my_direct_cnt >= threat_ctx.e_direct_cnt && stats.cost > min_ground_cost {
                     continue;
@@ -2672,45 +2372,4 @@ fn nearest_open_property_or(scan: &BoardScan, fallback_origin: GridPosition) -> 
         })
         .copied()
         .unwrap_or(fallback_origin)
-}
-
-/// 対空ユニットが射撃位置で次の敵ターンに受ける 1T 集中被弾ダメージ合計（%）を見積もる。
-fn aa_exposed_1t_damage_pct(
-    scan: &BoardScan,
-    profiles: &WeaponProfileTable,
-    threat_ctx: &ThreatContext,
-    ut: UnitType,
-    atk_tile: GridPosition,
-    atk_def: u32,
-    target_enemy: &super::threats::ObservedEnemy,
-) -> u32 {
-    let map = &scan.map;
-    let chart = &scan.damage_chart;
-    threat_ctx
-        .live_reaches
-        .iter()
-        .filter_map(|lr| {
-            let eu = lr.unit.stats.unit_type;
-            if lr.unit.pos == target_enemy.pos0 && lr.unit.entity == target_enemy.entity {
-                return None;
-            }
-            let edist = if profiles.is_indirect(eu) {
-                let d = map.distance(lr.unit.pos.x, lr.unit.pos.y, atk_tile.x, atk_tile.y);
-                (d >= lr.unit.stats.min_range && d <= lr.unit.stats.max_range).then_some(d)
-            } else if lr.unit.stats.movement_type == MovementType::Air {
-                (map.distance(lr.unit.pos.x, lr.unit.pos.y, atk_tile.x, atk_tile.y)
-                    <= lr.unit.stats.max_movement.saturating_add(1))
-                .then_some(1)
-            } else {
-                map.get_adjacent(atk_tile.x, atk_tile.y)
-                    .into_iter()
-                    .any(|(ax, ay)| lr.reach_1t.contains(GridPosition { x: ax, y: ay }))
-                    .then_some(1)
-            }?;
-            let d = expected_damage(
-                chart, profiles, eu, lr.unit.hp, lr.ammo, ut, atk_def, edist, false,
-            );
-            (d > 0).then_some(d)
-        })
-        .sum()
 }

@@ -13,9 +13,7 @@ mod tests;
 
 pub(in crate::ai::v4) use scoring::plan_unified_production;
 #[cfg(test)]
-use scoring::{
-    CombatAllocationMode, plan_unified_production_with, plan_unified_production_with_mode,
-};
+use scoring::{CombatAllocationMode, plan_unified_production_with_mode};
 
 use crate::ai::v4::BoardScan;
 use crate::collections::HashMap;
@@ -64,31 +62,23 @@ pub(in crate::ai::v4) fn collect_board_extras(
     for (entity, ammo) in ammo_query.iter(world) {
         extras.unit_ammo.insert(entity, (ammo.ammo1, ammo.ammo2));
     }
-    // 役割・バランス型の生産では、線を埋める歩兵の数と頭数基準のため必要情報を収集する
-    if scoring::role_indirect_enabled()
-        || scoring::role_direct_enabled()
-        || scoring::front_first_enabled()
-        || scoring::balanced_prod_enabled()
-    {
-        let cells = crate::ai::v4::capture_completion::line_cells(world, player_id);
-        extras.needed_line_cells =
-            crate::ai::v4::capture_completion::line_need::needed_cells(world, player_id, &cells)
-                .len();
-        // 今持っている歩兵（移動タイプが歩兵の部隊）を数え、これまでの最大を更新する
-        let foot_now = {
-            let mut q =
-                world.query::<(&crate::components::Faction, &crate::components::UnitStats)>();
-            q.iter(world)
-                .filter(|(f, s)| {
-                    f.0 == player_id && s.movement_type == crate::resources::MovementType::Infantry
-                })
-                .count()
-        };
-        let mut peaks = world.get_resource_or_insert_with(RoleFootPeak::default);
-        let peak = peaks.0.entry(player_id).or_insert(0);
-        *peak = (*peak).max(foot_now);
-        extras.foot_peak = *peak;
-    }
+    // バランス型の生産では、線を埋める歩兵の数と頭数基準のため必要情報を収集する
+    let cells = crate::ai::v4::capture_completion::line_cells(world, player_id);
+    extras.needed_line_cells =
+        crate::ai::v4::capture_completion::line_need::needed_cells(world, player_id, &cells).len();
+    // 今持っている歩兵（移動タイプが歩兵の部隊）を数え、これまでの最大を更新する
+    let foot_now = {
+        let mut q = world.query::<(&crate::components::Faction, &crate::components::UnitStats)>();
+        q.iter(world)
+            .filter(|(f, s)| {
+                f.0 == player_id && s.movement_type == crate::resources::MovementType::Infantry
+            })
+            .count()
+    };
+    let mut peaks = world.get_resource_or_insert_with(RoleFootPeak::default);
+    let peak = peaks.0.entry(player_id).or_insert(0);
+    *peak = (*peak).max(foot_now);
+    extras.foot_peak = *peak;
     extras
 }
 

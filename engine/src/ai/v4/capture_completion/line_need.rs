@@ -1,4 +1,4 @@
-//! 陣地線のマスを守る必要があるか（試験スイッチ `OPENWARS_V4_LINE_NEED=1`、既定オフ）。
+//! 陣地線のマスを守る必要があるか。
 //!
 //! 陣地線のマスを守る必要があるのは、そのマスを空けたら次の敵手番に敵の地上部隊が入れるときだけ。
 //! 人間戦では、森は攻撃する位置として使われ（森へ入る手の8割は攻撃）、守る必要のない森に
@@ -17,10 +17,6 @@ use crate::components::{GridPosition, PlayerId};
 use crate::resources::Map;
 use crate::resources::master_data::MasterDataRegistry;
 use bevy_ecs::prelude::*;
-
-pub(crate) fn enabled() -> bool {
-    std::env::var("OPENWARS_V4_LINE_NEED").as_deref() == Ok("1")
-}
 
 /// 直前に求めた判定（同じ盤面・同じプレイヤー・同じマスなら使い回す）。
 /// 1手の中で、占領・陣地線の割当と要地評価が同じ盤面で同じ判定をするため。
@@ -59,7 +55,7 @@ pub(crate) fn refresh(world: &mut World, player: PlayerId) {
         world.get_resource::<MasterDataRegistry>(),
     ) {
         (Some(map), Some(registry)) => {
-            let capturing = capturing_enemies(world, &all, player);
+            let capturing = capturing_units(world, &all, player);
             needed_among(map, registry, &all, player, &cells, &capturing)
         }
         _ => HashSet::default(),
@@ -94,22 +90,13 @@ pub(crate) fn needed_cells(
     ) else {
         return HashSet::default();
     };
-    let capturing = capturing_enemies(world, &all, player);
+    let capturing = capturing_units(world, &all, player);
     needed_among(map, registry, &all, player, cells, &capturing)
 }
 
-/// 試験（`OPENWARS_V4_LINE_NEED_IGNORE_CAPTURING=1`）: 占領中の敵（自分の所有でない拠点の上にいる敵の部隊）。
-/// 占領は続けないと進まないので、次の手番も占領を続けて陣地線へは来ないとみなす（人間戦 T3: 敵の部隊は
-/// 軽戦車1台を除いて敵陣の拠点の上で占領中で、人間は守る必要のある森7マスを空けて歩兵10体すべてで占領した。
-/// 次の敵手番に敵は森へ入らなかった）。オフなら空。
-fn capturing_enemies(world: &World, all: &[UnitView], player: PlayerId) -> HashSet<Entity> {
-    if std::env::var("OPENWARS_V4_LINE_NEED_IGNORE_CAPTURING").as_deref() != Ok("1") {
-        return HashSet::default();
-    }
-    capturing_units(world, all, player)
-}
-
-/// 自分の所有でない拠点の上にいる、占領できる敵の部隊。
+/// 自分の所有でない拠点の上にいる、占領できる敵の部隊（占領中の敵）。占領は続けないと進まないので、
+/// 次の手番も占領を続けて陣地線へは来ないとみなす（人間戦 T3: 敵の部隊は軽戦車1台を除いて敵陣の拠点の上で
+/// 占領中で、人間は守る必要のある森7マスを空けて歩兵10体すべてで占領した。次の敵手番に敵は森へ入らなかった）。
 fn capturing_units(world: &World, all: &[UnitView], player: PlayerId) -> HashSet<Entity> {
     let owners = world
         .iter_entities()

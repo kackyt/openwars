@@ -1,4 +1,4 @@
-//! 統合生産のバランス型戦闘配分（既定オン、`OPENWARS_V4_BALANCED_PROD=0` で旧配分へ戻せる）:
+//! 統合生産のバランス型戦闘配分:
 //! 森の維持（歩兵頭数・空き工場活用）と高火力専門兵器（対空ミサイル・爆撃機・ロケット・重自走砲）
 //! および目的別資金繰り（必要額だけを残して残余を前線へ回す）を両立する生産配分。
 //!
@@ -99,11 +99,6 @@ const MIN_ENEMY_GUNS_FOR_AIR_STRIKER: usize = 2;
 
 /// 対歩兵間接砲の価格効率を比較する際のスケーリング係数（ダメージ / 1000G 換算用）。
 const COST_EFFICIENCY_SCALE: u32 = 1000;
-
-/// バランス型統合生産が有効か（既定オン、`OPENWARS_V4_BALANCED_PROD=0` で旧配分へ戻せる）。
-pub(in crate::ai::v4) fn balanced_prod_enabled() -> bool {
-    std::env::var_os("OPENWARS_V4_BALANCED_PROD").as_deref() != Some(std::ffi::OsStr::new("0"))
-}
 
 /// 対地航空部隊（輸送専用・対空特化を除く）か判定する。
 fn is_air_striker(chart: &DamageChart, stats: &UnitStats) -> bool {
@@ -250,7 +245,7 @@ fn cheapest_foot_on_free_ground<'a>(
         .map(|&(_, s)| s)
 }
 
-/// 占領フェーズ後のバランス型戦闘生産配分（既定オン、`OPENWARS_V4_BALANCED_PROD=0` で無効化）。
+/// 占領フェーズ後のバランス型戦闘生産配分。
 pub(super) fn allocate_balanced_combat_phase(
     alloc: &mut AllocationContext<'_>,
     extras: &UnifiedBoardExtras,

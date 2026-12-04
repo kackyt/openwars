@@ -1,4 +1,4 @@
-//! ゼロベースの要所集中評価（`OPENWARS_V4_KEY_TERRAIN_PLAN=1`）。
+//! ゼロベースの要所集中評価。
 //!
 //! 既存の複雑な局地スコア合算や多数の優先度分岐に依存せず、
 //! 1. マップから押さえるべき要所（前線防衛線・前線拠点・砲座）を特定し、
@@ -10,20 +10,11 @@ use super::*;
 use crate::ai::v4::capture_completion::safe_advance;
 use crate::ai::v4::hold_line::planner::InitialHoldSites;
 
-/// 要所集中プランの有効化スイッチ（既定はオフ）。
-pub(crate) fn enabled() -> bool {
-    std::env::var("OPENWARS_V4_KEY_TERRAIN_PLAN").is_ok_and(|v| v == "1")
-}
-
 /// 砲座とみなす前線都市から前線ラインまでの最小・最大距離。
 const BATTERY_MIN_RANGE: u32 = 2;
 const BATTERY_MAX_RANGE: u32 = 4;
 /// 砲座を維持する最低HP閾値（これ以下は修理・合流を優先）。
 const BATTERY_MIN_HOLD_HP: u32 = 30;
-/// 押し上げ判定で見る前線周辺の半径（敵の前線圧力・自軍前衛の厚み）。
-const FRONT_PRESSURE_RADIUS: u32 = 2;
-/// 押し上げを開始するために前線周辺に揃っているべき最低前衛数。
-const MIN_PUSH_VANGUARD: usize = 6;
 /// フォーカス撃破ターゲットへの加点。
 const FOCUS_KILL_BONUS: i32 = 4_000;
 /// 前線都市の占領実行への追加ボーナス。
@@ -57,11 +48,9 @@ struct KeyTerrainContext {
     battery_line: HashSet<GridPosition>,
     /// 前線2マス後ろの非生産・通行可能マスで味方が乗っていない砲列帯。
     open_battery_line: Vec<GridPosition>,
-    /// 自軍が十分な戦力優位を築き、前線を押し上げる局面か。
-    is_push_phase: bool,
-    /// 試験（`OPENWARS_V4_LINE_NEED=1`）: 前線のうち、空けたら次の敵手番に敵の地上部隊が入れるマス。
-    /// あるときは、前線での待機の優先・空いた前線への接近・押し上げの局面の判定にこれを使う。
-    needed_front: Option<HashSet<GridPosition>>,
+    /// 前線のうち、空けたら次の敵手番に敵の地上部隊が入れるマス（守る必要のあるマス）。
+    /// 前線での待機の優先・空いた前線への接近の判定に使う。
+    needed_front: HashSet<GridPosition>,
 }
 
 impl KeyTerrainContext {
@@ -69,8 +58,10 @@ impl KeyTerrainContext {
     fn observe(world: &World, board: &SmallMapBoard) -> Self {
         let tactical = &board.tactical;
         let player_id = tactical.player_id;
-        let front_line: HashSet<GridPosition> = resolve_hold_line(world, tactical)
-            .map(|line| line.cells.into_iter().collect())
+        let front_line: HashSet<GridPosition> = world
+            .get_resource::<InitialHoldSites>()
+            .and_then(|sites| sites.line(tactical))
+            .map(|line| line.cells.iter().copied().collect())
             .unwrap_or_default();
         let front_cities = crate::ai::squad::planning_policy::home_front_cities(
             world,
@@ -104,19 +95,15 @@ impl KeyTerrainContext {
             })
             .collect();
 
-        // 試験: 守る必要のある前線のマス（空けたら敵が入れるマス）
-        let needed_front = crate::ai::v4::capture_completion::line_need::enabled().then(|| {
+        // 守る必要のある前線のマス（空けたら敵が入れるマス）
+        let needed_front = {
             let cells = front_line.iter().copied().collect::<Vec<_>>();
             crate::ai::v4::capture_completion::line_need::needed_cells(world, player_id, &cells)
-        });
+        };
         let mut open_front_cells: Vec<GridPosition> = front_line
             .iter()
             .copied()
-            .filter(|pos| {
-                needed_front
-                    .as_ref()
-                    .is_none_or(|needed| needed.contains(pos))
-            })
+            .filter(|pos| needed_front.contains(pos))
             .filter(|pos| {
                 !tactical
                     .occupancy
@@ -147,7 +134,6 @@ impl KeyTerrainContext {
             open_battery_sites,
             battery_line: HashSet::default(),
             open_battery_line: Vec::new(),
-            is_push_phase: false,
             needed_front,
         };
 
@@ -193,109 +179,7 @@ impl KeyTerrainContext {
             ctx.open_battery_line = open_battery_line;
         }
 
-        let own_count = tactical
-            .occupancy
-            .values()
-            .filter(|occ| occ.player_id == player_id)
-            .count();
-        let enemy_count = tactical.enemies.len();
-        ctx.is_push_phase = match &ctx.needed_front {
-            // 試験: 安全な前進では、全体の押し上げの局面を使わない（部隊ごとに決める）
-            _ if crate::ai::v4::capture_completion::safe_advance::enabled() => false,
-            // 試験: 守る必要のある前線のマスがひとつもなければ、陣地線の役目は終わっている
-            Some(needed) => !ctx.front_line.is_empty() && needed.is_empty(),
-            None => {
-                !ctx.front_line.is_empty()
-                    && ctx.open_front_cells.len() <= 2
-                    && own_count >= enemy_count + 8
-                    && own_count * 2 >= enemy_count * 3
-            }
-        };
-
-        let _ = (
-            MIN_PUSH_VANGUARD,
-            FRONT_PRESSURE_RADIUS,
-            &ctx.detect_push_phase(
-                &tactical.map,
-                player_id,
-                &tactical.occupancy,
-                &tactical.enemies,
-                &tactical.registry,
-            ),
-        );
         ctx
-    }
-
-    /// 前線周辺の敵の厚みと自軍前衛の厚みから、前線を押し上げる攻勢転移の局面か見極める。
-    fn detect_push_phase(
-        &self,
-        map: &crate::resources::Map,
-        player_id: PlayerId,
-        occupancy: &HashMap<(usize, usize), OccupantInfo>,
-        enemies: &[crate::ai::threat::EnemyThreatInfo],
-        registry: &crate::resources::master_data::MasterDataRegistry,
-    ) -> bool {
-        if self.front_line.is_empty() {
-            return false;
-        }
-        // 前線上に敵がいる間、または自陣侵入敵が2体以上の間は防衛・奪還を優先する。
-        if enemies
-            .iter()
-            .any(|enemy| self.front_line.contains(&enemy.position))
-        {
-            return false;
-        }
-        let behind_count = enemies
-            .iter()
-            .filter(|enemy| self.is_behind_front(map, enemy.position))
-            .count();
-        if behind_count > 1 {
-            return false;
-        }
-
-        let front_enemies = enemies
-            .iter()
-            .filter(|enemy| {
-                self.front_line.iter().any(|front| {
-                    map.distance(enemy.position.x, enemy.position.y, front.x, front.y)
-                        <= FRONT_PRESSURE_RADIUS
-                })
-            })
-            .count();
-
-        let front_vanguard = occupancy
-            .iter()
-            .filter(|&(&(x, y), occ)| {
-                occ.player_id == player_id
-                    && !occ.is_transport
-                    && registry.ai_category_for(occ.unit_type).is_some_and(|cat| {
-                        use crate::resources::master_data::AiUnitCategory;
-                        matches!(
-                            cat,
-                            AiUnitCategory::Infantry
-                                | AiUnitCategory::Tank
-                                | AiUnitCategory::AntiAirTank
-                                | AiUnitCategory::Fighter
-                                | AiUnitCategory::AirForce
-                        )
-                    })
-                    && self
-                        .front_line
-                        .iter()
-                        .any(|front| map.distance(x, y, front.x, front.y) <= FRONT_PRESSURE_RADIUS)
-            })
-            .count();
-
-        let own_total = occupancy
-            .values()
-            .filter(|occ| occ.player_id == player_id)
-            .count();
-        let front_line_solid = self.open_front_cells.len() <= 2;
-
-        front_line_solid
-            && front_vanguard >= MIN_PUSH_VANGUARD
-            && front_vanguard > front_enemies
-            && own_total >= enemies.len().saturating_add(4)
     }
 
     /// 指定座標が前線防衛線より自陣側（後方または前線都市上）にあるか判定する。
@@ -375,8 +259,6 @@ pub(super) fn evaluate_actions(
                 command,
                 rank,
                 movement: None,
-                hold: None,
-                forced_target: None,
             })
         })
         .collect()
@@ -390,7 +272,7 @@ fn collect_relay_capture_units(
     distances: &mut ApproachDistances,
 ) -> HashSet<Entity> {
     let mut relays = HashSet::default();
-    if context.is_push_phase || context.open_front_cells.is_empty() {
+    if context.open_front_cells.is_empty() {
         return relays;
     }
     let reaches_open_front = |u: &SmallMapUnit| {
@@ -529,11 +411,7 @@ fn evaluate_unit(
     let tactical = &board.tactical;
     let state = &unit.state;
 
-    let vpt_top = if crate::ai::v4::capture_completion::value_per_turn() {
-        top_two_vpt_enemies(world, board, unit)
-    } else {
-        [(None, 0), (None, 0)]
-    };
+    let vpt_top = top_two_vpt_enemies(world, board, unit);
     // 各ユニットが目指す基本の接近目標を決定する。
     let approach_goal = resolve_approach_goal(board, context, unit, distances, vpt_top);
     let starts_on_battery_non_indirect = state.stats.min_range <= 1
@@ -555,16 +433,9 @@ fn evaluate_unit(
     let trace_advance = state.stats.min_range <= 1
         && std::env::var("OPENWARS_TRACE_KEY_TERRAIN").is_ok_and(|v| v == "1");
     let mut beyond_front = BestAction::default();
-    // 試験（安全な前進）: 前線より先でないマス（自陣側か前線上）での最良の待機
-    let safe_advance_on = crate::ai::v4::capture_completion::safe_advance::enabled()
-        && state.stats.movement_type != crate::resources::MovementType::Air;
+    // 安全な前進: 前線より先でないマス（自陣側か前線上）での最良の待機
+    let safe_advance_on = state.stats.movement_type != crate::resources::MovementType::Air;
     let mut rear_wait = BestAction::default();
-    // 試験（`OPENWARS_V4_HOLDER_SURVIVAL=1`）: 森（前線のマス）にいる直接攻撃の部隊の、その場での最良の手
-    // （選んだ手が反撃で生き延びられなくなる倒しきれない攻撃なら、こちらに替える）
-    let guard_holder = crate::ai::v4::capture_completion::holder_survival()
-        && state.stats.min_range <= 1
-        && context.front_line.contains(&state.position);
-    let mut stay = BestAction::default();
 
     for &(x, y) in &unit.candidate_tiles {
         let pos = GridPosition { x, y };
@@ -627,24 +498,6 @@ fn evaluate_unit(
                 vpt_top,
                 &mut best,
             );
-            if guard_holder && is_stationary {
-                evaluate_attack_candidate(
-                    world,
-                    board,
-                    context,
-                    focus_targets,
-                    unit,
-                    pos,
-                    target,
-                    defense_bonus,
-                    on_front_line,
-                    on_battery,
-                    on_own_production,
-                    relieves_gridlock,
-                    vpt_top,
-                    &mut stay,
-                );
-            }
             // 診断: 間接部隊がその場から撃てる最良の射撃を別に記録する（既定オフ）
             if trace_indirect && is_stationary {
                 evaluate_attack_candidate(
@@ -714,10 +567,7 @@ fn evaluate_unit(
                 is_stationary,
                 actions.can_wait,
                 defense_bonus,
-                context
-                    .needed_front
-                    .as_ref()
-                    .map_or(on_front_line, |needed| needed.contains(&pos)),
+                context.needed_front.contains(&pos),
                 on_battery,
                 on_own_production,
                 relieves_gridlock,
@@ -728,11 +578,8 @@ fn evaluate_unit(
             );
         }
 
-        // 4. 待機・前進・要所保持の評価（試験: 前線での待機を優先するのは守る必要のあるマスだけ）
-        let holds_front = context
-            .needed_front
-            .as_ref()
-            .map_or(on_front_line, |needed| needed.contains(&pos));
+        // 4. 待機・前進・要所保持の評価（前線での待機を優先するのは守る必要のあるマスだけ）
+        let holds_front = context.needed_front.contains(&pos);
         evaluate_wait_candidate(
             board,
             context,
@@ -752,31 +599,18 @@ fn evaluate_unit(
         );
     }
 
-    if guard_holder {
-        keep_holder_alive(world, board, context, state, stay, &mut best);
-    }
-
-    // 試験: 攻撃も占領もせず待機を選んだ元気な直接攻撃の部隊は、次の手番に占領できる前のマスのうち
-    // 次の敵手番に倒されないマスがあれば、そこへ出る（押し上げの局面の代わり。部隊ごとに決める）
+    // 攻撃も占領もせず待機を選んだ元気な直接攻撃の部隊は、次の手番に占領できる前のマスのうち
+    // 次の敵手番に倒されないマスがあれば、そこへ出る（全体の押し上げの局面は使わず、部隊ごとに決める）
     if safe_advance_on {
         safe_advance(world, board, context, unit, rear_wait, &mut best);
     }
 
-    // 試験（`OPENWARS_V4_PLUG_ENTRY=1`）: 待機を選んだ元気な直接攻撃の部隊は、次の敵手番に地上の敵が
-    // 自軍の拠点の隣へ入れる空きマスがあれば、倒されない限りそこを塞ぐ
-    if plug_entry() {
-        plug_entry_tile(world, board, context, unit, &mut best);
-    }
+    // 待機を選んだ元気な直接攻撃の部隊は、次の敵手番に地上の敵が自軍の拠点の隣へ入れる空きマスがあれば、
+    // 倒されない限りそこを塞ぐ
+    plug_entry_tile(world, board, context, unit, &mut best);
 
-    // 試験（`OPENWARS_V4_AIR_STRIKE_APPROACH=1` / `OPENWARS_V4_AIR_STRIKE_SAFE_APPROACH=1` /
-    // `OPENWARS_V4_AIR_CORRIDOR_COOP=1`）:
     // 目標へ近づくだけの航空部隊は、次の手番にその目標を撃てるマス（または多ターン迂回マス）を選ぶ
-    if air_strike_approach()
-        || air_strike_safe_approach()
-        || crate::ai::v4::capture_completion::air_corridor::enabled()
-    {
-        air_strike_approach_tile(world, board, unit, approach_goal, &mut best);
-    }
+    air_strike_approach_tile(world, board, unit, approach_goal, &mut best);
 
     if trace_advance {
         eprintln!(
@@ -786,7 +620,6 @@ fn evaluate_unit(
                 "unit_type": state.stats.unit_type.as_str(),
                 "pos": [state.position.x, state.position.y],
                 "hp": state.hp,
-                "push_phase": context.is_push_phase,
                 "open_front_cells": context.open_front_cells.len(),
                 "own": tactical.occupancy.values().filter(|occ| occ.player_id == tactical.player_id).count(),
                 "enemies": tactical.enemies.len(),
@@ -812,7 +645,6 @@ fn evaluate_unit(
                 "chosen": best.command().map(|c| format!("{c:?}")),
                 "stationary_fire_rank": stationary_fire.rank().map(|r| format!("{r:?}")),
                 "stationary_fire": stationary_fire.command().map(|c| format!("{c:?}")),
-                "push_phase": context.is_push_phase,
             })
         );
     }
@@ -848,44 +680,6 @@ fn can_hit(
     ) > 0
 }
 
-/// 安全な前進（`OPENWARS_V4_SAFE_ADVANCE=1`）。最良の手が待機（守る必要のある前線のマス以外）になった
-/// 元気な部隊（航空部隊を除く）は、次の手番に占領・攻撃できる前のマスのうち、次の敵手番に倒されない
-/// 最初のマスへ待機先を替える。優先度と評価値は元の待機のまま。
-/// - 直接攻撃の部隊: 前線より先で、占領できる拠点の上か隣（占領できる部隊だけ）か、攻撃できる敵の隣へ
-///   次の手番に届くマス。拠点や敵に近い順、地形防御の高い順に試す。
-/// - 間接部隊: 次の手番に動かずに撃てる敵が射程に入るマス（射程に入る敵の多い順、地形防御の高い順）。
-///   今の待機先ですでに敵が射程に入るなら動かさない。
-///
-/// 安全な前のマスがなく、最良の待機が前線より先の倒されるマスなら、前線上か自陣側での最良の待機
-/// （`rear_wait`）に替える（人間は倒されるマスへ待機で出ない）。
-/// 試験スイッチ（`OPENWARS_V4_NO_WAIT_ON_PRODUCTION=1`、既定オフ）: 何か買える資金があるなら、自軍の
-/// 生産施設へ移動して待機しない。人間戦 T4〜T13 の人間の待機 64 回のうち、生産施設へ移って待機した手は 0 回
-/// （施設以外のマスへ 60 回、生産外の都市へ 4 回。後者はすべて間接部隊の砲座）。購入数は手番の最後に決まるので、
-/// 購入数の見積もりは使わない。
-pub(crate) fn no_wait_on_production() -> bool {
-    std::env::var("OPENWARS_V4_NO_WAIT_ON_PRODUCTION").as_deref() == Ok("1")
-}
-
-/// 試験スイッチ（`OPENWARS_V4_PRODUCTION_BEFORE_REPAIR=1`、既定オフ）: 生産の枠が足りない手番は、損耗した
-/// 部隊も修理のために自軍の生産施設へ入って待機しない。map_42 では地上部隊を修理できる拠点（首都・都市・工場）は
-/// すべて生産施設で、人間の購入列を強制した通し対局では、買えなかった手番の終わりに損耗した歩兵が工場や都市で
-/// 待機していた（12局で8件）。人間は損耗した部隊を合流させ、生産施設には下げなかった。
-pub(crate) fn production_before_repair() -> bool {
-    std::env::var("OPENWARS_V4_PRODUCTION_BEFORE_REPAIR").as_deref() == Ok("1")
-}
-
-/// 試験スイッチ（`OPENWARS_V4_AIR_STRIKE_APPROACH=1`、既定オフ）: [`air_strike_approach_tile`] を参照。
-pub(crate) fn air_strike_approach() -> bool {
-    std::env::var("OPENWARS_V4_AIR_STRIKE_APPROACH").as_deref() == Ok("1")
-}
-
-/// 試験スイッチ（`OPENWARS_V4_AIR_STRIKE_SAFE_APPROACH=1`、既定オフ）:
-/// `AIR_STRIKE_APPROACH` の改良版。直接攻撃の敵は実到達（地形・海・ZOC 込み）で脅威を判定し、
-/// 撃墜時の損失を機体価格全額で評価したうえで、近づく待機にも生存・2手収支チェックを課す。
-pub(crate) fn air_strike_safe_approach() -> bool {
-    std::env::var("OPENWARS_V4_AIR_STRIKE_SAFE_APPROACH").as_deref() == Ok("1")
-}
-
 /// 安全な航空アプローチ用の敵脅威情報（実到達マスク付き）。
 struct AirStrikeThreat<'a> {
     enemy: &'a crate::ai::threat::EnemyThreatInfo,
@@ -895,7 +689,7 @@ struct AirStrikeThreat<'a> {
 }
 
 /// 航空部隊（`state`）が座標 `(x, y)` で次の敵手番に受けうる総ダメージと損失価値を計算する。
-/// `safe_mode` が `true` のときは実到達（`reach`）を使い、撃墜時（`damage >= hp`）は機体価格全額を損失とする。
+/// 直接攻撃の敵は実到達（`reach`）で脅威を判定し、撃墜時（`damage >= hp`）は機体価格全額を損失とする。
 fn eval_air_strike_risk(
     map: &crate::resources::Map,
     registry: &crate::resources::master_data::MasterDataRegistry,
@@ -903,7 +697,6 @@ fn eval_air_strike_risk(
     state: &UnitState,
     threats: &[AirStrikeThreat<'_>],
     (x, y): (usize, usize),
-    safe_mode: bool,
 ) -> (u32, u64) {
     let damage = threats
         .iter()
@@ -912,15 +705,13 @@ fn eval_air_strike_risk(
             let d = map.distance(x, y, enemy.position.x, enemy.position.y);
             let reaches = if enemy.min_range > 1 {
                 (enemy.min_range..=enemy.max_range).contains(&d)
-            } else if safe_mode {
+            } else {
                 let Some(reach) = threat.reach.as_ref() else {
                     return 0;
                 };
                 map.get_adjacent(x, y)
                     .into_iter()
                     .any(|adj| adj == (enemy.position.x, enemy.position.y) || reach.contains(&adj))
-            } else {
-                d <= enemy.max_movement + 1
             };
             if !reaches {
                 return 0;
@@ -938,7 +729,7 @@ fn eval_air_strike_risk(
             )
         })
         .sum::<u32>();
-    let loss = if safe_mode && damage >= state.hp {
+    let loss = if damage >= state.hp {
         u64::from(state.stats.cost)
     } else {
         u64::from(state.stats.cost) * u64::from(damage.min(state.hp)) / 100
@@ -946,7 +737,7 @@ fn eval_air_strike_risk(
     (damage.min(state.hp), loss)
 }
 
-/// 敵一覧から航空部隊に対する脅威リストを構築する。`safe_mode` 時は基礎ダメージが正の直接攻撃敵のみ実到達を計算する。
+/// 敵一覧から航空部隊に対する脅威リストを構築する。基礎ダメージが正の直接攻撃敵のみ実到達を計算する。
 #[allow(clippy::too_many_arguments)]
 fn build_air_strike_threats<'a>(
     map: &crate::resources::Map,
@@ -956,7 +747,6 @@ fn build_air_strike_threats<'a>(
     player: PlayerId,
     state: &UnitState,
     enemies: &'a [crate::ai::threat::EnemyThreatInfo],
-    safe_mode: bool,
 ) -> Vec<AirStrikeThreat<'a>> {
     let fallback_enemy_player = PlayerId(if player.0 == 1 { 2 } else { 1 });
     enemies
@@ -968,28 +758,26 @@ fn build_air_strike_threats<'a>(
                     enemy.unit_type.as_str().to_owned(),
                 ))
                 .ok()?;
-            if safe_mode {
-                let d_kind = if enemy.min_range > 1 {
-                    enemy.min_range
-                } else {
-                    1
-                };
-                let potential = crate::systems::combat::get_expected_damage(
-                    &stats,
-                    enemy.hp,
-                    enemy.ammo,
-                    &state.stats,
-                    0,
-                    d_kind,
-                    registry,
-                    damage_chart,
-                    false,
-                );
-                if potential == 0 {
-                    return None;
-                }
+            let d_kind = if enemy.min_range > 1 {
+                enemy.min_range
+            } else {
+                1
+            };
+            let potential = crate::systems::combat::get_expected_damage(
+                &stats,
+                enemy.hp,
+                enemy.ammo,
+                &state.stats,
+                0,
+                d_kind,
+                registry,
+                damage_chart,
+                false,
+            );
+            if potential == 0 {
+                return None;
             }
-            let reach = if safe_mode && enemy.min_range <= 1 {
+            let reach = if enemy.min_range <= 1 {
                 let enemy_owner = occupancy
                     .get(&(enemy.position.x, enemy.position.y))
                     .map_or(fallback_enemy_player, |occ| occ.player_id);
@@ -1048,8 +836,6 @@ fn air_strike_approach_tile(
     let tactical = &board.tactical;
     let map = &tactical.map;
     let player = tactical.player_id;
-    let corridor_coop = crate::ai::v4::capture_completion::air_corridor::enabled();
-    let safe_mode = air_strike_safe_approach() || corridor_coop;
     // 目標は敵のいるマス
     if !tactical.enemies.iter().any(|enemy| enemy.position == goal) {
         return;
@@ -1088,7 +874,6 @@ fn air_strike_approach_tile(
         player,
         state,
         &tactical.enemies,
-        safe_mode,
     );
     let eval_risk = |cell: (usize, usize)| -> (u32, u64) {
         eval_air_strike_risk(
@@ -1098,7 +883,6 @@ fn air_strike_approach_tile(
             state,
             &threats,
             cell,
-            safe_mode,
         )
     };
     let loss_at = |cell: (usize, usize)| -> u64 { eval_risk(cell).1 };
@@ -1131,7 +915,7 @@ fn air_strike_approach_tile(
         })
         .unwrap_or(0);
     // 今手番に目標の隣へ動けるなら、そこから撃つ（進軍の経路で移動候補が絞られた部隊も、目標は撃てる）。
-    // 受けうる損害の価値が最小のマスから撃ち、それが与える価値を上回る（または safe_mode で撃墜される）なら撃たない
+    // 受けうる損害の価値が最小のマスから撃ち、それが与える価値を上回る（または撃墜される）なら撃たない
     let now = reach(origin);
     let strike_now = strike_tiles
         .iter()
@@ -1140,8 +924,7 @@ fn air_strike_approach_tile(
         .min_by_key(|&(x, y)| (loss_at((x, y)), y, x));
     if let (Some((x, y)), Some(target)) = (strike_now, target) {
         let (dmg, loss) = eval_risk((x, y));
-        let survives = !safe_mode || dmg < state.hp;
-        if survives && dealt >= loss {
+        if dmg < state.hp && dealt >= loss {
             best.replace(
                 rank,
                 AiCommand::Attack {
@@ -1153,7 +936,7 @@ fn air_strike_approach_tile(
         }
     }
     // 近づく: 次の手番に目標を撃てるマスのうち、受けうる損害の価値が最小のマス（同じなら目標に近い順）。
-    // safe_mode では、待機先で撃墜されず、かつ「待機先損失 + 次ターン最小射点損失 <= 与損害価値」のみ許可する。
+    // 待機先で撃墜されず、かつ「待機先損失 + 次ターン最小射点損失 <= 与損害価値」のみ許可する。
     let strikes_next_turn_min_loss = |cell: (usize, usize)| -> Option<u64> {
         let next = reach(cell);
         strike_tiles
@@ -1185,7 +968,7 @@ fn air_strike_approach_tile(
         .filter_map(|cell| {
             let min_strike_loss = strikes_next_turn_min_loss(cell)?;
             let (dmg, wait_loss) = eval_risk(cell);
-            if safe_mode && (dmg >= state.hp || wait_loss + min_strike_loss > dealt) {
+            if dmg >= state.hp || wait_loss + min_strike_loss > dealt {
                 return None;
             }
             Some((
@@ -1199,7 +982,7 @@ fn air_strike_approach_tile(
     let current = (target_pos.x, target_pos.y);
     let current_ok = strikes_next_turn_min_loss(current).is_some_and(|min_strike_loss| {
         let (dmg, wait_loss) = eval_risk(current);
-        !safe_mode || (dmg < state.hp && wait_loss + min_strike_loss <= dealt)
+        dmg < state.hp && wait_loss + min_strike_loss <= dealt
     });
     if let Some(&(loss, _, (x, y))) = candidates.first()
         && (!current_ok || loss < loss_at(current))
@@ -1213,10 +996,8 @@ fn air_strike_approach_tile(
         return;
     }
 
-    // 1ターン先で目標に届かないとき、corridor_coop がオンなら 2ターン先到達圏(ring1)や
-    // 非 ZOC 安全マスへの多ターン迂回を選ぶ。
-    if corridor_coop
-        && candidates.is_empty()
+    // 1ターン先で目標に届かないとき、2ターン先到達圏(ring1)や非 ZOC 安全マスへの多ターン迂回を選ぶ。
+    if candidates.is_empty()
         && !current_ok
         && let Some((x, y)) = pick_multi_turn_air_detour(
             map,
@@ -1344,11 +1125,6 @@ fn pick_multi_turn_air_detour(
     }
 }
 
-/// 試験スイッチ（`OPENWARS_V4_PLUG_ENTRY=1`、既定オフ）: 侵入口を塞ぐ。[`plug_entry_tile`] を参照。
-pub(crate) fn plug_entry() -> bool {
-    std::env::var("OPENWARS_V4_PLUG_ENTRY").as_deref() == Ok("1")
-}
-
 /// 侵入口を塞ぐ: 攻撃も占領もせず待機を選んだ元気な直接攻撃の地上部隊（守る必要のある前線のマスで待つ
 /// 部隊と、強制保持の部隊は除く。占領に向かう部隊は、選んだ待機のマスより占領先から遠いマスは塞がない）は、
 /// 次の敵手番に地上の敵が止まれる「自軍の拠点の隣の空きマス」（侵入口）のうち、その部隊が今手番に待機でき、置いても次の敵手番に倒されないマスがあれば、そこで待機する。
@@ -1378,12 +1154,7 @@ fn plug_entry_tile(
     else {
         return;
     };
-    let holds_needed = context
-        .needed_front
-        .as_ref()
-        .map_or(context.front_line.contains(&target_pos), |needed| {
-            needed.contains(&target_pos)
-        });
+    let holds_needed = context.needed_front.contains(&target_pos);
     if holds_needed {
         return;
     }
@@ -1500,76 +1271,16 @@ impl PlugEntry<'_> {
     }
 }
 
-/// 試験（`OPENWARS_V4_HOLDER_SURVIVAL=1`）: 森（前線のマス）にいる部隊の選んだ手が倒しきれない攻撃なら、
-/// 1. 森の外のマスから撃つ手は、その場での最良の手（その場からの攻撃か待機）に替える（森のマスを空けない）。
-/// 2. その場から撃つ手は、待てば次の敵手番を生き延びるのに、反撃を受けた後の HP では生き延びられないなら
-///    待機に替える。
+/// 安全な前進。最良の手が待機（守る必要のある前線のマス以外）になった
+/// 元気な部隊（航空部隊を除く）は、次の手番に占領・攻撃できる前のマスのうち、次の敵手番に倒されない
+/// 最初のマスへ待機先を替える。優先度と評価値は元の待機のまま。
+/// - 直接攻撃の部隊: 前線より先で、占領できる拠点の上か隣（占領できる部隊だけ）か、攻撃できる敵の隣へ
+///   次の手番に届くマス。拠点や敵に近い順、地形防御の高い順に試す。
+/// - 間接部隊: 次の手番に動かずに撃てる敵が射程に入るマス（射程に入る敵の多い順、地形防御の高い順）。
+///   今の待機先ですでに敵が射程に入るなら動かさない。
 ///
-/// 人間戦 T5〜T10: 森の部隊が森を出て攻撃したのは T9 の HP13 の歩兵の1回だけで、ほかはその場から撃つか
-/// 合流した。V4 は T8 に (4,7) の HP64 が森を出て (4,8) から倒しきれない攻撃をし、反撃で HP32 になって
-/// (4,7) を空けた（その場で待っても次の敵手番に倒されると予測される部隊でも、森のマスに居れば敵の攻撃を
-/// 引き付け、ZOC で足止めできる）。
-fn keep_holder_alive(
-    world: &World,
-    board: &SmallMapBoard,
-    context: &KeyTerrainContext,
-    state: &crate::ai::tactics::small_map::UnitState,
-    stay: BestAction,
-    best: &mut BestAction,
-) {
-    let tactical = &board.tactical;
-    let player = tactical.player_id;
-    // 倒しきれない攻撃なら、反撃を受けた後の HP
-    let chip = |command: &AiCommand| -> Option<(GridPosition, u32)> {
-        let AiCommand::Attack {
-            target_pos,
-            target_entity,
-        } = *command
-        else {
-            return None;
-        };
-        let exchange = crate::ai::pruning::evaluate_attack_exchange(
-            world,
-            state.entity,
-            target_entity,
-            target_pos,
-            &tactical.damage_chart,
-        )?;
-        let target_hp = world
-            .get::<crate::components::Health>(target_entity)
-            .map_or(0, |health| health.current);
-        (exchange.expected_damage < target_hp).then_some((
-            target_pos,
-            state.hp.saturating_sub(exchange.expected_counter_damage),
-        ))
-    };
-    let Some((rank, command)) = best.rank().zip(best.command().cloned()) else {
-        return;
-    };
-    let Some((tile, hp_after)) = chip(&command) else {
-        return;
-    };
-    let wait = AiCommand::Wait {
-        target_pos: state.position,
-    };
-    if tile != state.position && !context.front_line.contains(&tile) {
-        // 森を出て撃つ: その場での最良の手（倒しきれない攻撃でも、その場からなら 2. の判定に回す）
-        match stay.into_inner() {
-            Some((stay_rank, stay_command)) => {
-                best.replace(stay_rank, stay_command);
-                keep_holder_alive(world, board, context, state, BestAction::default(), best);
-            }
-            None => best.replace(rank, wait),
-        }
-        return;
-    }
-    if safe_advance::survives(world, player, state.entity, state.position)
-        && !safe_advance::survives_with(world, player, state.entity, tile, Some(hp_after))
-    {
-        best.replace(rank, wait);
-    }
-}
-
+/// 安全な前のマスがなく、最良の待機が前線より先の倒されるマスなら、前線上か自陣側での最良の待機
+/// （`rear_wait`）に替える（人間は倒されるマスへ待機で出ない）。
 fn safe_advance(
     world: &World,
     board: &SmallMapBoard,
@@ -1587,12 +1298,7 @@ fn safe_advance(
     else {
         return;
     };
-    let holds_needed = context
-        .needed_front
-        .as_ref()
-        .map_or(context.front_line.contains(&target_pos), |needed| {
-            needed.contains(&target_pos)
-        });
+    let holds_needed = context.needed_front.contains(&target_pos);
     if holds_needed {
         return;
     }
@@ -1641,9 +1347,9 @@ fn safe_advance(
             .min()
             .unwrap_or(u32::MAX)
     };
-    // 試験（間接攻撃の前進先に敵の生産拠点を含める）: 敵の空いた生産拠点には次の敵手番に部隊が
+    // 間接攻撃の前進先に敵の生産拠点を含める: 敵の空いた生産拠点には次の敵手番に部隊が
     // 出うるので、そこを射程に入れるマスも前進先にする（今いる敵の射程を優先する）
-    let sites = if indirect && safe_advance::sites_as_targets() {
+    let sites = if indirect {
         safe_advance::free_enemy_sites(world, player)
     } else {
         Vec::new()
@@ -1689,9 +1395,8 @@ fn safe_advance(
             }
         })
         .collect::<Vec<_>>();
-    // 試験（`OPENWARS_V4_MEANINGFUL_TIES=1`）: 同じ評価のマスは、敵の首都に近い（前の）マスを先にする。
+    // 同じ評価のマスは、敵の首都に近い（前の）マスを先にする。
     // 前へ出るのは次の手番に敵へ届くためで、行の小さい順（後ろのマス）で決めると前進の目的に反する
-    let ties = crate::ai::v4::capture_completion::meaningful_ties();
     let capitals = tactical
         .properties
         .iter()
@@ -1701,9 +1406,6 @@ fn safe_advance(
         .map(|(position, ..)| *position)
         .collect::<Vec<_>>();
     let front = |pos: GridPosition| -> u32 {
-        if !ties {
-            return 0;
-        }
         capitals
             .iter()
             .map(|capital| map.distance(pos.x, pos.y, capital.x, capital.y))
@@ -1727,7 +1429,7 @@ fn safe_advance(
     }
 }
 
-/// 試験（`OPENWARS_V4_VALUE_PER_TURN=1`）: 直接攻撃の非占領ユニット `state` について、
+/// 直接攻撃の非占領ユニット `state` について、
 /// 敵ごとの「（期待与損害価値 − 期待反撃価値）÷ 到達ターン数」を計算し、上位 2 件 `(GridPosition, vpt)` を返す。
 fn top_two_vpt_enemies(
     world: &World,
@@ -1858,15 +1560,8 @@ fn resolve_approach_goal(
     if let Some(contract) = unit.capture_contract {
         return Some(contract.target);
     }
-    // 間接ユニットは総攻撃局面なら前線へ追撃し、通常時は砲座都市→砲列ライン(前線2マス後ろ)へ展開する。
+    // 間接ユニットは砲座都市→砲列ライン(前線2マス後ろ)へ展開する。
     if state.stats.min_range > 1 {
-        if context.is_push_phase {
-            return context
-                .front_line
-                .iter()
-                .copied()
-                .min_by_key(|&pos| distances.turns(&state.stats, state.position, pos, 0));
-        }
         if !context.open_battery_sites.is_empty() {
             return context
                 .open_battery_sites
@@ -1896,8 +1591,7 @@ fn resolve_approach_goal(
             .distance(state.position.x, state.position.y, p.x, p.y)
             <= 2
     });
-    if !context.is_push_phase
-        && state.stats.can_capture
+    if state.stats.can_capture
         && !context.open_front_cells.is_empty()
         && (!front_line_solid || has_nearby_open_front)
     {
@@ -1907,20 +1601,15 @@ fn resolve_approach_goal(
             .copied()
             .min_by_key(|&pos| distances.turns(&state.stats, state.position, pos, 0));
     }
-    if crate::ai::v4::capture_completion::value_per_turn()
-        && let Some(pos) = vpt_top[0].0
-    {
+    if let Some(pos) = vpt_top[0].0 {
         return Some(pos);
     }
     board
         .tactical
         .enemies
         .iter()
-        // 試験（安全な前進）: その部隊が損害を与えられない敵は目標にしない
-        .filter(|enemy| {
-            !crate::ai::v4::capture_completion::safe_advance::enabled()
-                || can_hit(&board.tactical, state, enemy, state.stats.min_range.max(1))
-        })
+        // 安全な前進: その部隊が損害を与えられない敵は目標にしない
+        .filter(|enemy| can_hit(&board.tactical, state, enemy, state.stats.min_range.max(1)))
         .map(|enemy| enemy.position)
         .min_by_key(|&pos| {
             board
@@ -2016,11 +1705,10 @@ fn evaluate_attack_candidate(
     {
         return;
     }
-    // 試験（`OPENWARS_V4_CAPTURE_COMPLETION_FIRST=1`）: 陣地線の外で殴る歩兵は、倒しきれるか、
+    // 陣地線の外で殴る歩兵は、倒しきれるか、
     // 与える損害の価値が攻撃後に敵手番で受ける損害の見込みを上回るときだけ攻撃する。
     // 倒しきれずに平地へ取り残された歩兵は次の敵手番に倒されやすい。
-    if crate::ai::v4::capture_completion::enabled()
-        && state.stats.can_capture
+    if state.stats.can_capture
         && !enemy_behind_front
         && !on_front_line
         && !is_survivable_lethal
@@ -2030,15 +1718,6 @@ fn evaluate_attack_candidate(
     }
 
     let front_line_solid = !context.front_line.is_empty() && context.open_front_cells.len() <= 2;
-    let nearby_allies = tactical
-        .occupancy
-        .iter()
-        .filter(|&(&(ox, oy), occ)| {
-            occ.player_id == tactical.player_id
-                && (ox, oy) != (state.position.x, state.position.y)
-                && tactical.map.distance(pos.x, pos.y, ox, oy) <= 2
-        })
-        .count();
     let supported_beyond_front = front_line_solid
         && !context.is_behind_front(&tactical.map, pos)
         && !on_front_line
@@ -2087,23 +1766,14 @@ fn evaluate_attack_candidate(
         // 前線防衛線（森など）上からの攻撃。
         ActionPriority::AssaultStrike
     } else if supported_beyond_front
-        && ((context.is_push_phase
+        && ((!state.stats.can_capture
             && exchange.expected_counter_damage < state.hp
-            && (favorable
-                || is_survivable_lethal
-                || (exchange.damage_value_dealt as i32) * (nearby_allies as i32).clamp(2, 4)
-                    >= post_attack_loss))
-            || (!context.is_push_phase
-                && !state.stats.can_capture
-                && exchange.expected_counter_damage < state.hp
-                && (is_survivable_lethal
-                    || (favorable
-                        && (exchange.damage_value_dealt as i32) * 2 >= post_attack_loss)))
-            || (!context.is_push_phase
-                && (favorable || is_survivable_lethal)
+            && (is_survivable_lethal
+                || (favorable && (exchange.damage_value_dealt as i32) * 2 >= post_attack_loss)))
+            || ((favorable || is_survivable_lethal)
                 && (exchange.damage_value_dealt as i32) > post_attack_loss))
     {
-        // 消耗フェーズは黒字のみ、総攻撃フェーズは周囲の味方と被弾分散して前線一歩先へ押し出す。
+        // 黒字のみ前線一歩先へ押し出す。
         ActionPriority::FavorableStrategicTarget
     } else if enemy_on_front_line && is_survivable_lethal {
         // 前線ライン上の敵を仕留め切るトドメ。
@@ -2118,11 +1788,10 @@ fn evaluate_attack_candidate(
         return;
     };
 
-    // 試験（`OPENWARS_V4_VALUE_PER_TURN=1`）: 非占領の直接攻撃ユニットが、自陣防衛以外の安い敵へ攻撃するとき、
+    // 非占領の直接攻撃ユニットが、自陣防衛以外の安い敵へ攻撃するとき、
     // 別の敵に対する1ターンあたりの正味期待交換価値の方が高ければ、確定撃破の無条件引き上げを止め、
     // 高価値目標への削りや前進（`RouteAdvance`）より下げる。
-    let dominated_by_higher_vpt = crate::ai::v4::capture_completion::value_per_turn()
-        && !state.stats.can_capture
+    let dominated_by_higher_vpt = !state.stats.can_capture
         && state.stats.min_range <= 1
         && (!enemy_behind_front
             || crate::ai::v4::capture_completion::air_vpt_in_territory(&state.stats))
@@ -2140,11 +1809,11 @@ fn evaluate_attack_candidate(
             best_other > this_net
         };
 
-    // 試験（`OPENWARS_V4_CAPTURE_COMPLETION_FIRST=1`）: 倒しきれる攻撃は、移動・待機や削りの攻撃より先に行う。
+    // 倒しきれる攻撃は、移動・待機や削りの攻撃より先に行う。
     // 倒しきる攻撃は反撃を受けず、倒した敵は次の手番に攻撃も占領もできない（削っただけの敵は拠点で回復する）。
     let priority = if dominated_by_higher_vpt {
         ActionPriority::Normal
-    } else if crate::ai::v4::capture_completion::enabled() && is_survivable_lethal {
+    } else if is_survivable_lethal {
         priority.max(ActionPriority::AssaultSupportFire)
     } else {
         priority
@@ -2225,35 +1894,25 @@ fn evaluate_wait_candidate(
     let in_dynamic_battery_band = context.is_behind_front(&tactical.map, pos)
         && (1..=max_ideal_dist).contains(&min_dist_to_front)
         && (min_dist_to_front >= BATTERY_MIN_RANGE || front_line_solid);
-    let allow_surplus_factory =
-        !crate::ai::v4::capture_completion::production_facility_relief_enabled();
     let indirect_uses_surplus_factory_battery = state.stats.min_range > 1
         && (on_battery || in_dynamic_battery_band)
-        && (!needs_production_slot
-            || (allow_surplus_factory
-                && on_battery
-                && !board.own_production.gridlocked
-                && board.own_production.free_slots >= 2));
+        && !needs_production_slot;
 
     // 健全なユニットは生産口を塞がない（ただし生産枠に余裕がある砲列帯の間接ユニットは除く）。
-    // 試験（`OPENWARS_V4_PRODUCTION_BEFORE_REPAIR=1`）: 生産の枠が足りないときは、損耗したユニットも
-    // 修理のために生産口を塞がない（生産口 1 つで 1 手番に、修理なら HP 数十、生産なら新しい部隊 1 体）
-    let healthy_blocks_production = (!state.combat_ineffective
-        || (production_before_repair() && needs_production_slot))
+    // 生産の枠が足りないときは、損耗したユニットも修理のために生産口を塞がない
+    // （生産口 1 つで 1 手番に、修理なら HP 数十、生産なら新しい部隊 1 体。map_42 では地上部隊を修理できる
+    // 拠点（首都・都市・工場）はすべて生産施設で、人間は損耗した部隊を合流させ、生産施設には下げなかった）
+    let healthy_blocks_production = (!state.combat_ineffective || needs_production_slot)
         && on_own_production
         && !indirect_uses_surplus_factory_battery
         && (unit.has_non_production_wait_destination || !unit.starts_on_own_production);
     if healthy_blocks_production {
         return;
     }
-    // 試験（`OPENWARS_V4_NO_WAIT_ON_PRODUCTION=1`）: 何か買える資金があるなら、自軍の生産施設へ移動して
-    // 待機しない（そこで待機してもその手番の役に立たず、手番の最後の生産の枠を1つ消す）。すでに施設の上に
-    // いる部隊がその場で待つ・撃つのは従来どおり
-    if no_wait_on_production()
-        && on_own_production
-        && !is_stationary
-        && board.own_production.can_buy
-    {
+    // 何か買える資金があるなら、自軍の生産施設へ移動して待機しない（そこで待機してもその手番の役に立たず、
+    // 手番の最後の生産の枠を1つ消す。人間戦 T4〜T13 の人間の待機 64 回のうち、生産施設へ移って待機した手は
+    // 0 回）。すでに施設の上にいる部隊がその場で待つ・撃つのは従来どおり
+    if on_own_production && !is_stationary && board.own_production.can_buy {
         return;
     }
 
@@ -2278,43 +1937,19 @@ fn evaluate_wait_candidate(
         .capture_contract
         .is_some_and(|contract| context.front_cities.contains(&contract.target));
 
-    let nearby_allies = tactical
-        .occupancy
-        .iter()
-        .filter(|&(&(ox, oy), occ)| {
-            occ.player_id == tactical.player_id
-                && (ox, oy) != (state.position.x, state.position.y)
-                && tactical.map.distance(pos.x, pos.y, ox, oy) <= 2
-        })
-        .count();
-    let supported_beyond_front = front_line_solid
-        && state.stats.min_range <= 1
-        && !state.combat_ineffective
-        && !context.is_behind_front(&tactical.map, pos)
-        && !on_front_line
-        && tactical.occupancy.iter().any(|(&(ox, oy), occ)| {
-            occ.player_id == tactical.player_id
-                && (ox, oy) != (state.position.x, state.position.y)
-                && tactical.map.distance(pos.x, pos.y, ox, oy) == 1
-        });
-
     let priority = if relieves_gridlock {
         ActionPriority::ProductionSiteRelief
     } else if relieves_battery_site {
         // 後方に待機中の間接ユニットがいる場合、非間接ユニットは砲座を譲る。
         ActionPriority::FavorableStrategicTarget
-    } else if holds_battery && !context.is_push_phase {
-        // 消耗フェーズ中は間接ユニットが前線拠点（砲座・砲列帯）を押さえて維持する。
+    } else if holds_battery {
+        // 間接ユニットが前線拠点（砲座・砲列帯）を押さえて維持する。
         ActionPriority::FavorableStrategicTarget
     } else if advances_capture && capture_is_front_city {
         // 前線都市の占領前進は森の待機より優先する。
         ActionPriority::FavorableStrategicTarget
-    } else if !context.is_push_phase
-        && on_front_line
-        && !state.combat_ineffective
-        && state.stats.min_range <= 1
-    {
-        // 消耗フェーズ中は前線防衛線（森など）の確保・維持を優先する。
+    } else if on_front_line && !state.combat_ineffective && state.stats.min_range <= 1 {
+        // 前線防衛線（森など）の確保・維持を優先する。
         ActionPriority::FavorableLocalTarget
     } else if advances_capture {
         ActionPriority::CaptureAdvance
@@ -2344,10 +1979,6 @@ fn evaluate_wait_candidate(
         score -= (turns.turns as i32) * TURN_APPROACH_WEIGHT;
         score -= (dist as i32) * dist_weight;
     }
-    if context.is_push_phase && supported_beyond_front {
-        score += 1_200;
-    }
-
     let safe_indirect_behind_wall = state.stats.min_range > 1
         && front_line_solid
         && context.is_behind_front(&tactical.map, pos)
@@ -2376,12 +2007,7 @@ fn evaluate_wait_candidate(
         && !context.is_behind_front(&tactical.map, pos)
         && !on_front_line
     {
-        // 総攻撃フェーズは周囲の味方数で露出リスクを割り引き、消耗フェーズは半減に留める。
-        let divisor = if context.is_push_phase {
-            (nearby_allies as i32).clamp(2, 4)
-        } else {
-            2
-        };
+        // 露出リスクは半減に留める。
         score -= crate::ai::threat::exposure_penalty(
             &tactical.map,
             (pos.x, pos.y),
@@ -2393,7 +2019,7 @@ fn evaluate_wait_candidate(
             &tactical.enemies,
             &tactical.damage_chart,
             &tactical.registry,
-        ) / divisor;
+        ) / 2;
     }
 
     best.offer((priority, score), || AiCommand::Wait { target_pos: pos });
@@ -2471,8 +2097,7 @@ mod tests {
             open_battery_sites: Vec::new(),
             battery_line: HashSet::default(),
             open_battery_line: Vec::new(),
-            is_push_phase: false,
-            needed_front: None,
+            needed_front: HashSet::default(),
         };
         assert!(context.is_behind_front(&map, GridPosition { x: 5, y: 5 }));
         assert!(context.is_behind_front(&map, GridPosition { x: 5, y: 6 }));
@@ -2488,94 +2113,6 @@ mod tests {
         assert!(ActionPriority::FavorableStrategicTarget > ActionPriority::FavorableLocalTarget);
         assert!(ActionPriority::FavorableLocalTarget > ActionPriority::StrategicTargetFallback);
         assert!(ActionPriority::StrategicTargetFallback > ActionPriority::RouteAdvance);
-    }
-
-    #[test]
-    fn detect_push_phase_matches_human_board_intuition() {
-        use crate::ai::threat::EnemyThreatInfo;
-        use crate::resources::UnitType;
-        use crate::resources::master_data::MasterDataRegistry;
-
-        let mut map = Map::new(11, 15, Terrain::Plains, GridTopology::Hex);
-        for x in 1..=9 {
-            map.set_terrain(x, 7, Terrain::Forest).unwrap();
-        }
-        let context = KeyTerrainContext {
-            front_line: (1..=9).map(|x| GridPosition { x, y: 7 }).collect(),
-            front_cities: [GridPosition { x: 5, y: 5 }].into_iter().collect(),
-            battery_sites: HashSet::default(),
-            home_sites: [GridPosition { x: 5, y: 3 }].into_iter().collect(),
-            open_front_cells: Vec::new(),
-            open_battery_sites: Vec::new(),
-            battery_line: HashSet::default(),
-            open_battery_line: Vec::new(),
-            is_push_phase: false,
-            needed_front: None,
-        };
-        let registry = MasterDataRegistry::load().unwrap();
-        let make_occ = |player_id: PlayerId, unit_type: UnitType| OccupantInfo {
-            player_id,
-            is_transport: false,
-            unit_type,
-            loadable_types: Vec::new(),
-            free_slots: 0,
-        };
-        let make_enemy = |x: usize, y: usize| EnemyThreatInfo {
-            position: GridPosition { x, y },
-            unit_type: UnitType::Infantry,
-            strategic_value: 1_000,
-            hp: 100,
-            min_range: 1,
-            max_range: 1,
-            max_movement: 3,
-            ammo: (10, 10),
-        };
-
-        // 味方前衛がy=7に8体揃っている盤面
-        let mut occupancy = HashMap::default();
-        for x in 1..=8 {
-            occupancy.insert((x, 7), make_occ(PlayerId(2), UnitType::Infantry));
-        }
-
-        // 1. 敵がy=8..9に8体残っている（前衛が数で上回っていない）→ まだ押し上げない
-        let dense_enemies: Vec<_> = (1..=8).map(|x| make_enemy(x, 8)).collect();
-        assert!(!context.detect_push_phase(
-            &map,
-            PlayerId(2),
-            &occupancy,
-            &dense_enemies,
-            &registry
-        ));
-
-        // 2. 敵がy<=6に2体以上侵入している → 押し上げない
-        let behind_enemies = vec![make_enemy(5, 6), make_enemy(4, 6), make_enemy(3, 9)];
-        assert!(!context.detect_push_phase(
-            &map,
-            PlayerId(2),
-            &occupancy,
-            &behind_enemies,
-            &registry
-        ));
-
-        // 3. 敵がy=7の森上に1体でも残っている → 押し上げない
-        let on_front_enemies = vec![make_enemy(9, 7), make_enemy(3, 9)];
-        assert!(!context.detect_push_phase(
-            &map,
-            PlayerId(2),
-            &occupancy,
-            &on_front_enemies,
-            &registry
-        ));
-
-        // 4. 前線周辺の敵が3体まで減り、自軍前衛が上回り全体でも+4以上（8 >= 7）→ 押し上げ発動！
-        let collapsed_enemies = vec![make_enemy(2, 8), make_enemy(5, 9), make_enemy(7, 9)];
-        assert!(context.detect_push_phase(
-            &map,
-            PlayerId(2),
-            &occupancy,
-            &collapsed_enemies,
-            &registry
-        ));
     }
 
     fn make_bomber_state(hp: u32) -> UnitState {
@@ -2634,16 +2171,6 @@ mod tests {
             },
         );
         let enemies = [aa];
-        let unsafe_threats = build_air_strike_threats(
-            &map,
-            &registry,
-            &damage_chart,
-            &occupancy,
-            PlayerId(2),
-            &bomber,
-            &enemies,
-            false,
-        );
         let safe_threats = build_air_strike_threats(
             &map,
             &registry,
@@ -2652,20 +2179,8 @@ mod tests {
             PlayerId(2),
             &bomber,
             &enemies,
-            true,
         );
-        // 従来版は距離判定のため海上 (0,5) にも対空戦車が届くと誤判定する
-        let (dmg_old, _) = eval_air_strike_risk(
-            &map,
-            &registry,
-            &damage_chart,
-            &bomber,
-            &unsafe_threats,
-            (0, 5),
-            false,
-        );
-        assert!(dmg_old > 0);
-        // 改良版は実到達を使うため海上 (0,5) の脅威は 0 になる
+        // 実到達を使うため海上 (0,5) の脅威は 0 になる
         let (dmg_safe, loss_safe) = eval_air_strike_risk(
             &map,
             &registry,
@@ -2673,7 +2188,6 @@ mod tests {
             &bomber,
             &safe_threats,
             (0, 5),
-            true,
         );
         assert_eq!(dmg_safe, 0);
         assert_eq!(loss_safe, 0);
@@ -2717,7 +2231,6 @@ mod tests {
             PlayerId(2),
             &bomber,
             &enemies,
-            true,
         );
         let (dmg, loss) = eval_air_strike_risk(
             &map,
@@ -2726,7 +2239,6 @@ mod tests {
             &bomber,
             &safe_threats,
             (5, 4),
-            true,
         );
         assert_eq!(dmg, 50);
         // HP50 でも撃墜時は機体価格全額 22,000 が損失として計上される
@@ -2775,7 +2287,6 @@ mod tests {
             PlayerId(2),
             &bomber,
             &enemies,
-            true,
         );
         let reach = |from: (usize, usize)| {
             calculate_reachable_tiles(
@@ -2791,15 +2302,7 @@ mod tests {
             )
         };
         let eval_risk = |cell: (usize, usize)| {
-            eval_air_strike_risk(
-                &map,
-                &registry,
-                &damage_chart,
-                &bomber,
-                &threats,
-                cell,
-                true,
-            )
+            eval_air_strike_risk(&map, &registry, &damage_chart, &bomber, &threats, cell)
         };
         let waitable = reach((3, 2))
             .into_iter()

@@ -1,5 +1,5 @@
-//! 試験: 乱数が最小でも倒しきれる直接攻撃（単独、または削り役＋仕上げ役の2体）を、
-//! 他の敵を倒せる部隊を温存する順に割り当てる（`OPENWARS_V4_SURE_KILL=1`、既定オフ）。
+//! 乱数が最小でも倒しきれる直接攻撃（単独、または削り役＋仕上げ役の2体）を、
+//! 他の敵を倒せる部隊を温存する順に割り当てる。
 //!
 //! - 撃破の判定は乱数の上乗せなしの基礎ダメージで行う（上乗せは 0 以上なので、どの seed でも撃破する）。
 //! - 部隊の「温存価値」は、その部隊が単独で倒しきれる敵の数（移動力+1の範囲、射点の空きは問わない）。
@@ -19,24 +19,6 @@ use std::collections::BTreeSet;
 
 type Cell = (usize, usize);
 type Action = (Entity, AiCommand);
-
-pub(crate) fn enabled() -> bool {
-    std::env::var("OPENWARS_V4_SURE_KILL").as_deref() == Ok("1")
-}
-
-/// 試験（`OPENWARS_V4_SURE_KILL_COUNTER=1`）: 撃破案の価値から、攻撃する部隊が受ける反撃の価値を引く。
-/// 撃破する攻撃にも反撃は来る（反撃は攻撃前の敵HPで計算される）。損が撃破の価値以上の案は選ばない。
-/// 試験（`OPENWARS_V4_SURE_KILL_KEEP_CAPTURERS=1`）: 確定撃破に使う部隊を選ぶとき、占領できる部隊の
-/// 温存価値に、届く範囲の敵の生産拠点の数を足す。撃破を占領できない部隊（装甲車など）で代われるなら
-/// そちらに任せ、占領できる部隊は敵の生産拠点を押さえに回す（人間戦 T13: 人間は歩兵で攻撃せず、
-/// 装甲車が歩兵の進路を塞ぐ敵を倒し、歩兵で敵の首都周りの生産拠点14か所のうち7か所を押さえた）。
-fn keep_capturers() -> bool {
-    std::env::var("OPENWARS_V4_SURE_KILL_KEEP_CAPTURERS").as_deref() == Ok("1")
-}
-
-fn counter_enabled() -> bool {
-    std::env::var("OPENWARS_V4_SURE_KILL_COUNTER").as_deref() == Ok("1")
-}
 
 /// 削り役が撃った後に、同じ手番で撃つ仕上げ役。
 #[derive(Resource)]
@@ -91,9 +73,6 @@ pub(crate) fn continue_finish(
     player: PlayerId,
     skip: &HashSet<Entity>,
 ) -> Option<Action> {
-    if !enabled() {
-        return None;
-    }
     let pending = world.remove_resource::<PendingFinish>()?;
     if pending.player != player
         || pending.turn != world.resource::<MatchState>().current_turn_number
@@ -129,15 +108,11 @@ struct Plan {
     finish: Option<(Entity, GridPosition)>,
     target: Entity,
     key: (std::cmp::Reverse<u32>, u64, std::cmp::Reverse<u64>),
-    /// 試験（`OPENWARS_V4_MEANINGFUL_TIES=1`）: `key` が同点のときの、敵の生産拠点・ほかの撃破案との
-    /// ぶつかりの次の決着（攻撃マスの防御が高い、位置の順）。
+    /// `key` が同点のときの、敵の生産拠点・ほかの撃破案とのぶつかりの次の決着（攻撃マスの防御が高い、
+    /// 位置の順）。
     tie: (u32, std::cmp::Reverse<u64>),
-    /// 試験: 攻撃マスのうち敵の生産拠点の上にある数（立てば次の敵手番にそこで生産されない）。
+    /// 攻撃マスのうち敵の生産拠点の上にある数（立てば次の敵手番にそこで生産されない）。
     sites: u32,
-    /// 標的の現在価値（価格×HP/最大HP）。`SAFE_SURE_KILL` の遅延判定に使う。
-    target_value: u64,
-    /// 標的が自軍領土内（陣地線上または自陣側）にいるか。
-    in_territory: bool,
 }
 
 impl Plan {
@@ -157,7 +132,7 @@ impl Plan {
     }
 }
 
-/// 試験（`OPENWARS_V4_MEANINGFUL_TIES=1`）: `key` が最大の案のうち、
+/// `key` が最大の案のうち、
 /// 1. 攻撃マスが敵の生産拠点の上にある数が多い（敵の生産を止める。ユーザー方針: 敵の生産拠点を押さえる）、
 /// 2. ほかの撃破案（標的の違う案）と部隊や攻撃マスを取り合う数が少ない（その案を実行しても、ほかの撃破が
 ///    成り立ったまま残りやすい）、
@@ -183,58 +158,16 @@ pub(crate) fn decide(
     holders: &HashSet<Entity>,
     entrants: &HashMap<Entity, GridPosition>,
 ) -> Option<Action> {
-    if !enabled() {
-        return None;
-    }
-    next_kill(world, player, skip, holders, entrants)
-}
-
-/// [`decide`] の本体（試験スイッチの判定を除く）。
-fn next_kill(
-    world: &mut World,
-    player: PlayerId,
-    skip: &HashSet<Entity>,
-    holders: &HashSet<Entity>,
-    entrants: &HashMap<Entity, GridPosition>,
-) -> Option<Action> {
-    next_kill_with_vpt(
-        world,
-        player,
-        skip,
-        holders,
-        entrants,
-        super::value_per_turn(),
-    )
-}
-
-/// [`next_kill`] の本体（`vpt_enabled` を引数で受け取り、環境変数競合なしに単体テスト可能にする）。
-fn next_kill_with_vpt(
-    world: &mut World,
-    player: PlayerId,
-    skip: &HashSet<Entity>,
-    holders: &HashSet<Entity>,
-    entrants: &HashMap<Entity, GridPosition>,
-    vpt_enabled: bool,
-) -> Option<Action> {
     let map = world.get_resource::<Map>()?;
     let registry = world.get_resource::<MasterDataRegistry>()?;
     let chart = world.get_resource::<DamageChart>()?;
     let all = units(world, skip);
     let board = occupancy(all.iter());
     let foes = all.iter().filter(|u| u.owner != player).collect::<Vec<_>>();
-    // 試験（`OPENWARS_V4_HOLDER_SURVIVAL=1`）: 今の HP では次の敵手番に倒される陣地線の保持役は、倒し手に
-    // 使わない（行動を残し、ほかの部隊が撃った後に行動済みの味方へ合流できるようにする。人間戦 T8: 人間は
-    // (4,7) でロケットを倒してから、HP38 の (5,7) を (4,7) へ合流させた）
-    let guard = super::holder_survival();
     let attackers = all
         .iter()
         .filter(|u| {
             u.owner == player && u.available && u.stats.min_range <= 1 && u.stats.max_range >= 1
-        })
-        .filter(|u| {
-            !(guard
-                && holders.contains(&u.entity)
-                && !super::safe_advance::survives(world, player, u.entity, u.position))
         })
         .collect::<Vec<_>>();
     if foes.is_empty() || attackers.is_empty() {
@@ -246,14 +179,7 @@ fn next_kill_with_vpt(
         .flat_map(|a| foes.iter().map(move |f| ((a.entity, f.entity), (*a, *f))))
         .map(|(key, (a, f))| (key, base(map, registry, chart, a, f)))
         .collect::<HashMap<_, _>>();
-    // 試験: 敵の生産拠点（占領できる部隊が押さえる先）
-    let production = if keep_capturers() {
-        super::enemy_production_cells(world, player)
-    } else {
-        Vec::new()
-    };
     // 温存価値: 単独で倒しきれる敵の数（保持役は隣接する敵だけ）。
-    // 試験（`OPENWARS_V4_SURE_KILL_KEEP_CAPTURERS=1`）: 占領できる部隊には、同じ範囲にある敵の生産拠点の数を足す
     let strength = attackers
         .iter()
         .map(|a| {
@@ -270,15 +196,7 @@ fn next_kill_with_vpt(
                         && damage[&(a.entity, f.entity)] >= f.hp
                 })
                 .count() as u32;
-            let sites = if a.stats.can_capture {
-                production
-                    .iter()
-                    .filter(|p| map.distance(origin.x, origin.y, p.x, p.y) <= range)
-                    .count() as u32
-            } else {
-                0
-            };
-            (a.entity, count + sites)
+            (a.entity, count)
         })
         .collect::<HashMap<_, _>>();
     // 到達マスは移動できる部隊ごとに1回
@@ -328,33 +246,10 @@ fn next_kill_with_vpt(
             .max_by_key(|&(x, y)| (defense_of((x, y)), std::cmp::Reverse((y, x))))
     };
     let pos = |(x, y): Cell| GridPosition { x, y };
-    // 反撃の見積もり（試験スイッチのときだけ）
-    let valuer = if counter_enabled() {
-        super::indirect_value::Valuer::new(world, &[], &board)
-    } else {
-        None
-    };
-    // 撃破案の価値: 敵の価格×HP。反撃を考えるときは、価値と反撃を同じ単位（価格×HP/最大HP）で差し引く
-    let net = |f: &UnitView, costs: &[(&UnitView, u32, Cell)]| -> Option<u64> {
-        let Some(valuer) = valuer.as_ref() else {
-            // 試験（`OPENWARS_V4_PROTECT_AIR=1`）: 自軍の航空部隊を撃てる敵は、その損害の価値も足す（同じ単位: ×100）
-            let threat = if super::indirect_value::protect_air() {
-                super::indirect_value::air_threat_value(world, f) * 100
-            } else {
-                0
-            };
-            return Some(u64::from(f.stats.cost) * u64::from(f.hp) + threat);
-        };
-        let loss = costs
-            .iter()
-            .map(|&(a, foe_hp, tile)| valuer.counter_value(f, foe_hp, a, tile))
-            .sum::<u64>();
-        valuer.value(f, f.hp).checked_sub(loss).filter(|v| *v > 0)
-    };
-    let ties = super::meaningful_ties();
-    let safe_kill = super::safe_sure_kill();
-    let territory = (safe_kill || vpt_enabled).then(|| super::TerritoryScope::build(world, player));
-    // 試験（`OPENWARS_V4_VALUE_PER_TURN=1`）: 各非占領ユニットが敵ごとに得られる
+    // 撃破案の価値: 敵の価格×HP
+    let kill_value = |f: &UnitView| u64::from(f.stats.cost) * u64::from(f.hp);
+    let territory = super::TerritoryScope::build(world, player);
+    // 各非占領ユニットが敵ごとに得られる
     // 「（期待与損害価値 − 期待反撃価値）÷ 到達ターン数」を見積もる。
     // 地上ユニットは今手番に実際に届く敵（1ターン）のみ、空中ユニットは地形・ZOCを飛び越えられるため
     // 距離ベースの複数ターン先の敵も含める。
@@ -390,7 +285,7 @@ fn next_kill_with_vpt(
         dealt.saturating_sub(counter_val) / u64::from(turns)
     };
     let best_other_vpt = |a: &UnitView, exclude: Entity| -> u64 {
-        if !vpt_enabled || a.stats.can_capture {
+        if a.stats.can_capture {
             return 0;
         }
         let is_air = a.stats.movement_type == crate::resources::MovementType::Air
@@ -416,17 +311,10 @@ fn next_kill_with_vpt(
             .unwrap_or(0)
     };
     let mut plans: Vec<Plan> = Vec::new();
-    let enemy_sites = if ties {
-        super::enemy_production_cells(world, player)
-    } else {
-        Vec::new()
-    };
+    let enemy_sites = super::enemy_production_cells(world, player);
     let on_site = |tile: Cell| enemy_sites.iter().any(|site| (site.x, site.y) == tile) as u32;
-    let mut best: Option<Plan> = None;
     for f in foes.iter().copied() {
-        let in_territory = territory
-            .as_ref()
-            .is_some_and(|scope| scope.contains(map, f.position));
+        let in_territory = territory.contains(map, f.position);
         let target_max_hp = world
             .get::<crate::components::Health>(f.entity)
             .map_or(100, |h| h.max)
@@ -441,29 +329,18 @@ fn next_kill_with_vpt(
                 (d > 0 && !tiles.is_empty()).then_some((a, d, tiles))
             })
             .collect::<Vec<_>>();
-        let mut consider = |plan: Plan| {
-            if ties || safe_kill {
-                plans.push(plan);
-            } else if best.as_ref().is_none_or(|b| plan.key > b.key) {
-                best = Some(plan);
-            }
-        };
         for (a, d, tiles) in &options {
             if *d >= f.hp {
                 let tile = pick(tiles, None).unwrap();
-                let Some(value) = net(f, &[(a, f.hp, tile)]) else {
-                    continue;
-                };
-                if vpt_enabled
-                    && (!in_territory || super::air_vpt_in_territory(&a.stats))
-                    && !a.stats.can_capture
+                let value = kill_value(f);
+                if (!in_territory || super::air_vpt_in_territory(&a.stats)) && !a.stats.can_capture
                 {
                     let kill_net = unit_net_vpt(a, f, 1);
                     if best_other_vpt(a, f.entity) > kill_net {
                         continue;
                     }
                 }
-                consider(Plan {
+                plans.push(Plan {
                     first: (a.entity, pos(tile)),
                     finish: None,
                     target: f.entity,
@@ -472,10 +349,8 @@ fn next_kill_with_vpt(
                         value,
                         std::cmp::Reverse(u64::from(a.stats.cost)),
                     ),
-                    tie: (defense_of(tile), std::cmp::Reverse(a.tie_rank(true))),
+                    tie: (defense_of(tile), std::cmp::Reverse(a.tie_rank())),
                     sites: on_site(tile),
-                    target_value,
-                    in_territory,
                 });
             }
         }
@@ -495,24 +370,19 @@ fn next_kill_with_vpt(
                 let Some(chip_tile) = pick(tc, Some(finish_tile)) else {
                     continue;
                 };
-                // 仕上げ役が受ける反撃は、削った後の残りHPが最大（削り役の乱数が最小）の場合で見積もる
-                let Some(value) = net(f, &[(c, f.hp, chip_tile), (g, f.hp - dc, finish_tile)])
-                else {
-                    continue;
-                };
-                // 試験（`OPENWARS_V4_AIR_VPT_IN_TERRITORY=1`）: 航空部隊は自陣側の敵でも価値で比べる
+                let value = kill_value(f);
+                // 航空部隊は自陣側の敵でも価値で比べる
                 let compare = |u: &UnitView| !in_territory || super::air_vpt_in_territory(&u.stats);
-                if vpt_enabled
-                    && ((compare(c)
-                        && !c.stats.can_capture
-                        && best_other_vpt(c, f.entity) > target_value)
-                        || (compare(g)
-                            && !g.stats.can_capture
-                            && best_other_vpt(g, f.entity) > target_value))
+                if (compare(c)
+                    && !c.stats.can_capture
+                    && best_other_vpt(c, f.entity) > target_value)
+                    || (compare(g)
+                        && !g.stats.can_capture
+                        && best_other_vpt(g, f.entity) > target_value)
                 {
                     continue;
                 }
-                consider(Plan {
+                plans.push(Plan {
                     first: (c.entity, pos(chip_tile)),
                     finish: Some((g.entity, pos(finish_tile))),
                     target: f.entity,
@@ -523,58 +393,14 @@ fn next_kill_with_vpt(
                     ),
                     tie: (
                         defense_of(chip_tile) + defense_of(finish_tile),
-                        std::cmp::Reverse(c.tie_rank(true).min(g.tie_rank(true))),
+                        std::cmp::Reverse(c.tie_rank().min(g.tie_rank())),
                     ),
                     sites: on_site(chip_tile) + on_site(finish_tile),
-                    target_value,
-                    in_territory,
                 });
             }
         }
     }
-    let plan = if safe_kill {
-        loop {
-            let candidate = if ties {
-                least_conflicting(plans.clone())
-            } else {
-                plans.iter().max_by_key(|p| p.key).cloned()
-            };
-            let Some(cand) = candidate else {
-                break None;
-            };
-            if cand.finish.is_none() && !cand.in_territory {
-                let counter = crate::ai::pruning::evaluate_attack_exchange(
-                    world,
-                    cand.first.0,
-                    cand.target,
-                    cand.first.1,
-                    chart,
-                )
-                .map_or(0, |ex| ex.expected_counter_damage);
-                let added_loss = super::safe_advance::kill_added_loss_value(
-                    world,
-                    player,
-                    cand.first.0,
-                    cand.first.1,
-                    cand.target,
-                    counter,
-                );
-                if added_loss > cand.target_value {
-                    plans.retain(|p| {
-                        !(p.first == cand.first
-                            && p.finish == cand.finish
-                            && p.target == cand.target)
-                    });
-                    continue;
-                }
-            }
-            break Some(cand);
-        }
-    } else if ties {
-        least_conflicting(plans)
-    } else {
-        best
-    }?;
+    let plan = least_conflicting(plans)?;
     let at = |entity: Entity| {
         all.iter()
             .find(|u| u.entity == entity)
@@ -673,7 +499,7 @@ pub(super) mod tests {
         world.get_mut::<Ammo>(bomber).unwrap().ammo1 = 0;
         assert_eq!(base_of(&mut world, bomber, victim), 0);
         assert!(
-            next_kill(
+            decide(
                 &mut world,
                 PlayerId(2),
                 &HashSet::default(),
@@ -718,7 +544,7 @@ pub(super) mod tests {
         assert!(infantry_damage < car_damage);
         world.get_mut::<Health>(tough).unwrap().current = car_damage;
 
-        let action = next_kill(
+        let action = decide(
             &mut world,
             PlayerId(1),
             &HashSet::default(),
@@ -742,7 +568,7 @@ pub(super) mod tests {
         assert!(weak_damage < strong_damage);
         world.get_mut::<Health>(foe).unwrap().current = strong_damage + weak_damage;
 
-        let action = next_kill(
+        let action = decide(
             &mut world,
             PlayerId(1),
             &HashSet::default(),
@@ -768,7 +594,7 @@ pub(super) mod tests {
         world.get_mut::<Health>(foe).unwrap().current = total + 1;
 
         assert!(
-            next_kill(
+            decide(
                 &mut world,
                 PlayerId(1),
                 &HashSet::default(),
@@ -793,8 +619,6 @@ pub(super) mod tests {
             key: (std::cmp::Reverse(0), 100, std::cmp::Reverse(0)),
             tie: (0, std::cmp::Reverse(0)),
             sites,
-            target_value: 100,
-            in_territory: false,
         };
         // p1 と p2 は同じ敵 t1 への同点の案。p1 の攻撃マスは、別の敵 t2 への案 p3 と同じ
         let p1 = plan(u1, at(1, 1), t1, 0);
@@ -808,8 +632,8 @@ pub(super) mod tests {
         assert_eq!(chosen.first.0, u1, "敵の生産拠点の上");
     }
 
-    /// 試験（`OPENWARS_V4_VALUE_PER_TURN=1`）: 非占領ユニットが安い敵を確定撃破できるときでも、
-    /// 別の高価値目標に対する1ターンあたり期待交換価値の方が高ければ、確定撃破の横取りをスキップする。
+    /// 非占領ユニットが安い敵を確定撃破できるときでも、別の高価値目標に対する1ターンあたり期待交換価値の方が
+    /// 高ければ、確定撃破の横取りをスキップする。
     #[test]
     fn value_per_turn_skips_cheap_sure_kill_when_higher_value_target_exists() {
         let mut world = fixture();
@@ -820,36 +644,21 @@ pub(super) mod tests {
         world.get_mut::<Health>(cheap_inf).unwrap().current = base_dmg;
         let _arty = unit(&mut world, 2, UnitType::Artillery, (6, 6), 100);
 
-        // VPT無効時は従来の確定撃破が爆撃機で軽歩兵を撃つ。
-        let action_off = next_kill_with_vpt(
+        // 高価値目標（砲台）のターンあたり価値が上回るため、軽歩兵の確定撃破をスキップする。
+        let action = decide(
             &mut world,
             PlayerId(1),
             &HashSet::default(),
             &HashSet::default(),
             &HashMap::default(),
-            false,
-        )
-        .expect("VPT無効時は軽歩兵の確定撃破を選ぶ");
-        assert_eq!(action_off.0, bomber);
-        assert_eq!(target_of(&action_off), cheap_inf);
-
-        // VPT有効時は高価値目標（砲台）のターンあたり価値が上回るため、軽歩兵の確定撃破をスキップする。
-        let action_on = next_kill_with_vpt(
-            &mut world,
-            PlayerId(1),
-            &HashSet::default(),
-            &HashSet::default(),
-            &HashMap::default(),
-            true,
         );
         assert!(
-            action_on.is_none(),
-            "VPT有効時は高価値目標より低い確定撃破をスキップすべき"
+            action.is_none(),
+            "高価値目標より低い確定撃破をスキップすべき"
         );
     }
 
-    /// 試験（`OPENWARS_V4_VALUE_PER_TURN=1`）: 占領可能ユニット（歩兵）はVPT横取り抑止の対象外で、
-    /// 従来どおり確定撃破を実行する。
+    /// 占領可能ユニット（歩兵）はVPT横取り抑止の対象外で、確定撃破を実行する。
     #[test]
     fn value_per_turn_keeps_sure_kill_for_capturing_unit() {
         let mut world = fixture();
@@ -857,15 +666,14 @@ pub(super) mod tests {
         let weak_inf = unit(&mut world, 2, UnitType::Infantry, (2, 1), 10);
         let _arty = unit(&mut world, 2, UnitType::Artillery, (6, 6), 100);
 
-        let action = next_kill_with_vpt(
+        let action = decide(
             &mut world,
             PlayerId(1),
             &HashSet::default(),
             &HashSet::default(),
             &HashMap::default(),
-            true,
         )
-        .expect("占領ユニットはVPT有効時でも確定撃破を実行する");
+        .expect("占領ユニットは確定撃破を実行する");
         assert_eq!(action.0, inf);
         assert_eq!(target_of(&action), weak_inf);
     }

@@ -1,4 +1,4 @@
-//! 陣地線の交代（試験スイッチ `OPENWARS_V4_LINE_RELIEF=1`、既定オフ）。
+//! 陣地線の交代。
 //!
 //! 弱った保持役は次の敵手番に倒されやすく、陣地線が破られる。保持役を陣地線の別のマスにいる
 //! 同じ兵種の味方へ合流させ、空いたマスへ、この手番に仕事のない元気な歩兵を入れる。
@@ -10,11 +10,6 @@ use crate::ai::command::AiCommand;
 use crate::components::{GridPosition, Health};
 use bevy_ecs::prelude::*;
 use std::collections::BTreeSet;
-
-/// 試験（`OPENWARS_V4_LINE_RELIEF=1`）: 陣地線の交代。
-pub(super) fn enabled() -> bool {
-    std::env::var("OPENWARS_V4_LINE_RELIEF").as_deref() == Ok("1")
-}
 
 /// 陣地線の交代の 1 手。弱った保持役を、陣地線の別のマスにいる同じ兵種の味方へ合流させ、
 /// 空いたマスへ、この手番に仕事のない（割当のない）歩兵が入れるようにする。
@@ -35,11 +30,10 @@ pub(super) fn decide(
     line_cells: &[GridPosition],
 ) -> Option<(Entity, AiCommand)> {
     let on_line = |position: GridPosition| line_cells.contains(&position);
-    let ties = super::meaningful_ties();
     let is_holder = |i: usize| {
         pairs.iter().any(|&(pi, j)| {
             pi == i
-                && matches!(jobs[j], Job::UrgentLine(_) | Job::Line(_))
+                && matches!(jobs[j], Job::UrgentLine(_))
                 && capturers[i].position == jobs[j].position()
         })
     };
@@ -47,16 +41,11 @@ pub(super) fn decide(
     let mut idle = (0..capturers.len())
         .filter(|i| !pairs.iter().any(|&(pi, _)| pi == *i))
         .collect::<Vec<_>>();
-    idle.sort_by_key(|&i| {
-        (
-            std::cmp::Reverse(capturers[i].hp),
-            capturers[i].tie_rank(ties),
-        )
-    });
+    idle.sort_by_key(|&i| (std::cmp::Reverse(capturers[i].hp), capturers[i].tie_rank()));
     let mut holders = (0..capturers.len())
         .filter(|&i| is_holder(i))
         .collect::<Vec<_>>();
-    holders.sort_by_key(|&i| (capturers[i].hp, capturers[i].tie_rank(ties)));
+    holders.sort_by_key(|&i| (capturers[i].hp, capturers[i].tie_rank()));
     for h in holders {
         let holder = capturers[h];
         let cell = (holder.position.x, holder.position.y);
@@ -67,10 +56,6 @@ pub(super) fn decide(
         {
             continue;
         }
-        // 試験（`OPENWARS_V4_HOLDER_SURVIVAL=1`）: 今の HP では次の敵手番に倒される保持役は、行動を終えた
-        // 合流先へなら、上限を超える分を捨てる合流も行う（倒されればその HP はすべて失われる）
-        let doomed = super::holder_survival()
-            && !super::safe_advance::survives(world, holder.owner, holder.entity, holder.position);
         // 合流先: 陣地線の別のマスにいる同じ兵種の味方（保持役か行動済み）で、HP の合計が上限以内
         let receiver = all
             .iter()
@@ -85,22 +70,13 @@ pub(super) fn decide(
                             .iter()
                             .position(|c| c.entity == unit.entity)
                             .is_some_and(is_holder))
-                    && (unit.hp + holder.hp
+                    && unit.hp + holder.hp
                         <= world
                             .get::<Health>(unit.entity)
                             .map_or(0, |health| health.max)
-                        // 上限を超える合流は、合流先がもう行動を終えているときだけ（合流先の行動を
-                        // 失わない。撃破の済んだ手番の後半にだけ起きる）
-                        || (doomed && !unit.available))
                     && reaches[h].contains(&(unit.position.x, unit.position.y))
             })
-            .max_by_key(|unit| {
-                (
-                    !unit.available,
-                    unit.hp,
-                    std::cmp::Reverse(unit.tie_rank(ties)),
-                )
-            });
+            .max_by_key(|unit| (!unit.available, unit.hp, std::cmp::Reverse(unit.tie_rank())));
         let Some(receiver) = receiver else {
             continue;
         };

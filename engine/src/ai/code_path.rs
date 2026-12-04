@@ -49,7 +49,6 @@ pub struct CodePathRegistry {
 
 fn allows_extended(profile: V4StrategyProfile) -> bool {
     profile == V4StrategyProfile::SmallMapExpansion
-        && std::env::var_os("OPENWARS_FORCE_MAIN").is_none()
 }
 
 /// 台帳を更新せずに、小規模マップ専用の経路を選ぶかを確認する。

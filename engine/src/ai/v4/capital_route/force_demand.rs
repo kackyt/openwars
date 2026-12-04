@@ -1,6 +1,5 @@
 //! 陸続きルートの兵力需要と突破実績。
 
-use crate::ai::features::campaign_scope_audit_enabled;
 use crate::ai::v4::capital_route::model::{
     RouteBreakthroughKey, RouteBreakthroughRegistry, RouteForceDemand,
 };

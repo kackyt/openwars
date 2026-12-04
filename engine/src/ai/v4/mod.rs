@@ -22,7 +22,6 @@ mod candidate;
 mod combat_input;
 mod combat_profile;
 pub mod deployment;
-pub(in crate::ai) mod forced_production;
 pub(crate) mod forming_capture;
 pub(crate) mod ground_lift;
 pub(crate) mod hold_line;

@@ -1,4 +1,4 @@
-//! 航空部隊の進路を開く陸部隊・間接部隊との連携（試験スイッチ `OPENWARS_V4_AIR_CORRIDOR_COOP=1`、既定オフ）。
+//! 航空部隊の進路を開く陸部隊・間接部隊との連携。
 //!
 //! 爆撃機などの航空部隊は敵の ZOC に隣接するとその場で停止してしまい、目標（敵砲台・重自走砲等）や
 //! 外周の迂回ルートへ抜けられなくなる。この層では、目標へ直行できない航空部隊の進路上で ZOC を
@@ -13,10 +13,6 @@ use crate::resources::master_data::MasterDataRegistry;
 use crate::resources::{DamageChart, Map, MovementType};
 use crate::systems::combat::get_expected_damage;
 use bevy_ecs::prelude::*;
-
-pub(crate) fn enabled() -> bool {
-    std::env::var("OPENWARS_V4_AIR_CORRIDOR_COOP").as_deref() == Ok("1")
-}
 
 /// 選ぶ順: (今手番に目標の隣へ届くようになるか, 目標までの最短距離の縮み, ブロッカー価値, 排除役の安価さ)。
 type Key = (bool, u32, u64, std::cmp::Reverse<u32>);

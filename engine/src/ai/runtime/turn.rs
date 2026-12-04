@@ -177,8 +177,6 @@ pub(crate) fn execute_turn_step(world: &mut World, player_id: PlayerId) -> Optio
     let decision_skip = decision_skip_entities(world, &step);
     crate::ai::wait_probe::stage(world, "normal_tactics");
     if let Some((entity, command)) = decide_normal_action(world, &step, &decision_skip) {
-        let command = spare_cripple_for_diagnosis(world, player_id, entity, command);
-        let command = spare_blocker(world, player_id, entity, command);
         return Some(issue_unit_command(world, entity, command));
     }
     if step.is_v4 {
@@ -357,118 +355,65 @@ fn decide_normal_action(
             decide_ai_action_v2(world, step.player_id, skip)
         }
         TurnTactics::SmallMapSquads => {
-            // 試験: この手番の占領役の仕事（完了・陣地線・占領開始）を、ほかの行動より先に実行する
-            let completion = crate::ai::v4::capture_completion::enabled();
-            if completion
-                && let Some(action) =
-                    crate::ai::v4::capture_completion::continue_attack(world, step.player_id, skip)
-            {
-                return traced(world, "continue_attack", action);
-            }
-            // 試験: 確定撃破の2体の組で、削り役の後に仕上げ役を撃つ
-            if completion
-                && let Some(action) = crate::ai::v4::capture_completion::sure_kill::continue_finish(
-                    world,
-                    step.player_id,
-                    skip,
-                )
-            {
+            // 確定撃破の2体の組で、削り役の後に仕上げ役を撃つ
+            if let Some(action) = crate::ai::v4::capture_completion::sure_kill::continue_finish(
+                world,
+                step.player_id,
+                skip,
+            ) {
                 return traced(world, "sure_kill_finish", action);
             }
-            // 試験: 間接2砲確定撃破の1発目の後に2発目を撃つ
-            if completion
-                && let Some(action) = crate::ai::v4::capture_completion::continue_indirect_finish(
-                    world,
-                    step.player_id,
-                    skip,
-                )
-            {
-                return traced(world, "indirect_pair_finish", action);
-            }
-            // 試験: 陣地線のマスを守る必要があるかを、この 1 手の盤面で 1 回だけ求めて保存する
-            if completion && crate::ai::v4::capture_completion::line_need::enabled() {
-                crate::ai::v4::capture_completion::line_need::refresh(world, step.player_id);
-            }
-            // 試験: 守るべき陣地線のマスを作っている敵を、占領できない部隊で先に倒す（占領の割当より前。
+            // 陣地線のマスを守る必要があるかを、この 1 手の盤面で 1 回だけ求めて保存する
+            crate::ai::v4::capture_completion::line_need::refresh(world, step.player_id);
+            // 守るべき陣地線のマスを作っている敵を、占領できない部隊で先に倒す（占領の割当より前。
             // 人間戦 T13: 装甲車が先に敵の生産拠点の上から倒し、歩兵はその後で奥の生産拠点へ向かった）
-            if completion
-                && crate::ai::v4::capture_completion::clear_blockers::enabled()
-                && let Some(action) = crate::ai::v4::capture_completion::clear_blockers::decide(
-                    world,
-                    step.player_id,
-                    skip,
-                )
-            {
+            if let Some(action) = crate::ai::v4::capture_completion::clear_blockers::decide(
+                world,
+                step.player_id,
+                skip,
+            ) {
                 return traced(world, "clear_blockers", action);
             }
             // 占領役の割当はこの 1 手で 1 回だけ解き、行動・保持役・入線役をそこから使う
-            let mut line_plan = if completion {
-                crate::ai::v4::capture_completion::plan(world, step.player_id, skip)
-            } else {
-                Default::default()
-            };
+            let mut line_plan =
+                crate::ai::v4::capture_completion::plan(world, step.player_id, skip);
             if let Some(action) = line_plan.action.take() {
                 return traced(world, "capture_plan", action);
             }
-            // 試験: 航空部隊の進路上の ZOC ブロッカーを陸・間接部隊で先に排除する
-            if completion
-                && crate::ai::v4::capture_completion::air_corridor::enabled()
-                && let Some(action) = crate::ai::v4::capture_completion::air_corridor::decide(
-                    world,
-                    step.player_id,
-                    skip,
-                    &line_plan.holders,
-                    &line_plan.entrants,
-                )
-            {
+            // 航空部隊の進路上の ZOC ブロッカーを陸・間接部隊で先に排除する
+            if let Some(action) = crate::ai::v4::capture_completion::air_corridor::decide(
+                world,
+                step.player_id,
+                skip,
+                &line_plan.holders,
+                &line_plan.entrants,
+            ) {
                 return traced(world, "air_corridor", action);
             }
-            // 試験: 保持役がとどめを刺せるように、間接部隊が先に削る
-            if completion
-                && let Some(action) = crate::ai::v4::capture_completion::decide_softening_shot(
-                    world,
-                    step.player_id,
-                    skip,
-                    &line_plan,
-                )
-            {
+            // 保持役がとどめを刺せるように、間接部隊が先に削る
+            if let Some(action) = crate::ai::v4::capture_completion::decide_softening_shot(
+                world,
+                step.player_id,
+                skip,
+                &line_plan,
+            ) {
                 return traced(world, "softening", action);
             }
             // 陣地線の保持役は、ほかの部隊（間接部隊など）が動き終えるまで他の層に渡さない
             let holders = std::mem::take(&mut line_plan.holders);
-            // 試験: 乱数が最小でも倒しきれる直接攻撃を、他の敵を倒せる部隊を温存する順に割り当てる
-            let defer_lines =
-                completion && crate::ai::v4::capture_completion::line_entry_after_fire();
-            let entrants = if defer_lines {
-                std::mem::take(&mut line_plan.entrants)
-            } else {
-                Default::default()
-            };
-            if completion
-                && let Some(action) = crate::ai::v4::capture_completion::sure_kill::decide(
-                    world,
-                    step.player_id,
-                    skip,
-                    &holders,
-                    &entrants,
-                )
-            {
+            // 乱数が最小でも倒しきれる直接攻撃を、他の敵を倒せる部隊を温存する順に割り当てる
+            let entrants = std::mem::take(&mut line_plan.entrants);
+            if let Some(action) = crate::ai::v4::capture_completion::sure_kill::decide(
+                world,
+                step.player_id,
+                skip,
+                &holders,
+                &entrants,
+            ) {
                 return traced(world, "sure_kill", action);
             }
-            // 試験: 自陣の奥に入った敵を、この手番に倒せなくても削る（確定撃破の後、入線の前）
-            if completion
-                && let Some(action) = crate::ai::v4::capture_completion::chip_intruder::decide(
-                    world,
-                    step.player_id,
-                    skip,
-                    &holders,
-                    &entrants,
-                )
-            {
-                return traced(world, "chip_intruder", action);
-            }
-            // 試験: 後回しにした陣地線への入線（入線先から確定撃破できれば攻撃）
-            if defer_lines && let Some(action) = line_plan.entry.take() {
+            // 後回しにした陣地線への入線（入線先から確定撃破できれば攻撃）
+            if let Some(action) = line_plan.entry.take() {
                 return traced(world, "line_entry", action);
             }
             let others = skip.union(&holders).copied().collect::<HashSet<_>>();
@@ -484,7 +429,7 @@ fn decide_normal_action(
             if let Some(action) = action {
                 return traced(world, source, action);
             }
-            if action.is_none() && completion {
+            if action.is_none() {
                 return crate::ai::v4::capture_completion::decide_holder_action(
                     world,
                     step.player_id,
@@ -494,107 +439,6 @@ fn decide_normal_action(
             }
             None
         }
-    }
-}
-
-/// 試験（`OPENWARS_V4_SPARE_BLOCKERS=1`、既定オフ）: 乱数によらず倒せる攻撃でも、倒すと次の敵手番に
-/// 倒されると予測される自軍が増えるなら、撃たずに同じマスで待つ（弱った敵を残して、自軍の隣のマスを
-/// 塞がせたままにする）。判定は [`crate::ai::v4::capture_completion::safe_advance::kill_exposes_allies`]。
-///
-/// 根拠（人間戦の盤面、自手番＋敵手番、12 seed）: 人間は森の守り手の隣に弱った敵（HP30以下）を T6〜T8 で
-/// 2〜3体残し、V4 は 0.6〜1.8体。守り手の正面の空きマスは V4 が約5、人間が約3で、守り手が倒される割合は
-/// 隣の空きマスが多いほど高い（HP61以上: 1マス 14%、2マス 25%、3マス 77%）。対照（森の自軍の隣の
-/// HP30以下の敵にとどめを刺さない）で、敵手番に倒された森の守り手は T6 3.08→1.50、T7 3.92→2.92、
-/// T8 4.17→3.00。ただし一律に残すと終盤（T11〜T13）は損失が増え、敵も多く残る。
-fn spare_blocker(
-    world: &World,
-    player_id: PlayerId,
-    attacker: Entity,
-    command: AiCommand,
-) -> AiCommand {
-    if std::env::var("OPENWARS_V4_SPARE_BLOCKERS").as_deref() != Ok("1") {
-        return command;
-    }
-    let AiCommand::Attack {
-        target_pos,
-        target_entity,
-    } = command
-    else {
-        return command;
-    };
-    let Some(chart) = world.get_resource::<crate::resources::DamageChart>() else {
-        return command;
-    };
-    let counter = crate::ai::pruning::evaluate_attack_exchange(
-        world,
-        attacker,
-        target_entity,
-        target_pos,
-        chart,
-    )
-    .map_or(0, |exchange| exchange.expected_counter_damage);
-    if crate::ai::v4::capture_completion::safe_advance::kill_exposes_allies(
-        world,
-        player_id,
-        attacker,
-        target_pos,
-        target_entity,
-        counter,
-    ) {
-        AiCommand::Wait { target_pos }
-    } else {
-        command
-    }
-}
-
-/// 診断（対照試験、`OPENWARS_DIAG_SPARE_CRIPPLES=1`、既定オフ）: 森のマスにいる自軍（攻撃する部隊を除く）の
-/// 隣の、HP30以下の敵への攻撃を、同じマスへの移動と待機に替える（弱った敵を倒さずに残して、守り手の
-/// 隣のマスを塞がせたままにすると、次の敵手番に倒される守り手が減るかを確かめる）。HP30 は人間戦の盤面で
-/// 人間が守り手の隣に残した弱った敵の HP（診断の閾値。行動の規則には使わない）。
-fn spare_cripple_for_diagnosis(
-    world: &World,
-    player_id: PlayerId,
-    attacker: Entity,
-    command: AiCommand,
-) -> AiCommand {
-    const CRIPPLE_HP: u32 = 30;
-    if std::env::var("OPENWARS_DIAG_SPARE_CRIPPLES").as_deref() != Ok("1") {
-        return command;
-    }
-    let AiCommand::Attack {
-        target_pos,
-        target_entity,
-    } = command
-    else {
-        return command;
-    };
-    let (Some(map), Some(target), Some(hp)) = (
-        world.get_resource::<crate::resources::Map>(),
-        world.get::<GridPosition>(target_entity).copied(),
-        world.get::<crate::components::Health>(target_entity),
-    ) else {
-        return command;
-    };
-    if hp.current > CRIPPLE_HP {
-        return command;
-    }
-    let forest_neighbor = map
-        .get_adjacent(target.x, target.y)
-        .into_iter()
-        .any(|(x, y)| {
-            map.get_terrain(x, y) == Some(crate::resources::Terrain::Forest)
-                && world.iter_entities().any(|e| {
-                    e.id() != attacker
-                        && e.get::<GridPosition>()
-                            .is_some_and(|p| (p.x, p.y) == (x, y))
-                        && e.get::<crate::components::Faction>()
-                            .is_some_and(|f| f.0 == player_id)
-                })
-        });
-    if forest_neighbor {
-        AiCommand::Wait { target_pos }
-    } else {
-        command
     }
 }
 

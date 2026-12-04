@@ -1648,13 +1648,13 @@ fn direct_purchase_accounts_for_counter_even_when_attack_is_lethal() {
     scan.damage_chart = chart.into();
     scan.enemy_units = vec![unit_snap(&avail, UnitType::MdTank, 4, 4, 55)];
 
-    let (planned, _) = super::scoring::plan_unified_production_with(
+    let (planned, _) = super::plan_unified_production_with_mode(
         &scan,
         &UnifiedBoardExtras::default(),
         PlayerId(1),
         1,
         false,
-        false,
+        super::CombatAllocationMode::Legacy,
     );
     let units: Vec<_> = planned.iter().map(|p| p.command.unit_type).collect();
     assert_eq!(units, [UnitType::Recon]);
@@ -1677,13 +1677,13 @@ fn anti_air_purchase_rejects_a_lethal_counter_even_when_target_is_destroyed() {
     scan.damage_chart = chart.into();
     scan.enemy_units = vec![unit_snap(&avail, UnitType::HeavyFighter, 4, 4, 100)];
 
-    let (planned, _) = super::scoring::plan_unified_production_with(
+    let (planned, _) = super::plan_unified_production_with_mode(
         &scan,
         &UnifiedBoardExtras::default(),
         PlayerId(1),
         1,
         false,
-        false,
+        super::CombatAllocationMode::Legacy,
     );
     let units: Vec<_> = planned.iter().map(|p| p.command.unit_type).collect();
     assert!(units.is_empty(), "即死する迎撃候補を購入: {units:?}");
@@ -1850,116 +1850,6 @@ fn precontact_check_detects_enemy_reaching_next_to_own_units_or_properties() {
     assert!(super::scoring::enemy_can_reach_own_side_next_turn(
         &scan, &extras, &near
     ));
-}
-
-/// 前線優先の 6 段: 届いていない敵機と敵の車両がいれば、長射程の対空と長射程の砲を先に買い、
-/// 敵の歩兵が多ければ対歩兵の砲、足りない歩兵を補充し、残りで買えない対地航空は買わずに残す。
-#[test]
-fn front_first_buys_uncovered_counters_then_refills_foot_and_keeps_leftover() {
-    let (mut scan, avail) = flat_combat_scan(14, 12, 40000);
-    scan.capital_position = Some(pos(1, 1));
-    let extras = UnifiedBoardExtras {
-        friendly_properties: vec![(pos(1, 1), Terrain::Capital)],
-        foot_peak: 4,
-        ..Default::default()
-    };
-    let facs: Vec<(GridPosition, Terrain)> =
-        (2..10).map(|x| (pos(x, 1), Terrain::Factory)).collect();
-    scan.production_facilities = facs.clone();
-    scan.free_facilities = facs;
-    // 自軍: 歩兵 2。敵: 届かない位置の戦闘ヘリ・戦車・歩兵 5・奥の砲台
-    scan.my_units = vec![
-        unit_snap(&avail, UnitType::Infantry, 4, 4, 100),
-        unit_snap(&avail, UnitType::Infantry, 6, 4, 100),
-    ];
-    scan.enemy_units = vec![
-        unit_snap(&avail, UnitType::Bcopters, 6, 10, 100),
-        unit_snap(&avail, UnitType::Tank, 5, 9, 100),
-        unit_snap(&avail, UnitType::Artillery, 8, 11, 100),
-    ];
-    for x in 2..7 {
-        scan.enemy_units
-            .push(unit_snap(&avail, UnitType::Infantry, x, 8, 100));
-    }
-
-    let (planned, _) =
-        super::plan_unified_production_with(&scan, &extras, PlayerId(1), 6, false, true);
-    let types: Vec<UnitType> = planned.iter().map(|p| p.command.unit_type).collect();
-    let count = |ut: UnitType| types.iter().filter(|&&t| t == ut).count();
-    // 1. 長射程の対空（射程が最も長い対空特化）
-    assert_eq!(count(UnitType::Missiles), 1, "{types:?}");
-    // 2. 長射程の砲（対装甲・射程が最も長い移動できる砲）
-    assert_eq!(count(UnitType::HeavySpGun), 1, "{types:?}");
-    // 3. 対歩兵の砲は 1 両まで（12000+16500 の後の残り 11500 で 6200 を 1 両）
-    assert_eq!(count(UnitType::Rockets), 1, "{types:?}");
-    // 4. 歩兵は 目標 max(敵の歩兵 5, 最大 4) − 自軍 2 = 3 体まで、資金の範囲（残り 5300 → 3 体）
-    assert_eq!(count(UnitType::Infantry), 3, "{types:?}");
-    // 6. 残り資金では対地航空を買えず、別の機種で埋めない
-    assert!(
-        !types
-            .iter()
-            .any(|t| matches!(t, UnitType::Bomber | UnitType::Bcopters)),
-        "{types:?}"
-    );
-}
-
-/// 前線優先の 6 段: 前線が足りていれば、自軍に車両がないときは前線の補強を 1 両、
-/// 敵の砲が自軍の対地航空より多ければ対地航空を 1 機買う。
-#[test]
-fn front_first_reinforces_line_and_strikes_guns_when_front_is_covered() {
-    let (mut scan, avail) = flat_combat_scan(14, 12, 50000);
-    scan.capital_position = Some(pos(1, 1));
-    let extras = UnifiedBoardExtras {
-        friendly_properties: vec![(pos(1, 1), Terrain::Capital)],
-        ..Default::default()
-    };
-    let facs = vec![
-        (pos(2, 1), Terrain::Factory),
-        (pos(3, 1), Terrain::Factory),
-        (pos(4, 1), Terrain::Airport),
-    ];
-    scan.production_facilities = facs.clone();
-    scan.free_facilities = facs;
-    // 自軍: 歩兵 3（敵の歩兵 2 より多い）。敵: 奥の砲 2
-    scan.my_units = (3..6)
-        .map(|x| unit_snap(&avail, UnitType::Infantry, x, 4, 100))
-        .collect();
-    scan.enemy_units = vec![
-        unit_snap(&avail, UnitType::Infantry, 4, 8, 100),
-        unit_snap(&avail, UnitType::Infantry, 5, 8, 100),
-        unit_snap(&avail, UnitType::Artillery, 4, 11, 100),
-        unit_snap(&avail, UnitType::Rockets, 6, 11, 100),
-    ];
-
-    let (planned, _) =
-        super::plan_unified_production_with(&scan, &extras, PlayerId(1), 8, false, true);
-    let types: Vec<UnitType> = planned.iter().map(|p| p.command.unit_type).collect();
-    // 対歩兵の砲・歩兵は買わない（敵の歩兵が少ない）
-    assert!(
-        !types
-            .iter()
-            .any(|t| matches!(t, UnitType::Rockets | UnitType::Infantry)),
-        "{types:?}"
-    );
-    // 5. 前線の補強は直接攻撃の車両 1 両、6. 対地航空 1 機
-    let vehicles = planned
-        .iter()
-        .filter(|p| {
-            matches!(
-                p.command.unit_type,
-                UnitType::Tank | UnitType::MdTank | UnitType::Recon | UnitType::TankZ
-            )
-        })
-        .count();
-    assert_eq!(vehicles, 1, "{types:?}");
-    assert_eq!(
-        types
-            .iter()
-            .filter(|t| matches!(t, UnitType::Bomber | UnitType::Bcopters))
-            .count(),
-        1,
-        "{types:?}"
-    );
 }
 
 #[test]

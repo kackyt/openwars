@@ -185,10 +185,8 @@ pub(crate) fn movable_units_and_occupancy(
             },
         );
     }
-    // 試験（`OPENWARS_V4_MEANINGFUL_TIES=1`）: 評価の順（同点の決着）を部隊を作った順ではなく位置の順にする
-    if crate::ai::v4::capture_completion::meaningful_ties() {
-        movable_units.sort_by_key(|(_, pos)| (pos.y, pos.x));
-    }
+    // 評価の順（同点の決着）を部隊を作った順ではなく位置の順にする
+    movable_units.sort_by_key(|(_, pos)| (pos.y, pos.x));
     (
         movable_units
             .into_iter()
@@ -340,10 +338,7 @@ fn observe_enemies(
             },
         )
         .collect::<Vec<_>>();
-    // 試験（`OPENWARS_V4_MEANINGFUL_TIES=1`）: 敵の並び（最寄りの敵などの同点の決着）を、部隊を作った順
-    // ではなく位置の順にする
-    if crate::ai::v4::capture_completion::meaningful_ties() {
-        enemies.sort_by_key(|enemy| (enemy.position.y, enemy.position.x));
-    }
+    // 敵の並び（最寄りの敵などの同点の決着）を、部隊を作った順ではなく位置の順にする
+    enemies.sort_by_key(|enemy| (enemy.position.y, enemy.position.x));
     enemies
 }

@@ -5,19 +5,13 @@ use super::{
     PlayerId, Property, SquadManager, Terrain, TerrainConnectivity, UnitStats, World,
     campaign_member_distance_to_position,
 };
-/// 試験（`OPENWARS_V4_HOLD_HOME_CAPTURES_ONLY=1`）: 強制保持が有効な小規模マップでは
-/// 陣地線の自陣側（`line.home`）のみを占領対象として許可する。
+/// 小規模マップでは陣地線の自陣側（`line.home`）のみを占領対象として許可する。
 fn allowed_capture_home(
     world: &World,
     player_id: PlayerId,
 ) -> Option<&crate::collections::HashSet<GridPosition>> {
     if crate::ai::strategy_profile::current_profile(world, player_id)
         != crate::ai::strategy_profile::V4StrategyProfile::SmallMapExpansion
-    {
-        return None;
-    }
-    if !crate::ai::v4::hold_line::forced::enabled()
-        || !crate::ai::v4::hold_line::forced::home_captures_only_enabled()
     {
         return None;
     }
@@ -107,13 +101,9 @@ pub(super) fn campaign_assignment_capture_responsibilities(
             world.get_resource::<Map>(),
             world.get_resource::<MasterDataRegistry>(),
         ) {
-            let nearest_front_first = crate::ai::v4::hold_line::forced::enabled()
-                && crate::ai::v4::hold_line::forced::capture_nearest_front_first_enabled();
-            let front_cities = if nearest_front_first {
-                super::planning_policy::home_front_cities(world, player_id, map, registry)
-            } else {
-                HashSet::default()
-            };
+            // 近い前線都市から先に占領目標へ割り当てる。
+            let front_cities =
+                super::planning_policy::home_front_cities(world, player_id, map, registry);
             let properties = world
                 .iter_entities()
                 .filter_map(|p| {
@@ -138,11 +128,7 @@ pub(super) fn campaign_assignment_capture_responsibilities(
                     let d_enemy = enemy_capital
                         .map(|ec| map.distance(ec.x, ec.y, t.x, t.y))
                         .unwrap_or(0);
-                    let my_key = if is_front && nearest_front_first {
-                        d_my
-                    } else {
-                        u32::MAX - d_my
-                    };
+                    let my_key = if is_front { d_my } else { u32::MAX - d_my };
                     (!is_front, my_key, d_enemy, t.y, t.x)
                 });
             }
@@ -162,13 +148,8 @@ pub(super) fn campaign_assignment_capture_responsibilities(
     }
 
     let mut remaining = members.to_vec();
-    // 試験（`OPENWARS_V4_MEANINGFUL_TIES=1`）: 同点の決着を部隊の番号ではなく、HP の高い順（占領が速い）、
-    // 位置の順にする
-    let ties = crate::ai::v4::capture_completion::meaningful_ties();
-    let tie_key = |entity: &Entity| -> (std::cmp::Reverse<u32>, usize, usize, u64) {
-        if !ties {
-            return (std::cmp::Reverse(0), 0, 0, entity.to_bits());
-        }
+    // 同点の決着を部隊の番号ではなく、HP の高い順（占領が速い）、位置の順にする
+    let tie_key = |entity: &Entity| -> (std::cmp::Reverse<u32>, usize, usize) {
         let hp = world
             .get::<crate::components::Health>(*entity)
             .map_or(0, |hp| hp.current);
@@ -176,7 +157,7 @@ pub(super) fn campaign_assignment_capture_responsibilities(
             .get::<GridPosition>(*entity)
             .copied()
             .unwrap_or(GridPosition { x: 0, y: 0 });
-        (std::cmp::Reverse(hp), position.y, position.x, 0)
+        (std::cmp::Reverse(hp), position.y, position.x)
     };
     remaining.sort_by_key(|entity| tie_key(entity));
     let mut responsibilities: Vec<CampaignResponsibility> = Vec::new();
