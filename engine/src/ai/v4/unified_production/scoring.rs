@@ -28,9 +28,21 @@ use crate::resources::{MovementType, Terrain, UnitType};
 use crate::systems::production::PRODUCTION_RANGE;
 use bevy_ecs::prelude::Entity;
 
+#[path = "balanced.rs"]
+mod balanced;
+pub(in crate::ai::v4) use balanced::balanced_prod_enabled;
+
 #[path = "front_first.rs"]
 mod front_first;
 pub(in crate::ai::v4) use front_first::front_first_enabled;
+
+/// 占領フェーズ後の戦闘生産割り当てモード。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum CombatAllocationMode {
+    Legacy,
+    FrontFirst,
+    Balanced,
+}
 
 /// ユニットの満タン HP（生産時の初期 HP）。
 const FULL_UNIT_HP: u32 = 100;
@@ -215,17 +227,18 @@ pub(in crate::ai::v4) fn plan_unified_production(
     allow_structural_slots: bool,
     _recent_enemy: &[(u32, UnitType)],
 ) -> (Vec<PlannedProduction>, ProductionPlanTrace) {
-    plan_unified_production_with(
-        scan,
-        extras,
-        player_id,
-        turn,
-        allow_structural_slots,
-        front_first_enabled(),
-    )
+    let mode = if front_first_enabled() {
+        CombatAllocationMode::FrontFirst
+    } else if balanced_prod_enabled() {
+        CombatAllocationMode::Balanced
+    } else {
+        CombatAllocationMode::Legacy
+    };
+    plan_unified_production_with_mode(scan, extras, player_id, turn, allow_structural_slots, mode)
 }
 
-/// `plan_unified_production` の本体。`front_first` で占領の段の後の割り当て方を選ぶ（テストからも直接選べる）。
+/// `plan_unified_production` の互換入口。`front_first` で占領の段の後の割り当て方を選ぶ（テストからも直接選べる）。
+#[cfg(test)]
 pub(super) fn plan_unified_production_with(
     scan: &BoardScan,
     extras: &UnifiedBoardExtras,
@@ -233,6 +246,23 @@ pub(super) fn plan_unified_production_with(
     turn: u32,
     allow_structural_slots: bool,
     front_first: bool,
+) -> (Vec<PlannedProduction>, ProductionPlanTrace) {
+    let mode = if front_first {
+        CombatAllocationMode::FrontFirst
+    } else {
+        CombatAllocationMode::Legacy
+    };
+    plan_unified_production_with_mode(scan, extras, player_id, turn, allow_structural_slots, mode)
+}
+
+/// 戦闘フェーズの割り当てモードを明示指定して統合生産を実行する本体（テストからも直接選べる）。
+pub(super) fn plan_unified_production_with_mode(
+    scan: &BoardScan,
+    extras: &UnifiedBoardExtras,
+    player_id: PlayerId,
+    turn: u32,
+    allow_structural_slots: bool,
+    mode: CombatAllocationMode,
 ) -> (Vec<PlannedProduction>, ProductionPlanTrace) {
     let start_instant = std::time::Instant::now();
     let plan_trace = ProductionPlanTrace::new(player_id, scan.funds, scan.free_facilities.len());
@@ -294,29 +324,61 @@ pub(super) fn plan_unified_production_with(
             &profiles,
             &threat_ctx,
             &mut dist_cache,
+            mode == CombatAllocationMode::Balanced,
         );
     }
 
-    // 試験スイッチ: 占領の段の後を、前線の手当てを先にする 6 段で決める（対空・間接・直接の段の代わり）
-    if front_first {
-        front_first::allocate_front_first_phase(
-            &mut alloc,
-            extras,
-            &free_facilities,
-            &available_types,
-            &profiles,
-            &threat_ctx,
-        );
-    } else {
-        allocate_legacy_combat_phases(
-            &mut alloc,
-            extras,
-            &free_facilities,
-            &available_types,
-            &profiles,
-            &threat_ctx,
-            &mut dist_cache,
-        );
+    // 占領フェーズ後の戦闘生産割り当てモードに応じて分岐する
+    match mode {
+        CombatAllocationMode::Balanced => {
+            let has_enemy_ground = scan.enemy_units.iter().any(|e| {
+                !matches!(
+                    e.stats.movement_type,
+                    MovementType::Air | MovementType::Ship
+                )
+            });
+            if has_enemy_ground && !threat_ctx.can_reach_enemy_via_land {
+                allocate_legacy_combat_phases(
+                    &mut alloc,
+                    extras,
+                    &free_facilities,
+                    &available_types,
+                    &profiles,
+                    &threat_ctx,
+                    &mut dist_cache,
+                );
+            } else {
+                balanced::allocate_balanced_combat_phase(
+                    &mut alloc,
+                    extras,
+                    &free_facilities,
+                    &available_types,
+                    &profiles,
+                    &threat_ctx,
+                );
+            }
+        }
+        CombatAllocationMode::FrontFirst => {
+            front_first::allocate_front_first_phase(
+                &mut alloc,
+                extras,
+                &free_facilities,
+                &available_types,
+                &profiles,
+                &threat_ctx,
+            );
+        }
+        CombatAllocationMode::Legacy => {
+            allocate_legacy_combat_phases(
+                &mut alloc,
+                extras,
+                &free_facilities,
+                &available_types,
+                &profiles,
+                &threat_ctx,
+                &mut dist_cache,
+            );
+        }
     }
 
     // 同一ターン内の施設割り当てねじれをコスト0のペア入替で解消し、展開到着ターンを最小化する
@@ -789,6 +851,7 @@ fn allocate_anti_air_phase(
 }
 
 /// Phase 2: 獲れる未所有物件に対して既存占領役より到着を早められる分だけ占領兵・空輸輸送機を割り当てる。
+#[allow(clippy::too_many_arguments)]
 fn allocate_capture_and_airlift_phase(
     alloc: &mut AllocationContext<'_>,
     extras: &UnifiedBoardExtras,
@@ -797,6 +860,7 @@ fn allocate_capture_and_airlift_phase(
     profiles: &WeaponProfileTable,
     threat_ctx: &ThreatContext,
     dist_cache: &mut TurnDistCache,
+    disable_precontact_reserve: bool,
 ) {
     let scan = alloc.scan;
     if scan.open_properties.is_empty() {
@@ -1156,8 +1220,8 @@ fn allocate_capture_and_airlift_phase(
     // 試験スイッチ（既定オフ）: 接敵前（次の敵手番にどの敵も自軍の部隊・拠点の隣へ入れない）は、
     // 戦闘用の工場と資金を確保せず、空き工場を占領要員に回す（確保した資金で毎手番装甲車を買い、
     // 占領要員が足りなくなるのを避ける）。
-    let precontact_no_reserve = std::env::var_os("OPENWARS_V4_NO_PRECONTACT_COMBAT_RESERVE")
-        .is_some()
+    let precontact_no_reserve = (disable_precontact_reserve
+        || std::env::var_os("OPENWARS_V4_NO_PRECONTACT_COMBAT_RESERVE").is_some())
         && !enemy_can_reach_own_side_next_turn(scan, extras, threat_ctx);
     let reserve_combat_fac = usize::from(
         !scan.enemy_units.is_empty() && free_ground_fac_cnt >= 2 && !precontact_no_reserve,

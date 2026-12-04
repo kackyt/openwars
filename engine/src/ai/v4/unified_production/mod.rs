@@ -13,7 +13,9 @@ mod tests;
 
 pub(in crate::ai::v4) use scoring::plan_unified_production;
 #[cfg(test)]
-use scoring::plan_unified_production_with;
+use scoring::{
+    CombatAllocationMode, plan_unified_production_with, plan_unified_production_with_mode,
+};
 
 use crate::ai::v4::BoardScan;
 use crate::collections::HashMap;
@@ -62,10 +64,11 @@ pub(in crate::ai::v4) fn collect_board_extras(
     for (entity, ammo) in ammo_query.iter(world) {
         extras.unit_ammo.insert(entity, (ammo.ammo1, ammo.ammo2));
     }
-    // 役割で決める生産（試験スイッチ）では、線を埋める歩兵の数と、間接を買う前提（線が埋まる）に使う
+    // 役割・バランス型の生産では、線を埋める歩兵の数と頭数基準のため必要情報を収集する
     if scoring::role_indirect_enabled()
         || scoring::role_direct_enabled()
         || scoring::front_first_enabled()
+        || scoring::balanced_prod_enabled()
     {
         let cells = crate::ai::v4::capture_completion::line_cells(world, player_id);
         extras.needed_line_cells =

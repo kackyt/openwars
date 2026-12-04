@@ -796,7 +796,14 @@ fn continues_producing_from_rear_factories_when_screen_saturated_and_enemies_far
         unit_snap(&avail, UnitType::Infantry, 5, 11, 100),
     ];
 
-    let (planned, _) = plan_unified_production(&scan, &extras, PlayerId(1), 15, true, &[]);
+    let (planned, _) = super::plan_unified_production_with_mode(
+        &scan,
+        &extras,
+        PlayerId(1),
+        15,
+        true,
+        super::CombatAllocationMode::Legacy,
+    );
     assert!(
         planned.len() >= 4,
         "スクリーン飽和かつ敵遠方の盤面でも空き後方工場と資金16,000Gから4体以上生産を継続するべき: count={}, units={:?}",
@@ -842,7 +849,14 @@ fn selects_fast_anti_capturer_when_enemy_infantry_rush_neutral_properties() {
         unit_snap(&avail, UnitType::Infantry, 6, 4, 100),
     ];
 
-    let (planned, _) = plan_unified_production(&scan, &extras, PlayerId(1), 2, true, &[]);
+    let (planned, _) = super::plan_unified_production_with_mode(
+        &scan,
+        &extras,
+        PlayerId(1),
+        2,
+        true,
+        super::CombatAllocationMode::Legacy,
+    );
     let units: Vec<UnitType> = planned.iter().map(|p| p.command.unit_type).collect();
     let has_fast_anti_infantry = planned.iter().any(|p| {
         let Some((_, st)) = avail.iter().find(|(t, _)| *t == p.command.unit_type) else {
@@ -1055,7 +1069,14 @@ fn avoids_wasting_capturers_on_enemy_closer_neutral_properties() {
         unit_snap(&avail, UnitType::Infantry, 11, 5, 100),
     ];
 
-    let (planned, _) = plan_unified_production(&scan, &extras, PlayerId(2), 1, true, &[]);
+    let (planned, _) = super::plan_unified_production_with_mode(
+        &scan,
+        &extras,
+        PlayerId(2),
+        1,
+        true,
+        super::CombatAllocationMode::Legacy,
+    );
     let units: Vec<UnitType> = planned.iter().map(|p| p.command.unit_type).collect();
     let cap_count = planned
         .iter()
@@ -1159,7 +1180,14 @@ fn selects_bcopters_from_idle_airport_against_ground_without_aa() {
         unit_snap(&avail, UnitType::Infantry, 7, 4, 100),
     ];
 
-    let (planned, _) = plan_unified_production(&scan, &extras, PlayerId(1), 4, true, &[]);
+    let (planned, _) = super::plan_unified_production_with_mode(
+        &scan,
+        &extras,
+        PlayerId(1),
+        4,
+        true,
+        super::CombatAllocationMode::Legacy,
+    );
     let units: Vec<UnitType> = planned.iter().map(|p| p.command.unit_type).collect();
     assert!(
         units.contains(&UnitType::Bcopters),
@@ -1228,7 +1256,14 @@ fn spreads_direct_combat_anchors_across_multiple_frontline_enemies() {
         unit_snap(&avail, UnitType::Infantry, 5, 9, 100),
     ];
 
-    let (planned, _) = plan_unified_production(&scan, &extras, PlayerId(2), 2, true, &[]);
+    let (planned, _) = super::plan_unified_production_with_mode(
+        &scan,
+        &extras,
+        PlayerId(2),
+        2,
+        true,
+        super::CombatAllocationMode::Legacy,
+    );
     let anchors: std::collections::HashSet<GridPosition> = planned
         .iter()
         .filter(|p| p.role == SlotKind::Combat)
@@ -1377,7 +1412,14 @@ fn infantry_wall_screens_indirect_fire_pos_while_gap_in_wall_rejects_it() {
         unit_snap(&avail, UnitType::Infantry, 4, 5, 100),
         unit_snap(&avail, UnitType::Infantry, 6, 5, 100),
     ];
-    let (walled_plan, _) = plan_unified_production(&scan, &extras, PlayerId(1), 5, true, &[]);
+    let (walled_plan, _) = super::plan_unified_production_with_mode(
+        &scan,
+        &extras,
+        PlayerId(1),
+        5,
+        true,
+        super::CombatAllocationMode::Legacy,
+    );
     let walled_has_indirect = walled_plan.iter().any(|p| {
         avail
             .iter()
@@ -1399,7 +1441,14 @@ fn infantry_wall_screens_indirect_fire_pos_while_gap_in_wall_rejects_it() {
         unit_snap(&avail, UnitType::Infantry, 3, 5, 100),
         unit_snap(&avail, UnitType::Infantry, 4, 5, 100),
     ];
-    let (gapped_plan, _) = plan_unified_production(&scan, &extras, PlayerId(1), 5, true, &[]);
+    let (gapped_plan, _) = super::plan_unified_production_with_mode(
+        &scan,
+        &extras,
+        PlayerId(1),
+        5,
+        true,
+        super::CombatAllocationMode::Legacy,
+    );
     let gapped_has_indirect = gapped_plan.iter().any(|p| {
         avail
             .iter()
@@ -1446,7 +1495,14 @@ fn capture_matching_prefers_constrained_city_and_reserves_budget_for_mobile_comb
         unit_snap(&avail, UnitType::Infantry, 4, 4, 100),
     ];
 
-    let (planned, _) = plan_unified_production(&scan, &extras, PlayerId(2), 1, true, &[]);
+    let (planned, _) = super::plan_unified_production_with_mode(
+        &scan,
+        &extras,
+        PlayerId(2),
+        1,
+        true,
+        super::CombatAllocationMode::Legacy,
+    );
     let cap_for_3_9 = planned
         .iter()
         .find(|p| p.deployment.as_ref().is_some_and(|d| d.anchor == pos(3, 9)));
@@ -1514,7 +1570,14 @@ fn anti_air_phase_covers_two_bcopters_with_one_antiair_and_caps_specialized_aa()
         unit_snap(&avail, UnitType::Infantry, 6, 8, 100),
     ];
 
-    let (planned, _) = plan_unified_production(&scan, &extras, PlayerId(2), 3, true, &[]);
+    let (planned, _) = super::plan_unified_production_with_mode(
+        &scan,
+        &extras,
+        PlayerId(2),
+        3,
+        true,
+        super::CombatAllocationMode::Legacy,
+    );
     let units: Vec<UnitType> = planned.iter().map(|p| p.command.unit_type).collect();
     assert!(
         !units.contains(&UnitType::AntiAir),
@@ -1658,7 +1721,14 @@ fn airport_does_not_starve_ground_factories_when_outnumbered() {
         unit_snap(&avail, UnitType::Infantry, 2, 4, 100),
     ];
 
-    let (planned, _) = plan_unified_production(&scan, &extras, PlayerId(2), 2, true, &[]);
+    let (planned, _) = super::plan_unified_production_with_mode(
+        &scan,
+        &extras,
+        PlayerId(2),
+        2,
+        true,
+        super::CombatAllocationMode::Legacy,
+    );
     let units: Vec<UnitType> = planned.iter().map(|p| p.command.unit_type).collect();
     let has_mobile_ground = planned.iter().any(|p| {
         avail
@@ -1890,4 +1960,493 @@ fn front_first_reinforces_line_and_strikes_guns_when_front_is_covered() {
         1,
         "{types:?}"
     );
+}
+
+#[test]
+fn balanced_precontact_buys_only_capture_infantry_and_saves_funds() {
+    let (mut scan, avail) = flat_combat_scan(14, 14, 8000);
+    scan.capital_position = Some(pos(5, 3));
+    let facs = vec![
+        (pos(5, 3), Terrain::Capital),
+        (pos(3, 3), Terrain::Factory),
+        (pos(4, 3), Terrain::Factory),
+        (pos(6, 3), Terrain::Factory),
+        (pos(7, 3), Terrain::Factory),
+    ];
+    scan.production_facilities = facs.clone();
+    scan.free_facilities = facs.clone();
+    scan.neutral_properties = vec![pos(4, 5), pos(5, 5), pos(6, 5)];
+    scan.open_properties = scan.neutral_properties.clone();
+    // 敵歩兵は遠く、次の敵手番で自軍の拠点・部隊へ届かない（接敵前）
+    scan.enemy_units = vec![unit_snap(&avail, UnitType::Infantry, 5, 11, 100)];
+    let extras = UnifiedBoardExtras {
+        friendly_properties: facs,
+        ..Default::default()
+    };
+
+    let (planned, trace) = super::plan_unified_production_with_mode(
+        &scan,
+        &extras,
+        PlayerId(2),
+        1,
+        true,
+        super::CombatAllocationMode::Balanced,
+    );
+    let types: Vec<UnitType> = planned.iter().map(|p| p.command.unit_type).collect();
+    assert_eq!(
+        types,
+        vec![UnitType::Infantry, UnitType::Infantry, UnitType::Infantry],
+        "接敵前は占領歩兵のみ生産すべき: {types:?}"
+    );
+    assert_eq!(trace.leftover_funds, 5000, "残資金を温存すべき");
+}
+
+#[test]
+fn balanced_buys_critical_foot_first_and_mobile_rockets_never_immobile_artillery() {
+    let (mut scan, avail) = flat_combat_scan(14, 12, 30000);
+    scan.capital_position = Some(pos(5, 2));
+    let facs: Vec<(GridPosition, Terrain)> =
+        (2..8).map(|x| (pos(x, 2), Terrain::Factory)).collect();
+    scan.production_facilities = facs.clone();
+    scan.free_facilities = facs.clone();
+    scan.my_units = (3..7)
+        .map(|x| unit_snap(&avail, UnitType::Infantry, x, 5, 100))
+        .collect();
+    // 敵歩兵 8 体（うち 1 体は接敵距離）
+    scan.enemy_units = (1..8)
+        .map(|x| unit_snap(&avail, UnitType::Infantry, x, 8, 100))
+        .collect();
+    scan.enemy_units
+        .push(unit_snap(&avail, UnitType::Infantry, 4, 7, 100));
+    let extras = UnifiedBoardExtras {
+        friendly_properties: facs,
+        needed_line_cells: 3,
+        ..Default::default()
+    };
+
+    let (planned, _) = super::plan_unified_production_with_mode(
+        &scan,
+        &extras,
+        PlayerId(2),
+        4,
+        false,
+        super::CombatAllocationMode::Balanced,
+    );
+    let types: Vec<UnitType> = planned.iter().map(|p| p.command.unit_type).collect();
+    let count = |ut: UnitType| types.iter().filter(|&&t| t == ut).count();
+    assert_eq!(
+        count(UnitType::Artillery),
+        0,
+        "不動の砲台は生産しないべき: {types:?}"
+    );
+    assert_eq!(
+        count(UnitType::Infantry),
+        4,
+        "Step 1 で最低防衛歩兵 4 体を先に確保すべき: {types:?}"
+    );
+    assert_eq!(
+        count(UnitType::Rockets),
+        2,
+        "残り 2 口の工場で対歩兵機動間接のロケットを 2 両生産すべき: {types:?}"
+    );
+}
+
+#[test]
+fn balanced_counts_in_transit_specialty_units_and_avoids_duplicates() {
+    let (mut scan, avail) = flat_combat_scan(14, 12, 50000);
+    scan.capital_position = Some(pos(5, 2));
+    scan.owned_airport_count = 1;
+    let facs = vec![
+        (pos(2, 2), Terrain::Airport),
+        (pos(3, 2), Terrain::Factory),
+        (pos(4, 2), Terrain::Factory),
+        (pos(5, 2), Terrain::Factory),
+        (pos(6, 2), Terrain::Factory),
+    ];
+    scan.production_facilities = facs.clone();
+    scan.free_facilities = facs.clone();
+    // 既に移動中（射程外後方）の専門ユニットと十分な前衛歩兵 12 体を配置
+    for x in 1..=12 {
+        scan.my_units
+            .push(unit_snap(&avail, UnitType::Infantry, x, 5, 100));
+    }
+    scan.my_units
+        .push(unit_snap(&avail, UnitType::Missiles, 1, 1, 100));
+    scan.my_units
+        .push(unit_snap(&avail, UnitType::Bomber, 1, 2, 100));
+    scan.my_units
+        .push(unit_snap(&avail, UnitType::HeavySpGun, 2, 1, 100));
+    scan.my_units
+        .push(unit_snap(&avail, UnitType::Rockets, 3, 1, 100));
+    scan.enemy_units = vec![
+        unit_snap(&avail, UnitType::Bcopters, 6, 10, 100),
+        unit_snap(&avail, UnitType::Bcopters, 7, 10, 100),
+        unit_snap(&avail, UnitType::Artillery, 5, 11, 100),
+        unit_snap(&avail, UnitType::Rockets, 6, 11, 100),
+        unit_snap(&avail, UnitType::Tank, 5, 9, 100),
+        unit_snap(&avail, UnitType::Infantry, 3, 8, 100),
+        unit_snap(&avail, UnitType::Infantry, 4, 8, 100),
+        unit_snap(&avail, UnitType::Infantry, 5, 8, 100),
+    ];
+    let extras = UnifiedBoardExtras {
+        friendly_properties: facs,
+        needed_line_cells: 3,
+        ..Default::default()
+    };
+
+    let (planned, _) = super::plan_unified_production_with_mode(
+        &scan,
+        &extras,
+        PlayerId(2),
+        7,
+        false,
+        super::CombatAllocationMode::Balanced,
+    );
+    let types: Vec<UnitType> = planned.iter().map(|p| p.command.unit_type).collect();
+    assert!(
+        !types.iter().any(|t| matches!(
+            t,
+            UnitType::Missiles | UnitType::Bomber | UnitType::HeavySpGun | UnitType::Rockets
+        )),
+        "移動中の既存専門ユニットが上限数いるときは重複生産しないべき: {types:?}"
+    );
+    assert!(
+        types.contains(&UnitType::Recon),
+        "余剰予算と空き工場では機動直接車両を生産すべき: {types:?}"
+    );
+}
+
+#[test]
+fn balanced_saves_goal_gap_for_bomber_while_refilling_infantry() {
+    let (mut scan, avail) = flat_combat_scan(14, 12, 21000);
+    scan.capital_position = Some(pos(5, 2));
+    scan.owned_airport_count = 1;
+    let facs = vec![
+        (pos(2, 2), Terrain::Airport),
+        (pos(3, 2), Terrain::Factory),
+        (pos(4, 2), Terrain::Factory),
+        (pos(5, 2), Terrain::Factory),
+        (pos(6, 2), Terrain::Factory),
+        (pos(7, 2), Terrain::Factory),
+    ];
+    scan.production_facilities = facs.clone();
+    scan.free_facilities = facs.clone();
+    let mut friendly_properties = facs;
+    for x in 1..=4 {
+        friendly_properties.push((pos(x, 4), Terrain::City));
+    }
+    // 拠点 10 個（推定収入 10,000）。爆撃機 (22,000) + 歩兵緩衝 (4,000) - 10,000 = 16,000 を残す。
+    scan.my_units = (2..10)
+        .map(|x| unit_snap(&avail, UnitType::Infantry, x, 5, 100))
+        .collect();
+    scan.enemy_units = vec![
+        unit_snap(&avail, UnitType::Artillery, 5, 11, 100),
+        unit_snap(&avail, UnitType::Infantry, 3, 8, 100),
+        unit_snap(&avail, UnitType::Infantry, 4, 8, 100),
+        unit_snap(&avail, UnitType::Infantry, 5, 8, 100),
+        unit_snap(&avail, UnitType::Infantry, 6, 8, 100),
+        unit_snap(&avail, UnitType::Infantry, 7, 8, 100),
+    ];
+    let extras = UnifiedBoardExtras {
+        friendly_properties,
+        needed_line_cells: 5,
+        ..Default::default()
+    };
+
+    let (planned, trace) = super::plan_unified_production_with_mode(
+        &scan,
+        &extras,
+        PlayerId(2),
+        6,
+        false,
+        super::CombatAllocationMode::Balanced,
+    );
+    let types: Vec<UnitType> = planned.iter().map(|p| p.command.unit_type).collect();
+    assert_eq!(
+        types,
+        vec![UnitType::Infantry; 5],
+        "予約額 16,000G を残しつつ余剰 5,000G で歩兵 5 体を補充すべき: {types:?}"
+    );
+    assert_eq!(
+        trace.leftover_funds, 16000,
+        "全額死蔵も全額消費もせず次ターン爆撃機用の差額 16,000G を残すべき"
+    );
+}
+
+#[test]
+fn balanced_buys_surplus_mobile_vehicles_and_extra_foot_when_front_and_specialties_covered() {
+    let (mut scan, avail) = flat_combat_scan(14, 12, 25000);
+    scan.capital_position = Some(pos(5, 2));
+    let facs = vec![
+        (pos(3, 2), Terrain::Factory),
+        (pos(4, 2), Terrain::Factory),
+        (pos(5, 2), Terrain::Factory),
+        (pos(6, 2), Terrain::Factory),
+    ];
+    scan.production_facilities = facs.clone();
+    scan.free_facilities = facs.clone();
+    // 歩兵 12 体とロケット 2 両で専門枠・最低歩兵を充足済み
+    for x in 1..=12 {
+        scan.my_units
+            .push(unit_snap(&avail, UnitType::Infantry, x, 5, 100));
+    }
+    scan.my_units
+        .push(unit_snap(&avail, UnitType::Rockets, 4, 3, 100));
+    scan.my_units
+        .push(unit_snap(&avail, UnitType::Rockets, 6, 3, 100));
+    scan.enemy_units = (3..7)
+        .map(|x| unit_snap(&avail, UnitType::Infantry, x, 8, 100))
+        .collect();
+    let extras = UnifiedBoardExtras {
+        friendly_properties: facs,
+        needed_line_cells: 4,
+        ..Default::default()
+    };
+
+    let (planned, _) = super::plan_unified_production_with_mode(
+        &scan,
+        &extras,
+        PlayerId(2),
+        9,
+        false,
+        super::CombatAllocationMode::Balanced,
+    );
+    let types: Vec<UnitType> = planned.iter().map(|p| p.command.unit_type).collect();
+    let count = |ut: UnitType| types.iter().filter(|&&t| t == ut).count();
+    assert_eq!(
+        count(UnitType::MdTank),
+        1,
+        "余剰資金が十分な 1 両目は高機動主力戦車を優先すべき: {types:?}"
+    );
+    assert_eq!(
+        count(UnitType::Recon),
+        1,
+        "2 両目は高機動で安価な機動直接車両を購入すべき: {types:?}"
+    );
+    assert_eq!(
+        count(UnitType::Infantry),
+        2,
+        "残りの空き地上工場も歩兵で埋めるべき: {types:?}"
+    );
+}
+
+#[test]
+fn balanced_upgrades_first_surplus_vehicle_to_mdtank_when_funds_abundant() {
+    let (mut scan, avail) = flat_combat_scan(14, 12, 30000);
+    scan.capital_position = Some(pos(5, 2));
+    let facs = vec![
+        (pos(3, 2), Terrain::Factory),
+        (pos(4, 2), Terrain::Factory),
+        (pos(5, 2), Terrain::Factory),
+        (pos(6, 2), Terrain::Factory),
+    ];
+    scan.production_facilities = facs.clone();
+    scan.free_facilities = facs.clone();
+    // すでに装甲車と十分な歩兵 12 体・ロケット 2 両を保有している状態
+    for x in 1..=12 {
+        scan.my_units
+            .push(unit_snap(&avail, UnitType::Infantry, x, 5, 100));
+    }
+    scan.my_units
+        .push(unit_snap(&avail, UnitType::Recon, 5, 4, 100));
+    scan.my_units
+        .push(unit_snap(&avail, UnitType::Rockets, 4, 3, 100));
+    scan.my_units
+        .push(unit_snap(&avail, UnitType::Rockets, 6, 3, 100));
+    scan.enemy_units = (3..7)
+        .map(|x| unit_snap(&avail, UnitType::Infantry, x, 8, 100))
+        .collect();
+    let extras = UnifiedBoardExtras {
+        friendly_properties: facs,
+        needed_line_cells: 4,
+        ..Default::default()
+    };
+
+    let (planned, _) = super::plan_unified_production_with_mode(
+        &scan,
+        &extras,
+        PlayerId(2),
+        11,
+        false,
+        super::CombatAllocationMode::Balanced,
+    );
+    let types: Vec<UnitType> = planned.iter().map(|p| p.command.unit_type).collect();
+    let count = |ut: UnitType| types.iter().filter(|&&t| t == ut).count();
+    assert_eq!(
+        count(UnitType::MdTank),
+        1,
+        "すでに装甲車を保有していても資金が潤沢なら高機動主力戦車を 1 両混ぜるべき: {types:?}"
+    );
+    assert_eq!(
+        count(UnitType::Recon),
+        1,
+        "2 両目は安価で高機動の装甲車になるべき: {types:?}"
+    );
+    assert_eq!(count(UnitType::Infantry), 2, "{types:?}");
+}
+
+#[test]
+fn balanced_prioritizes_infantry_refill_over_surplus_vehicles_when_line_foot_short() {
+    let (mut scan, avail) = flat_combat_scan(14, 12, 10000);
+    scan.capital_position = Some(pos(5, 2));
+    let facs = vec![
+        (pos(3, 2), Terrain::Factory),
+        (pos(4, 2), Terrain::Factory),
+        (pos(5, 2), Terrain::Factory),
+        (pos(6, 2), Terrain::Factory),
+    ];
+    scan.production_facilities = facs.clone();
+    scan.free_facilities = facs.clone();
+    // Step 1 で歩兵 2 体を補っても地上直接は 7 体で陣地線需要 8 を下回り、かつ戦車予算にも届かない。
+    for x in 1..=5 {
+        scan.my_units
+            .push(unit_snap(&avail, UnitType::Infantry, x, 5, 100));
+    }
+    // 対歩兵間接・対装甲条件はすでに満たす。
+    scan.my_units
+        .push(unit_snap(&avail, UnitType::Rockets, 4, 3, 100));
+    scan.my_units
+        .push(unit_snap(&avail, UnitType::Rockets, 5, 3, 100));
+    scan.my_units
+        .push(unit_snap(&avail, UnitType::Rockets, 6, 3, 100));
+    scan.my_units
+        .push(unit_snap(&avail, UnitType::Rockets, 7, 3, 100));
+    scan.my_units
+        .push(unit_snap(&avail, UnitType::Rockets, 8, 3, 100));
+    scan.my_units
+        .push(unit_snap(&avail, UnitType::Rockets, 9, 3, 100));
+    for x in 1..=10 {
+        scan.enemy_units
+            .push(unit_snap(&avail, UnitType::Infantry, x, 8, 100));
+    }
+    for x in 1..=6 {
+        scan.enemy_units
+            .push(unit_snap(&avail, UnitType::Infantry, x, 9, 100));
+    }
+    let extras = UnifiedBoardExtras {
+        friendly_properties: facs,
+        needed_line_cells: 8,
+        ..Default::default()
+    };
+
+    let (planned, _) = super::plan_unified_production_with_mode(
+        &scan,
+        &extras,
+        PlayerId(2),
+        8,
+        false,
+        super::CombatAllocationMode::Balanced,
+    );
+    let types: Vec<UnitType> = planned.iter().map(|p| p.command.unit_type).collect();
+    assert_eq!(
+        types,
+        vec![UnitType::Infantry; 4],
+        "陣地線直接部隊が不足している間は軽機動車両より歩兵補充を優先すべき: {types:?}"
+    );
+}
+
+#[test]
+fn balanced_builds_heavy_armor_on_last_ground_factory_when_funds_abundant() {
+    let (mut scan, avail) = flat_combat_scan(14, 12, 30000);
+    scan.capital_position = Some(pos(5, 2));
+    let facs = vec![(pos(5, 2), Terrain::Factory)];
+    scan.production_facilities = facs.clone();
+    scan.free_facilities = facs.clone();
+    // すでに最低限の歩兵 4 体 + ロケット 6 両があり、空き地上工場が 1 口のみで資金が潤沢。
+    for x in 1..=4 {
+        scan.my_units
+            .push(unit_snap(&avail, UnitType::Infantry, x, 5, 100));
+    }
+    for x in 4..=9 {
+        scan.my_units
+            .push(unit_snap(&avail, UnitType::Rockets, x, 3, 100));
+    }
+    for x in 1..=10 {
+        scan.enemy_units
+            .push(unit_snap(&avail, UnitType::Infantry, x, 8, 100));
+    }
+    let extras = UnifiedBoardExtras {
+        friendly_properties: facs,
+        needed_line_cells: 8,
+        ..Default::default()
+    };
+
+    let (planned, _) = super::plan_unified_production_with_mode(
+        &scan,
+        &extras,
+        PlayerId(2),
+        8,
+        false,
+        super::CombatAllocationMode::Balanced,
+    );
+    let types: Vec<UnitType> = planned.iter().map(|p| p.command.unit_type).collect();
+    assert_eq!(
+        types,
+        vec![UnitType::MdTank],
+        "残り 1 口の地上工場に潤沢な資金があるなら歩兵 1 体で消費せず主力戦車を買うべき: {types:?}"
+    );
+}
+
+#[test]
+fn balanced_allows_surplus_mobile_vehicles_even_when_enemy_spams_infantry() {
+    let (mut scan, avail) = flat_combat_scan(14, 12, 25000);
+    scan.capital_position = Some(pos(5, 2));
+    let facs = vec![
+        (pos(3, 2), Terrain::Factory),
+        (pos(4, 2), Terrain::Factory),
+        (pos(5, 2), Terrain::Factory),
+        (pos(6, 2), Terrain::Factory),
+    ];
+    scan.production_facilities = facs.clone();
+    scan.free_facilities = facs.clone();
+    // 自軍歩兵は 10 体（陣地線需要 4 以上）+ ロケット 6 両（対歩兵間接上限充足）。
+    // 敵歩兵が 16 体と大量にいても、戦線直接部隊が足りていれば余剰枠で機動直接車両を出せるべき。
+    for x in 1..=10 {
+        scan.my_units
+            .push(unit_snap(&avail, UnitType::Infantry, x, 5, 100));
+    }
+    for x in 4..=9 {
+        scan.my_units
+            .push(unit_snap(&avail, UnitType::Rockets, x, 3, 100));
+    }
+    for x in 1..=10 {
+        scan.enemy_units
+            .push(unit_snap(&avail, UnitType::Infantry, x, 8, 100));
+    }
+    for x in 1..=6 {
+        scan.enemy_units
+            .push(unit_snap(&avail, UnitType::Infantry, x, 9, 100));
+    }
+    let extras = UnifiedBoardExtras {
+        friendly_properties: facs,
+        needed_line_cells: 4,
+        ..Default::default()
+    };
+
+    let (planned, _) = super::plan_unified_production_with_mode(
+        &scan,
+        &extras,
+        PlayerId(2),
+        8,
+        false,
+        super::CombatAllocationMode::Balanced,
+    );
+    let types: Vec<UnitType> = planned.iter().map(|p| p.command.unit_type).collect();
+    let count = |ut: UnitType| types.iter().filter(|&&t| t == ut).count();
+    assert_eq!(
+        count(UnitType::Infantry),
+        2,
+        "Step 1 で専門枠 2 口を残した分は歩兵を補充すべき: {types:?}"
+    );
+    assert_eq!(
+        count(UnitType::MdTank),
+        1,
+        "敵歩兵が多くても陣地線直接部隊が足りていれば余剰 1 両目に主力戦車を出せるべき: {types:?}"
+    );
+    assert_eq!(
+        count(UnitType::Recon),
+        1,
+        "残る余剰 2 両目に機動直接車両を出せるべき: {types:?}"
+    );
+    assert_eq!(types.len(), 4, "{types:?}");
 }
