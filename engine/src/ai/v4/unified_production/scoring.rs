@@ -7,7 +7,8 @@
 
 use super::reach::{OCC_ENEMY, OCC_FRIENDLY, ReachMap, reachable_tiles, unit_turn_distance_field};
 use super::threats::{
-    ThreatContext, expected_damage, is_immobile_unit, max_base_damage, terrain_def_at,
+    ObservedEnemy, ThreatContext, expected_damage, is_immobile_unit, max_base_damage,
+    terrain_def_at,
 };
 use super::{UnifiedBoardExtras, WeaponProfileTable};
 use crate::ai::islands::IslandMap;
@@ -398,6 +399,26 @@ fn allocate_legacy_combat_phases(
     );
 }
 
+fn direct_counter_damage(
+    scan: &BoardScan,
+    enemy: &ObservedEnemy,
+    buyer: &UnitStats,
+    buyer_defense: u32,
+) -> u32 {
+    // 同時解決なので、敵を撃破する場合でも反撃には攻撃前のHPを使う。
+    crate::systems::combat::get_expected_damage(
+        &enemy.stats,
+        enemy.hp,
+        enemy.ammo,
+        buyer,
+        buyer_defense,
+        1,
+        &scan.master_data,
+        &scan.damage_chart,
+        true,
+    )
+}
+
 /// Phase 1: 攻撃力を持つ敵航空ユニットに対して、既存対空戦力で不足している枠のみ対空／迎撃兵を割り当てる。
 fn allocate_anti_air_phase(
     alloc: &mut AllocationContext<'_>,
@@ -651,23 +672,11 @@ fn allocate_anti_air_phase(
                         let Some((mt, atk_def, atk_tile)) = best_adj else {
                             continue;
                         };
+                        let counter_dmg = direct_counter_damage(scan, et, stats, atk_def);
+                        if counter_dmg >= FULL_UNIT_HP {
+                            continue;
+                        }
                         if use_aa_loss_cost {
-                            // 同時解決ルール：反撃は攻撃前 HP (et.hp) で計算し、射撃位置での 1T 被弾も資産損耗に加算
-                            let c100 = expected_damage(
-                                chart,
-                                profiles,
-                                et.stats.unit_type,
-                                FULL_UNIT_HP,
-                                et.ammo,
-                                ut,
-                                atk_def,
-                                1,
-                                true,
-                            );
-                            let counter_dmg = c100.saturating_mul(et.hp) / FULL_UNIT_HP;
-                            if counter_dmg >= FULL_UNIT_HP {
-                                continue;
-                            }
                             let exposed_1t = aa_exposed_1t_damage_pct(
                                 scan, profiles, threat_ctx, ut, atk_tile, atk_def, et,
                             );
@@ -678,25 +687,6 @@ fn allocate_anti_air_phase(
                             }
                             (mt.max(1), loss)
                         } else {
-                            // 撃ち漏らし時の敵反撃で自軍対空ユニットが即死する候補は除外
-                            let post_hp = et.hp.saturating_sub(dmg);
-                            if post_hp > 0 {
-                                let c100 = expected_damage(
-                                    chart,
-                                    profiles,
-                                    et.stats.unit_type,
-                                    FULL_UNIT_HP,
-                                    et.ammo,
-                                    ut,
-                                    atk_def,
-                                    1,
-                                    true,
-                                );
-                                let counter_dmg = c100.saturating_mul(post_hp) / FULL_UNIT_HP;
-                                if counter_dmg >= FULL_UNIT_HP {
-                                    continue;
-                                }
-                            }
                             (mt.max(1), stats.cost)
                         }
                     };
@@ -2224,23 +2214,7 @@ fn allocate_direct_combat_phase(
                     continue;
                 }
                 let eff_deal = deal.min(rem_hp);
-                let post_hp = et.hp.saturating_sub(deal.min(et.hp));
-                let counter_dmg = if !et.is_indirect && post_hp > 0 {
-                    let c100 = expected_damage(
-                        chart,
-                        profiles,
-                        et.stats.unit_type,
-                        100,
-                        et.ammo,
-                        ut,
-                        atk_def,
-                        1,
-                        true,
-                    );
-                    (c100 * post_hp) / 100
-                } else {
-                    0
-                };
+                let counter_dmg = direct_counter_damage(scan, et, stats, atk_def);
 
                 // 物理的交換成果：与えた有効ダメージが半減された反撃損耗を上回ること（歩兵の対車両特攻等を抑止）
                 let exchange_score = deal as f32 - 0.75 * counter_dmg as f32;

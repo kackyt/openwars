@@ -1566,6 +1566,67 @@ fn direct_combat_prefers_tank_over_recon_against_armored_threat_with_abundant_fu
 }
 
 #[test]
+fn direct_purchase_accounts_for_counter_even_when_attack_is_lethal() {
+    let (mut scan, avail) = flat_combat_scan(10, 8, 6000);
+    let factory = pos(2, 4);
+    scan.free_facilities = vec![(factory, Terrain::Factory)];
+    scan.production_facilities = scan.free_facilities.clone();
+    scan.available_types
+        .retain(|(kind, _)| matches!(kind, UnitType::Recon | UnitType::Tank));
+
+    // 戦車は一撃で倒せるが反撃を大きく受ける。装甲車は敵を倒せないが反撃が小さい。
+    let mut chart = DamageChart::new();
+    chart.insert_damage(UnitType::Tank, UnitType::Infantry, 28);
+    chart.insert_damage(UnitType::Recon, UnitType::Infantry, 78);
+    chart.insert_damage(UnitType::Tank, UnitType::MdTank, 60);
+    chart.insert_damage(UnitType::Recon, UnitType::MdTank, 35);
+    chart.insert_damage(UnitType::MdTank, UnitType::Tank, 95);
+    chart.insert_damage(UnitType::MdTank, UnitType::Recon, 1);
+    scan.damage_chart = chart.into();
+    scan.enemy_units = vec![unit_snap(&avail, UnitType::MdTank, 4, 4, 55)];
+
+    let (planned, _) = super::scoring::plan_unified_production_with(
+        &scan,
+        &UnifiedBoardExtras::default(),
+        PlayerId(1),
+        1,
+        false,
+        false,
+    );
+    let units: Vec<_> = planned.iter().map(|p| p.command.unit_type).collect();
+    assert_eq!(units, [UnitType::Recon]);
+}
+
+#[test]
+fn anti_air_purchase_rejects_a_lethal_counter_even_when_target_is_destroyed() {
+    let (mut scan, avail) = flat_combat_scan(10, 8, 16000);
+    let airport = pos(2, 4);
+    scan.free_facilities = vec![(airport, Terrain::Airport)];
+    scan.production_facilities = scan.free_facilities.clone();
+    scan.owned_airport_count = 1;
+    scan.available_types
+        .retain(|(kind, _)| *kind == UnitType::Fighter);
+
+    // 互いに一撃で撃墜する条件では、先に攻撃することを理由に購入候補へ残してはいけない。
+    let mut chart = DamageChart::new();
+    chart.insert_damage(UnitType::Fighter, UnitType::HeavyFighter, 110);
+    chart.insert_damage(UnitType::HeavyFighter, UnitType::Fighter, 110);
+    scan.damage_chart = chart.into();
+    scan.enemy_units = vec![unit_snap(&avail, UnitType::HeavyFighter, 4, 4, 100)];
+
+    let (planned, _) = super::scoring::plan_unified_production_with(
+        &scan,
+        &UnifiedBoardExtras::default(),
+        PlayerId(1),
+        1,
+        false,
+        false,
+    );
+    let units: Vec<_> = planned.iter().map(|p| p.command.unit_type).collect();
+    assert!(units.is_empty(), "即死する迎撃候補を購入: {units:?}");
+}
+
+#[test]
 fn airport_does_not_starve_ground_factories_when_outnumbered() {
     let (mut scan, avail) = flat_combat_scan(14, 12, 13000);
     scan.capital_position = Some(pos(11, 10));
