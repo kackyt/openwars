@@ -92,6 +92,10 @@ pub(crate) fn execute_turn_step(world: &mut World, player_id: PlayerId) -> Optio
     let path = code_path::for_player(world, player_id);
     let _code_path = code_path::enter(path);
     let step = TurnStep::begin(world, player_id, path);
+    // 診断（`OPENWARS_TRACE_FIELD_RESUPPLY`、既定では無効）: 手番開始時の部隊の補給状態を出す。
+    if step.is_v4 && step.tactics == TurnTactics::Standard {
+        crate::ai::v4::field_resupply::trace::turn_start(world, player_id);
+    }
 
     if has_queued_production(world, &step)
         && let Some(command) = take_next_queued_production_command(world, player_id, step.turn)
@@ -144,6 +148,7 @@ pub(crate) fn execute_turn_step(world: &mut World, player_id: PlayerId) -> Optio
             crate::ai::v4::artillery_ferry::decide_artillery_ferry(world, player_id, &step.acted)
     {
         trace_loaded_carrier_command(world, entity, "ferry", &format!("{command:?}"));
+        crate::ai::v4::field_resupply::trace::command(world, "ferry", entity, &command);
         return Some(issue_transport_command(world, entity, command));
     }
     // 砲台運搬の担当外の補給輸送車を、消耗した味方へ派遣する（V4）。
@@ -152,6 +157,7 @@ pub(crate) fn execute_turn_step(world: &mut World, player_id: PlayerId) -> Optio
         && let Some((entity, command)) =
             crate::ai::v4::field_resupply::decide_field_resupply(world, player_id, &step.acted)
     {
+        crate::ai::v4::field_resupply::trace::command(world, "field", entity, &command);
         return Some(issue_transport_command(world, entity, command));
     }
     // 両首都が同じ陸塊の盤面では、装甲車が後方の重歩兵を前線の奥の敵の近くまで運ぶ（V4）。

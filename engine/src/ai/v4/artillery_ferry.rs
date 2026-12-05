@@ -317,6 +317,35 @@ pub(crate) fn reserved_carriers(
     with_ferry(world, player, skip, |ferry| ferry.reserved_carriers())
 }
 
+/// 診断用（`OPENWARS_TRACE_FIELD_RESUPPLY`）: 砲台運搬に拘束した輸送車と、その理由。
+/// 集合は [`reserved_carriers`] と同じで、積載中なら "loaded"、交戦中の砲台の付き添いなら
+/// "tender"、それ以外（迎えを待つ砲台と組んだ車両）は "meet" とする。判断には使わない。
+pub(crate) fn reserved_carrier_reasons(
+    world: &mut World,
+    player: PlayerId,
+    skip: &HashSet<Entity>,
+) -> HashMap<Entity, &'static str> {
+    with_ferry(world, player, skip, |ferry| {
+        ferry
+            .reserved_carriers()
+            .into_iter()
+            .map(|carrier| {
+                let reason = if ferry.cargo_of.contains_key(&carrier) {
+                    "loaded"
+                } else if ferry
+                    .unit(carrier)
+                    .is_some_and(|unit| ferry.tends_engaged_gun(unit))
+                {
+                    "tender"
+                } else {
+                    "meet"
+                };
+                (carrier, reason)
+            })
+            .collect()
+    })
+}
+
 /// 砲台の進軍路への割り当て（砲台 → 進軍路の要衝）と、これまでに見た砲台。
 #[derive(Resource, Debug, Clone, Default)]
 pub(crate) struct GunRouteAssignment {

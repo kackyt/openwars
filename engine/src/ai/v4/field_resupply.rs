@@ -190,6 +190,8 @@ pub(crate) fn decide_field_resupply(
         Some(false) => return None,
         Some(true) => {}
         None if !has_candidates(world, player, skip) => {
+            // 診断（既定では無効）: 対象か車両が無い手番も、部隊の状態を残す。
+            trace::initial_without_candidates(world, player, skip);
             world.insert_resource(FieldResupplyAssignments {
                 player,
                 turn,
@@ -200,6 +202,12 @@ pub(crate) fn decide_field_resupply(
         None => {}
     }
     let reserved = reserved_carriers(world, player, skip);
+    // 診断（既定では無効）: 拘束理由は割当を作る最初の呼び出しでだけ求める。
+    let trace_reasons = (trace::enabled()
+        && world
+            .get_resource::<FieldResupplyAssignments>()
+            .is_none_or(|assignments| assignments.player != player || assignments.turn != turn))
+    .then(|| crate::ai::v4::artillery_ferry::reserved_carrier_reasons(world, player, skip));
     let board = PlayerBoard::observe(world, player);
     let chart = world
         .get_resource::<DamageChart>()
@@ -245,6 +253,17 @@ pub(crate) fn decide_field_resupply(
                 targets.insert(truck, target);
             }
         }
+        if let Some(reasons) = &trace_reasons {
+            trace::initial(
+                &board,
+                Some(&threat),
+                turn,
+                skip,
+                reasons,
+                &eligible_truck,
+                Some(&targets),
+            );
+        }
         world.insert_resource(FieldResupplyAssignments {
             player,
             turn,
@@ -276,6 +295,8 @@ pub(crate) fn decide_field_resupply(
         action_for(&board, &threat, truck, target).map(|(_, command)| (truck.entity, command))
     })
 }
+
+pub(crate) mod trace;
 
 #[cfg(test)]
 mod tests;
