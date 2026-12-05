@@ -452,6 +452,7 @@ pub(in crate::ai::v4) fn scanned_occupants(
 }
 
 /// 盤面から生産判断に必要な観測量をすべて取り出したもの。
+#[derive(Clone)]
 pub(in crate::ai::v4) struct BoardScan {
     /// 同じ手番の複数作戦へ渡す不変盤面。作戦ごとの全量cloneを避ける。
     pub(in crate::ai::v4) map: Arc<Map>,

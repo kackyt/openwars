@@ -1,6 +1,7 @@
 //! 生産の準備、既存戦力の帰属、枠配分、即時増援、余剰動員、最終確定。
 
 use crate::ai::v4::capital_route::model::AdvancingCapitalRouteEntities;
+use crate::ai::v4::production_entry::select_unified_capture_purchases;
 use crate::ai::v4::property_control::PlannedCaptureUnit;
 use crate::ai::v4::property_control::next_capture_target;
 use crate::ai::v4::*;
@@ -18,6 +19,8 @@ pub(in crate::ai::v4) struct ProductionInputs<'a> {
         &'a HashMap<Entity, deployment::ActiveTargetAssignment>,
     pub(in crate::ai::v4) advancing_route_entities: &'a AdvancingCapitalRouteEntities,
     pub(in crate::ai::v4) turn: u32,
+    pub(in crate::ai::v4) unified_capture_extras:
+        Option<&'a unified_production::UnifiedBoardExtras>,
 }
 /// 今回の配分だけで共有する作業状態。永続的な戦略状態はRegistryが所有する。
 struct ProductionState {
@@ -40,6 +43,7 @@ pub(in crate::ai::v4) fn plan_production_with_registry(
 ) -> (Vec<PlannedProduction>, ProductionPlanTrace) {
     let mut state = prepare_operations(input, plan_registry, contract_registry);
     if state.operations.is_empty() {
+        allocate_unified_captures(input, &mut state, plan_registry);
         return (state.commands, state.plan_trace);
     }
     assign_committed_combat(input, &mut state);
@@ -59,6 +63,9 @@ pub(in crate::ai::v4) fn plan_production_with_registry(
     {
         allocate_ground_lift_carriers(input, &mut state);
     }
+    // 作戦の必須枠（砲台・輸送車・主力）を優先したうえで、残った工場と資金から
+    // 統合生産の占領役・空輸機を動的に確保する。
+    allocate_unified_captures(input, &mut state, plan_registry);
     let surplus = if input.policy.allocates_surplus() {
         let budget = allocate_immediate_reinforcements(input, &mut state, plan_registry);
         allocate_surplus_mobilization(input, &mut state, &budget);
@@ -320,6 +327,7 @@ pub(in crate::ai::v4) fn plan_production(
         committed_combat_assignments,
         advancing_route_entities: &route,
         turn: 0,
+        unified_capture_extras: None,
     };
     plan_production_with_registry(
         &input,
@@ -344,6 +352,90 @@ use ground_lift_carriers::*;
 
 mod artillery_carriers;
 use artillery_carriers::*;
+
+/// 大マップの標準経路で、作戦生産の必須枠（砲台・輸送車・主力）の後に残った工場と資金を使い、
+/// 統合生産の占領役・空輸機を動的に確保する。
+fn allocate_unified_captures(
+    input: &ProductionInputs<'_>,
+    state: &mut ProductionState,
+    plan_registry: &V4RollingPlanRegistry,
+) {
+    if !input.policy.reserves_unified_capture() {
+        return;
+    }
+    let Some(extras) = input.unified_capture_extras else {
+        return;
+    };
+    let contingency_reserve = state
+        .operations
+        .iter()
+        .map(|operation| operation.contingency_reserve_funds)
+        .fold(0_u32, u32::saturating_add);
+    let unissued_plan_reserve = plan_registry
+        .reserved_purchase_cost(input.player_id)
+        .saturating_sub(state.issued_plan_purchase_cost);
+    let mut remaining_budget = state
+        .allocation
+        .spendable_after(unissued_plan_reserve.saturating_add(contingency_reserve));
+    if remaining_budget == 0 {
+        return;
+    }
+    let remaining_facilities = input
+        .scan
+        .free_facilities
+        .iter()
+        .filter(|(pos, _)| !state.allocation.is_facility_used(pos))
+        .copied()
+        .collect::<Vec<_>>();
+    if remaining_facilities.is_empty() {
+        return;
+    }
+
+    let mut capture_scan = input.scan.clone();
+    capture_scan.funds = remaining_budget;
+    capture_scan.free_facilities = remaining_facilities;
+    let (unified, _) = unified_production::plan_unified_production(
+        &capture_scan,
+        extras,
+        input.player_id,
+        input.turn,
+        input.allow_structural_slots,
+        &[],
+    );
+    for purchase in select_unified_capture_purchases(unified, remaining_budget) {
+        let facility = GridPosition {
+            x: purchase.command.target_x,
+            y: purchase.command.target_y,
+        };
+        let remaining_funds_before = state.allocation.remaining_funds();
+        if state
+            .allocation
+            .try_claim(facility, purchase.cost, u32::MAX)
+            .is_err()
+        {
+            continue;
+        }
+        remaining_budget = remaining_budget.saturating_sub(purchase.cost);
+        let operation_anchor = purchase
+            .deployment
+            .as_ref()
+            .map_or(facility, |dep| dep.anchor);
+        state.plan_trace.steps.push(ProductionStepTrace {
+            operation_kind: OperationKind::Capture,
+            operation_anchor,
+            slot_kind: purchase.role,
+            deficit_before: 0.0,
+            deficit_after: 0.0,
+            remaining_funds_before,
+            decision: ProductionDecision::Produced {
+                unit_type: purchase.command.unit_type,
+                cost: purchase.cost,
+                facility,
+            },
+        });
+        state.commands.push(purchase);
+    }
+}
 
 fn production_operation_trace(
     op: &Operation,
