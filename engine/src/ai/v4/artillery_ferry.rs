@@ -223,7 +223,9 @@ pub(crate) fn decide_artillery_ferry(
     let decision = with_ferry(world, player_id, skip, |ferry| {
         let decision = ferry
             .supply()
+            .or_else(|| ferry.supply_low_fuel_carrier())
             .or_else(|| ferry.fire())
+            .or_else(|| ferry.refuel_carrier())
             .or_else(|| ferry.deliver())
             .or_else(|| ferry.board())
             .or_else(|| ferry.meet())
@@ -1223,6 +1225,205 @@ impl ArtilleryFerry<'_> {
                     },
                 ))
             })
+    }
+
+    /// 指定セルがユニット自身の補給を受けられる自軍拠点か。
+    fn on_own_resupply_base(&self, unit: &BoardUnit, cell: Cell) -> bool {
+        self.board.properties.iter().any(|property| {
+            property.position.x == cell.0
+                && property.position.y == cell.1
+                && property.owner == Some(self.board.player)
+                && crate::systems::turn_management::can_resupply_on_terrain(
+                    &self.board.registry,
+                    unit.stats.unit_type,
+                    property.terrain,
+                )
+        })
+    }
+
+    /// 0.5. 燃料が 1 手番分未満になった自軍の補給輸送車が動く前に、別の自軍補給輸送車が補給する。
+    ///      砲台任務を持つ輸送車は現在地を変えずに届くときだけ補給し、余力車両は移動してでも補給する。
+    fn supply_low_fuel_carrier(&self) -> Option<(Entity, AiCommand)> {
+        let mut recipients = self
+            .own()
+            .filter(|unit| {
+                is_artillery_carrier(&unit.stats)
+                    && self.can_act(unit)
+                    && unit.fuel.is_some_and(|fuel| fuel < unit.stats.max_movement)
+                    && !self.on_own_resupply_base(unit, Self::cell(unit.position))
+            })
+            .collect::<Vec<_>>();
+        recipients.sort_by_key(|unit| (unit.fuel.unwrap_or(0), unit.entity));
+        if recipients.is_empty() {
+            return None;
+        }
+        let roles = self.carrier_roles();
+        for recipient in recipients {
+            for supplier in self.own().filter(|unit| {
+                is_artillery_carrier(&unit.stats)
+                    && unit.stats.can_supply
+                    && self.can_act(unit)
+                    && !self.moved.contains(&unit.entity)
+                    && unit.entity != recipient.entity
+            }) {
+                if roles.contains_key(&supplier.entity) {
+                    if self.distance(Self::cell(supplier.position), recipient.position) == 1 {
+                        return Some((
+                            supplier.entity,
+                            AiCommand::Supply {
+                                target_pos: supplier.position,
+                                target_entity: recipient.entity,
+                            },
+                        ));
+                    }
+                    continue;
+                }
+                let hp = supplier.health.unwrap_or(100).max(1);
+                if let Some((stop, _)) = self
+                    .stops(supplier)
+                    .into_iter()
+                    .filter(|stop| self.distance(*stop, recipient.position) == 1)
+                    .filter_map(|stop| {
+                        let threat_hp = self.threat.damage_hp(supplier, stop);
+                        (threat_hp < hp).then_some((stop, threat_hp))
+                    })
+                    .min_by_key(|(stop, threat_hp)| (*threat_hp, *stop))
+                {
+                    return Some((
+                        supplier.entity,
+                        AiCommand::Supply {
+                            target_pos: GridPosition {
+                                x: stop.0,
+                                y: stop.1,
+                            },
+                            target_entity: recipient.entity,
+                        },
+                    ));
+                }
+            }
+        }
+        None
+    }
+
+    /// 1.5. 砲台運搬の補給輸送車が最寄りの安全な自軍補給拠点へ戻れるギリギリの燃料になったら、
+    ///      味方都市などの補給拠点へ立ち寄って給油する。
+    fn refuel_carrier(&self) -> Option<(Entity, AiCommand)> {
+        for carrier in self.own().filter(|unit| {
+            is_artillery_carrier(&unit.stats)
+                && self.can_act(unit)
+                && !self.moved.contains(&unit.entity)
+                && unit
+                    .fuel
+                    .is_some_and(|fuel| fuel > 0 && fuel <= unit.stats.max_fuel / 2)
+        }) {
+            let fuel = carrier.fuel?;
+            let current = Self::cell(carrier.position);
+            if self.on_own_resupply_base(carrier, current) {
+                if fuel < carrier.stats.max_movement {
+                    return Some((
+                        carrier.entity,
+                        AiCommand::Wait {
+                            target_pos: carrier.position,
+                        },
+                    ));
+                }
+                continue;
+            }
+            let hp = carrier.health.unwrap_or(100).max(1);
+            let within_fuel = calculate_reachable_tile_costs(
+                &self.board.map,
+                self.occupancy,
+                current,
+                carrier.stats.movement_type,
+                fuel,
+                fuel,
+                carrier.owner,
+                carrier.stats.unit_type,
+                &self.board.registry,
+            );
+            let Some((best_base, base_cost)) = self
+                .board
+                .properties
+                .iter()
+                .filter(|property| {
+                    property.owner == Some(self.board.player)
+                        && crate::systems::turn_management::can_resupply_on_terrain(
+                            &self.board.registry,
+                            carrier.stats.unit_type,
+                            property.terrain,
+                        )
+                })
+                .filter_map(|property| {
+                    let pos = (property.position.x, property.position.y);
+                    if pos != current && self.occupancy.contains_key(&pos) {
+                        return None;
+                    }
+                    let base_cost = within_fuel.get(&pos).copied()?;
+                    let threat_hp = self.threat.damage_hp(carrier, pos);
+                    (threat_hp < hp).then_some((
+                        (base_cost, self.on_own_facility(pos), threat_hp, pos),
+                        pos,
+                        base_cost,
+                    ))
+                })
+                .min_by_key(|(key, _, _)| *key)
+                .map(|(_, pos, base_cost)| (pos, base_cost))
+            else {
+                continue;
+            };
+            if fuel > base_cost.saturating_add(carrier.stats.max_movement) {
+                continue;
+            }
+            let step_costs = calculate_reachable_tile_costs(
+                &self.board.map,
+                self.occupancy,
+                current,
+                carrier.stats.movement_type,
+                carrier.stats.max_movement,
+                fuel,
+                carrier.owner,
+                carrier.stats.unit_type,
+                &self.board.registry,
+            );
+            if step_costs.contains_key(&best_base) {
+                return Some((
+                    carrier.entity,
+                    AiCommand::Wait {
+                        target_pos: GridPosition {
+                            x: best_base.0,
+                            y: best_base.1,
+                        },
+                    },
+                ));
+            }
+            let costs = travel_costs(self.board, self.occupancy, carrier, best_base);
+            let Some(&previous) = costs.get(&current) else {
+                continue;
+            };
+            if let Some(cell) = step_costs
+                .into_iter()
+                .filter(|(cell, _)| *cell != current && !self.occupancy.contains_key(cell))
+                .filter_map(|(cell, step_cost)| {
+                    let cost = costs.get(&cell).copied()?;
+                    let threat_hp = self.threat.damage_hp(carrier, cell);
+                    (threat_hp < hp && cost < previous && step_cost.saturating_add(cost) <= fuel)
+                        .then_some(((cost, threat_hp, cell), cell))
+                })
+                .min_by_key(|(key, _)| *key)
+                .map(|(_, cell)| cell)
+            {
+                return Some((
+                    carrier.entity,
+                    AiCommand::Wait {
+                        target_pos: GridPosition {
+                            x: cell.0,
+                            y: cell.1,
+                        },
+                    },
+                ));
+            }
+        }
+        None
     }
 
     /// 1. 射程に敵が居る砲台は、動かずに最も価値の高い敵を撃つ。

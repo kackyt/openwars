@@ -899,3 +899,101 @@ fn truck_does_not_drop_gun_where_it_would_be_destroyed() {
         other => panic!("安全な位置へ降ろすか移動するはず: {other:?}"),
     }
 }
+
+#[test]
+fn low_fuel_loaded_carrier_detours_to_own_city_to_refuel() {
+    let mut world = naval_world(&["..C............."]);
+    property(&mut world, 1, 2, 0);
+    let mut chart = DamageChart::new();
+    chart.insert_damage(UnitType::Artillery, UnitType::HeavySpGun, 88);
+    world.insert_resource(chart);
+    let carrier = spawn(&mut world, 1, UnitType::SupplyTruck, 4, 0);
+    load(&mut world, carrier, UnitType::Artillery, 1);
+    spawn(&mut world, 2, UnitType::HeavySpGun, 14, 0);
+
+    // 燃料 7（都市 (2, 0) までのコスト 2 + 移動力 5）では都市へ立ち寄って給油する。
+    world
+        .get_mut::<crate::components::Fuel>(carrier)
+        .unwrap()
+        .current = 7;
+    let (entity, command) = decide(&mut world).unwrap();
+    assert_eq!(entity, carrier);
+    assert!(
+        matches!(
+            command,
+            AiCommand::Wait { target_pos } if target_pos == GridPosition { x: 2, y: 0 }
+        ),
+        "味方都市へ立ち寄るはず: {command:?}"
+    );
+
+    // 燃料が半分超（35）残っていれば都市へ戻らず前線方向へ運搬する。
+    world
+        .get_mut::<crate::components::Fuel>(carrier)
+        .unwrap()
+        .current = 35;
+    let (entity, command) = decide(&mut world).unwrap();
+    assert_eq!(entity, carrier);
+    assert!(
+        matches!(
+            command,
+            AiCommand::Drop { cargo_drop_pos, .. } if cargo_drop_pos.x > 4
+        ) || matches!(command, AiCommand::Wait { target_pos } if target_pos.x > 4),
+        "十分な燃料があれば前線へ運ぶはず: {command:?}"
+    );
+}
+
+#[test]
+fn adjacent_truck_refuels_low_fuel_carrier_before_it_moves() {
+    let mut world = naval_world(&["................"]);
+    let loaded = spawn(&mut world, 1, UnitType::SupplyTruck, 5, 0);
+    load(&mut world, loaded, UnitType::Artillery, 1);
+    world
+        .get_mut::<crate::components::Fuel>(loaded)
+        .unwrap()
+        .current = 2;
+    let helper = spawn(&mut world, 1, UnitType::SupplyTruck, 4, 0);
+    spawn(&mut world, 2, UnitType::Tank, 14, 0);
+
+    let (entity, command) = decide(&mut world).unwrap();
+    assert_eq!(entity, helper);
+    assert!(
+        matches!(
+            command,
+            AiCommand::Supply {
+                target_pos,
+                target_entity,
+            } if target_pos == GridPosition { x: 4, y: 0 } && target_entity == loaded
+        ),
+        "低燃料の輸送車が動く前に隣から補給するはず: {command:?}"
+    );
+}
+
+#[test]
+fn low_fuel_carrier_does_not_detour_to_lethal_city() {
+    let mut world = naval_world(&["..C.....", "........"]);
+    property(&mut world, 1, 2, 0);
+    let carrier = spawn(&mut world, 1, UnitType::SupplyTruck, 4, 0);
+    load(&mut world, carrier, UnitType::Artillery, 1);
+    world
+        .get_mut::<crate::components::Fuel>(carrier)
+        .unwrap()
+        .current = 7;
+    world
+        .get_mut::<crate::components::Health>(carrier)
+        .unwrap()
+        .current = 1;
+    spawn(&mut world, 2, UnitType::Tank, 2, 1);
+    let mut chart = DamageChart::new();
+    chart.insert_damage(UnitType::Tank, UnitType::SupplyTruck, 100);
+    world.insert_resource(chart);
+
+    if let Some((_, command)) = decide(&mut world) {
+        assert!(
+            !matches!(
+                command,
+                AiCommand::Wait { target_pos } if target_pos == GridPosition { x: 2, y: 0 }
+            ),
+            "撃破される都市へ立ち寄ってはいけない: {command:?}"
+        );
+    }
+}
