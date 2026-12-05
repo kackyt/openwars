@@ -213,14 +213,60 @@ pub(crate) fn decide_artillery_ferry(
         eprintln!("FERRY-TURN T{turn} P{player_id:?}");
     }
     // 砲台が1基も無い手番から記録し、後で作った砲台を新しい砲台として見分ける。
-    let routes = update_gun_routes(world, player_id, turn);
-    let guards = guard_posts(world, player_id, &routes);
+    update_gun_routes(world, player_id, turn);
     if cached_idle || !has_idle_gun_or_carrier(world, player_id, skip) {
         if std::env::var("OPENWARS_ARTILLERY_FERRY_DEBUG").is_ok() {
             eprintln!("FERRY-SKIP T{turn} P{player_id:?} cached={cached_idle}");
         }
         return None;
     }
+    let decision = with_ferry(world, player_id, skip, |ferry| {
+        let decision = ferry
+            .supply()
+            .or_else(|| ferry.fire())
+            .or_else(|| ferry.deliver())
+            .or_else(|| ferry.board())
+            .or_else(|| ferry.meet())
+            .or_else(|| ferry.tend())
+            .or_else(|| ferry.vacate_facility())
+            .or_else(|| ferry.hold());
+        if std::env::var("OPENWARS_ARTILLERY_FERRY_DEBUG").is_ok() {
+            let guns = ferry
+                .board
+                .units
+                .iter()
+                .filter(|unit| unit.owner == player_id && is_ferried_gun(&unit.stats))
+                .map(|unit| (unit.position, unit.action_completed, unit.fuel))
+                .collect::<Vec<_>>();
+            let carriers = ferry
+                .board
+                .units
+                .iter()
+                .filter(|unit| unit.owner == player_id && is_artillery_carrier(&unit.stats))
+                .map(|unit| (unit.position, unit.action_completed, unit.cargo))
+                .collect::<Vec<_>>();
+            eprintln!("FERRY T{turn} guns={guns:?} carriers={carriers:?} -> {decision:?}");
+        }
+        decision
+    });
+    if decision.is_none() {
+        world.insert_resource(ArtilleryFerryIdle { player_id, turn });
+    }
+    decision
+}
+
+/// 運搬の判断に必要な盤面と経路情報を構築して共有する。
+fn with_ferry<R>(
+    world: &mut World,
+    player_id: PlayerId,
+    skip: &HashSet<Entity>,
+    f: impl FnOnce(&ArtilleryFerry<'_>) -> R,
+) -> R {
+    let turn = world
+        .get_resource::<crate::resources::MatchState>()
+        .map_or(0, |state| state.current_turn_number.0);
+    let routes = update_gun_routes(world, player_id, turn);
+    let guards = guard_posts(world, player_id, &routes);
     let board = PlayerBoard::observe(world, player_id);
     let chart = world
         .get_resource::<DamageChart>()
@@ -258,34 +304,7 @@ pub(crate) fn decide_artillery_ferry(
         routes: &routes,
         guards: &guards,
     };
-    let decision = ferry
-        .supply()
-        .or_else(|| ferry.fire())
-        .or_else(|| ferry.deliver())
-        .or_else(|| ferry.board())
-        .or_else(|| ferry.meet())
-        .or_else(|| ferry.tend())
-        .or_else(|| ferry.vacate_facility())
-        .or_else(|| ferry.hold());
-    if std::env::var("OPENWARS_ARTILLERY_FERRY_DEBUG").is_ok() {
-        let guns = board
-            .units
-            .iter()
-            .filter(|unit| unit.owner == player_id && is_ferried_gun(&unit.stats))
-            .map(|unit| (unit.position, unit.action_completed, unit.fuel))
-            .collect::<Vec<_>>();
-        let carriers = board
-            .units
-            .iter()
-            .filter(|unit| unit.owner == player_id && is_artillery_carrier(&unit.stats))
-            .map(|unit| (unit.position, unit.action_completed, unit.cargo))
-            .collect::<Vec<_>>();
-        eprintln!("FERRY T{turn} guns={guns:?} carriers={carriers:?} -> {decision:?}");
-    }
-    if decision.is_none() {
-        world.insert_resource(ArtilleryFerryIdle { player_id, turn });
-    }
-    decision
+    f(&ferry)
 }
 
 /// 砲台の進軍路への割り当て（砲台 → 進軍路の要衝）と、これまでに見た砲台。
@@ -543,6 +562,54 @@ fn has_idle_gun_or_carrier(world: &mut World, player_id: PlayerId, skip: &HashSe
         has_idle |= !done.0 && !skip.contains(&entity) && (gun || is_artillery_carrier(stats));
     }
     has_gun && has_idle
+}
+
+/// 目的地から各セルへの移動コストを求める。
+pub(crate) fn travel_costs(
+    board: &PlayerBoard,
+    occupancy: &HashMap<Cell, OccupantInfo>,
+    carrier: &BoardUnit,
+    goal: Cell,
+) -> HashMap<Cell, u32> {
+    calculate_reachable_tile_costs(
+        &board.map,
+        occupancy,
+        goal,
+        carrier.stats.movement_type,
+        carrier
+            .stats
+            .max_movement
+            .saturating_mul(FAR_SITE_SEARCH_TURNS.saturating_mul(4)),
+        u32::MAX,
+        board.player,
+        carrier.stats.unit_type,
+        &board.registry,
+    )
+    .into_iter()
+    .collect()
+}
+
+/// 部隊が今手番に停止できる現在地または空きセルを返す。
+pub(crate) fn stops(
+    board: &PlayerBoard,
+    occupancy: &HashMap<Cell, OccupantInfo>,
+    unit: &BoardUnit,
+) -> Vec<Cell> {
+    let current = (unit.position.x, unit.position.y);
+    calculate_reachable_tile_costs(
+        &board.map,
+        occupancy,
+        current,
+        unit.stats.movement_type,
+        unit.stats.max_movement,
+        unit.fuel.unwrap_or(unit.stats.max_fuel),
+        unit.owner,
+        unit.stats.unit_type,
+        &board.registry,
+    )
+    .into_keys()
+    .filter(|cell| *cell == current || !occupancy.contains_key(cell))
+    .collect()
 }
 
 /// 運搬の判断で共有する盤面。
@@ -830,24 +897,9 @@ impl ArtilleryFerry<'_> {
             .map(|(cell, ..)| cell)
     }
 
-    /// `goal` から各マスへの、輸送車の移動コスト（向かう先までの近さを道のりで測る）。
+    /// 目的地からの道のりを求める。
     fn travel_costs(&self, carrier: &BoardUnit, goal: Cell) -> HashMap<Cell, u32> {
-        calculate_reachable_tile_costs(
-            &self.board.map,
-            self.occupancy,
-            goal,
-            carrier.stats.movement_type,
-            carrier
-                .stats
-                .max_movement
-                .saturating_mul(FAR_SITE_SEARCH_TURNS.saturating_mul(4)),
-            u32::MAX,
-            self.board.player,
-            carrier.stats.unit_type,
-            &self.board.registry,
-        )
-        .into_iter()
-        .collect()
+        travel_costs(self.board, self.occupancy, carrier, goal)
     }
 
     /// 前線の都市: 敵に最も近い自軍の都市（降ろした後に乗り直せる都市に限る）。撃てる敵が
@@ -880,29 +932,9 @@ impl ArtilleryFerry<'_> {
         })
     }
 
-    fn reachable(&self, unit: &BoardUnit) -> Vec<Cell> {
-        calculate_reachable_tile_costs(
-            &self.board.map,
-            self.occupancy,
-            Self::cell(unit.position),
-            unit.stats.movement_type,
-            unit.stats.max_movement,
-            unit.fuel.unwrap_or(unit.stats.max_fuel),
-            unit.owner,
-            unit.stats.unit_type,
-            &self.board.registry,
-        )
-        .into_keys()
-        .collect()
-    }
-
     /// 部隊が止まれるセル（現在地か空きセル）。
     fn stops(&self, unit: &BoardUnit) -> Vec<Cell> {
-        let current = Self::cell(unit.position);
-        self.reachable(unit)
-            .into_iter()
-            .filter(|cell| *cell == current || !self.occupancy.contains_key(cell))
-            .collect()
+        stops(self.board, self.occupancy, unit)
     }
 
     fn passable(&self, stats: &UnitStats, cell: Cell) -> bool {
