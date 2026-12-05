@@ -420,15 +420,37 @@ mod tests {
     }
 
     #[test]
-    fn factory_relief_starts_capture_only_on_extended_path() {
-        // 退避先(3,0)が中立都市のとき、通常経路は移動Waitのまま、
-        // 拡張経路は退避と同時に占領を始める（F01の経路差を固定する）。
-        for (path, expects_capture) in [
-            (crate::ai::code_path::CodePath::MainCompatible, false),
-            (crate::ai::code_path::CodePath::Extended, true),
+    fn factory_relief_starts_capture_on_v4_and_extended_paths() {
+        // 退避先(3,0)が中立都市のとき、拡張経路のほか標準経路のV4も
+        // 退避と同時に占領を始める（F01の経路差ではなく、生産口を空ける一歩が
+        // 中立物件への進入になる場合は手番を無駄にしない）。
+        // V3は対戦評価の基準線なので、従来どおり移動Waitのままにする。
+        use crate::ai::ai_version::AiVersion;
+        for (version, path, expects_capture) in [
+            (
+                AiVersion::V4,
+                crate::ai::code_path::CodePath::MainCompatible,
+                true,
+            ),
+            (
+                AiVersion::V4,
+                crate::ai::code_path::CodePath::Extended,
+                true,
+            ),
+            (
+                AiVersion::V3,
+                crate::ai::code_path::CodePath::MainCompatible,
+                false,
+            ),
         ] {
             let _guard = crate::ai::code_path::enter(path);
             let (mut world, player, attacker) = stalled_attack_world(true);
+            world.insert_resource({
+                let mut settings = crate::ai::ai_version::PlayerAiSettings::new();
+                settings.set_version(player, version);
+                settings.set_version(PlayerId(2), version);
+                settings
+            });
             let (entity, command) =
                 decide_forming_campaign_site_relief(&mut world, player, &HashSet::default(), true)
                     .expect("停滞したAttack unitは工場を退避する");
@@ -440,7 +462,7 @@ mod tests {
             } else {
                 matches!(command, AiCommand::Wait { target_pos: pos } if pos == target_pos)
             };
-            assert!(is_expected, "{path:?}: {command:?}");
+            assert!(is_expected, "{version:?}/{path:?}: {command:?}");
         }
     }
 
@@ -1988,6 +2010,97 @@ mod tests {
         settings.set_version(PlayerId(2), version);
         world.insert_resource(settings);
         world
+    }
+
+    #[test]
+    fn key_terrain_aircraft_reserves_return_fuel() {
+        use crate::components::{Ammo, Fuel};
+
+        let player = PlayerId(1);
+        let mut world = setup_v3_test_world(7, crate::ai::AiVersion::V4);
+        let airport = GridPosition { x: 0, y: 0 };
+        let firing_position = GridPosition { x: 4, y: 0 };
+        world
+            .resource_mut::<Map>()
+            .set_terrain(0, 0, Terrain::Airport)
+            .unwrap();
+        world.spawn((airport, Property::new(Terrain::Airport, Some(player), 100)));
+        let mut damage_chart = DamageChart::new();
+        damage_chart.insert_damage(UnitType::Bomber, UnitType::Infantry, 100);
+        world.insert_resource(damage_chart);
+        let registry = world.resource::<MasterDataRegistry>();
+        let bomber = registry
+            .create_unit_stats(&crate::resources::master_data::UnitName(
+                UnitType::Bomber.as_str().to_owned(),
+            ))
+            .unwrap();
+        let infantry = registry
+            .create_unit_stats(&crate::resources::master_data::UnitName(
+                UnitType::Infantry.as_str().to_owned(),
+            ))
+            .unwrap();
+        let fuel_for_attack_and_return = 6 + bomber.daily_fuel_consumption;
+        let aircraft = world
+            .spawn((
+                Faction(player),
+                GridPosition { x: 2, y: 0 },
+                HasMoved(false),
+                ActionCompleted(false),
+                Health {
+                    current: 100,
+                    max: 100,
+                },
+                Fuel {
+                    current: fuel_for_attack_and_return,
+                    max: bomber.max_fuel,
+                },
+                Ammo {
+                    ammo1: bomber.max_ammo1,
+                    max_ammo1: bomber.max_ammo1,
+                    ammo2: bomber.max_ammo2,
+                    max_ammo2: bomber.max_ammo2,
+                },
+                bomber,
+            ))
+            .id();
+        let target = world
+            .spawn((
+                Faction(PlayerId(2)),
+                GridPosition { x: 5, y: 0 },
+                Health {
+                    current: 1,
+                    max: 100,
+                },
+                infantry,
+            ))
+            .id();
+        let decide = |world: &mut World| {
+            crate::ai::tactics::small_map::decide_action(world, player, &HashSet::default(), None)
+                .expect("爆撃機に合法な行動がある")
+        };
+        // 射点まで2、そこから空港まで4と、空港外での日次消費が必要。
+        assert!(
+            matches!(decide(&mut world), (entity, AiCommand::Attack { target_pos, target_entity })
+            if entity == aircraft && target_pos == firing_position && target_entity == target)
+        );
+        world.get_mut::<Fuel>(aircraft).unwrap().current = fuel_for_attack_and_return - 1;
+        let (_, command) = decide(&mut world);
+        assert!(
+            matches!(command, AiCommand::Wait { target_pos } if target_pos.x < firing_position.x),
+            "燃料が1足りない射点からは攻撃しない: {command:?}"
+        );
+        // 残り燃料で直接着陸できるときは、日次消費の前に空港へ帰れる。
+        world.get_mut::<Fuel>(aircraft).unwrap().current = 2;
+        assert!(
+            matches!(decide(&mut world), (entity, AiCommand::Wait { target_pos })
+            if entity == aircraft && target_pos == airport)
+        );
+        // 直接は戻れなくても、燃料不足を悪化させない後退は候補に残る。
+        world.get_mut::<Fuel>(aircraft).unwrap().current = 1;
+        assert!(
+            matches!(decide(&mut world), (entity, AiCommand::Wait { target_pos: GridPosition { x: 1, y: 0 } })
+            if entity == aircraft)
+        );
     }
 
     /// 同条件の輸送ヘリから、搭載兵を持つ高価値目標を選ぶか検証するワールドを作る。

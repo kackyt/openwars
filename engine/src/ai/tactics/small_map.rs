@@ -13,10 +13,11 @@
 use super::approach::{ApproachDistances, nearest_approach_bonus, with_turn_distances};
 use super::board::{SquadRoles, TacticalBoard, movable_units_and_occupancy};
 use super::scoring::{
-    BestAction, BestUnitAction, CAPTURE_SCORE, Rank, assess_attack, assess_merge,
-    attack_serves_campaign, capture_or_hunt_score, empty_transport_return_score, repair_site_at,
+    BestAction, CAPTURE_SCORE, Rank, SUPPLY_BATTERY_HOLD_BONUS, assess_attack, assess_merge,
+    attack_serves_campaign, capture_or_hunt_score, empty_transport_return_score,
+    frontline_threat_terrain_score, is_active_supply_battery_at, repair_site_at,
     solo_enemy_approach_score, squad_target_approach_score, stranded_infantry_score,
-    terrain_defense_bonus, v3_positioning_score, wait_recovery_score,
+    terrain_defense_bonus, unit_terrain_defense_bonus, v3_positioning_score, wait_recovery_score,
 };
 use super::unit::UnitState;
 use crate::ai::command::AiCommand;
@@ -33,9 +34,10 @@ use crate::ai::tactics::small_map::squad_executor::coordinated_support_destinati
 use crate::ai::squad::{MissionType, SquadManager};
 use crate::ai::strategy_profile::{V4StrategyProfile, current_profile};
 use crate::ai::turn_distance::TurnDistance;
-use crate::collections::HashSet;
+use crate::collections::{HashMap, HashSet};
 use crate::components::{GridPosition, Health, PlayerId};
 use crate::resources::Terrain;
+use crate::systems::OccupantInfo;
 use crate::systems::action::TacticalActionTargets;
 use crate::systems::movement::calculate_reachable_tiles;
 use crate::systems::production::is_within_production_range;
@@ -44,17 +46,62 @@ use std::collections::BTreeSet;
 
 /// Squad executorから渡されたmember集合（Noneなら全unit）から最良の1手を選び、
 /// 評価内訳をEventで通知する。
+#[cfg(test)]
 pub(crate) fn decide_action(
     world: &mut World,
     player_id: PlayerId,
     skip_entities: &HashSet<Entity>,
     permitted: Option<&HashSet<Entity>>,
 ) -> Option<(Entity, AiCommand)> {
+    let batch = evaluate_actions(world, player_id, skip_entities, permitted);
+    let mut best = None;
+    for (index, action) in batch.actions.iter().enumerate() {
+        if best.is_none_or(|previous: usize| action.rank > batch.actions[previous].rank) {
+            best = Some(index);
+        }
+    }
+    best.map(|index| batch.choose(world, index))
+}
+
+/// 未確定の部隊行動。命令は現在の盤面で合法な既存評価の最良手だけを保持する。
+struct EvaluatedAction {
+    pub entity: Entity,
+    pub origin: GridPosition,
+    pub command: AiCommand,
+    pub rank: Rank,
+    pub movement: Option<execution_order::MovementIntent>,
+}
+
+/// 同じ盤面を使って一度だけ評価した候補群。通知は最終選択時にだけ発行する。
+struct EvaluatedActions {
+    pub actions: Vec<EvaluatedAction>,
+    pub board: TacticalBoard,
+}
+
+impl EvaluatedActions {
+    pub fn choose(mut self, world: &mut World, index: usize) -> (Entity, AiCommand) {
+        let action = self.actions.swap_remove(index);
+        super::scoring::report_evaluated_action(
+            world,
+            &self.board,
+            action.entity,
+            &action.command,
+            action.rank.1,
+        );
+        (action.entity, action.command)
+    }
+}
+
+/// 既存の兵種別候補・採点・所属を変えずに、各部隊の最良手を集める。
+/// 依存先を調べるための再帰的な採点や、未実行候補の評価イベント送信は行わない。
+fn evaluate_actions(
+    world: &mut World,
+    player_id: PlayerId,
+    skip_entities: &HashSet<Entity>,
+    permitted: Option<&HashSet<Entity>>,
+) -> EvaluatedActions {
     let (movable_units, occupancy) =
         movable_units_and_occupancy(world, player_id, skip_entities, permitted);
-    if movable_units.is_empty() {
-        return None;
-    }
     let manager = world
         .get_resource::<SquadManager>()
         .cloned()
@@ -62,20 +109,153 @@ pub(crate) fn decide_action(
     let squads = SquadRoles::for_small_map(world, player_id, manager);
     let tactical = TacticalBoard::observe(world, player_id, occupancy, squads);
     let board = SmallMapBoard::observe(world, tactical);
-    let best = with_turn_distances(world, &board.tactical, |world, distances| {
-        let mut best = BestUnitAction::default();
-        for entity in movable_units {
-            let Some(unit) = SmallMapUnit::observe(world, &board, entity, distances) else {
-                continue;
-            };
-            best.offer(
-                entity,
-                best_action_for_unit(world, &board, &unit, distances),
-            );
+    let actions = with_turn_distances(world, &board.tactical, |world, distances| {
+        if board.is_v4 {
+            return key_terrain::evaluate_actions(world, &board, movable_units, distances);
         }
-        best
+        trace_capture_blocks(world, &board, &movable_units, distances);
+        movable_units
+            .into_iter()
+            .filter_map(|entity| {
+                let unit = SmallMapUnit::observe(world, &board, entity, distances)?;
+                let mut log = AttackLog {
+                    enabled: small_map_trace_enabled(world, player_id),
+                    lines: Vec::new(),
+                };
+                let best = best_action_for_unit_logged(world, &board, &unit, distances, &mut log);
+                if log.enabled {
+                    eprintln!(
+                        "SMALL_MAP_TRACE unit={entity:?} type={:?} at=({},{}) hp={} fuel={} tiles={:?} chosen={:?} attacks={:?}",
+                        unit.state.stats.unit_type,
+                        unit.state.position.x,
+                        unit.state.position.y,
+                        unit.state.hp,
+                        unit.state.fuel,
+                        unit.candidate_tiles,
+                        best.command().map(|command| (command.clone(), best.rank())),
+                        log.lines
+                    );
+                }
+                let (rank, command) = best.into_inner()?;
+                let movement = execution_order::MovementIntent::observe(
+                    world, &board, &unit, &command, distances,
+                );
+                Some(EvaluatedAction {
+                    entity,
+                    origin: unit.state.position,
+                    command,
+                    rank,
+                    movement,
+                })
+            })
+            .collect()
     });
-    best.choose(world, &board.tactical)
+    EvaluatedActions {
+        actions,
+        board: board.tactical,
+    }
+}
+
+/// 【診断】占領任務の兵が目標へこの手番に届くか、敵に塞がれているかを記録する
+/// （`OPENWARS_TRACE_CAPTURE_BLOCK=1` のときだけ。挙動は変えない）。
+/// 塞ぐ敵は、1体だけ盤面から外すと届くようになる敵。
+fn trace_capture_blocks(
+    world: &World,
+    board: &SmallMapBoard,
+    movable: &[Entity],
+    distances: &mut ApproachDistances,
+) {
+    if std::env::var("OPENWARS_TRACE_CAPTURE_BLOCK").as_deref() != Ok("1") {
+        return;
+    }
+    let tactical = &board.tactical;
+    let turn = world
+        .get_resource::<crate::resources::MatchState>()
+        .map_or(0, |state| state.current_turn_number.0);
+    let enemies = tactical
+        .action_targets
+        .units()
+        .iter()
+        .filter(|unit| unit.faction != tactical.player_id && !unit.is_transporting)
+        .collect::<Vec<_>>();
+    let reaches = |occupancy: &HashMap<(usize, usize), OccupantInfo>,
+                   state: &UnitState,
+                   target: GridPosition| {
+        calculate_reachable_tiles(
+            &tactical.map,
+            occupancy,
+            (state.position.x, state.position.y),
+            state.stats.movement_type,
+            state.stats.max_movement,
+            state.fuel,
+            tactical.player_id,
+            state.stats.unit_type,
+            &tactical.registry,
+        )
+        .contains(&(target.x, target.y))
+    };
+    for &entity in movable {
+        let Some(unit) = SmallMapUnit::observe(world, board, entity, distances) else {
+            continue;
+        };
+        if !unit.state.stats.can_capture || !(unit.is_capture_mission || unit.has_capture_target) {
+            continue;
+        }
+        let Some(target) = unit
+            .capture_contract
+            .map(|contract| contract.target)
+            .or(unit.squad_target)
+        else {
+            continue;
+        };
+        let state = &unit.state;
+        let owner = tactical
+            .properties
+            .iter()
+            .find(|(position, ..)| *position == target)
+            .map(|(_, terrain, owner)| (terrain.as_str().to_string(), owner.map(|p| p.0)));
+        let occupant = tactical
+            .occupancy
+            .get(&(target.x, target.y))
+            .map(|occupant| occupant.player_id.0);
+        let reach_now = reaches(&tactical.occupancy, state, target);
+        let mut own_only = tactical.occupancy.clone();
+        own_only.retain(|_, occupant| occupant.player_id == tactical.player_id);
+        let reach_without_enemies = reaches(&own_only, state, target);
+        let blockers = if !reach_now && reach_without_enemies {
+            let mut occupancy = tactical.occupancy.clone();
+            enemies
+                .iter()
+                .filter_map(|enemy| {
+                    let tile = (enemy.position.x, enemy.position.y);
+                    let removed = occupancy.remove(&tile)?;
+                    let opens = reaches(&occupancy, state, target);
+                    occupancy.insert(tile, removed);
+                    opens.then_some((enemy.entity.to_bits(), tile))
+                })
+                .collect::<Vec<_>>()
+        } else {
+            Vec::new()
+        };
+        let turns = distances.turns(&state.stats, state.position, target, 0);
+        eprintln!(
+            "CAPTURE_BLOCK {}",
+            serde_json::json!({
+                "turn": turn,
+                "player": tactical.player_id.0,
+                "unit": entity.to_bits(),
+                "at": [state.position.x, state.position.y],
+                "hp": state.hp,
+                "target": [target.x, target.y],
+                "target_property": owner,
+                "target_occupant": occupant,
+                "reach_now": reach_now,
+                "reach_without_enemies": reach_without_enemies,
+                "blockers": blockers,
+                "turns": turns.turns,
+            })
+        );
+    }
 }
 
 /// 小規模マップの行動選択で全unitが共有する盤面の事実。
@@ -92,10 +272,26 @@ struct SmallMapBoard {
 }
 
 impl SmallMapBoard {
+    fn preserves_return_fuel(&self, state: &UnitState, (x, y): (usize, usize)) -> bool {
+        air_move_preserves_return_fuel(
+            &self.tactical.map,
+            &self.tactical.properties,
+            self.tactical.player_id,
+            &state.stats,
+            state.position,
+            GridPosition { x, y },
+            state.fuel,
+        )
+    }
+
     fn observe(world: &World, tactical: TacticalBoard) -> Self {
         let player_id = tactical.player_id;
         let ai_version = crate::ai::resolve_player_ai_version(world, player_id);
-        let own_production = OwnProductionSites::observe(&tactical);
+        let funds = world
+            .get_resource::<crate::resources::Players>()
+            .and_then(|players| players.0.iter().find(|p| p.id == player_id))
+            .map_or(0, |p| p.funds);
+        let own_production = OwnProductionSites::observe(&tactical, funds);
         let blockade = ai_version
             .uses_enemy_production_blockade()
             .then(|| EnemyProductionBlockade::observe(&tactical));
@@ -133,10 +329,20 @@ struct OwnProductionSites {
     /// 全生産施設が自軍unitで埋まっている。各行動後に再評価されるこの契約で1体を押し出し、
     /// 最低1つの後続生産口を回復する（1つでも空きがあれば通常の戦術行動を優先する）。
     gridlocked: bool,
+    /// 今ターンに空いている生産枠数（自軍生産施設のうち未占有のもの）。
+    free_slots: usize,
+    /// 今の資金で最も安い部隊を買えるか（生産は手番の最後なので、資金は手番中に変わらない）。
+    can_buy: bool,
+    /// 今ターンに購入し得る最大ユニット数（所持金 ÷ 最安ユニット価格）。
+    /// 「枠が足りないか」を固定の定数ではなく、資金と価格の需給で判定するための値。
+    demand_slots: usize,
 }
 
+/// ユニットの最安コスト。全兵種の下限であり、資金から購入可能な最大頭数を導く。
+const CHEAPEST_UNIT_COST: u32 = 1_000;
+
 impl OwnProductionSites {
-    fn observe(board: &TacticalBoard) -> Self {
+    fn observe(board: &TacticalBoard, funds: u32) -> Self {
         let capitals = board
             .properties
             .iter()
@@ -160,18 +366,28 @@ impl OwnProductionSites {
             })
             .map(|(position, ..)| (position.x, position.y))
             .collect::<HashSet<_>>();
-        let gridlocked = !positions.is_empty()
-            && positions
-                .iter()
-                .all(|position| board.occupancy.contains_key(position));
+        let free_slots = positions
+            .iter()
+            .filter(|position| !board.occupancy.contains_key(position))
+            .count();
+        let gridlocked = !positions.is_empty() && free_slots == 0;
         Self {
             positions,
             gridlocked,
+            free_slots,
+            demand_slots: (funds / CHEAPEST_UNIT_COST) as usize,
+            can_buy: funds >= CHEAPEST_UNIT_COST,
         }
     }
 
     fn contains(&self, tile: (usize, usize)) -> bool {
         self.positions.contains(&tile)
+    }
+
+    /// 今手番の資金で買える頭数に対して生産枠が不足しているか。
+    /// 固定の枠数ではなく、資金と単価の需給だけで判定する。
+    fn is_supply_short(&self) -> bool {
+        self.free_slots < self.demand_slots
     }
 }
 
@@ -202,7 +418,10 @@ struct SmallMapUnit {
     has_offensive_mission: bool,
     is_capture_mission: bool,
     capture_contract: Option<CaptureContract>,
+    /// 味方の退去後にも、通常と同じ移動候補制約を再利用するための事実。
+    has_capture_target: bool,
     is_solo: bool,
+    holds_front_battery: bool,
     starts_on_own_production: bool,
     candidate_tiles: Vec<(usize, usize)>,
     /// 現在位置以外に、自軍生産口ではないWait先がある。
@@ -213,6 +432,8 @@ struct SmallMapUnit {
     support_destination: Option<GridPosition>,
     /// 戦闘不能unitが向かえる回復拠点（修理滞在中の味方がいる拠点を除く）。
     repair_sites: Vec<GridPosition>,
+    /// 強制保持（または砲座配置）の行軍中。移動途中の占領に横取りされない。
+    is_forced_hold: bool,
 }
 
 impl SmallMapUnit {
@@ -279,16 +500,26 @@ impl SmallMapUnit {
         let starts_on_own_production = board
             .own_production
             .contains((state.position.x, state.position.y));
-        let candidate_tiles = candidate_tiles(
+        let holds_front_battery = board.is_v4
+            && starts_on_own_production
+            && crate::ai::v4::capture_completion::holds_front_battery(
+                world,
+                player_id,
+                state.position,
+                &state.stats,
+            );
+        let mut candidate_tiles = candidate_tiles(
             world,
             board,
             &state,
             &route,
             small_map_capture_target.is_some(),
-            starts_on_own_production,
+            starts_on_own_production && !holds_front_battery,
             deployment_target,
             &reachable,
         );
+        // 攻撃・待機や生産拠点からの退避を評価する前に、帰投燃料を残さない候補を落とす。
+        candidate_tiles.retain(|&tile| board.preserves_return_fuel(&state, tile));
         let (has_non_production_wait_destination, can_end_turn_off_production) =
             production_exits(board, &state, &candidate_tiles);
 
@@ -328,6 +559,22 @@ impl SmallMapUnit {
         let support_destination =
             (board.is_v4 && state.stats.min_range > 1 && !state.combat_ineffective)
                 .then(|| {
+                    // すでに前線を射程に収める有効な補給砲座都市に布陣している間は、
+                    // 補給と地形防御30%を捨ててまで非補給タイルへ追随前進しない。
+                    if is_active_supply_battery_at(tactical, &state, state.position) {
+                        return None;
+                    }
+                    // 現在位置で既に誰かの敵を射程に収めている、または自軍生産施設から出る際に
+                    // 1手で有効な補給砲座都市へ入れるなら、前方の道路への追随移動で上書きしない。
+                    let can_reach_supply_battery = candidate_tiles.iter().any(|&(x, y)| {
+                        let pos = GridPosition { x, y };
+                        pos != state.position
+                            && !tactical.occupancy.contains_key(&(x, y))
+                            && is_active_supply_battery_at(tactical, &state, pos)
+                    });
+                    if can_reach_supply_battery {
+                        return None;
+                    }
                     coordinated_support_destination(
                         world,
                         player_id,
@@ -345,6 +592,9 @@ impl SmallMapUnit {
                     )
                 })
                 .flatten();
+        // 生産の枠が足りない手番は、修理先から自軍の生産施設を外す（首都から生産できる距離の外の都市で
+        // 修理するか、合流する）
+        let spare_production = board.own_production.free_slots < board.own_production.demand_slots;
         let repair_sites = if state.combat_ineffective {
             // 健全な味方なら移動して道を譲れるが、既に他の損耗unitが修理滞在中の拠点は
             // 回復を受け入れられない。
@@ -355,6 +605,9 @@ impl SmallMapUnit {
                         .repairing_units
                         .iter()
                         .any(|(position, other)| position == site && *other != entity)
+                })
+                .filter(|site| {
+                    !(spare_production && board.own_production.contains((site.x, site.y)))
                 })
                 .collect()
         } else {
@@ -369,13 +622,16 @@ impl SmallMapUnit {
             has_offensive_mission,
             is_capture_mission,
             capture_contract,
+            has_capture_target: small_map_capture_target.is_some(),
             is_solo,
+            holds_front_battery,
             starts_on_own_production,
             candidate_tiles,
             has_non_production_wait_destination,
             can_end_turn_off_production,
             support_destination,
             repair_sites,
+            is_forced_hold: false,
         })
     }
 }
@@ -576,7 +832,8 @@ impl TileCandidate {
             position,
             !is_stationary,
         );
-        let relieves_gridlock = board.own_production.gridlocked
+        let relieves_gridlock = !unit.holds_front_battery
+            && board.own_production.gridlocked
             && unit.starts_on_own_production
             && !state.combat_ineffective
             && !board.own_production.contains((position.x, position.y));
@@ -585,7 +842,8 @@ impl TileCandidate {
                 || distances.turns(&state.stats, position, contract.target, 0)
                     < contract.turns_before
         });
-        let defense_bonus = terrain_defense_bonus(tactical, position);
+        let defense_bonus =
+            unit_terrain_defense_bonus(tactical, position, state.stats.movement_type);
         let blockade = board
             .blockade
             .as_ref()
@@ -625,8 +883,15 @@ impl TileCandidate {
         }
         if tactical.uses_v3_tactics {
             score += v3_positioning_score(tactical, state, position, defense_bonus);
+            score += frontline_threat_terrain_score(tactical, state, position, defense_bonus);
+        }
+        let on_active_supply_battery =
+            board.is_v4 && is_active_supply_battery_at(tactical, state, position);
+        if on_active_supply_battery {
+            score += SUPPLY_BATTERY_HOLD_BONUS;
         }
         // 間接部隊の支援射点: 前衛の目標を射程に収める位置へ加点し、射程外への前進を抑える。
+        // 既に前線を射程に収める有効な補給砲座都市にいる場合は、砲座自体も支援射点と同等に扱う。
         if board.is_v4
             && state.stats.min_range > 1
             && let Some(target) = unit.squad_target
@@ -634,14 +899,27 @@ impl TileCandidate {
             let distance = tactical
                 .map
                 .distance(target.x, target.y, position.x, position.y);
-            if (state.stats.min_range..=state.stats.max_range).contains(&distance) {
+            if (state.stats.min_range..=state.stats.max_range).contains(&distance)
+                || on_active_supply_battery
+            {
                 score += 5000;
             }
         }
         if !unit.is_solo
             && let Some(target) = unit.squad_target
         {
-            score += squad_target_approach_score(state, position, target, distances);
+            // 前線を射程に収める有効な補給砲座都市にいる（またはこのターンに補給砲座都市へ入る）間接部隊は、
+            // 奥の目標へ距離を縮めるだけの理由で非補給タイル（道路や平地）を優先しない。
+            let can_use_supply_battery = board.is_v4
+                && state.stats.min_range > 1
+                && (on_active_supply_battery
+                    || is_active_supply_battery_at(tactical, state, state.position));
+            let approach_pos = if can_use_supply_battery && !on_active_supply_battery {
+                state.position
+            } else {
+                position
+            };
+            score += squad_target_approach_score(state, approach_pos, target, distances);
         }
         if state.combat_ineffective {
             let nearest =
@@ -667,32 +945,61 @@ impl TileCandidate {
     }
 }
 
-/// 1体のunitの全移動先・全行動のうち最良の (優先度, score) と命令。
-fn best_action_for_unit(
+/// 【診断】攻撃候補の採否を記録する（`OPENWARS_SMALL_MAP_TRACE_TURN` の手番だけ）。
+#[derive(Default)]
+struct AttackLog {
+    enabled: bool,
+    lines: Vec<String>,
+}
+
+impl AttackLog {
+    fn push(&mut self, line: impl FnOnce() -> String) {
+        if self.enabled {
+            self.lines.push(line());
+        }
+    }
+}
+
+/// 【診断】トレース対象の手番・プレイヤーか。
+/// `OPENWARS_SMALL_MAP_TRACE_TURN` は手番番号、または全手番を表す `all`。
+fn small_map_trace_enabled(world: &World, player: PlayerId) -> bool {
+    let Ok(value) = std::env::var("OPENWARS_SMALL_MAP_TRACE_TURN") else {
+        return false;
+    };
+    let turn = if value == "all" {
+        None
+    } else {
+        let Ok(turn) = value.parse::<u32>() else {
+            return false;
+        };
+        Some(turn)
+    };
+    let player_ok = std::env::var("OPENWARS_SMALL_MAP_TRACE_PLAYER")
+        .ok()
+        .and_then(|value| value.parse::<u32>().ok())
+        .is_none_or(|target| target == player.0);
+    player_ok
+        && turn.is_none_or(|turn| {
+            world
+                .get_resource::<crate::resources::MatchState>()
+                .is_some_and(|state| state.current_turn_number.0 == turn)
+        })
+}
+
+/// 1体のunitの全移動先・全行動のうち最良の (優先度, score) と命令。`log` には攻撃候補の採否を記録する。
+fn best_action_for_unit_logged(
     world: &World,
     board: &SmallMapBoard,
     unit: &SmallMapUnit,
     distances: &mut ApproachDistances,
+    log: &mut AttackLog,
 ) -> BestAction {
-    let tactical = &board.tactical;
-    let state = &unit.state;
     let mut best = BestAction::default();
     // 現在位置から撃てる最良の攻撃。間接unitは移動すると同一手番で射撃できないため、
     // 移動候補との比較に使う。
     let mut best_stationary_attack: Option<(Rank, Entity)> = None;
     for &(x, y) in &unit.candidate_tiles {
         let position = GridPosition { x, y };
-        if !air_move_preserves_return_fuel(
-            &tactical.map,
-            &tactical.properties,
-            tactical.player_id,
-            &state.stats,
-            state.position,
-            position,
-            state.fuel,
-        ) {
-            continue;
-        }
         let tile = TileCandidate::observe(world, board, unit, position, distances);
         consider_capture(world, board, unit, &tile, &mut best);
         consider_attacks(
@@ -702,6 +1009,7 @@ fn best_action_for_unit(
             &tile,
             &mut best,
             &mut best_stationary_attack,
+            log,
         );
         consider_wait(board, unit, &tile, distances, &mut best);
         consider_merges(world, board, unit, &tile, &mut best);
@@ -757,6 +1065,7 @@ fn consider_attacks(
     tile: &TileCandidate,
     best: &mut BestAction,
     best_stationary_attack: &mut Option<(Rank, Entity)>,
+    log: &mut AttackLog,
 ) {
     for target in tile.actions.attackable_targets.iter().copied() {
         if !attack_serves_campaign(
@@ -765,6 +1074,7 @@ fn consider_attacks(
             unit.deployment_target,
             target,
         ) {
+            log.push(|| format!("{target:?}@{:?}:作戦外", (tile.position.x, tile.position.y)));
             continue;
         }
         let Some(exchange) = crate::ai::pruning::evaluate_attack_exchange(
@@ -783,6 +1093,49 @@ fn consider_attacks(
         // 今ターンで撃破し、同時解決の反撃を受けても生存できる攻撃。
         let is_survivable_lethal_strike = attack.expected_damage >= attack.target_hp
             && exchange.expected_counter_damage < unit.state.hp;
+        // 攻撃後に残存する周囲の敵（今回の攻撃で削った・撃破した標的自身のHP減算を反映済み）から
+        // 次ターンに受ける期待損失額を計算する。
+        // 対空戦車や戦車・自走砲を直接叩き潰す攻撃は次ターンの反撃脅威が消える（または高価値与ダメで黒字になる）一方、
+        // 無傷の対空戦車・戦闘機・ミサイルの射程内で安価な歩兵を叩いて高価な爆撃機等を失う赤字攻撃を抑止する。
+        let post_counter_hp = unit
+            .state
+            .hp
+            .saturating_sub(exchange.expected_counter_damage);
+        let attack_def_bonus = unit_terrain_defense_bonus(
+            &board.tactical,
+            tile.position,
+            unit.state.stats.movement_type,
+        );
+        let post_attack_loss_value = if board.is_v4 && unit.state.stats.min_range <= 1 {
+            crate::ai::threat::post_attack_expected_loss_value(
+                &board.tactical.map,
+                (tile.position.x, tile.position.y),
+                unit.state.stats.unit_type,
+                unit.state.stats.cost,
+                post_counter_hp,
+                attack_def_bonus,
+                attack.target_position,
+                attack.expected_damage,
+                &board.tactical.enemies,
+                &board.tactical.damage_chart,
+                &board.tactical.registry,
+            )
+        } else {
+            0
+        };
+        if board.is_v4
+            && unit.state.stats.movement_type == crate::resources::MovementType::Air
+            && post_attack_loss_value > (exchange.damage_value_dealt as i32).saturating_mul(2)
+            && post_attack_loss_value - (exchange.damage_value_dealt as i32) >= 4_000
+        {
+            log.push(|| {
+                format!(
+                    "{target:?}@{:?}:航空の損失見込み",
+                    (tile.position.x, tile.position.y)
+                )
+            });
+            continue;
+        }
         let Some(priority) = attack_priority(
             board,
             unit,
@@ -791,6 +1144,15 @@ fn consider_attacks(
             exchange.is_favorable_matchup(),
             is_survivable_lethal_strike,
         ) else {
+            log.push(|| {
+                format!(
+                    "{target:?}@{:?}:優先度なし(有利={} 任務標的={:?} 攻勢任務={})",
+                    (tile.position.x, tile.position.y),
+                    exchange.is_favorable_matchup(),
+                    unit.deployment_target,
+                    unit.has_offensive_mission
+                )
+            });
             continue;
         };
         let priority = if tile.relieves_gridlock {
@@ -800,7 +1162,57 @@ fn consider_attacks(
         } else {
             priority
         };
-        let rank = (priority, tile.base_score + attack.score);
+        let mut attack_score = tile.base_score + attack.score - post_attack_loss_value;
+        let on_own_facility = board
+            .own_production
+            .contains((tile.position.x, tile.position.y));
+        if !board.is_v4 && unit.starts_on_own_production && !unit.state.combat_ineffective {
+            // 自軍生産施設から手番を開始した健全ユニットの射撃位置選択:
+            // 以下の3条件がすべて満たされたとき、施設外への移動射撃を優先して後続の生産枠を空ける。
+            // ① 経済的必要性: 今手番の資金に対して空き枠が不足している（is_supply_short）
+            // ② 戦術的生存性: 施設外に出ても反撃で撃破されず、価値交換で大損しない
+            // ③ 火力の同等性: 施設外でも有効な攻撃が可能（assess_attack を通過済み）
+            let survives_and_favorable = exchange.expected_counter_damage < unit.state.hp
+                && !exchange.loses_more_value_than_it_deals();
+            if board.own_production.is_supply_short() && survives_and_favorable && !on_own_facility
+            {
+                // 工場の地形防御差（平地との差約150点）を上回る生産枠解放ボーナスを与え、
+                // 施設外に出て撃つ選択を優先する。
+                attack_score += 500;
+            }
+        }
+        let slot_cost = if !unit.holds_front_battery && board.is_v4
+            && on_own_facility
+            && unit.can_end_turn_off_production
+            // 退去して1枠増やしても使う余地がなければ減点しない。
+            && board.own_production.free_slots
+                .saturating_sub(usize::from(!unit.starts_on_own_production))
+                < board.own_production.demand_slots
+        {
+            CHEAPEST_UNIT_COST as i32
+        } else {
+            0
+        };
+        let combat_gain = (exchange.damage_value_dealt as i32)
+            .saturating_sub(exchange.counter_value_received as i32)
+            .saturating_sub(post_attack_loss_value);
+        let rank = rank_shot_with_production_cost(
+            (priority, attack_score),
+            combat_gain,
+            slot_cost,
+            tile.base_score,
+        );
+        log.push(|| {
+            format!(
+                "{target:?}@{:?}:{:?}/{}(与{} 反{} 損失見込み{})",
+                (tile.position.x, tile.position.y),
+                priority,
+                attack_score,
+                exchange.damage_value_dealt,
+                exchange.expected_counter_damage,
+                post_attack_loss_value
+            )
+        });
         if tile.is_stationary && best_stationary_attack.is_none_or(|(best, _)| rank > best) {
             *best_stationary_attack = Some((rank, target));
         }
@@ -808,6 +1220,125 @@ fn consider_attacks(
             target_pos: tile.position,
             target_entity: target,
         });
+    }
+}
+
+/// 航空機の攻撃後損失見込みを、実際に対空攻撃ができ、地形・占有・ZOCを踏まえてそのマスへ届く敵だけで見積もる。
+fn air_post_attack_expected_loss_value(
+    board: &TacticalBoard,
+    state: &UnitState,
+    tile: GridPosition,
+    post_counter_hp: u32,
+    tile_def_bonus: u32,
+    attacked_target_pos: GridPosition,
+    damage_dealt: u32,
+) -> i32 {
+    if post_counter_hp == 0 {
+        return 0;
+    }
+    let mut occupancy = board.occupancy.clone();
+    if state.position != tile
+        && let Some(my_occ) = occupancy.remove(&(state.position.x, state.position.y))
+    {
+        occupancy.insert((tile.x, tile.y), my_occ);
+    }
+    let mut total_damage = 0;
+    for enemy in &board.enemies {
+        let mut adjusted = *enemy;
+        if adjusted.position == attacked_target_pos {
+            adjusted.hp = adjusted.hp.saturating_sub(damage_dealt);
+        }
+        if adjusted.hp == 0 {
+            continue;
+        }
+        let distance = board
+            .map
+            .distance(adjusted.position.x, adjusted.position.y, tile.x, tile.y);
+        if adjusted.min_range > 1 {
+            if distance >= adjusted.min_range && distance <= adjusted.max_range {
+                total_damage += crate::ai::threat::shot_damage(
+                    &adjusted,
+                    state.stats.unit_type,
+                    distance,
+                    tile_def_bonus,
+                    &board.damage_chart,
+                    &board.registry,
+                );
+            }
+            continue;
+        }
+        if distance > adjusted.max_movement + adjusted.max_range {
+            continue;
+        }
+        let firing_distance = distance.saturating_sub(adjusted.max_movement).max(1);
+        let dmg = crate::ai::threat::shot_damage(
+            &adjusted,
+            state.stats.unit_type,
+            firing_distance,
+            tile_def_bonus,
+            &board.damage_chart,
+            &board.registry,
+        );
+        if dmg == 0 {
+            continue;
+        }
+        if enemy_can_reach_air_attack_tile(board, &occupancy, &adjusted, tile) {
+            total_damage += dmg;
+        }
+    }
+    crate::ai::threat::expected_loss_value(total_damage, state.stats.cost, post_counter_hp)
+}
+
+/// 直接対空ユニットが地形・占有・ZOCを考慮して攻撃対象マスへ射撃できるか。
+fn enemy_can_reach_air_attack_tile(
+    board: &TacticalBoard,
+    occupancy: &HashMap<(usize, usize), crate::systems::movement::OccupantInfo>,
+    enemy: &crate::ai::threat::EnemyThreatInfo,
+    tile: GridPosition,
+) -> bool {
+    let origin = (enemy.position.x, enemy.position.y);
+    let Some(enemy_occ) = occupancy.get(&origin) else {
+        return false;
+    };
+    let Some(enemy_stats) = board
+        .registry
+        .get_unit(&crate::resources::master_data::UnitName(
+            enemy.unit_type.as_str().to_owned(),
+        ))
+    else {
+        return false;
+    };
+    let reachable = calculate_reachable_tiles(
+        &board.map,
+        occupancy,
+        origin,
+        enemy_stats.movement_type,
+        enemy.max_movement,
+        u32::MAX,
+        enemy_occ.player_id,
+        enemy.unit_type,
+        &board.registry,
+    );
+    reachable.into_iter().any(|pos| {
+        (pos == origin || !occupancy.contains_key(&pos)) && {
+            let d = board.map.distance(pos.0, pos.1, tile.x, tile.y);
+            d >= enemy.min_range && d <= enemy.max_range
+        }
+    })
+}
+
+/// 生産枠に見合わない射撃は、攻撃の固定加点・優先度ではなく、
+/// その位置の価値と実際の交換利益で退去候補と比較する。
+fn rank_shot_with_production_cost(rank: Rank, combat_gain: i32, slot_cost: i32, base: i32) -> Rank {
+    if slot_cost == 0 {
+        rank
+    } else if combat_gain <= slot_cost {
+        (
+            ActionPriority::Normal,
+            base.saturating_add(combat_gain.saturating_sub(slot_cost)),
+        )
+    } else {
+        (rank.0, rank.1.saturating_sub(slot_cost))
     }
 }
 
@@ -874,14 +1405,25 @@ fn consider_wait(
         && unit.can_end_turn_off_production;
     // 健全なunitが行動終了できる非生産セルを持つなら、工場へ入る／残る必要はない。
     // 減点だけではSquad接近点に負けて翌手番の生産枠を失うため、物理的な排他条件にする。
-    let healthy_unit_blocks_production = !state.combat_ineffective
+    let healthy_unit_blocks_production = !unit.holds_front_battery
+        && !state.combat_ineffective
         && occupies_own_production
         && (unit.has_non_production_wait_destination || !unit.starts_on_own_production);
     if enters_production_for_recovery || healthy_unit_blocks_production {
         return;
     }
     let repair_site = repair_site_at(tactical, state, tile.position);
-    let mut score = tile.base_score + wait_recovery_score(state, repair_site);
+    let wait_recovery = if board.is_v4
+        && state.stats.min_range > 1
+        && repair_site == Some(false)
+        && is_active_supply_battery_at(tactical, state, tile.position)
+    {
+        // 前線を射程に収める有効な補給砲座都市では、満タンの間接砲も退去ペナルティ(-2000)を受けない。
+        wait_recovery_score(state, repair_site).max(0)
+    } else {
+        wait_recovery_score(state, repair_site)
+    };
+    let mut score = tile.base_score + wait_recovery;
     let holds_blockade = tile.blockade.holds_site;
     // 占位の価値は base_score で一度計上済みなので、居座りへ重ねて加点しない。
     // 敵生産口から始めた健全なunitが、占位を続けられない敵生産口で待機する場合は、
@@ -1002,9 +1544,24 @@ fn prefer_fire_in_place(
     best: &mut BestAction,
 ) {
     let state = &unit.state;
-    let fire_in_place_blocks_production =
-        unit.starts_on_own_production && unit.can_end_turn_off_production;
-    if !board.is_v4 || state.stats.min_range <= 1 || fire_in_place_blocks_production {
+    let fire_in_place_blocks_production = !unit.holds_front_battery
+        && unit.starts_on_own_production
+        && unit.can_end_turn_off_production;
+    let can_relocate_off_factory_to_supply_battery = !unit.holds_front_battery
+        && unit.starts_on_own_production
+        && unit.can_end_turn_off_production
+        && unit.candidate_tiles.iter().any(|&(x, y)| {
+            let pos = GridPosition { x, y };
+            pos != state.position
+                && !board.own_production.contains((x, y))
+                && !board.tactical.occupancy.contains_key(&(x, y))
+                && is_active_supply_battery_at(&board.tactical, state, pos)
+        });
+    if !board.is_v4
+        || state.stats.min_range <= 1
+        || fire_in_place_blocks_production
+        || can_relocate_off_factory_to_supply_battery
+    {
         return;
     }
     let Some((rank, target)) = best_stationary_attack else {
@@ -1025,4 +1582,28 @@ fn prefer_fire_in_place(
     }
 }
 
+mod execution_order;
+pub(super) mod key_terrain;
 pub(crate) mod squad_executor;
+
+#[cfg(test)]
+mod hold_tests {
+    use super::*;
+
+    // 生産口を塞ぐ弱い射撃は、施設外へ出る通常行動に優先度だけで勝たない。
+    #[test]
+    fn production_slot_can_outweigh_a_weak_shot() {
+        let wait = (ActionPriority::Normal, 100);
+        let shot = (ActionPriority::FavorableStrategicTarget, 2500);
+        assert!(rank_shot_with_production_cost(shot, 600, 1000, 100) < wait);
+    }
+
+    // 強い射撃は禁止しない。生産枠を失わない射撃の評価も変えない。
+    #[test]
+    fn production_slot_does_not_forbid_a_valuable_shot() {
+        let wait = (ActionPriority::Normal, 100);
+        let shot = (ActionPriority::FavorableStrategicTarget, 5000);
+        assert!(rank_shot_with_production_cost(shot, 3000, 1000, 100) > wait);
+        assert_eq!(rank_shot_with_production_cost(shot, 0, 0, 100), shot);
+    }
+}

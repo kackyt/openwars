@@ -355,10 +355,136 @@ fn decide_normal_action(
             decide_ai_action_v2(world, step.player_id, skip)
         }
         TurnTactics::SmallMapSquads => {
-            crate::ai::v4::home_defense::decide_action(world, step.player_id, skip)
-                .or_else(|| decide_squad_action_v4(world, step.player_id, skip))
+            // 確定撃破の2体の組で、削り役の後に仕上げ役を撃つ
+            if let Some(action) = crate::ai::v4::capture_completion::sure_kill::continue_finish(
+                world,
+                step.player_id,
+                skip,
+            ) {
+                return traced(world, "sure_kill_finish", action);
+            }
+            // 陣地線のマスを守る必要があるかを、この 1 手の盤面で 1 回だけ求めて保存する
+            crate::ai::v4::capture_completion::line_need::refresh(world, step.player_id);
+            // 守るべき陣地線のマスを作っている敵を、占領できない部隊で先に倒す（占領の割当より前。
+            // 人間戦 T13: 装甲車が先に敵の生産拠点の上から倒し、歩兵はその後で奥の生産拠点へ向かった）
+            if let Some(action) = crate::ai::v4::capture_completion::clear_blockers::decide(
+                world,
+                step.player_id,
+                skip,
+            ) {
+                return traced(world, "clear_blockers", action);
+            }
+            // 占領役の割当はこの 1 手で 1 回だけ解き、行動・保持役・入線役をそこから使う
+            let mut line_plan =
+                crate::ai::v4::capture_completion::plan(world, step.player_id, skip);
+            if let Some(action) = line_plan.action.take() {
+                return traced(world, "capture_plan", action);
+            }
+            // 航空部隊の進路上の ZOC ブロッカーを陸・間接部隊で先に排除する
+            if let Some(action) = crate::ai::v4::capture_completion::air_corridor::decide(
+                world,
+                step.player_id,
+                skip,
+                &line_plan.holders,
+                &line_plan.entrants,
+            ) {
+                return traced(world, "air_corridor", action);
+            }
+            // 保持役がとどめを刺せるように、間接部隊が先に削る
+            if let Some(action) = crate::ai::v4::capture_completion::decide_softening_shot(
+                world,
+                step.player_id,
+                skip,
+                &line_plan,
+            ) {
+                return traced(world, "softening", action);
+            }
+            // 陣地線の保持役は、ほかの部隊（間接部隊など）が動き終えるまで他の層に渡さない
+            let holders = std::mem::take(&mut line_plan.holders);
+            // 乱数が最小でも倒しきれる直接攻撃を、他の敵を倒せる部隊を温存する順に割り当てる
+            let entrants = std::mem::take(&mut line_plan.entrants);
+            if let Some(action) = crate::ai::v4::capture_completion::sure_kill::decide(
+                world,
+                step.player_id,
+                skip,
+                &holders,
+                &entrants,
+            ) {
+                return traced(world, "sure_kill", action);
+            }
+            // 後回しにした陣地線への入線（入線先から確定撃破できれば攻撃）
+            if let Some(action) = line_plan.entry.take() {
+                return traced(world, "line_entry", action);
+            }
+            let others = skip.union(&holders).copied().collect::<HashSet<_>>();
+            let defense =
+                crate::ai::v4::home_defense::decide_action(world, step.player_id, &others);
+            let source = if defense.is_some() {
+                "home_defense"
+            } else {
+                "squad_v4"
+            };
+            let action = defense.or_else(|| decide_squad_action_v4(world, step.player_id, &others));
+            trace_indirect_source(world, action.as_ref(), source);
+            if let Some(action) = action {
+                return traced(world, source, action);
+            }
+            if action.is_none() {
+                return crate::ai::v4::capture_completion::decide_holder_action(
+                    world,
+                    step.player_id,
+                    &holders,
+                )
+                .and_then(|action| traced(world, "holder", action));
+            }
+            None
         }
     }
+}
+
+/// 診断: `OPENWARS_TRACE_ACTION_SOURCE=1` のとき、小規模マップの各手をどの層が決めたかを stderr に出す
+/// （既定オフ。行動は変えない）。
+fn traced(world: &World, source: &str, action: (Entity, AiCommand)) -> Option<(Entity, AiCommand)> {
+    if std::env::var("OPENWARS_TRACE_ACTION_SOURCE").is_ok_and(|v| v == "1") {
+        let pos = world.get::<GridPosition>(action.0).copied();
+        eprintln!(
+            "TRACE_ACTION_SOURCE {}",
+            serde_json::json!({
+                "pos": pos.map(|p| [p.x, p.y]),
+                "source": source,
+                "command": format!("{:?}", action.1),
+            })
+        );
+    }
+    Some(action)
+}
+
+/// 診断: `OPENWARS_TRACE_INDIRECT=1` のとき、間接部隊の手をどの層が決めたかを stderr に出す（既定オフ）。
+fn trace_indirect_source(world: &World, action: Option<&(Entity, AiCommand)>, source: &str) {
+    let Some((entity, command)) = action else {
+        return;
+    };
+    if !std::env::var("OPENWARS_TRACE_INDIRECT").is_ok_and(|v| v == "1") {
+        return;
+    }
+    let Some(stats) = world.get::<crate::components::UnitStats>(*entity) else {
+        return;
+    };
+    if stats.min_range <= 1 {
+        return;
+    }
+    let pos = world.get::<GridPosition>(*entity).copied();
+    eprintln!(
+        "TRACE_INDIRECT_SOURCE {}",
+        serde_json::json!({
+            "turn": world.get_resource::<crate::resources::MatchState>().map(|m| m.current_turn_number.0),
+            "unit": entity.to_bits(),
+            "unit_type": stats.unit_type.as_str(),
+            "pos": pos.map(|p| [p.x, p.y]),
+            "source": source,
+            "command": format!("{command:?}"),
+        })
+    );
 }
 
 /// 橋頭堡DAGの島に居る戦闘役だけを、DAGを読むSquad executorで動かす。

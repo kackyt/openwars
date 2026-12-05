@@ -1,6 +1,25 @@
 //! 移動候補タイルの事前フィルタ（航空ユニットの帰投燃料保証など）。
-use crate::components::{GridPosition, PlayerId, UnitStats};
+use crate::components::{GridPosition, PlayerId, Property, UnitStats};
 use crate::resources::{Map, Terrain};
+use bevy_ecs::prelude::World;
+
+/// 戦術盤面を組み立てない先行判定で、現在の空港の所有状況を取得する。
+pub(crate) fn airport_facts(world: &World) -> Vec<(GridPosition, Terrain, Option<PlayerId>)> {
+    world
+        .iter_entities()
+        .filter_map(|entity| {
+            let property = entity.get::<Property>()?;
+            if property.terrain != Terrain::Airport {
+                return None;
+            }
+            Some((
+                *entity.get::<GridPosition>()?,
+                property.terrain,
+                property.owner_id,
+            ))
+        })
+        .collect()
+}
 
 /// 航空ユニットが候補タイルへ移動した後も、自軍空港へ帰投できる燃料を残すか。
 ///

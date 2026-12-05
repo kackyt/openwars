@@ -168,7 +168,10 @@ fn threats(
         })?
         .0;
     let home_island = islands.get_island_at(&home)?.id;
-    let empty = HashMap::default();
+    // 敵の到着手番を実際の盤面（自軍の部隊・ZOC）で求める。
+    // 空の盤面では、陣地線の向こうの敵もすべて最短で拠点へ来ることになり、
+    // 森の攻防中でも自陣防衛が間接部隊を射点へ出発させ続ける。
+    let empty = occupancy(units);
     let mut result = Vec::new();
     for enemy in units.iter().filter(|unit| {
         unit.owner != player
@@ -386,12 +389,55 @@ fn build_plan(world: &World, player: PlayerId, skip: &HashSet<Entity>) -> Option
             orders.push(candidate.order);
         }
     }
+    // 診断: `OPENWARS_TRACE_INDIRECT=1` のとき、脅威と防衛命令を stderr に出す（既定オフ）
+    if std::env::var("OPENWARS_TRACE_INDIRECT").is_ok_and(|v| v == "1") {
+        let threats_view = threats_for_trace(world, player, &units);
+        eprintln!(
+            "TRACE_HOME_DEFENSE {}",
+            serde_json::json!({
+                "turn": world.get_resource::<MatchState>().map(|m| m.current_turn_number.0),
+                "player": player.0,
+                "threats": threats_view,
+                "orders": orders.iter().map(|o| serde_json::json!({
+                    "unit": o.unit.to_bits(),
+                    "enemy": o.enemy.to_bits(),
+                    "property": [o.property.x, o.property.y],
+                    "firing_position": [o.firing_position.x, o.firing_position.y],
+                    "departure_due": o.departure_due,
+                })).collect::<Vec<_>>(),
+            })
+        );
+    }
     Some(DefensePlan {
         turn: world
             .get_resource::<MatchState>()
             .map_or(0, |state| state.current_turn_number.0),
         orders,
     })
+}
+
+/// 診断用: 脅威の一覧（敵の位置・狙う拠点・到着手番・期限）。
+fn threats_for_trace(
+    world: &World,
+    player: PlayerId,
+    units: &[UnitView<'_>],
+) -> Vec<serde_json::Value> {
+    let mut cache = ActionTurnDistanceCache::default();
+    threats(world, player, units, &mut cache)
+        .unwrap_or_default()
+        .iter()
+        .map(|threat| {
+            let enemy = units.iter().find(|unit| unit.entity == threat.enemy);
+            serde_json::json!({
+                "enemy": threat.enemy.to_bits(),
+                "enemy_pos": enemy.map(|e| [e.position.x, e.position.y]),
+                "enemy_hp": enemy.map(|e| e.hp),
+                "property": [threat.property.x, threat.property.y],
+                "arrival": threat.arrival,
+                "deadline": threat.deadline,
+            })
+        })
+        .collect()
 }
 
 fn command_for_order(
@@ -482,6 +528,11 @@ fn command_for_order(
             target_entity: enemy.entity,
         }
     } else {
+        // その場で待つだけなら防衛命令で行動を確定せず、通常戦術の判断へ委ねる。
+        // 防衛射撃と指定射点へ向かう移動は維持し、担当割当そのものは変更しない。
+        if position == unit.position {
+            return None;
+        }
         AiCommand::Wait {
             target_pos: position,
         }
@@ -705,6 +756,84 @@ mod tests {
                 .unwrap()
                 .orders
                 .is_empty()
+        );
+    }
+
+    /// 防衛のための移動は、射点が工場でも元の到着先を維持する。
+    #[test]
+    fn defense_movement_keeps_its_factory_firing_position() {
+        let mut world = board();
+        let factory = position(2, 1);
+        world
+            .resource_mut::<Map>()
+            .set_terrain(factory.x, factory.y, Terrain::Factory)
+            .unwrap();
+        world.spawn((
+            factory,
+            Property::new(Terrain::Factory, Some(PlayerId(1)), 200),
+        ));
+        let defender = unit(&mut world, PlayerId(1), UnitType::Tank, position(1, 1));
+        let enemy = unit(&mut world, PlayerId(2), UnitType::Infantry, position(8, 4));
+        let order = DefenseOrder {
+            unit: defender,
+            enemy,
+            property: position(2, 2),
+            firing_position: factory,
+            departure_due: true,
+        };
+        let action = command_for_order(&world, order, &HashSet::default());
+        assert!(
+            matches!(action, Some((entity, AiCommand::Wait { target_pos })) if entity == defender && target_pos == factory),
+            "指定された防衛射点への移動は工場でも変更しない: {action:?}"
+        );
+    }
+
+    /// その場で待つだけの防衛命令は出さず、通常戦術の射撃・移動・待機の選択へ委ねる。
+    #[test]
+    fn stationary_defense_wait_is_delegated_to_normal_tactics() {
+        let mut world = board();
+        let origin = position(1, 1);
+        let defender = unit(&mut world, PlayerId(1), UnitType::Tank, origin);
+        let enemy = unit(&mut world, PlayerId(2), UnitType::Infantry, position(8, 4));
+        let order = DefenseOrder {
+            unit: defender,
+            enemy,
+            property: position(2, 2),
+            firing_position: origin,
+            departure_due: true,
+        };
+        assert!(
+            command_for_order(&world, order, &HashSet::default()).is_none(),
+            "定位置の防衛待機は通常戦術へ戻す"
+        );
+    }
+
+    /// 定位置から防衛対象を撃てるときは、委譲せず射撃命令を維持する。
+    #[test]
+    fn stationary_defense_attack_is_not_delegated() {
+        let mut world = board();
+        let origin = position(1, 1);
+        world
+            .resource_mut::<Map>()
+            .set_terrain(origin.x, origin.y, Terrain::Factory)
+            .unwrap();
+        world.spawn((
+            origin,
+            Property::new(Terrain::Factory, Some(PlayerId(1)), 200),
+        ));
+        let defender = unit(&mut world, PlayerId(1), UnitType::Tank, origin);
+        let enemy = unit(&mut world, PlayerId(2), UnitType::Infantry, position(2, 1));
+        let order = DefenseOrder {
+            unit: defender,
+            enemy,
+            property: position(2, 2),
+            firing_position: origin,
+            departure_due: true,
+        };
+        let action = command_for_order(&world, order, &HashSet::default());
+        assert!(
+            matches!(action, Some((entity, AiCommand::Attack { target_pos, target_entity })) if entity == defender && target_pos == origin && target_entity == enemy),
+            "成立する防衛射撃は変更しない: {action:?}"
         );
     }
 }

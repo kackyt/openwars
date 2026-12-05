@@ -2,7 +2,6 @@ use crate::ai::v4::property_control::{
     EARLY_PROPERTY_CONTROL_HORIZON, PropertyControlApproach, enemy_capture_completion_offset,
     player_order, property_durability,
 };
-use crate::ai::v4::trace::campaign_scope_audit_enabled;
 use crate::ai::v4::*;
 
 #[allow(unused_imports)]
@@ -638,19 +637,6 @@ fn small_map_protected_units(
         .iter()
         .filter(|unit| unit.protection_completion_turn.is_some())
         .count();
-    if campaign_scope_audit_enabled() {
-        eprintln!(
-            "CAMPAIGN_SCOPE_AUDIT stage=supply turn={} op_kind={:?} op_anchor={:?} required={} existing_units={} existing_protected={} planned_capture_units={} my_units={}",
-            scan.current_turn,
-            op.kind,
-            op.anchor,
-            required_capture_survivors,
-            existing_units.len(),
-            existing_protected_count,
-            op.planned_capture_units.len(),
-            scan.my_units.len(),
-        );
-    }
 
     // この生産判断内で先に発注した専任CaptureだけはまだEntityになっていないため、
     // 実行中の保護対象へ投影する。将来手番の仮想Captureはここでは予約しない。
@@ -777,27 +763,6 @@ fn combat_capture_requirements(
             |objective| objective.required_capture_survivors,
         )
     };
-    if input.policy.reports_property_control() && campaign_scope_audit_enabled() {
-        eprintln!(
-            "CAMPAIGN_SCOPE_AUDIT stage=quota turn={} op_kind={:?} op_anchor={:?} op_island={:?} op_properties={:?} op_protected={:?} lane_targets={:?} local_requirement={} found={:?} required={}",
-            scan.current_turn,
-            op.kind,
-            op.anchor,
-            op.island_id,
-            op.objective_properties,
-            op.protected_capture_entities,
-            op.capture_lane_targets,
-            local_capture_requirement,
-            campaign_objective.map(|objective| (
-                objective.island_id,
-                objective.kind,
-                objective.anchor,
-                objective.required_capture_survivors,
-                objective.protected_capture_entities.len(),
-            )),
-            required_capture_survivors,
-        );
-    }
     (
         hard_deadline,
         capture_completion_turn,

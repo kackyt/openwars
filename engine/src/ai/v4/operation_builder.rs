@@ -6,7 +6,6 @@ use crate::ai::v4::property_control::{
     EARLY_PROPERTY_CONTROL_HORIZON, capture_race_behind, enemy_capture_completion_offset,
     select_property_control_plan,
 };
-use crate::ai::v4::trace::campaign_scope_audit_enabled;
 use crate::ai::v4::*;
 
 #[allow(unused_imports)]
@@ -452,13 +451,7 @@ fn assemble_operation(
         player_id,
         policy,
     );
-    apply_property_control(
-        input,
-        &mut operation,
-        &cluster,
-        property_control_plan,
-        planning_objective,
-    );
+    apply_property_control(input, &mut operation, &cluster, property_control_plan);
     if let Some(objective) = planning_objective {
         operation.island_id = Some(objective.island_id);
         operation.staging_anchor = objective.staging_anchor;
@@ -1408,7 +1401,6 @@ fn apply_property_control(
     operation: &mut Operation,
     cluster: &[GridPosition],
     property_control_plan: Option<property_control::PropertyControlPlan>,
-    planning_objective: Option<&CampaignPlanningObjective>,
 ) {
     let OperationAssembly { scan, policy, .. } = *input;
     let property_control = property_control_plan.as_ref().map(|plan| plan.primary);
@@ -1417,22 +1409,6 @@ fn apply_property_control(
         configure_capture_lanes(scan, operation, cluster, property_control_plan);
         // NOTE: V4中央作戦契約との同期は呼び出し元（plan_production_with_registry）で実行する
         project_property_control_threats(scan, operation);
-        if campaign_scope_audit_enabled() {
-            eprintln!(
-                "CAMPAIGN_SCOPE_AUDIT stage=binding turn={} op_kind={:?} op_anchor={:?} op_properties={:?} bound={:?}",
-                scan.current_turn,
-                operation.kind,
-                operation.anchor,
-                operation.objective_properties,
-                planning_objective.map(|objective| (
-                    objective.island_id,
-                    objective.kind,
-                    objective.anchor,
-                    objective.required_capture_survivors,
-                    objective.protected_capture_entities.len(),
-                )),
-            );
-        }
     }
 }
 

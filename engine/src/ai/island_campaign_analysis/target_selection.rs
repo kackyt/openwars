@@ -164,25 +164,25 @@ pub(super) fn candidate_capture_target_positions(
         Vec::new()
     };
 
+    // 同一陸塊で複数の進軍軸（上段・下段等）がある場合、各ルートの最寄り拠点を
+    // 独立に保持する。単一前線で一括切断すると、片方のルートの占領が消滅する。
+    let nearest_route = |position: GridPosition| {
+        route_fronts
+            .iter()
+            .enumerate()
+            .min_by_key(|(route, front)| {
+                (
+                    map.distance(position.x, position.y, front.x, front.y),
+                    *route,
+                )
+            })
+            .map_or(0, |(route, _)| route)
+    };
     // 既に足場がある陸塊では、最短前線とその隣接帯だけを同時実行対象にする。
     // 全未所有施設は毎手番再観測するため捨てず、前線取得後に次の帯へ昇格する。
     // 足場のない島は輸送波の目的目的一覧を縮めると再上陸が遅れるため従来どおり保持する。
     if !origins.is_empty() {
         if route_fronts.len() >= 2 {
-            // 同一陸塊で複数の進軍軸（上段・下段等）がある場合、各ルートの最寄り拠点を
-            // 独立に保持する。単一前線で一括切断すると、片方のルートの占領が消滅する。
-            let nearest_route = |position: GridPosition| {
-                route_fronts
-                    .iter()
-                    .enumerate()
-                    .min_by_key(|(route, front)| {
-                        (
-                            map.distance(position.x, position.y, front.x, front.y),
-                            *route,
-                        )
-                    })
-                    .map_or(0, |(route, _)| route)
-            };
             let mut min_distance_by_route: crate::collections::HashMap<usize, u32> =
                 crate::collections::HashMap::default();
             for target in &targets {

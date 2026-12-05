@@ -11,7 +11,6 @@ use crate::ai::v4::capital_route::node_operation::{
 use crate::ai::v4::capital_route::topology::{
     armored_entry_bridge_gates, same_land_capital_front_reached,
 };
-use crate::ai::v4::trace::campaign_scope_audit_enabled;
 use crate::resources::MovementType;
 
 /// 進軍路の配分案を比べるとき、拠点や首都の収入を何ターン分の価値とみなすか。
@@ -72,20 +71,6 @@ impl BoardScan {
                     .iter()
                     .find(|assessment| assessment.island_id == assignment.island_id)
                     .and_then(|assessment| assessment.friendly_capture_eta);
-                if campaign_scope_audit_enabled() {
-                    eprintln!(
-                        "CAMPAIGN_SCOPE_AUDIT stage=producer turn={} player={:?} island={:?} decision={:?} anchor={:?} requirement_capture_units={} purchase_shortfall_capture_units={} capture_entities={:?} capture_target_positions={:?}",
-                        current_turn,
-                        player_id,
-                        assignment.island_id,
-                        assignment.decision,
-                        assignment.target_position,
-                        assignment.requirement.capture_units,
-                        assignment.purchase_shortfall.capture_units,
-                        assignment.capture_entities,
-                        assignment.capture_target_positions,
-                    );
-                }
                 CampaignPlanningObjective {
                     island_id: assignment.island_id,
                     kind: if assignment.decision
@@ -104,9 +89,13 @@ impl BoardScan {
                     .unwrap_or(usize::MAX),
                     logistics_rank: logistics_ranks.get(&assignment.island_id).copied(),
                     forced_target_enemies: HashSet::default(),
-                    protected_capture_entities: world.get_resource::<crate::ai::planning::decision::AdoptedTurnPortfolio>()
-                    .and_then(|cache| cache.committed_capture_reservations(player_id, assignment.island_id))
-                    .cloned().unwrap_or_else(|| assignment.capture_entities.iter().copied().collect()),
+                    protected_capture_entities: world
+                        .get_resource::<crate::ai::planning::decision::AdoptedTurnPortfolio>()
+                        .and_then(|cache| {
+                            cache.committed_capture_reservations(player_id, assignment.island_id)
+                        })
+                        .cloned()
+                        .unwrap_or_else(|| assignment.capture_entities.iter().copied().collect()),
                     capture_replacement_pending: pending_capture_replacements
                         .contains(&assignment.island_id),
                     staging_anchor: assignment.target_position,
@@ -289,22 +278,6 @@ impl BoardScan {
                 &my_units,
                 &unit_targets,
             );
-        }
-        if campaign_scope_audit_enabled() {
-            for (index, objective) in campaign_objectives.iter().enumerate() {
-                eprintln!(
-                    "CAMPAIGN_SCOPE_AUDIT stage=post_split turn={} player={:?} idx={} island={:?} kind={:?} anchor={:?} properties={:?} quota={} protected={:?}",
-                    current_turn,
-                    player_id,
-                    index,
-                    objective.island_id,
-                    objective.kind,
-                    objective.anchor,
-                    objective.objective_properties,
-                    objective.required_capture_survivors,
-                    objective.protected_capture_entities,
-                );
-            }
         }
         let completed_route_island = logistics_plan.as_ref().and_then(|plan| {
             plan.route_islands
@@ -807,17 +780,6 @@ impl BoardScan {
                         .collect::<Vec<_>>()
                 })
                 .collect::<Vec<_>>();
-            if campaign_scope_audit_enabled() {
-                eprintln!(
-                    "ROUTE_SPLIT_AUDIT player={:?} routes={:?} before={:?}",
-                    player_id,
-                    route_properties,
-                    campaign_objectives
-                        .iter()
-                        .map(|o| (o.kind, o.anchor, o.objective_properties.clone()))
-                        .collect::<Vec<_>>()
-                );
-            }
             let unit_targets = squad_unit_targets(world, player_id);
             campaign_objectives = split_route_front_objectives(
                 &map,

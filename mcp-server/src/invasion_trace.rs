@@ -894,6 +894,10 @@ impl InvasionTraceCollector {
             let Some(defender_before) = units_before.get(&event.defender.to_bits()) else {
                 continue;
             };
+            let damage_value_dealt =
+                calculate_damage_value(defender_before, units_after.get(&event.defender.to_bits()));
+            let counter_value_received =
+                calculate_damage_value(attacker_before, units_after.get(&event.attacker.to_bits()));
             result.push(InvasionEvent::UnitAttacked {
                 turn,
                 player_id,
@@ -904,14 +908,8 @@ impl InvasionTraceCollector {
                 defender_id: event.defender.to_bits(),
                 defender_player_id: defender_before.player_id,
                 defender_unit_type: defender_before.unit_type.as_str().to_string(),
-                damage_value_dealt: calculate_damage_value(
-                    defender_before,
-                    units_after.get(&event.defender.to_bits()),
-                ),
-                counter_value_received: calculate_damage_value(
-                    attacker_before,
-                    units_after.get(&event.attacker.to_bits()),
-                ),
+                damage_value_dealt,
+                counter_value_received,
             });
         }
 

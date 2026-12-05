@@ -14,6 +14,7 @@ pub(crate) struct TacticalSnapshotUnit {
     pub(crate) ammo1: u32,
     pub(crate) ammo2: u32,
     pub(crate) is_transporting: bool,
+    has_cargo: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -55,8 +56,13 @@ impl AiTacticalSnapshot {
                 &UnitStats,
                 Option<&crate::components::Ammo>,
                 Option<&crate::components::Transporting>,
+                Option<&crate::components::CargoCapacity>,
             )>();
-            for (entity, position, faction, stats, ammo, transporting) in query.iter(world) {
+            let mut rows = query.iter(world).collect::<Vec<_>>();
+            // 部隊の並び（攻撃対象の候補などの順）を、部隊を作った順ではなく位置の順にする
+            // （同点の決着が部隊の番号によらない）
+            rows.sort_by_key(|(_, position, ..)| (position.y, position.x));
+            for (entity, position, faction, stats, ammo, transporting, cargo) in rows {
                 let index = units.len();
                 units.push(TacticalSnapshotUnit {
                     entity,
@@ -66,6 +72,7 @@ impl AiTacticalSnapshot {
                     ammo1: ammo.map_or(0, |value| value.ammo1),
                     ammo2: ammo.map_or(0, |value| value.ammo2),
                     is_transporting: transporting.is_some(),
+                    has_cargo: cargo.is_some_and(|capacity| !capacity.loaded.is_empty()),
                 });
                 unit_indices.insert(entity, index);
                 units_by_position
@@ -166,7 +173,11 @@ impl AiTacticalSnapshot {
             .iter()
             .filter_map(|&index| {
                 let target = self.units[index];
-                (target.entity != attacker
+                (!attacker_unit.is_transporting
+                    && !attacker_unit.has_cargo
+                    && !target.is_transporting
+                    && !target.has_cargo
+                    && target.entity != attacker
                     && target.faction == attacker_unit.faction
                     && target.unit_type == stats.unit_type)
                     .then_some(target.entity)
@@ -221,18 +232,7 @@ impl AiTacticalSnapshot {
                         (target.position.x, target.position.y),
                     );
                     let mut weapon_can_attack = |weapon: &WeaponRecord, ammo: u32, slot: &str| {
-                        // 元のANDの順序を維持し、最初に実際に落ちた条件だけを記録する。
-                        let reason = if weapon.damages.get(target.unit_type.as_str()).copied().unwrap_or(0) == 0 {
-                            Some("attack_weapon_zero_damage")
-                        } else if ammo == 0 {
-                            Some("attack_weapon_no_ammo")
-                        } else if distance > 1 && is_moved {
-                            Some("attack_ranged_after_move")
-                        } else if distance < weapon.range_min {
-                            Some("attack_inside_min_range")
-                        } else if distance > weapon.range_max {
-                            Some("attack_outside_max_range")
-                        } else { None };
+                        let reason = attack_weapon_rejection(weapon, target.unit_type, ammo, distance, is_moved);
                         if let Some(reason) = reason {
                             if let Some(p) = probe.as_deref_mut() {
                                 p.reject(reason, position, || serde_json::json!({"target_id":target.entity.to_bits(),
@@ -260,6 +260,29 @@ impl AiTacticalSnapshot {
             can_repair: !is_occupied_by_other && can_repair,
             can_wait: !is_occupied_by_other || !is_moved,
         }
+    }
+}
+
+/// 元の判定順を共有し、診断では最初に落ちた条件を返す。
+fn attack_weapon_rejection(
+    weapon: &WeaponRecord,
+    target: UnitType,
+    ammo: u32,
+    distance: u32,
+    moved: bool,
+) -> Option<&'static str> {
+    if weapon.damages.get(target.as_str()).copied().unwrap_or(0) == 0 {
+        Some("attack_weapon_zero_damage")
+    } else if ammo == 0 {
+        Some("attack_weapon_no_ammo")
+    } else if distance > 1 && moved {
+        Some("attack_ranged_after_move")
+    } else if distance < weapon.range_min {
+        Some("attack_inside_min_range")
+    } else if distance > weapon.range_max {
+        Some("attack_outside_max_range")
+    } else {
+        None
     }
 }
 

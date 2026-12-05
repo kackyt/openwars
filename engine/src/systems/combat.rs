@@ -124,7 +124,13 @@ pub fn get_detailed_expected_damage(
             .unwrap_or(registry_base_damage)
     };
 
-    let damage = calculate_damage_formula(base_damage, attacker_hp, defense_bonus, is_counter);
+    // 航空ユニットは地形の防御効果を受けない。
+    let effective_defense = if defender_stats.movement_type == crate::resources::MovementType::Air {
+        0
+    } else {
+        defense_bonus
+    };
+    let damage = calculate_damage_formula(base_damage, attacker_hp, effective_defense, is_counter);
     Some((damage, (slot, registry_base_damage, is_indirect)))
 }
 
@@ -1172,6 +1178,85 @@ mod tests {
         assert!(
             targets_after_move.is_empty(),
             "ロケットランチャーは移動後に一切攻撃不可"
+        );
+    }
+
+    #[test]
+    fn test_air_unit_ignores_terrain_defense_bonus() {
+        let master_data = MasterDataRegistry::load().unwrap();
+        let damage_chart = DamageChart::new();
+        let aa_tank = master_data
+            .create_unit_stats(&crate::resources::master_data::UnitName(
+                UnitType::AntiAir.as_str().to_string(),
+            ))
+            .unwrap();
+        let bomber = master_data
+            .create_unit_stats(&crate::resources::master_data::UnitName(
+                UnitType::Bomber.as_str().to_string(),
+            ))
+            .unwrap();
+        let infantry = master_data
+            .create_unit_stats(&crate::resources::master_data::UnitName(
+                UnitType::Infantry.as_str().to_string(),
+            ))
+            .unwrap();
+
+        // 航空ユニットは地形防御30%の上でも防御0%と同じダメージを受ける
+        let air_dmg_0 = get_expected_damage(
+            &aa_tank,
+            100,
+            (9, 9),
+            &bomber,
+            0,
+            1,
+            &master_data,
+            &damage_chart,
+            false,
+        );
+        let air_dmg_30 = get_expected_damage(
+            &aa_tank,
+            100,
+            (9, 9),
+            &bomber,
+            30,
+            1,
+            &master_data,
+            &damage_chart,
+            false,
+        );
+        assert!(air_dmg_0 > 0);
+        assert_eq!(
+            air_dmg_0, air_dmg_30,
+            "航空ユニットには地形防御効果が適用されてはならない"
+        );
+
+        // 地上ユニットには従来どおり地形防御効果が適用される
+        let ground_dmg_0 = get_expected_damage(
+            &infantry,
+            100,
+            (9, 9),
+            &infantry,
+            0,
+            1,
+            &master_data,
+            &damage_chart,
+            false,
+        );
+        let ground_dmg_30 = get_expected_damage(
+            &infantry,
+            100,
+            (9, 9),
+            &infantry,
+            30,
+            1,
+            &master_data,
+            &damage_chart,
+            false,
+        );
+        assert!(ground_dmg_0 > 0);
+        assert!(
+            ground_dmg_30 < ground_dmg_0,
+            "地上ユニットには地形防御効果が適用されるべき"
         );
     }
 }

@@ -52,6 +52,55 @@ pub(in crate::ai::v4) fn issue_next_planned_production(
     vec![planned.command]
 }
 
+/// 作戦生産より先に確保した、統合生産の占領役・空輸機の購入。
+#[derive(Default)]
+struct CaptureReservation {
+    /// 確保した購入（統合生産が出した順）。
+    purchases: Vec<PlannedProduction>,
+    /// 確保した購入の生産費の合計。
+    funds: u32,
+    /// 確保した購入が使う生産施設。
+    facilities: Vec<GridPosition>,
+}
+
+impl CaptureReservation {
+    /// 確保した資金と施設を走査結果から除く。除いた場合は元の空き施設の一覧を返す。
+    fn withhold_from(&self, scan: &mut BoardScan) -> Option<Vec<(GridPosition, Terrain)>> {
+        if self.purchases.is_empty() {
+            return None;
+        }
+        scan.funds -= self.funds;
+        let original = scan.free_facilities.clone();
+        scan.free_facilities
+            .retain(|(position, _)| !self.facilities.contains(position));
+        Some(original)
+    }
+}
+
+/// 統合生産の購入案から、占領役・空輸機（戦闘枠以外）の購入を、資金の範囲で先頭から確保する。
+///
+/// 大マップの作戦生産は占領の頭数が足りず、中立拠点の取得が遅れる。統合生産は
+/// 「未所有の拠点ごとに、今いる占領役より早く着けるなら1体」と数えるので、その数え方だけを借りる。
+/// 戦闘部隊は作戦生産に任せ、統合生産の戦闘配分（小規模マップの規模に合わせた上限）は使わない。
+fn reserve_capture_purchases(unified: Vec<PlannedProduction>, funds: u32) -> CaptureReservation {
+    let mut reservation = CaptureReservation::default();
+    for purchase in unified
+        .into_iter()
+        .filter(|purchase| purchase.role != SlotKind::Combat)
+    {
+        if reservation.funds + purchase.cost > funds {
+            continue;
+        }
+        reservation.funds += purchase.cost;
+        reservation.facilities.push(GridPosition {
+            x: purchase.command.target_x,
+            y: purchase.command.target_y,
+        });
+        reservation.purchases.push(purchase);
+    }
+    reservation
+}
+
 /// 発行待ちの列を手番資源から取り出し、次の1命令を発行してから戻す。
 pub(in crate::ai::v4) fn issue_from_turn_plan(
     world: &mut World,
@@ -258,20 +307,68 @@ pub fn decide_production_v4(world: &mut World, player_id: PlayerId) -> Vec<Produ
         plan_contract::PlanContractRegistry::default()
     };
     rolling_registry.reconcile_produced_steps(player_id, &produced_plan_steps);
-    let input = production_pipeline::ProductionInputs {
-        policy,
-        scan: &scan,
-        player_id,
-        allow_structural_slots: campaign_surplus.is_none(),
-        committed_combat_assignments: &committed_combat_assignments,
-        advancing_route_entities: &advancing_route_entities,
-        turn,
+    let (planned, mut plan_trace) = if policy.unified_production() {
+        let recent_enemy =
+            enemy_forecast::recent_observed_enemy_productions(world, player_id, turn, 3);
+        let extras = unified_production::collect_board_extras(world, player_id);
+        unified_production::plan_unified_production(
+            &scan,
+            &extras,
+            player_id,
+            turn,
+            campaign_surplus.is_none(),
+            &recent_enemy,
+        )
+    } else {
+        // 標準経路は、統合生産の占領役・空輸機の購入を先に確保してから作戦生産を回す
+        let reservation = if policy.reserves_unified_capture() {
+            let extras = unified_production::collect_board_extras(world, player_id);
+            let (unified, _) = unified_production::plan_unified_production(
+                &scan,
+                &extras,
+                player_id,
+                turn,
+                campaign_surplus.is_none(),
+                &[],
+            );
+            reserve_capture_purchases(unified, scan.funds)
+        } else {
+            CaptureReservation::default()
+        };
+        // 確保した分の資金と工場を除いた盤面で作戦生産を計画し、確定処理には元の盤面を戻す
+        let original_free = reservation.withhold_from(&mut scan);
+        let (operation_purchases, trace) =
+            if !reservation.purchases.is_empty() && scan.free_facilities.is_empty() {
+                // 走査と同じく、空き工場が無ければ作戦生産を計画しない
+                // （作戦生産は空き工場が1つ以上あることを前提にしている）
+                (
+                    Vec::new(),
+                    ProductionPlanTrace::new(player_id, scan.funds, 0),
+                )
+            } else {
+                let input = production_pipeline::ProductionInputs {
+                    policy,
+                    scan: &scan,
+                    player_id,
+                    allow_structural_slots: campaign_surplus.is_none(),
+                    committed_combat_assignments: &committed_combat_assignments,
+                    advancing_route_entities: &advancing_route_entities,
+                    turn,
+                };
+                production_pipeline::plan_production_with_registry(
+                    &input,
+                    &mut rolling_registry,
+                    &mut contract_registry,
+                )
+            };
+        scan.funds += reservation.funds;
+        if let Some(original_free) = original_free {
+            scan.free_facilities = original_free;
+        }
+        let mut planned = reservation.purchases;
+        planned.extend(operation_purchases);
+        (planned, trace)
     };
-    let (planned, mut plan_trace) = production_pipeline::plan_production_with_registry(
-        &input,
-        &mut rolling_registry,
-        &mut contract_registry,
-    );
     plan_trace.enemy_production_forecast = enemy_production_forecast;
     if policy.uses_joint_capture() {
         world.insert_resource(contract_registry);
