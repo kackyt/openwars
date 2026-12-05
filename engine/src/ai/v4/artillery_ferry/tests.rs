@@ -109,6 +109,23 @@ fn empty_truck_goes_next_to_an_idle_gun() {
 }
 
 #[test]
+fn only_one_truck_is_sent_for_one_distant_gun() {
+    let mut world = line_world();
+    let spare = spawn(&mut world, 1, UnitType::SupplyTruck, 2, 0);
+    let assigned = spawn(&mut world, 1, UnitType::SupplyTruck, 3, 0);
+    spawn(&mut world, 1, UnitType::Artillery, 14, 0);
+    let (entity, command) = decide(&mut world).unwrap();
+    assert_eq!(entity, assigned);
+    let AiCommand::Wait { target_pos } = command else {
+        panic!("迎えに向かうはず");
+    };
+    *world.get_mut::<GridPosition>(assigned).unwrap() = target_pos;
+    world.get_mut::<ActionCompleted>(assigned).unwrap().0 = true;
+    let (next, _) = decide(&mut world).unwrap();
+    assert_ne!(next, spare);
+}
+
+#[test]
 fn full_fuel_does_not_make_a_gun_need_refueling() {
     assert!(!needs_refueling(Some(1), 1));
     assert!(needs_refueling(Some(0), 1));

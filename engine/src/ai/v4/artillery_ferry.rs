@@ -308,6 +308,15 @@ fn with_ferry<R>(
     f(&ferry)
 }
 
+/// 砲台運搬に必要な輸送車を野戦補給に割り当てない。
+pub(crate) fn reserved_carriers(
+    world: &mut World,
+    player: PlayerId,
+    skip: &HashSet<Entity>,
+) -> HashSet<Entity> {
+    with_ferry(world, player, skip, |ferry| ferry.reserved_carriers())
+}
+
 /// 砲台の進軍路への割り当て（砲台 → 進軍路の要衝）と、これまでに見た砲台。
 #[derive(Resource, Debug, Clone, Default)]
 pub(crate) struct GunRouteAssignment {
@@ -1598,8 +1607,48 @@ impl ArtilleryFerry<'_> {
         None
     }
 
+    /// 積載中・付き添い中・迎え担当の車両を重複なく決める。
+    fn reserved_carriers(&self) -> HashSet<Entity> {
+        let mut reserved = self
+            .own()
+            .filter(|carrier| {
+                is_artillery_carrier(&carrier.stats)
+                    && (self.cargo_of.contains_key(&carrier.entity)
+                        || self.tends_engaged_gun(carrier))
+            })
+            .map(|carrier| carrier.entity)
+            .collect::<HashSet<_>>();
+        let guns = self.idle_guns();
+        let mut pairs = self
+            .own()
+            .filter(|carrier| {
+                is_artillery_carrier(&carrier.stats)
+                    && self.has_room(carrier)
+                    && !reserved.contains(&carrier.entity)
+            })
+            .flat_map(|carrier| {
+                guns.iter().map(move |gun| {
+                    (
+                        self.distance(Self::cell(carrier.position), gun.position),
+                        carrier.entity,
+                        gun.entity,
+                    )
+                })
+            })
+            .collect::<Vec<_>>();
+        pairs.sort_unstable();
+        let mut paired_guns = HashSet::default();
+        for (_, carrier, gun) in pairs {
+            if !reserved.contains(&carrier) && paired_guns.insert(gun) {
+                reserved.insert(carrier);
+            }
+        }
+        reserved
+    }
+
     /// 4. 空の補給輸送車が、運ぶべき砲台の隣へ迎えに行く。既に隣に迎えが居る砲台は除く。
     fn meet(&self) -> Option<(Entity, AiCommand)> {
+        let reserved = self.reserved_carriers();
         let pending = self
             .idle_guns()
             .into_iter()
@@ -1621,6 +1670,7 @@ impl ArtilleryFerry<'_> {
                 && self.has_room(unit)
                 && !self.moved.contains(&unit.entity)
                 && !self.tends_engaged_gun(unit)
+                && reserved.contains(&unit.entity)
         }) {
             let hp = carrier.health.unwrap_or(100).max(1);
             // (撃破されない, 砲台が乗れる, 砲台に近い, 被弾が少ない, 座標) が最大の待ち合わせ先。
