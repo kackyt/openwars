@@ -79,6 +79,18 @@ const FAR_SITE_SEARCH_TURNS: u32 = 4;
 /// 陣地が無いとき、受け持ちの範囲に入る降車マスを探す範囲（輸送車の移動手番）。
 const ZONE_ENTRY_TURNS: u32 = 8;
 
+/// 積載済み補給輸送車が前線へ前進する際に許容する最大被弾割合（現在HPの50%未満）。
+const CARRIER_ACCEPTABLE_THREAT_PERCENT: u32 = 50;
+
+/// 味方スクリーン無しでも砲台の布陣を許可する軽微被弾の上限割合（現在HPの35%未満）。
+const GUN_LIGHT_THREAT_PERCENT: u32 = 35;
+
+/// 味方スクリーンに守られている位置で、全敵集中砲火見積もりのリスクを割り引く係数（50%）。
+const SCREENED_RISK_WEIGHT_PERCENT: i64 = 50;
+
+/// 降車位置の評価で、最良の標的1体に加えて射程内の2体目以降の敵を評価する重み（25%）。
+const EXTRA_TARGET_WEIGHT_PERCENT: i64 = 25;
+
 /// 降車できなかった手番の、候補マスが落ちた理由の診断を標準エラーへ出すか。
 fn drop_diagnostics_enabled() -> bool {
     std::env::var_os("OPENWARS_FERRY_DROP_DIAG").is_some()
@@ -613,20 +625,43 @@ impl ArtilleryFerry<'_> {
         })
     }
 
-    /// 降ろす位置の評価: 次の手番に撃てる敵の価値から、その位置で受ける損害の価値を引く。
+    /// 降ろす位置の評価: 射程内の最良の敵と追加の敵の価値から、その位置で受ける損害の価値を引く。
     /// 自軍都市の上ならターン開始時に修復（最大20HP）が効くため、受ける損害の実効リスクが相殺される。
+    /// 味方スクリーンに守られている場合は全敵集中砲火の上限見積もりを割り引く。
     fn emplacement_value(&self, gun: &BoardUnit, cell: Cell) -> i64 {
-        let Some((_, shot)) = self.best_shot(gun, cell) else {
+        let mut shot_values = self
+            .enemies()
+            .filter(|enemy| {
+                (gun.stats.min_range..=gun.stats.max_range)
+                    .contains(&self.distance(cell, enemy.position))
+            })
+            .map(|enemy| self.shot_value(gun, enemy))
+            .filter(|&value| value > 0)
+            .collect::<Vec<_>>();
+        if shot_values.is_empty() {
             return 0;
-        };
+        }
+        let gun_hp = gun.health.unwrap_or(100).max(1);
         let damage_hp = self.threat.damage_hp(gun, cell);
+        if damage_hp >= gun_hp {
+            return -1;
+        }
+        shot_values.sort_unstable_by(|a, b| b.cmp(a));
+        let max_shot = shot_values[0];
+        let extra_sum: i64 = shot_values[1..].iter().sum();
+        let fire_value = max_shot + extra_sum * EXTRA_TARGET_WEIGHT_PERCENT / 100;
         let net_damage_hp = if self.on_own_property(cell) {
             damage_hp.saturating_sub(20)
         } else {
             damage_hp
         };
-        let risk = i64::from(net_damage_hp) * i64::from(gun.stats.cost) / 100;
-        shot - risk
+        let raw_risk = i64::from(net_damage_hp) * i64::from(gun.stats.cost) / 100;
+        let risk = if self.screened(cell) {
+            raw_risk * SCREENED_RISK_WEIGHT_PERCENT / 100
+        } else {
+            raw_risk
+        };
+        fire_value - risk
     }
 
     /// 自軍の盾の後ろか。最も近い敵との間に、その敵へより近い自軍の直接攻撃部隊がいる。
@@ -654,19 +689,23 @@ impl ArtilleryFerry<'_> {
         })
     }
 
-    /// 砲台を守る味方の直接部隊が存在するか、または敵の脅威が届かない安全な位置か。
-    /// 敵の移動・攻撃が届かない完全安全マス（threat == 0）であれば即座に布陣可能。
-    /// 敵の脅威圏内（threat > 0）にあるマスでは、前方に味方直接部隊の盾（screened）が
-    /// 存在することを完全必須化し、無防備な最前線への据え付けを禁止する。
+    /// 砲台を守る味方の直接部隊が存在するか、または敵の脅威が届かない・軽微な位置か。
+    /// 1ターンで撃破される位置（damage_hp >= gun_hp）はスクリーンがあっても禁止する。
+    /// 軽微な被弾（現在HPの35%未満）であればスクリーン無しでも布陣を許可し、それ以上はスクリーン必須とする。
     fn can_safely_emplace(&self, gun: &BoardUnit, cell: Cell) -> bool {
         if self.enemies().next().is_none() {
             return true;
         }
-        // 敵の被弾脅威がゼロの安全な場所は安全に布陣可能
-        if self.threat.damage_hp(gun, cell) == 0 {
+        let gun_hp = gun.health.unwrap_or(100).max(1);
+        let damage_hp = self.threat.damage_hp(gun, cell);
+        if damage_hp >= gun_hp {
+            return false;
+        }
+        if damage_hp == 0
+            || damage_hp.saturating_mul(100) < gun_hp.saturating_mul(GUN_LIGHT_THREAT_PERCENT)
+        {
             return true;
         }
-        // 敵の脅威圏内では、前方に味方直接部隊の盾（スクリーン）が存在することが必須
         self.screened(cell)
     }
 
@@ -975,6 +1014,16 @@ impl ArtilleryFerry<'_> {
                 .any(|gun| self.tender_of(gun) == Some(carrier.entity))
     }
 
+    /// 砲台を搭載している補給輸送車か。
+    fn carries_ferried_gun(&self, carrier: &BoardUnit) -> bool {
+        is_artillery_carrier(&carrier.stats)
+            && self
+                .cargo_of
+                .get(&carrier.entity)
+                .and_then(|entity| self.unit(*entity))
+                .is_some_and(|gun| is_ferried_gun(&gun.stats))
+    }
+
     /// 0. 補給輸送車は、隣の弾か燃料が減った砲台へ、砲台が撃つ・乗る前に補給する。補給は
     ///    対象が未行動のときだけ効き、補給された砲台はその手番にまだ撃てる・乗れる。
     ///    燃料1の砲台は1歩動くと燃料が尽き、輸送車へ乗り込む1歩も踏めなくなるので、
@@ -1124,8 +1173,8 @@ impl ArtilleryFerry<'_> {
         // 降ろせない手番で、候補マスが落ちた理由の内訳を記録する診断（既定では無効）。
         let drop_diag = drop_diagnostics_enabled();
         let mut diag = DropRejections::default();
-        // (撃破されない, 被弾ゼロの安全地帯, 前線に近い, 被弾が少ない, 座標) が最大の移動先。
-        // 降車できない補給車が敵の射程内（threat_hp > 0）へ無防備に突っ込んで被弾するのを防ぐ。
+        // (撃破されない, 許容できる被弾以内, 前線に近い, 被弾が少ない, 座標) が最大の移動先。
+        // 即死しない軽微な被弾であれば前線への接近を優先し、過剰な停滞を防ぐ。
         type MoveKey = (bool, bool, Reverse<u32>, Reverse<u32>, Reverse<Cell>);
         let mut best_move: Option<MoveKey> = None;
         // 今手番に撃てる位置へ降ろせないときの向かう先: 近くの陣地、無ければ少し遠くまでで
@@ -1165,9 +1214,11 @@ impl ArtilleryFerry<'_> {
         for &stop in &stops {
             let threat_hp = self.threat.damage_hp(carrier, stop);
             let survives = threat_hp < hp;
+            let acceptable_threat = threat_hp.saturating_mul(100)
+                < hp.saturating_mul(CARRIER_ACCEPTABLE_THREAT_PERCENT);
             let move_key = (
                 survives,
-                threat_hp == 0,
+                acceptable_threat,
                 Reverse(front(stop)),
                 Reverse(threat_hp),
                 Reverse(stop),
@@ -1632,15 +1683,19 @@ impl ArtilleryFerry<'_> {
         None
     }
 
-    /// 6. 砲台と、交戦中の砲台の補給に残る補給輸送車は、動かずにその場で待つ。砲台は燃料1で、
-    ///    自分で1歩動くと輸送車へ乗れなくなるので、迎えを待つ砲台も通常の戦術で動かさない。
+    /// 6. 砲台、交戦中の砲台の補給に残る補給輸送車、および砲台を搭載中の補給輸送車は、
+    ///    動かずにその場で待つ。砲台は燃料1で、自分で1歩動くと輸送車へ乗れなくなるので、
+    ///    迎えを待つ砲台も通常の戦術で動かさない。積載済み輸送車が動けないときに通常戦術へ
+    ///    漏れ出して後方へ逃走するのも防ぐ。
     ///    ただし、自軍の生産施設の上にいる場合は後続の生産を塞ぐため待機させない。
     fn hold(&self) -> Option<(Entity, AiCommand)> {
         self.own()
             .find(|unit| {
                 self.can_act(unit)
                     && !self.moved.contains(&unit.entity)
-                    && (is_ferried_gun(&unit.stats) || self.tends_engaged_gun(unit))
+                    && (is_ferried_gun(&unit.stats)
+                        || self.tends_engaged_gun(unit)
+                        || self.carries_ferried_gun(unit))
                     && !self.on_own_facility(Self::cell(unit.position))
             })
             .map(|unit| {
