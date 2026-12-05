@@ -165,6 +165,27 @@ fn truck_next_to_an_engaged_gun_stays_instead_of_fetching_another() {
 }
 
 #[test]
+fn tender_resupplies_adjacent_stranded_tank_without_moving() {
+    let mut world = line_world();
+    let truck = spawn(&mut world, 1, UnitType::SupplyTruck, 9, 0);
+    let gun = spawn(&mut world, 1, UnitType::Artillery, 8, 0);
+    world.get_mut::<ActionCompleted>(gun).unwrap().0 = true;
+    let tank = spawn(&mut world, 1, UnitType::Tank, 10, 0);
+    world
+        .get_mut::<crate::components::Fuel>(tank)
+        .unwrap()
+        .current = 0;
+    spawn(&mut world, 2, UnitType::HeavySpGun, 2, 0);
+
+    let (entity, command) = decide(&mut world).unwrap();
+    assert_eq!(entity, truck);
+    assert!(
+        matches!(command, AiCommand::Supply { target_pos, target_entity }
+        if target_pos == GridPosition { x: 9, y: 0 } && target_entity == tank)
+    );
+}
+
+#[test]
 fn truck_emplaces_the_gun_on_the_frontline_city_before_enemies_arrive() {
     let mut world = line_world();
     // x=9 が自軍の都市。敵の重自走砲(x=1)はまだ遠く、どこからも撃てない。

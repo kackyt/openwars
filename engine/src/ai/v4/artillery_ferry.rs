@@ -228,6 +228,7 @@ pub(crate) fn decide_artillery_ferry(
             .or_else(|| ferry.board())
             .or_else(|| ferry.meet())
             .or_else(|| ferry.tend())
+            .or_else(|| ferry.supply_neighbors())
             .or_else(|| ferry.vacate_facility())
             .or_else(|| ferry.hold());
         if std::env::var("OPENWARS_ARTILLERY_FERRY_DEBUG").is_ok() {
@@ -610,6 +611,56 @@ pub(crate) fn stops(
     .into_keys()
     .filter(|cell| *cell == current || !occupancy.contains_key(cell))
     .collect()
+}
+
+/// 野戦補給の緊急度。燃料切れや主武器の弾切れを先に扱う。
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum SupplyNeed {
+    Critical,
+    LowFuel,
+}
+
+/// 砲台運搬とは別の野戦補給を受ける必要があるか。
+pub(crate) fn field_supply_need(
+    board: &PlayerBoard,
+    unit: &BoardUnit,
+    skip: &HashSet<Entity>,
+) -> Option<SupplyNeed> {
+    use crate::systems::supply::is_suppliable_unit_type;
+    if unit.owner != board.player
+        || !unit.is_deployed()
+        || unit.action_completed != Some(false)
+        || skip.contains(&unit.entity)
+        || unit.health.is_none_or(|hp| hp == 0)
+        || !is_suppliable_unit_type(unit.stats.unit_type)
+        || is_ferried_gun(&unit.stats)
+        || board.properties.iter().any(|property| {
+            property.position == unit.position
+                && property.owner == Some(board.player)
+                && matches!(
+                    property.terrain,
+                    Terrain::City
+                        | Terrain::Airport
+                        | Terrain::Factory
+                        | Terrain::Port
+                        | Terrain::Capital
+                )
+                && board
+                    .registry
+                    .can_repair_on_terrain(unit.stats.unit_type, property.terrain)
+        })
+    {
+        return None;
+    }
+    if unit.fuel == Some(0)
+        || (unit.stats.max_ammo1 > 0 && unit.ammo.is_some_and(|ammo| ammo.0 == 0))
+    {
+        Some(SupplyNeed::Critical)
+    } else if unit.fuel.is_some_and(|fuel| fuel < unit.stats.max_movement) {
+        Some(SupplyNeed::LowFuel)
+    } else {
+        None
+    }
 }
 
 /// 運搬の判断で共有する盤面。
@@ -1648,6 +1699,42 @@ impl ArtilleryFerry<'_> {
                             x: stop.0,
                             y: stop.1,
                         },
+                    },
+                ))
+            })
+    }
+
+    /// 砲台の付き添いを維持したまま隣の部隊へ補給する。
+    fn supply_neighbors(&self) -> Option<(Entity, AiCommand)> {
+        self.own()
+            .filter(|carrier| {
+                self.can_act(carrier)
+                    && carrier.stats.can_supply
+                    && !self.moved.contains(&carrier.entity)
+                    && self.tends_engaged_gun(carrier)
+            })
+            .find_map(|carrier| {
+                let target = self
+                    .own()
+                    .filter_map(|unit| {
+                        let need = field_supply_need(self.board, unit, self.skip)?;
+                        (unit.entity != carrier.entity
+                            && self.distance(Self::cell(carrier.position), unit.position) == 1)
+                            .then_some((
+                                need,
+                                Reverse(
+                                    u64::from(unit.stats.cost)
+                                        * u64::from(unit.health.unwrap_or(0)),
+                                ),
+                                unit.entity,
+                            ))
+                    })
+                    .min()?;
+                Some((
+                    carrier.entity,
+                    AiCommand::Supply {
+                        target_pos: carrier.position,
+                        target_entity: target.2,
                     },
                 ))
             })
