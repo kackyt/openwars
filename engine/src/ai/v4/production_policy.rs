@@ -84,6 +84,12 @@ impl ProductionPolicy {
         self == Self::SmallMap
     }
 
+    /// 標準経路（大マップ）では、統合生産の占領役・空輸機の購入を作戦生産より先に確保するか。
+    /// 小規模マップは統合生産そのものを使うので確保しない。
+    pub(in crate::ai::v4) fn reserves_unified_capture(self) -> bool {
+        self == Self::Standard
+    }
+
     pub(in crate::ai::v4) fn allocates_surplus(self) -> bool {
         self == Self::SmallMap
     }
