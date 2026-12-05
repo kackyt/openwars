@@ -242,7 +242,13 @@ pub(super) fn plan_unified_production_with_mode(
     allow_structural_slots: bool,
     mode: CombatAllocationMode,
 ) -> (Vec<PlannedProduction>, ProductionPlanTrace) {
-    let start_instant = std::time::Instant::now();
+    // ブラウザー向けWasmでは標準ライブラリの単調時計が使えない。計時はネイティブの診断時だけ行う。
+    #[cfg(not(target_arch = "wasm32"))]
+    let trace_started = std::env::var_os("OPENWARS_UNIFIED_PRODUCTION_TRACE")
+        .is_some()
+        .then(std::time::Instant::now);
+    #[cfg(target_arch = "wasm32")]
+    let _ = turn;
     let plan_trace = ProductionPlanTrace::new(player_id, scan.funds, scan.free_facilities.len());
     if scan.free_facilities.is_empty() || scan.funds == 0 {
         return (Vec::new(), plan_trace);
@@ -362,8 +368,9 @@ pub(super) fn plan_unified_production_with_mode(
     alloc.plan_trace.leftover_funds = alloc.rem_funds;
     alloc.plan_trace.uncommitted_funds = alloc.rem_funds;
 
-    if std::env::var_os("OPENWARS_UNIFIED_PRODUCTION_TRACE").is_some() {
-        let elapsed_ms = start_instant.elapsed().as_secs_f64() * 1000.0;
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(started) = trace_started {
+        let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
         let summary: Vec<String> = alloc
             .commands
             .iter()
