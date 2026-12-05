@@ -2012,6 +2012,97 @@ mod tests {
         world
     }
 
+    #[test]
+    fn key_terrain_aircraft_reserves_return_fuel() {
+        use crate::components::{Ammo, Fuel};
+
+        let player = PlayerId(1);
+        let mut world = setup_v3_test_world(7, crate::ai::AiVersion::V4);
+        let airport = GridPosition { x: 0, y: 0 };
+        let firing_position = GridPosition { x: 4, y: 0 };
+        world
+            .resource_mut::<Map>()
+            .set_terrain(0, 0, Terrain::Airport)
+            .unwrap();
+        world.spawn((airport, Property::new(Terrain::Airport, Some(player), 100)));
+        let mut damage_chart = DamageChart::new();
+        damage_chart.insert_damage(UnitType::Bomber, UnitType::Infantry, 100);
+        world.insert_resource(damage_chart);
+        let registry = world.resource::<MasterDataRegistry>();
+        let bomber = registry
+            .create_unit_stats(&crate::resources::master_data::UnitName(
+                UnitType::Bomber.as_str().to_owned(),
+            ))
+            .unwrap();
+        let infantry = registry
+            .create_unit_stats(&crate::resources::master_data::UnitName(
+                UnitType::Infantry.as_str().to_owned(),
+            ))
+            .unwrap();
+        let fuel_for_attack_and_return = 6 + bomber.daily_fuel_consumption;
+        let aircraft = world
+            .spawn((
+                Faction(player),
+                GridPosition { x: 2, y: 0 },
+                HasMoved(false),
+                ActionCompleted(false),
+                Health {
+                    current: 100,
+                    max: 100,
+                },
+                Fuel {
+                    current: fuel_for_attack_and_return,
+                    max: bomber.max_fuel,
+                },
+                Ammo {
+                    ammo1: bomber.max_ammo1,
+                    max_ammo1: bomber.max_ammo1,
+                    ammo2: bomber.max_ammo2,
+                    max_ammo2: bomber.max_ammo2,
+                },
+                bomber,
+            ))
+            .id();
+        let target = world
+            .spawn((
+                Faction(PlayerId(2)),
+                GridPosition { x: 5, y: 0 },
+                Health {
+                    current: 1,
+                    max: 100,
+                },
+                infantry,
+            ))
+            .id();
+        let decide = |world: &mut World| {
+            crate::ai::tactics::small_map::decide_action(world, player, &HashSet::default(), None)
+                .expect("爆撃機に合法な行動がある")
+        };
+        // 射点まで2、そこから空港まで4と、空港外での日次消費が必要。
+        assert!(
+            matches!(decide(&mut world), (entity, AiCommand::Attack { target_pos, target_entity })
+            if entity == aircraft && target_pos == firing_position && target_entity == target)
+        );
+        world.get_mut::<Fuel>(aircraft).unwrap().current = fuel_for_attack_and_return - 1;
+        let (_, command) = decide(&mut world);
+        assert!(
+            matches!(command, AiCommand::Wait { target_pos } if target_pos.x < firing_position.x),
+            "燃料が1足りない射点からは攻撃しない: {command:?}"
+        );
+        // 残り燃料で直接着陸できるときは、日次消費の前に空港へ帰れる。
+        world.get_mut::<Fuel>(aircraft).unwrap().current = 2;
+        assert!(
+            matches!(decide(&mut world), (entity, AiCommand::Wait { target_pos })
+            if entity == aircraft && target_pos == airport)
+        );
+        // 直接は戻れなくても、燃料不足を悪化させない後退は候補に残る。
+        world.get_mut::<Fuel>(aircraft).unwrap().current = 1;
+        assert!(
+            matches!(decide(&mut world), (entity, AiCommand::Wait { target_pos: GridPosition { x: 1, y: 0 } })
+            if entity == aircraft)
+        );
+    }
+
     /// 同条件の輸送ヘリから、搭載兵を持つ高価値目標を選ぶか検証するワールドを作る。
     fn setup_strategic_target_selection_world() -> (World, Entity, Entity, Entity) {
         let mut world = setup_v3_test_world(3, crate::ai::ai_version::AiVersion::V3);

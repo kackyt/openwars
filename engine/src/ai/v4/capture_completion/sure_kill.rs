@@ -10,6 +10,7 @@
 
 use super::{UnitView, occupancy, reachable, units};
 use crate::ai::command::AiCommand;
+use crate::ai::tactics::candidates::{air_move_preserves_return_fuel, airport_facts};
 use crate::collections::{HashMap, HashSet};
 use crate::components::{GridPosition, PlayerId};
 use crate::resources::{DamageChart, Map, MatchState, TurnNumber, master_data::MasterDataRegistry};
@@ -89,9 +90,19 @@ pub(crate) fn continue_finish(
     let target = all.iter().find(|unit| unit.entity == pending.target)?;
     let board = occupancy(all.iter());
     let tile = (pending.tile.x, pending.tile.y);
-    let usable = tile == (finisher.position.x, finisher.position.y)
+    // 予約後に盤面が変わるため、仕上げ役も実行時の燃料と空港を確認する。
+    let usable = (tile == (finisher.position.x, finisher.position.y)
         || (!board.contains_key(&tile)
-            && reachable(map, registry, &board, finisher).contains(&tile));
+            && reachable(map, registry, &board, finisher).contains(&tile)))
+        && air_move_preserves_return_fuel(
+            map,
+            &airport_facts(world),
+            player,
+            &finisher.stats,
+            finisher.position,
+            pending.tile,
+            finisher.fuel,
+        );
     let damage = base(map, registry, chart, finisher, target);
     trace(
         "finish",
@@ -210,12 +221,25 @@ pub(crate) fn decide(
         .values()
         .map(|tile| (tile.x, tile.y))
         .collect::<HashSet<_>>();
+    let airports = airport_facts(world);
+    // 通常射点に加え、保持位置や指定入線先から撃つ場合にも同じ燃料条件を使う。
+    let fuel_allows = |a: &UnitView, (x, y): Cell| {
+        air_move_preserves_return_fuel(
+            map,
+            &airports,
+            player,
+            &a.stats,
+            a.position,
+            GridPosition { x, y },
+            a.fuel,
+        )
+    };
     let tiles_for = |a: &UnitView, f: &UnitView| -> Vec<Cell> {
         if let Some(tile) = entrants.get(&a.entity) {
             let cell = (tile.x, tile.y);
             let adjacent = map.distance(tile.x, tile.y, f.position.x, f.position.y) == 1;
             let open = cell == (a.position.x, a.position.y) || !board.contains_key(&cell);
-            return if adjacent && open {
+            return if adjacent && open && fuel_allows(a, cell) {
                 vec![cell]
             } else {
                 Vec::new()
@@ -231,6 +255,7 @@ pub(crate) fn decide(
                             cells.contains(&tile) && !board.contains_key(&tile)
                         }))
             })
+            .filter(|&tile| fuel_allows(a, tile))
             .collect()
     };
     let defense_of = |(x, y): Cell| {
@@ -507,6 +532,46 @@ pub(super) mod tests {
                 &HashMap::default()
             )
             .is_none()
+        );
+    }
+
+    #[test]
+    fn sure_kill_aircraft_reserves_return_fuel() {
+        let mut world = fixture();
+        let player = PlayerId(1);
+        let bomber = unit(&mut world, 1, UnitType::Bomber, (2, 0), 100);
+        let victim = unit(&mut world, 2, UnitType::Infantry, (5, 0), 1);
+        let airport = GridPosition { x: 0, y: 0 };
+        world
+            .resource_mut::<Map>()
+            .set_terrain(0, 0, Terrain::Airport)
+            .unwrap();
+        world.spawn((
+            airport,
+            crate::components::Property::new(Terrain::Airport, Some(player), 100),
+        ));
+        let daily = world
+            .get::<crate::components::UnitStats>(bomber)
+            .unwrap()
+            .daily_fuel_consumption;
+        let decide_attack = |world: &mut World| {
+            decide(
+                world,
+                player,
+                &HashSet::default(),
+                &HashSet::default(),
+                &HashMap::default(),
+            )
+        };
+        // 最短の射点 (4,0) へ2、そこから空港へ4。空港外での日次消費も必要。
+        world.get_mut::<Fuel>(bomber).unwrap().current = 6 + daily;
+        assert!(
+            matches!(decide_attack(&mut world), Some((entity, AiCommand::Attack { target_pos: GridPosition { x: 4, y: 0 }, target_entity })) if entity == bomber && target_entity == victim)
+        );
+        world.get_mut::<Fuel>(bomber).unwrap().current -= 1;
+        assert!(
+            decide_attack(&mut world).is_none(),
+            "帰投できる射点がなければ確定撃破にも出ない"
         );
     }
 

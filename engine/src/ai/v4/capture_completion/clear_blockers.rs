@@ -18,10 +18,11 @@
 
 use super::{occupancy, reachable, units};
 use crate::ai::command::AiCommand;
+use crate::ai::tactics::candidates::{air_move_preserves_return_fuel, airport_facts};
 use crate::collections::HashSet;
 use crate::components::{GridPosition, PlayerId};
 use crate::resources::master_data::MasterDataRegistry;
-use crate::resources::{DamageChart, Map};
+use crate::resources::{DamageChart, Map, Terrain};
 use bevy_ecs::prelude::*;
 
 /// 選ぶ順の鍵: (敵の価値, 敵の生産拠点の上から攻撃できるか, 倒し手の温存価値の小ささ)。
@@ -43,8 +44,17 @@ pub(crate) fn decide(
     }
     let all = units(world, skip);
     let sites = super::enemy_production_cells(world, player);
-    let (killer, tile, target) =
-        select(map, registry, chart, &all, player, &cells, &needed, &sites)?;
+    let (killer, tile, target) = select(
+        map,
+        registry,
+        chart,
+        &all,
+        player,
+        &cells,
+        &needed,
+        &sites,
+        &airport_facts(world),
+    )?;
     if std::env::var_os("OPENWARS_TRACE_CLEAR_BLOCKERS").is_some() {
         let at = |e: Entity| {
             all.iter()
@@ -77,6 +87,7 @@ fn select(
     cells: &[GridPosition],
     needed: &HashSet<GridPosition>,
     sites: &[GridPosition],
+    airports: &[(GridPosition, Terrain, Option<PlayerId>)],
 ) -> Option<(Entity, GridPosition, Entity)> {
     let board = occupancy(all.iter());
     // 撃破で自由になる占領役の行き先: どの部隊も乗っていない敵の生産拠点
@@ -189,6 +200,17 @@ fn select(
             .get_adjacent(blocker.position.x, blocker.position.y)
             .into_iter()
             .filter(|cell| *cell == own || (reach.contains(cell) && !board.contains_key(cell)))
+            .filter(|&(x, y)| {
+                air_move_preserves_return_fuel(
+                    map,
+                    airports,
+                    player,
+                    &killer.stats,
+                    killer.position,
+                    GridPosition { x, y },
+                    killer.fuel,
+                )
+            })
             .max_by_key(|&cell| {
                 (
                     on_site(cell),
@@ -323,6 +345,7 @@ mod tests {
             &[cell(5, 5)],
             &HashSet::from_iter([cell(5, 5)]),
             sites,
+            &airport_facts(world),
         )
     }
 
@@ -333,6 +356,39 @@ mod tests {
         let (killer, _, target) = run(&b.world, &[cell(5, 8)]).expect("装甲車で倒す");
         assert_eq!(killer, b.car);
         assert_eq!(target, b.blocker);
+    }
+
+    #[test]
+    fn clear_blockers_aircraft_reserves_return_fuel() {
+        let mut b = board();
+        b.world.despawn(b.car);
+        let airport = cell(10, 6);
+        b.world
+            .resource_mut::<Map>()
+            .set_terrain(10, 6, Terrain::Airport)
+            .unwrap();
+        b.world.spawn((
+            airport,
+            crate::components::Property::new(Terrain::Airport, Some(PlayerId(2)), 100),
+        ));
+        let bomber = unit(&mut b.world, 2, UnitType::Bomber, (8, 6));
+        let daily = b
+            .world
+            .get::<crate::components::UnitStats>(bomber)
+            .unwrap()
+            .daily_fuel_consumption;
+        // 最短の射点 (6,6) へ2、そこから空港へ4。空港外での日次消費も必要。
+        b.world.get_mut::<Fuel>(bomber).unwrap().current = 6 + daily;
+        let sites = [cell(5, 8)];
+        b.world.get_mut::<Health>(b.blocker).unwrap().current = 1;
+        assert!(
+            matches!(run(&b.world, &sites), Some((killer, _, target)) if killer == bomber && target == b.blocker)
+        );
+        b.world.get_mut::<Fuel>(bomber).unwrap().current -= 1;
+        assert!(
+            run(&b.world, &sites).is_none(),
+            "帰投できる射点がなければ排除を任せない"
+        );
     }
 
     /// 生産拠点に敵が乗っていて行き先がなければ、何もしない（歩兵も撃破に使える局面）。

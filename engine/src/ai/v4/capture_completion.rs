@@ -571,19 +571,44 @@ fn decide(world: &World, player: PlayerId, skip: &HashSet<Entity>) -> Option<Lin
     // 重み行列（実行できない組は 0）
     let mut weights = vec![vec![0_u64; 0]; capturers.len()];
     let mut start_jobs: Vec<Job> = Vec::new();
-    // 占領開始は歩兵ごとに完了手番数が違うので、拠点ごとに 1 列（手番数は最良の歩兵で表す）
+    // 到達計算は占領開始の判定・割当・陣地線の交代で共有する。
+    let reaches = capturers
+        .iter()
+        .map(|unit| reachable(map, registry, &occupied, unit))
+        .collect::<Vec<_>>();
+    let can_swap_into = |unit: &UnitView, key| {
+        by_position
+            .get(&key)
+            .is_some_and(|occupant| occupant.owner == player && occupant.available)
+            && {
+                let mut without = occupied.clone();
+                without.remove(&key);
+                reachable(map, registry, &without, unit).contains(&key)
+            }
+    };
+    // 届く歩兵で完了できない拠点にだけ、占領開始の列を作る。完了時は交代も許す。
     for &(position, points, _, _) in &properties {
+        let key = (position.x, position.y);
         let actions = capturers
             .iter()
-            .map(|unit| {
+            .zip(&reaches)
+            .filter(|(unit, reach)| {
+                unit.position == position
+                    || (!by_position.contains_key(&key) && reach.contains(&key))
+            })
+            .map(|(unit, _)| {
                 crate::ai::v4::property_control::capture_actions_needed(
                     points,
                     crate::ai::v4::property_control::capture_power_from_hp(unit.hp),
                 )
             })
-            .min()
-            .unwrap_or(u32::MAX);
-        if actions >= 2 {
+            .min();
+        if let Some(actions) = actions.filter(|&actions| actions >= 2)
+            && !capturers.iter().any(|unit| {
+                crate::ai::v4::property_control::capture_power_from_hp(unit.hp) >= points
+                    && can_swap_into(unit, key)
+            })
+        {
             start_jobs.push(Job::Start(position, actions));
         }
     }
@@ -681,11 +706,8 @@ fn decide(world: &World, player: PlayerId, skip: &HashSet<Entity>) -> Option<Lin
     };
     // 入れ替えが要る完了占領は、少しだけ軽くする（同数なら入れ替えの少ない割当）
     let mut needs_swap = vec![vec![false; jobs.len()]; capturers.len()];
-    // 歩兵ごとの到達マス（陣地線の交代でも使う）
-    let mut reaches = Vec::with_capacity(capturers.len());
-    for (i, unit) in capturers.iter().enumerate() {
+    for (i, (unit, reach)) in capturers.iter().zip(&reaches).enumerate() {
         let power = crate::ai::v4::property_control::capture_power_from_hp(unit.hp);
-        let reach = reachable(map, registry, &occupied, unit);
         let mut pair_weight = |j: usize, job: &Job| -> u64 {
             let position = job.position();
             let key = (position.x, position.y);
@@ -704,18 +726,11 @@ fn decide(world: &World, player: PlayerId, skip: &HashSet<Entity>) -> Option<Lin
                         return tiered(*job);
                     }
                     // 乗っている味方を退かせれば入れるか
-                    match by_position.get(&key) {
-                        Some(occupant) if occupant.owner == player && occupant.available => {
-                            let mut without = occupied.clone();
-                            without.remove(&key);
-                            if reachable(map, registry, &without, unit).contains(&key) {
-                                needs_swap[i][j] = true;
-                                tiered(*job) - 1
-                            } else {
-                                0
-                            }
-                        }
-                        _ => 0,
+                    if can_swap_into(unit, key) {
+                        needs_swap[i][j] = true;
+                        tiered(*job) - 1
+                    } else {
+                        0
                     }
                 }
                 Job::Start(_, _) => {
@@ -749,7 +764,6 @@ fn decide(world: &World, player: PlayerId, skip: &HashSet<Entity>) -> Option<Lin
             .map(|(j, job)| refine(pair_weight(j, job), unit, j))
             .collect::<Vec<_>>();
         weights[i] = row;
-        reaches.push(reach);
     }
 
     // 最大重みの対応づけ = 費用 (BIG - 重み) の最小費用割当。実行できない組は割当なしより悪くする
@@ -1283,6 +1297,26 @@ mod tiered_tests {
                 ActionCompleted(false),
             ))
             .id()
+    }
+
+    /// 届かない満タンの歩兵がいても、拠点上の負傷兵が占領を続ける。
+    #[test]
+    fn distant_healthy_infantry_does_not_prevent_partial_capture() {
+        use crate::resources::{Terrain, UnitType};
+        let mut world = test_world();
+        let target = GridPosition { x: 1, y: 1 };
+        let mut city = Property::new(Terrain::City, None, 200);
+        city.capture_points = 80;
+        world.spawn((target, city));
+        let wounded = spawn_test_unit(&mut world, 2, UnitType::Infantry, (1, 1));
+        world.get_mut::<Health>(wounded).unwrap().current = 50;
+        spawn_test_unit(&mut world, 2, UnitType::Infantry, (11, 11));
+
+        let plan = plan(&world, PlayerId(2), &HashSet::default());
+        assert!(matches!(
+            plan.action,
+            Some((unit, AiCommand::Capture { target_pos })) if unit == wounded && target_pos == target
+        ));
     }
 
     /// 中立の2都市が同段のとき、自軍生産範囲内を最優先し、

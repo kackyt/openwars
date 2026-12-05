@@ -272,6 +272,18 @@ struct SmallMapBoard {
 }
 
 impl SmallMapBoard {
+    fn preserves_return_fuel(&self, state: &UnitState, (x, y): (usize, usize)) -> bool {
+        air_move_preserves_return_fuel(
+            &self.tactical.map,
+            &self.tactical.properties,
+            self.tactical.player_id,
+            &state.stats,
+            state.position,
+            GridPosition { x, y },
+            state.fuel,
+        )
+    }
+
     fn observe(world: &World, tactical: TacticalBoard) -> Self {
         let player_id = tactical.player_id;
         let ai_version = crate::ai::resolve_player_ai_version(world, player_id);
@@ -496,7 +508,7 @@ impl SmallMapUnit {
                 state.position,
                 &state.stats,
             );
-        let candidate_tiles = candidate_tiles(
+        let mut candidate_tiles = candidate_tiles(
             world,
             board,
             &state,
@@ -506,6 +518,8 @@ impl SmallMapUnit {
             deployment_target,
             &reachable,
         );
+        // 攻撃・待機や生産拠点からの退避を評価する前に、帰投燃料を残さない候補を落とす。
+        candidate_tiles.retain(|&tile| board.preserves_return_fuel(&state, tile));
         let (has_non_production_wait_destination, can_end_turn_off_production) =
             production_exits(board, &state, &candidate_tiles);
 
@@ -980,25 +994,12 @@ fn best_action_for_unit_logged(
     distances: &mut ApproachDistances,
     log: &mut AttackLog,
 ) -> BestAction {
-    let tactical = &board.tactical;
-    let state = &unit.state;
     let mut best = BestAction::default();
     // 現在位置から撃てる最良の攻撃。間接unitは移動すると同一手番で射撃できないため、
     // 移動候補との比較に使う。
     let mut best_stationary_attack: Option<(Rank, Entity)> = None;
     for &(x, y) in &unit.candidate_tiles {
         let position = GridPosition { x, y };
-        if !air_move_preserves_return_fuel(
-            &tactical.map,
-            &tactical.properties,
-            tactical.player_id,
-            &state.stats,
-            state.position,
-            position,
-            state.fuel,
-        ) {
-            continue;
-        }
         let tile = TileCandidate::observe(world, board, unit, position, distances);
         consider_capture(world, board, unit, &tile, &mut best);
         consider_attacks(

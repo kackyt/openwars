@@ -411,6 +411,40 @@ fn evaluate_unit(
     let tactical = &board.tactical;
     let state = &unit.state;
 
+    // その場で手番を終えると帰投に必要な燃料が足りない機体は、着陸できるなら
+    // 生産枠を空けておく通常の待機制限に優先して、今手番に帰投する。
+    if state.stats.movement_type == crate::resources::MovementType::Air
+        && !board.preserves_return_fuel(state, (state.position.x, state.position.y))
+        && let Some(airport) = tactical
+            .properties
+            .iter()
+            .filter(|(_, terrain, owner)| {
+                *terrain == Terrain::Airport && *owner == Some(tactical.player_id)
+            })
+            .map(|&(pos, ..)| pos)
+            .filter(|pos| {
+                unit.candidate_tiles.contains(&(pos.x, pos.y))
+                    && tactical
+                        .action_targets
+                        .action_targets_at(state.entity, &state.stats, *pos, true)
+                        .can_wait
+            })
+            .min_by_key(|pos| {
+                (
+                    tactical
+                        .map
+                        .distance(state.position.x, state.position.y, pos.x, pos.y),
+                    pos.y,
+                    pos.x,
+                )
+            })
+    {
+        best.offer((ActionPriority::Normal, 0), || AiCommand::Wait {
+            target_pos: airport,
+        });
+        return best;
+    }
+
     let vpt_top = top_two_vpt_enemies(world, board, unit);
     // 各ユニットが目指す基本の接近目標を決定する。
     let approach_goal = resolve_approach_goal(board, context, unit, distances, vpt_top);
@@ -916,7 +950,9 @@ fn air_strike_approach_tile(
         .unwrap_or(0);
     // 今手番に目標の隣へ動けるなら、そこから撃つ（進軍の経路で移動候補が絞られた部隊も、目標は撃てる）。
     // 受けうる損害の価値が最小のマスから撃ち、それが与える価値を上回る（または撃墜される）なら撃たない
-    let now = reach(origin);
+    // 独自に到達圏を探索する経路も、この手番の射点と待機先には帰投燃料を確保する。
+    let mut now = reach(origin);
+    now.retain(|&tile| board.preserves_return_fuel(state, tile));
     let strike_now = strike_tiles
         .iter()
         .copied()
