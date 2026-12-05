@@ -38,6 +38,8 @@ pub(crate) struct BoardUnit {
     pub transported: bool,
     pub cargo: Option<CargoSlots>,
     pub health: Option<u32>,
+    /// 価値を残存率で比較するための最大HP。
+    pub max_health: Option<u32>,
     /// 弾薬（主・副）。
     pub ammo: Option<(u32, u32)>,
     pub fuel: Option<u32>,
@@ -123,6 +125,7 @@ impl PlayerBoard {
                             loaded: capacity.loaded.len() as u32,
                         }),
                         health: health.map(|health| health.current),
+                        max_health: health.map(|health| health.max),
                         ammo: ammo.map(|ammo| (ammo.ammo1, ammo.ammo2)),
                         fuel: fuel.map(|fuel| fuel.current),
                         action_completed: done.map(|completed| completed.0),

@@ -74,6 +74,27 @@ fn empty_fuel_precedes_empty_ammo_when_both_are_critical() {
 }
 
 #[test]
+fn empty_world_is_skipped_before_board_observation() {
+    let mut world = World::new();
+    assert!(decide_field_resupply(&mut world, PlayerId(1), &HashSet::default()).is_none());
+    assert!(decide_field_resupply(&mut world, PlayerId(1), &HashSet::default()).is_none());
+}
+
+#[test]
+fn completed_assignment_skips_subsequent_board_observation() {
+    let mut world = naval_world(&["........"]);
+    let truck = spawn(&mut world, 1, UnitType::SupplyTruck, 1, 0);
+    let tank = spawn(&mut world, 1, UnitType::Tank, 3, 0);
+    world.get_mut::<Fuel>(tank).unwrap().current = 0;
+    assert!(decide_field_resupply(&mut world, PlayerId(1), &HashSet::default()).is_some());
+    world.get_mut::<ActionCompleted>(truck).unwrap().0 = true;
+    // 盤面が存在しない状態でも、失効後には再観測に進まない。
+    world.remove_resource::<crate::resources::Map>();
+    assert!(decide_field_resupply(&mut world, PlayerId(1), &HashSet::default()).is_none());
+    assert!(decide_field_resupply(&mut world, PlayerId(1), &HashSet::default()).is_none());
+}
+
+#[test]
 fn loaded_truck_is_not_dispatched() {
     let mut world = naval_world(&["........"]);
     let truck = spawn(&mut world, 1, UnitType::SupplyTruck, 1, 0);

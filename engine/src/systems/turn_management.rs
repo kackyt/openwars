@@ -335,6 +335,23 @@ fn apply_carrier_cargo_service(world: &mut World, active_player_id: PlayerId) {
     }
 }
 
+/// 手番開始時の補給施設に該当する地形か。
+fn is_resupply_terrain(terrain: Terrain) -> bool {
+    matches!(
+        terrain,
+        Terrain::City | Terrain::Airport | Terrain::Factory | Terrain::Port | Terrain::Capital
+    )
+}
+
+/// 所有済み拠点で、この兵種を手番開始時に補給できるか。
+pub(crate) fn can_resupply_on_terrain(
+    registry: &MasterDataRegistry,
+    unit_type: UnitType,
+    terrain: Terrain,
+) -> bool {
+    is_resupply_terrain(terrain) && registry.can_repair_on_terrain(unit_type, terrain)
+}
+
 /// プレイヤーの所有物件に滞在しているユニットの補給（燃料・弾薬・HP回復）を行います。
 /// 補給・修理できるのは、物件の補給補充の系統（landscape.csv）に属する兵種だけです
 /// （例: 都市・工場・首都は地上部隊、空港は航空部隊、港は艦船部隊）。
@@ -360,13 +377,7 @@ fn apply_unit_resupply(
     // 補給可能な物件の座標と地形を収集（兵種ごとの可否は下で地形の補給系統と照合する）
     let mut resupply_tiles = HashMap::default();
     for (pos, prop) in q_properties.iter() {
-        if prop.owner_id == Some(active_player_id)
-            && (prop.terrain == Terrain::City
-                || prop.terrain == Terrain::Airport
-                || prop.terrain == Terrain::Factory
-                || prop.terrain == Terrain::Port
-                || prop.terrain == Terrain::Capital)
-        {
+        if prop.owner_id == Some(active_player_id) && is_resupply_terrain(prop.terrain) {
             resupply_tiles.insert((pos.x, pos.y), prop.terrain);
         }
     }
@@ -386,7 +397,7 @@ fn apply_unit_resupply(
             // 物件の補給系統に属さない兵種（例: 空港の地上部隊、都市の航空部隊）は補給しない
             if resupply_tiles
                 .get(&(pos.x, pos.y))
-                .is_some_and(|terrain| registry.can_repair_on_terrain(stats.unit_type, *terrain))
+                .is_some_and(|terrain| can_resupply_on_terrain(registry, stats.unit_type, *terrain))
             {
                 // 回復・補充にかかるコストを計算
                 // HP回復（最大20回復）

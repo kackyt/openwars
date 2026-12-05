@@ -647,30 +647,44 @@ pub(crate) fn field_supply_need(
         || board.properties.iter().any(|property| {
             property.position == unit.position
                 && property.owner == Some(board.player)
-                && matches!(
+                && crate::systems::turn_management::can_resupply_on_terrain(
+                    &board.registry,
+                    unit.stats.unit_type,
                     property.terrain,
-                    Terrain::City
-                        | Terrain::Airport
-                        | Terrain::Factory
-                        | Terrain::Port
-                        | Terrain::Capital
                 )
-                && board
-                    .registry
-                    .can_repair_on_terrain(unit.stats.unit_type, property.terrain)
         })
     {
         return None;
     }
-    let low_fuel = unit.fuel.is_some_and(|fuel| fuel < unit.stats.max_movement);
-    let critical = unit.fuel == Some(0)
-        || (unit.stats.max_ammo1 > 0 && unit.ammo.is_some_and(|ammo| ammo.0 == 0));
+    supply_need(&unit.stats, unit.fuel, unit.ammo)
+}
+
+/// 燃料と主武器の残量から補給の緊急度を決める。
+pub(crate) fn supply_need(
+    stats: &UnitStats,
+    fuel: Option<u32>,
+    ammo: Option<(u32, u32)>,
+) -> Option<SupplyNeed> {
+    let low_fuel = fuel.is_some_and(|fuel| fuel < stats.max_movement);
+    let critical = fuel == Some(0) || (stats.max_ammo1 > 0 && ammo.is_some_and(|ammo| ammo.0 == 0));
     match (critical, low_fuel) {
         (true, true) => Some(SupplyNeed::CriticalLowFuel),
         (true, false) => Some(SupplyNeed::Critical),
         (false, true) => Some(SupplyNeed::LowFuel),
         (false, false) => None,
     }
+}
+
+/// 緊急度と残存価値を共通の辞書式順序にする。
+pub(crate) fn supply_priority(
+    board: &PlayerBoard,
+    unit: &BoardUnit,
+    skip: &HashSet<Entity>,
+) -> Option<(SupplyNeed, Reverse<u64>)> {
+    let need = field_supply_need(board, unit, skip)?;
+    let value =
+        u64::from(unit.stats.cost) * u64::from(unit.health?) / u64::from(unit.max_health?.max(1));
+    Some((need, Reverse(value)))
 }
 
 /// 運搬の判断で共有する盤面。
@@ -1768,24 +1782,17 @@ impl ArtilleryFerry<'_> {
                 let target = self
                     .own()
                     .filter_map(|unit| {
-                        let need = field_supply_need(self.board, unit, self.skip)?;
+                        let priority = supply_priority(self.board, unit, self.skip)?;
                         (unit.entity != carrier.entity
                             && self.distance(Self::cell(carrier.position), unit.position) == 1)
-                            .then_some((
-                                need,
-                                Reverse(
-                                    u64::from(unit.stats.cost)
-                                        * u64::from(unit.health.unwrap_or(0)),
-                                ),
-                                unit.entity,
-                            ))
+                            .then_some((priority, unit.entity))
                     })
                     .min()?;
                 Some((
                     carrier.entity,
                     AiCommand::Supply {
                         target_pos: carrier.position,
-                        target_entity: target.2,
+                        target_entity: target.1,
                     },
                 ))
             })

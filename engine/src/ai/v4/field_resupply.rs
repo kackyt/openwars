@@ -2,14 +2,16 @@
 use crate::ai::command::AiCommand;
 use crate::ai::context::board::{BoardUnit, PlayerBoard};
 use crate::ai::v4::artillery_ferry::{
-    field_supply_need, is_artillery_carrier, reserved_carriers, stops, travel_costs,
+    field_supply_need, is_artillery_carrier, is_ferried_gun, reserved_carriers, stops, supply_need,
+    supply_priority, travel_costs,
 };
 use crate::ai::v4::maritime::threat::ThreatMap;
 use crate::collections::{HashMap, HashSet};
-use crate::components::{GridPosition, Health, PlayerId};
+use crate::components::{
+    ActionCompleted, Ammo, Faction, Fuel, GridPosition, Health, PlayerId, Transporting, UnitStats,
+};
 use crate::resources::{DamageChart, MatchState};
 use bevy_ecs::prelude::*;
-use std::cmp::Reverse;
 
 /// 手番内は最初に決めた車両と補給対象の対応を維持する。
 #[derive(Resource)]
@@ -17,6 +19,95 @@ struct FieldResupplyAssignments {
     player: PlayerId,
     turn: u32,
     targets: HashMap<Entity, Entity>,
+}
+
+/// 盤面を構築する前に、補給対象と補給車の両方が存在するか調べる。
+fn has_candidates(world: &mut World, player: PlayerId, skip: &HashSet<Entity>) -> bool {
+    let mut query = world.query::<(
+        Entity,
+        &Faction,
+        &UnitStats,
+        &Health,
+        &ActionCompleted,
+        Option<&Fuel>,
+        Option<&Ammo>,
+        Option<&Transporting>,
+        &GridPosition,
+    )>();
+    let mut has_target = false;
+    let mut has_truck = false;
+    for (entity, faction, stats, hp, done, fuel, ammo, transported, pos) in query.iter(world) {
+        if faction.0 != player
+            || done.0
+            || hp.current == 0
+            || skip.contains(&entity)
+            || transported.is_some()
+            || pos.x >= 9999
+        {
+            continue;
+        }
+        has_truck |= is_artillery_carrier(stats)
+            && stats.can_supply
+            && fuel.is_some_and(|fuel| fuel.current > 0);
+        has_target |= !is_ferried_gun(stats)
+            && crate::systems::supply::is_suppliable_unit_type(stats.unit_type)
+            && supply_need(
+                stats,
+                fuel.map(|fuel| fuel.current),
+                ammo.map(|ammo| (ammo.ammo1, ammo.ammo2)),
+            )
+            .is_some();
+        if has_target && has_truck {
+            return true;
+        }
+    }
+    false
+}
+
+/// 割当先が行動済み・消滅・補給済みなら盤面観測前に解除する。
+fn prune_assignments(
+    world: &mut World,
+    player: PlayerId,
+    turn: u32,
+    skip: &HashSet<Entity>,
+) -> Option<bool> {
+    let assignments = world.get_resource::<FieldResupplyAssignments>()?;
+    if assignments.player != player || assignments.turn != turn {
+        return None;
+    }
+    let invalid = assignments
+        .targets
+        .iter()
+        .filter_map(|(&truck, &target)| {
+            let available = |entity| {
+                world.get::<Faction>(entity).is_some_and(|f| f.0 == player)
+                    && world
+                        .get::<ActionCompleted>(entity)
+                        .is_some_and(|done| !done.0)
+                    && world.get::<Health>(entity).is_some_and(|hp| hp.current > 0)
+                    && !skip.contains(&entity)
+            };
+            let needed = world.get::<UnitStats>(target).is_some_and(|stats| {
+                supply_need(
+                    stats,
+                    world.get::<Fuel>(target).map(|fuel| fuel.current),
+                    world
+                        .get::<Ammo>(target)
+                        .map(|ammo| (ammo.ammo1, ammo.ammo2)),
+                )
+                .is_some()
+            });
+            let truck_fueled = world
+                .get::<Fuel>(truck)
+                .is_some_and(|fuel| fuel.current > 0);
+            (!(available(truck) && available(target) && needed && truck_fueled)).then_some(truck)
+        })
+        .collect::<Vec<_>>();
+    let mut assignments = world.resource_mut::<FieldResupplyAssignments>();
+    for truck in invalid {
+        assignments.targets.remove(&truck);
+    }
+    Some(!assignments.targets.is_empty())
 }
 
 /// 各補給対象に対して車両が進める安全な手と残り経路を求める。
@@ -94,6 +185,20 @@ pub(crate) fn decide_field_resupply(
     let turn = world
         .get_resource::<MatchState>()
         .map_or(0, |state| state.current_turn_number.0);
+    // 一度確定した割当が尽きた手番は、以後盤面を観測しない。
+    match prune_assignments(world, player, turn, skip) {
+        Some(false) => return None,
+        Some(true) => {}
+        None if !has_candidates(world, player, skip) => {
+            world.insert_resource(FieldResupplyAssignments {
+                player,
+                turn,
+                targets: HashMap::default(),
+            });
+            return None;
+        }
+        None => {}
+    }
     let reserved = reserved_carriers(world, player, skip);
     let board = PlayerBoard::observe(world, player);
     let chart = world
@@ -119,27 +224,23 @@ pub(crate) fn decide_field_resupply(
     if needs_initial {
         let mut pairs = Vec::new();
         for target in &board.units {
-            let Some(need) = field_supply_need(&board, target, skip) else {
+            let Some(priority) = supply_priority(&board, target, skip) else {
                 continue;
             };
-            let hp = world.get::<Health>(target.entity);
-            let value = hp.map_or(0, |hp| {
-                u64::from(target.stats.cost) * u64::from(hp.current) / u64::from(hp.max.max(1))
-            });
             for truck in board
                 .units
                 .iter()
                 .filter(|unit| eligible_truck(unit) && unit.entity != target.entity)
             {
                 if let Some((arrival, _)) = action_for(&board, &threat, truck, target) {
-                    pairs.push((need, Reverse(value), arrival, target.entity, truck.entity));
+                    pairs.push((priority, arrival, target.entity, truck.entity));
                 }
             }
         }
         pairs.sort_unstable();
         let mut targets = HashMap::default();
         let mut assigned_targets = HashSet::default();
-        for (_, _, _, target, truck) in pairs {
+        for (_, _, target, truck) in pairs {
             if !targets.contains_key(&truck) && assigned_targets.insert(target) {
                 targets.insert(truck, target);
             }

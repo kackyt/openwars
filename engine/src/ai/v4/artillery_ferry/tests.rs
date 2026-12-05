@@ -182,6 +182,40 @@ fn truck_next_to_an_engaged_gun_stays_instead_of_fetching_another() {
 }
 
 #[test]
+fn tender_ranks_targets_by_health_fraction() {
+    let mut world = naval_world(&["................", "................"]);
+    let truck = spawn(&mut world, 1, UnitType::SupplyTruck, 9, 0);
+    let gun = spawn(&mut world, 1, UnitType::Artillery, 8, 0);
+    world.get_mut::<ActionCompleted>(gun).unwrap().0 = true;
+    let weaker = spawn(&mut world, 1, UnitType::Tank, 10, 0);
+    world
+        .get_mut::<crate::components::Fuel>(weaker)
+        .unwrap()
+        .current = 0;
+    world
+        .get_mut::<crate::components::Health>(weaker)
+        .unwrap()
+        .current = 70;
+    let stronger = spawn(&mut world, 1, UnitType::Tank, 9, 1);
+    world
+        .get_mut::<crate::components::Fuel>(stronger)
+        .unwrap()
+        .current = 0;
+    *world
+        .get_mut::<crate::components::Health>(stronger)
+        .unwrap() = crate::components::Health {
+        current: 50,
+        max: 50,
+    };
+    spawn(&mut world, 2, UnitType::HeavySpGun, 2, 0);
+    let (entity, command) = decide(&mut world).unwrap();
+    assert_eq!(entity, truck);
+    assert!(
+        matches!(command, AiCommand::Supply { target_entity, .. } if target_entity == stronger)
+    );
+}
+
+#[test]
 fn tender_resupplies_adjacent_stranded_tank_without_moving() {
     let mut world = line_world();
     let truck = spawn(&mut world, 1, UnitType::SupplyTruck, 9, 0);
