@@ -7,11 +7,11 @@
 //! - `FRT` … 補給輸送車ごとの状態（同上）。`INIT` では砲台運搬の拘束理由と、野戦補給で使えるか。
 //! - `FRA` … 野戦補給の対象ごとの割り当て結果（割り当てた車両と到着見込み、または届かない理由）。
 //! - `FRC` … 補給輸送車へ出した命令（野戦補給の全命令と、砲台運搬の Supply 命令）。
-use super::action_for;
+use super::{action_for, stop_costs};
 use crate::ai::command::AiCommand;
 use crate::ai::context::board::{BoardUnit, PlayerBoard};
 use crate::ai::v4::artillery_ferry::{
-    field_supply_need, is_artillery_carrier, is_ferried_gun, stops, supply_need, travel_costs,
+    field_supply_need, is_artillery_carrier, is_ferried_gun, supply_need, travel_costs,
 };
 use crate::ai::v4::maritime::threat::ThreatMap;
 use crate::collections::{HashMap, HashSet};
@@ -112,13 +112,13 @@ fn enemy_distance(board: &PlayerBoard, unit: &BoardUnit) -> u32 {
         .unwrap_or(u32::MAX)
 }
 
-/// 自軍部隊と補給輸送車の状態を出す。`reserved` は INIT のときだけ渡す。
+/// 自軍部隊と補給輸送車の状態を出す。`roles` は INIT のときだけ渡す。
 fn dump_units(
     board: &PlayerBoard,
     phase: &str,
     turn: u32,
     skip: &HashSet<Entity>,
-    reserved: Option<&HashMap<Entity, &'static str>>,
+    roles: Option<&HashMap<Entity, super::SupplyTruckRole>>,
     eligible: &dyn Fn(&BoardUnit) -> bool,
 ) {
     let player = board.player.0;
@@ -154,8 +154,10 @@ fn dump_units(
             let cargo = unit
                 .cargo
                 .map_or("-".to_owned(), |c| format!("{}/{}", c.loaded, c.max));
-            let reserved_label = reserved.map_or("?", |reserved| {
-                reserved.get(&unit.entity).copied().unwrap_or("no")
+            let reserved_label = roles.map_or("?", |roles| {
+                roles
+                    .get(&unit.entity)
+                    .map_or("no", |role| role.reserved_label())
             });
             eprintln!(
                 "FRT {phase} T{turn} P{player} id={} pos=({},{}) fuel={}/{} acted={} skip={} deployed={} cargo={cargo} \
@@ -186,8 +188,11 @@ fn need_label(need: Option<crate::ai::v4::artillery_ferry::SupplyNeed>) -> &'sta
 }
 
 /// 割り当てに使えない理由（[`action_for`] が None を返した場合の内訳）。
-/// "no_safe_stop" は止まれる安全なマスが1つも無い、"no_path" は対象の隣まで経路が無い
-/// （探索範囲の外を含む）、"no_safe_progress" は経路はあるが近づける安全なマスが無い。
+/// - "no_safe_stop": 止まれる安全なマスが1つも無い
+/// - "target_mobile": 今手番に届かず、対象が自力で動けるため待機追尾しない
+/// - "no_path": 対象の隣まで経路が無い（探索範囲の外を含む）
+/// - "low_truck_fuel": 近づく安全なマスはあるが、輸送車の燃料が補給位置まで足りない
+/// - "no_safe_progress": 経路はあるが近づける安全なマスが無い
 fn infeasible_reason(
     board: &PlayerBoard,
     threat: &ThreatMap<'_>,
@@ -197,12 +202,15 @@ fn infeasible_reason(
     let occupancy = board.occupancy();
     let current = (truck.position.x, truck.position.y);
     let hp = truck.health.unwrap_or(0);
-    let safe = stops(board, &occupancy, truck)
+    let safe = stop_costs(board, &occupancy, truck)
         .into_iter()
-        .filter(|cell| threat.damage_hp(truck, *cell) < hp)
+        .filter(|(cell, _)| threat.damage_hp(truck, *cell) < hp)
         .collect::<Vec<_>>();
     if safe.is_empty() {
         return "no_safe_stop";
+    }
+    if target.fuel != Some(0) {
+        return "target_mobile";
     }
     let mut costs = HashMap::<(usize, usize), u32>::default();
     for goal in board.map.get_adjacent(target.position.x, target.position.y) {
@@ -213,8 +221,21 @@ fn infeasible_reason(
                 .or_insert(cost);
         }
     }
-    if !costs.contains_key(&current) {
+    let Some(&previous) = costs.get(&current) else {
         return "no_path";
+    };
+    let truck_fuel = truck.fuel.unwrap_or(truck.stats.max_fuel);
+    let has_progress = safe
+        .iter()
+        .any(|(cell, _)| *cell != current && costs.get(cell).is_some_and(|&cost| cost < previous));
+    let has_fueled_progress = safe.iter().any(|(cell, step_cost)| {
+        *cell != current
+            && costs.get(cell).is_some_and(|&cost| {
+                cost < previous && step_cost.saturating_add(cost) <= truck_fuel
+            })
+    });
+    if has_progress && !has_fueled_progress {
+        return "low_truck_fuel";
     }
     "no_safe_progress"
 }
@@ -226,12 +247,12 @@ pub(crate) fn initial(
     threat: Option<&ThreatMap<'_>>,
     turn: u32,
     skip: &HashSet<Entity>,
-    reserved: &HashMap<Entity, &'static str>,
+    roles: &HashMap<Entity, super::SupplyTruckRole>,
     eligible: &dyn Fn(&BoardUnit) -> bool,
     assignment: Option<&HashMap<Entity, Entity>>,
 ) {
     let player = board.player.0;
-    dump_units(board, "INIT", turn, skip, Some(reserved), eligible);
+    dump_units(board, "INIT", turn, skip, Some(roles), eligible);
     let trucks = board
         .units
         .iter()
@@ -318,12 +339,14 @@ pub(crate) fn initial(
         };
         eprintln!(
             "FRA T{turn} P{player} target={} result=unassigned reason={reason} eligible_trucks={} feasible={feasible} \
-             no_safe_stop={} no_path={} no_safe_progress={} nearest_d={nearest}",
+             no_safe_stop={} no_path={} no_safe_progress={} nearest_d={nearest} target_mobile={} low_truck_fuel={}",
             target.entity.to_bits(),
             trucks.len(),
             reasons.get("no_safe_stop").copied().unwrap_or(0),
             reasons.get("no_path").copied().unwrap_or(0),
             reasons.get("no_safe_progress").copied().unwrap_or(0),
+            reasons.get("target_mobile").copied().unwrap_or(0),
+            reasons.get("low_truck_fuel").copied().unwrap_or(0),
         );
     }
 }
@@ -365,7 +388,11 @@ pub(crate) fn initial_without_candidates(
         return;
     }
     let turn = current_turn(world);
-    let reserved = crate::ai::v4::artillery_ferry::reserved_carrier_reasons(world, player, skip);
+    let artillery_roles = crate::ai::v4::artillery_ferry::carrier_roles(world, player, skip);
+    let roles = artillery_roles
+        .into_iter()
+        .map(|(entity, role)| (entity, super::SupplyTruckRole::from(role)))
+        .collect::<HashMap<_, _>>();
     let board = PlayerBoard::observe(world, player);
     let eligible = |unit: &BoardUnit| {
         unit.owner == player
@@ -376,7 +403,9 @@ pub(crate) fn initial_without_candidates(
             && unit.fuel.is_some_and(|fuel| fuel > 0)
             && unit.health.is_some_and(|hp| hp > 0)
             && !skip.contains(&unit.entity)
-            && !reserved.contains_key(&unit.entity)
+            && roles
+                .get(&unit.entity)
+                .is_none_or(|role| !role.is_artillery_task())
     };
-    initial(&board, None, turn, skip, &reserved, &eligible, None);
+    initial(&board, None, turn, skip, &roles, &eligible, None);
 }

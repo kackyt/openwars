@@ -2,8 +2,8 @@
 use crate::ai::command::AiCommand;
 use crate::ai::context::board::{BoardUnit, PlayerBoard};
 use crate::ai::v4::artillery_ferry::{
-    field_supply_need, is_artillery_carrier, is_ferried_gun, raw_supply_priority,
-    reserved_carriers, stops, supply_need, supply_priority, travel_costs,
+    ArtilleryCarrierRole, carrier_roles, field_supply_need, is_artillery_carrier, is_ferried_gun,
+    raw_supply_priority, supply_need, supply_priority, travel_costs,
 };
 use crate::ai::v4::maritime::threat::ThreatMap;
 use crate::collections::{HashMap, HashSet};
@@ -11,7 +11,56 @@ use crate::components::{
     ActionCompleted, Ammo, Faction, Fuel, GridPosition, Health, PlayerId, Transporting, UnitStats,
 };
 use crate::resources::{DamageChart, MatchState};
+use crate::systems::movement::{OccupantInfo, calculate_reachable_tile_costs};
 use bevy_ecs::prelude::*;
+
+/// 補給輸送車に手番ごとに割り当てる役割。
+///
+/// 砲台の輸送・補給（`Artillery*`）を最優先で確保し、その任務を持たない余力車両にだけ
+/// 他ユニットへの野戦補給（`FieldResupply`）を割り当てる。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SupplyTruckRole {
+    /// 砲台を積載して運搬中。
+    ArtilleryLoaded,
+    /// 交戦中の砲台に付き添い、補給・撤収に備える。
+    ArtilleryTender,
+    /// 移動が必要な砲台を迎えに行く。
+    ArtilleryMeet,
+    /// 砲台運搬に拘束されていない余力車両として野戦補給を担当する。
+    FieldResupply { target: Entity },
+    /// どの任務にも割り当てられていない待機状態。
+    Idle,
+}
+
+impl From<ArtilleryCarrierRole> for SupplyTruckRole {
+    fn from(role: ArtilleryCarrierRole) -> Self {
+        match role {
+            ArtilleryCarrierRole::Loaded => Self::ArtilleryLoaded,
+            ArtilleryCarrierRole::Tender => Self::ArtilleryTender,
+            ArtilleryCarrierRole::Meet => Self::ArtilleryMeet,
+        }
+    }
+}
+
+impl SupplyTruckRole {
+    /// 砲台の輸送・補給任務に拘束されているか。
+    pub(crate) fn is_artillery_task(self) -> bool {
+        matches!(
+            self,
+            Self::ArtilleryLoaded | Self::ArtilleryTender | Self::ArtilleryMeet
+        )
+    }
+
+    /// 診断トレース（`FRT`）の `reserved=` 欄に出力するラベル。
+    pub(crate) fn reserved_label(self) -> &'static str {
+        match self {
+            Self::ArtilleryLoaded => ArtilleryCarrierRole::Loaded.trace_label(),
+            Self::ArtilleryTender => ArtilleryCarrierRole::Tender.trace_label(),
+            Self::ArtilleryMeet => ArtilleryCarrierRole::Meet.trace_label(),
+            Self::FieldResupply { .. } | Self::Idle => "no",
+        }
+    }
+}
 
 /// 手番内は最初に決めた車両と補給対象の対応を維持する。
 #[derive(Resource)]
@@ -153,6 +202,29 @@ pub(crate) fn ride_along_supply(
     }
 }
 
+/// 部隊が今手番に停止できる現在地または空きセルと、そこまでの移動コストを返す。
+pub(super) fn stop_costs(
+    board: &PlayerBoard,
+    occupancy: &HashMap<(usize, usize), OccupantInfo>,
+    unit: &BoardUnit,
+) -> Vec<((usize, usize), u32)> {
+    let current = (unit.position.x, unit.position.y);
+    calculate_reachable_tile_costs(
+        &board.map,
+        occupancy,
+        current,
+        unit.stats.movement_type,
+        unit.stats.max_movement,
+        unit.fuel.unwrap_or(unit.stats.max_fuel),
+        unit.owner,
+        unit.stats.unit_type,
+        &board.registry,
+    )
+    .into_iter()
+    .filter(|(cell, _)| *cell == current || !occupancy.contains_key(cell))
+    .collect()
+}
+
 /// 各補給対象に対して車両が進める安全な手と残り経路を求める。
 fn action_for(
     board: &PlayerBoard,
@@ -163,22 +235,22 @@ fn action_for(
     let occupancy = board.occupancy();
     let current = (truck.position.x, truck.position.y);
     let hp = truck.health.unwrap_or(0);
-    let safe = stops(board, &occupancy, truck)
+    let safe = stop_costs(board, &occupancy, truck)
         .into_iter()
-        .filter_map(|cell| {
+        .filter_map(|(cell, step_cost)| {
             let damage = threat.damage_hp(truck, cell);
-            (damage < hp).then_some((cell, damage))
+            (damage < hp).then_some((cell, step_cost, damage))
         })
         .collect::<Vec<_>>();
-    if let Some((cell, _)) = safe
+    if let Some((cell, _, _)) = safe
         .iter()
-        .filter(|(cell, _)| {
+        .filter(|(cell, _, _)| {
             board
                 .map
                 .distance(cell.0, cell.1, target.position.x, target.position.y)
                 == 1
         })
-        .min_by_key(|(cell, damage)| (*damage, *cell))
+        .min_by_key(|(cell, _, damage)| (*damage, *cell))
     {
         return Some((
             0,
@@ -191,6 +263,11 @@ fn action_for(
             },
         ));
     }
+    // 今手番に隣接補給できないとき、まだ自力で動ける対象を複数ターンかけて追いかけない。
+    if target.fuel != Some(0) {
+        return None;
+    }
+    let truck_fuel = truck.fuel.unwrap_or(truck.stats.max_fuel);
     let mut costs = HashMap::<(usize, usize), u32>::default();
     for goal in board.map.get_adjacent(target.position.x, target.position.y) {
         for (cell, cost) in travel_costs(board, &occupancy, truck, goal) {
@@ -200,12 +277,13 @@ fn action_for(
                 .or_insert(cost);
         }
     }
-    let previous = costs.get(&current).copied().unwrap_or(u32::MAX);
+    let previous = costs.get(&current).copied()?;
     let (cell, remaining, _) = safe
         .into_iter()
-        .filter_map(|(cell, damage)| {
+        .filter_map(|(cell, step_cost, damage)| {
             let cost = costs.get(&cell).copied()?;
-            (cell != current && cost < previous).then_some((cell, cost, damage))
+            (cell != current && cost < previous && step_cost.saturating_add(cost) <= truck_fuel)
+                .then_some((cell, cost, damage))
         })
         .min_by_key(|(cell, cost, damage)| (*cost, *damage, *cell))?;
     Some((
@@ -244,13 +322,7 @@ pub(crate) fn decide_field_resupply(
         }
         None => {}
     }
-    let reserved = reserved_carriers(world, player, skip);
-    // 診断（既定では無効）: 拘束理由は割当を作る最初の呼び出しでだけ求める。
-    let trace_reasons = (trace::enabled()
-        && world
-            .get_resource::<FieldResupplyAssignments>()
-            .is_none_or(|assignments| assignments.player != player || assignments.turn != turn))
-    .then(|| crate::ai::v4::artillery_ferry::reserved_carrier_reasons(world, player, skip));
+    let artillery_roles = carrier_roles(world, player, skip);
     let board = PlayerBoard::observe(world, player);
     let chart = world
         .get_resource::<DamageChart>()
@@ -258,6 +330,23 @@ pub(crate) fn decide_field_resupply(
         .unwrap_or_default();
     let occupancy = board.occupancy();
     let threat = ThreatMap::new(&board, &chart, &occupancy, player);
+    let mut truck_roles = board
+        .units
+        .iter()
+        .filter(|unit| {
+            unit.owner == player
+                && unit.is_deployed()
+                && is_artillery_carrier(&unit.stats)
+                && unit.stats.can_supply
+        })
+        .map(|unit| {
+            let role = artillery_roles
+                .get(&unit.entity)
+                .copied()
+                .map_or(SupplyTruckRole::Idle, SupplyTruckRole::from);
+            (unit.entity, role)
+        })
+        .collect::<HashMap<_, _>>();
     let eligible_truck = |unit: &BoardUnit| {
         unit.owner == player
             && unit.is_deployed()
@@ -267,7 +356,7 @@ pub(crate) fn decide_field_resupply(
             && unit.fuel.is_some_and(|fuel| fuel > 0)
             && unit.health.is_some_and(|hp| hp > 0)
             && !skip.contains(&unit.entity)
-            && !reserved.contains(&unit.entity)
+            && !artillery_roles.contains_key(&unit.entity)
     };
     let needs_initial = world
         .get_resource::<FieldResupplyAssignments>()
@@ -294,15 +383,16 @@ pub(crate) fn decide_field_resupply(
         for (_, _, target, truck) in pairs {
             if !targets.contains_key(&truck) && assigned_targets.insert(target) {
                 targets.insert(truck, target);
+                truck_roles.insert(truck, SupplyTruckRole::FieldResupply { target });
             }
         }
-        if let Some(reasons) = &trace_reasons {
+        if trace::enabled() {
             trace::initial(
                 &board,
                 Some(&threat),
                 turn,
                 skip,
-                reasons,
+                &truck_roles,
                 &eligible_truck,
                 Some(&targets),
             );

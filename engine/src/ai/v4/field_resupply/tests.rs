@@ -162,7 +162,7 @@ fn no_suicidal_stop_is_selected() {
         .iter()
         .find(|unit| unit.entity == truck)
         .unwrap();
-    let damages = stops(&board, &occupancy, unit)
+    let damages = crate::ai::v4::artillery_ferry::stops(&board, &occupancy, unit)
         .into_iter()
         .map(|cell| (cell, threat.damage_hp(unit, cell)))
         .collect::<Vec<_>>();
@@ -193,4 +193,47 @@ fn spare_truck_supplies_while_other_fetches_gun() {
     assert!(
         matches!(decide_field_resupply(&mut world, PlayerId(1), &HashSet::default()), Some((entity, AiCommand::Supply { target_entity, .. })) if entity == spare && target_entity == tank)
     );
+}
+
+#[test]
+fn truck_without_enough_fuel_to_reach_target_is_not_dispatched() {
+    let mut world = naval_world(&["................"]);
+    let truck = spawn(&mut world, 1, UnitType::SupplyTruck, 1, 0);
+    let tank = spawn(&mut world, 1, UnitType::Tank, 8, 0);
+    world.get_mut::<Fuel>(tank).unwrap().current = 0;
+    // (1,0) から補給位置 (7,0) までコスト 6。燃料 1 では途中で立ち往生するため割り当てない。
+    world.get_mut::<Fuel>(truck).unwrap().current = 1;
+    assert!(decide_field_resupply(&mut world, PlayerId(1), &HashSet::default()).is_none());
+    // 燃料 6 あれば補給位置まで到達できるため前進する。
+    world.remove_resource::<FieldResupplyAssignments>();
+    world.get_mut::<Fuel>(truck).unwrap().current = 6;
+    assert!(matches!(
+        decide_field_resupply(&mut world, PlayerId(1), &HashSet::default()),
+        Some((entity, AiCommand::Wait { .. })) if entity == truck
+    ));
+}
+
+#[test]
+fn distant_truck_does_not_chase_moving_low_fuel_target() {
+    let mut world = naval_world(&["................"]);
+    spawn(&mut world, 1, UnitType::SupplyTruck, 1, 0);
+    let tank = spawn(&mut world, 1, UnitType::Tank, 12, 0);
+    // 燃料 1 は LowFuel だが、今手番に届かず対象が自力で動けるため追いかけない。
+    world.get_mut::<Fuel>(tank).unwrap().current = 1;
+    assert!(decide_field_resupply(&mut world, PlayerId(1), &HashSet::default()).is_none());
+}
+
+#[test]
+fn artillery_roles_take_priority_over_field_resupply() {
+    let mut world = naval_world(&["................"]);
+    let tender = spawn(&mut world, 1, UnitType::SupplyTruck, 7, 0);
+    spawn(&mut world, 1, UnitType::Artillery, 8, 0);
+    // 砲台の近くに敵がいるため、隣の輸送車は交戦中の砲台の付き添い（Tender）になる。
+    spawn(&mut world, 2, UnitType::Tank, 10, 0);
+    let tank = spawn(&mut world, 1, UnitType::Tank, 6, 0);
+    world.get_mut::<Fuel>(tank).unwrap().current = 0;
+    let roles =
+        crate::ai::v4::artillery_ferry::carrier_roles(&mut world, PlayerId(1), &HashSet::default());
+    assert_eq!(roles.get(&tender), Some(&ArtilleryCarrierRole::Tender));
+    assert!(decide_field_resupply(&mut world, PlayerId(1), &HashSet::default()).is_none());
 }

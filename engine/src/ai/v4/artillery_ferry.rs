@@ -319,42 +319,36 @@ fn with_ferry<R>(
     f(&ferry)
 }
 
-/// 砲台運搬に必要な輸送車を野戦補給に割り当てない。
-pub(crate) fn reserved_carriers(
-    world: &mut World,
-    player: PlayerId,
-    skip: &HashSet<Entity>,
-) -> HashSet<Entity> {
-    with_ferry(world, player, skip, |ferry| ferry.reserved_carriers())
+/// 砲台運搬において補給輸送車に割り当てられる役割（優先度順）。
+///
+/// 1. `Loaded`: 砲台を積載して運搬中（最優先）
+/// 2. `Tender`: 交戦中の砲台に付き添い、補給・撤収に備える
+/// 3. `Meet`: 移動が必要な砲台を迎えに行く（1対1予約）
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum ArtilleryCarrierRole {
+    Loaded,
+    Tender,
+    Meet,
 }
 
-/// 診断用（`OPENWARS_TRACE_FIELD_RESUPPLY`）: 砲台運搬に拘束した輸送車と、その理由。
-/// 集合は [`reserved_carriers`] と同じで、積載中なら "loaded"、交戦中の砲台の付き添いなら
-/// "tender"、それ以外（迎えを待つ砲台と組んだ車両）は "meet" とする。判断には使わない。
-pub(crate) fn reserved_carrier_reasons(
+impl ArtilleryCarrierRole {
+    /// 診断トレース（`FRT`）に出力する役割ラベル。
+    pub(crate) fn trace_label(self) -> &'static str {
+        match self {
+            Self::Loaded => "loaded",
+            Self::Tender => "tender",
+            Self::Meet => "meet",
+        }
+    }
+}
+
+/// 砲台運搬が確保する輸送車と、その役割（`Loaded` → `Tender` → `Meet` の優先順）を返す。
+pub(crate) fn carrier_roles(
     world: &mut World,
     player: PlayerId,
     skip: &HashSet<Entity>,
-) -> HashMap<Entity, &'static str> {
-    with_ferry(world, player, skip, |ferry| {
-        ferry
-            .reserved_carriers()
-            .into_iter()
-            .map(|carrier| {
-                let reason = if ferry.cargo_of.contains_key(&carrier) {
-                    "loaded"
-                } else if ferry
-                    .unit(carrier)
-                    .is_some_and(|unit| ferry.tends_engaged_gun(unit))
-                {
-                    "tender"
-                } else {
-                    "meet"
-                };
-                (carrier, reason)
-            })
-            .collect()
-    })
+) -> HashMap<Entity, ArtilleryCarrierRole> {
+    with_ferry(world, player, skip, |ferry| ferry.carrier_roles())
 }
 
 /// 砲台の進軍路への割り当て（砲台 → 進軍路の要衝）と、これまでに見た砲台。
@@ -1668,24 +1662,26 @@ impl ArtilleryFerry<'_> {
         None
     }
 
-    /// 積載中・付き添い中・迎え担当の車両を重複なく決める。
-    fn reserved_carriers(&self) -> HashSet<Entity> {
-        let mut reserved = self
+    /// 積載中（`Loaded`）・付き添い中（`Tender`）・迎え担当（`Meet`）の車両を優先度順・重複なく決める。
+    fn carrier_roles(&self) -> HashMap<Entity, ArtilleryCarrierRole> {
+        let mut roles = HashMap::default();
+        for carrier in self
             .own()
-            .filter(|carrier| {
-                is_artillery_carrier(&carrier.stats)
-                    && (self.cargo_of.contains_key(&carrier.entity)
-                        || self.tends_engaged_gun(carrier))
-            })
-            .map(|carrier| carrier.entity)
-            .collect::<HashSet<_>>();
+            .filter(|carrier| is_artillery_carrier(&carrier.stats))
+        {
+            if self.cargo_of.contains_key(&carrier.entity) {
+                roles.insert(carrier.entity, ArtilleryCarrierRole::Loaded);
+            } else if self.tends_engaged_gun(carrier) {
+                roles.insert(carrier.entity, ArtilleryCarrierRole::Tender);
+            }
+        }
         let guns = self.idle_guns();
         let mut pairs = self
             .own()
             .filter(|carrier| {
                 is_artillery_carrier(&carrier.stats)
                     && self.has_room(carrier)
-                    && !reserved.contains(&carrier.entity)
+                    && !roles.contains_key(&carrier.entity)
             })
             .flat_map(|carrier| {
                 guns.iter().map(move |gun| {
@@ -1700,16 +1696,16 @@ impl ArtilleryFerry<'_> {
         pairs.sort_unstable();
         let mut paired_guns = HashSet::default();
         for (_, carrier, gun) in pairs {
-            if !reserved.contains(&carrier) && paired_guns.insert(gun) {
-                reserved.insert(carrier);
+            if !roles.contains_key(&carrier) && paired_guns.insert(gun) {
+                roles.insert(carrier, ArtilleryCarrierRole::Meet);
             }
         }
-        reserved
+        roles
     }
 
     /// 4. 空の補給輸送車が、運ぶべき砲台の隣へ迎えに行く。既に隣に迎えが居る砲台は除く。
     fn meet(&self) -> Option<(Entity, AiCommand)> {
-        let reserved = self.reserved_carriers();
+        let roles = self.carrier_roles();
         let pending = self
             .idle_guns()
             .into_iter()
@@ -1730,8 +1726,7 @@ impl ArtilleryFerry<'_> {
                 && self.can_act(unit)
                 && self.has_room(unit)
                 && !self.moved.contains(&unit.entity)
-                && !self.tends_engaged_gun(unit)
-                && reserved.contains(&unit.entity)
+                && roles.get(&unit.entity) == Some(&ArtilleryCarrierRole::Meet)
         }) {
             let hp = carrier.health.unwrap_or(100).max(1);
             // (撃破されない, 砲台が乗れる, 砲台に近い, 被弾が少ない, 座標) が最大の待ち合わせ先。
