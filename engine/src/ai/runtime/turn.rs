@@ -146,6 +146,14 @@ pub(crate) fn execute_turn_step(world: &mut World, player_id: PlayerId) -> Optio
         trace_loaded_carrier_command(world, entity, "ferry", &format!("{command:?}"));
         return Some(issue_transport_command(world, entity, command));
     }
+    // 砲台運搬の担当外の補給輸送車を、消耗した味方へ派遣する（V4）。
+    if step.is_v4
+        && step.tactics == TurnTactics::Standard
+        && let Some((entity, command)) =
+            crate::ai::v4::field_resupply::decide_field_resupply(world, player_id, &step.acted)
+    {
+        return Some(issue_transport_command(world, entity, command));
+    }
     // 両首都が同じ陸塊の盤面では、装甲車が後方の重歩兵を前線の奥の敵の近くまで運ぶ（V4）。
     if step.is_v4
         && step.tactics == TurnTactics::Standard

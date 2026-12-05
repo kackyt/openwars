@@ -625,6 +625,7 @@ pub(crate) fn stops(
 /// 野戦補給の緊急度。燃料切れや主武器の弾切れを先に扱う。
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum SupplyNeed {
+    CriticalLowFuel,
     Critical,
     LowFuel,
 }
@@ -661,14 +662,14 @@ pub(crate) fn field_supply_need(
     {
         return None;
     }
-    if unit.fuel == Some(0)
-        || (unit.stats.max_ammo1 > 0 && unit.ammo.is_some_and(|ammo| ammo.0 == 0))
-    {
-        Some(SupplyNeed::Critical)
-    } else if unit.fuel.is_some_and(|fuel| fuel < unit.stats.max_movement) {
-        Some(SupplyNeed::LowFuel)
-    } else {
-        None
+    let low_fuel = unit.fuel.is_some_and(|fuel| fuel < unit.stats.max_movement);
+    let critical = unit.fuel == Some(0)
+        || (unit.stats.max_ammo1 > 0 && unit.ammo.is_some_and(|ammo| ammo.0 == 0));
+    match (critical, low_fuel) {
+        (true, true) => Some(SupplyNeed::CriticalLowFuel),
+        (true, false) => Some(SupplyNeed::Critical),
+        (false, true) => Some(SupplyNeed::LowFuel),
+        (false, false) => None,
     }
 }
 

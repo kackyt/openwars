@@ -22,6 +22,7 @@ mod candidate;
 mod combat_input;
 mod combat_profile;
 pub mod deployment;
+pub(crate) mod field_resupply;
 pub(crate) mod forming_capture;
 pub(crate) mod ground_lift;
 pub(crate) mod hold_line;

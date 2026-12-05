@@ -1,0 +1,175 @@
+use super::*;
+use crate::ai::v4::maritime::test_support::{load, naval_world, property, spawn};
+use crate::components::{ActionCompleted, Fuel, GridPosition, Health, UnitStats};
+use crate::resources::{DamageChart, UnitType};
+
+#[test]
+fn truck_resupplies_stranded_tank_without_a_gun() {
+    let mut world = naval_world(&["........"]);
+    let truck = spawn(&mut world, 1, UnitType::SupplyTruck, 1, 0);
+    let tank = spawn(&mut world, 1, UnitType::Tank, 3, 0);
+    world.get_mut::<Fuel>(tank).unwrap().current = 0;
+    let result = decide_field_resupply(&mut world, PlayerId(1), &HashSet::default());
+    let Some((
+        entity,
+        AiCommand::Supply {
+            target_pos,
+            target_entity,
+        },
+    )) = result
+    else {
+        panic!("補給命令が必要");
+    };
+    assert_eq!((entity, target_entity), (truck, tank));
+    // 命令発行から移動・補給まで実際のシステムを通し、対象の行動状態を確認する。
+    world.insert_resource(crate::resources::MatchState {
+        current_phase: crate::resources::Phase::Main,
+        ..Default::default()
+    });
+    world.insert_resource(crate::resources::Players(vec![
+        crate::resources::Player::new(1, "P1".into()),
+    ]));
+    world.insert_resource(Events::<crate::events::MoveUnitCommand>::default());
+    world.insert_resource(Events::<crate::events::UnitMovedEvent>::default());
+    world.insert_resource(Events::<crate::events::SupplyUnitCommand>::default());
+    world.insert_resource(Events::<crate::events::UnitSuppliedEvent>::default());
+    crate::ai::runtime::issue::execute_ai_command(
+        &mut world,
+        truck,
+        AiCommand::Supply {
+            target_pos,
+            target_entity,
+        },
+    );
+    let mut schedule = Schedule::default();
+    schedule.add_systems(
+        (
+            crate::systems::movement::move_unit_system,
+            crate::systems::supply::supply_unit_system,
+        )
+            .chain(),
+    );
+    schedule.run(&mut world);
+    assert_eq!(
+        world.get::<Fuel>(tank).unwrap().current,
+        world.get::<UnitStats>(tank).unwrap().max_fuel
+    );
+    assert!(!world.get::<ActionCompleted>(tank).unwrap().0);
+}
+
+#[test]
+fn empty_fuel_precedes_empty_ammo_when_both_are_critical() {
+    let mut world = naval_world(&["........", "........"]);
+    spawn(&mut world, 1, UnitType::SupplyTruck, 2, 0);
+    let stranded = spawn(&mut world, 1, UnitType::Tank, 1, 0);
+    world.get_mut::<Fuel>(stranded).unwrap().current = 0;
+    let costly = spawn(&mut world, 1, UnitType::MdTank, 3, 0);
+    world
+        .get_mut::<crate::components::Ammo>(costly)
+        .unwrap()
+        .ammo1 = 0;
+    assert!(
+        matches!(decide_field_resupply(&mut world, PlayerId(1), &HashSet::default()), Some((_, AiCommand::Supply { target_entity, .. })) if target_entity == stranded)
+    );
+}
+
+#[test]
+fn loaded_truck_is_not_dispatched() {
+    let mut world = naval_world(&["........"]);
+    let truck = spawn(&mut world, 1, UnitType::SupplyTruck, 1, 0);
+    load(&mut world, truck, UnitType::Artillery, 1);
+    let tank = spawn(&mut world, 1, UnitType::Tank, 3, 0);
+    world.get_mut::<Fuel>(tank).unwrap().current = 0;
+    assert!(decide_field_resupply(&mut world, PlayerId(1), &HashSet::default()).is_none());
+}
+
+#[test]
+fn own_city_is_not_a_field_supply_target() {
+    let mut world = naval_world(&["...C...."]);
+    property(&mut world, 1, 3, 0);
+    spawn(&mut world, 1, UnitType::SupplyTruck, 1, 0);
+    let tank = spawn(&mut world, 1, UnitType::Tank, 3, 0);
+    world.get_mut::<Fuel>(tank).unwrap().current = 0;
+    assert!(decide_field_resupply(&mut world, PlayerId(1), &HashSet::default()).is_none());
+}
+
+#[test]
+fn distant_truck_advances_toward_stranded_tank() {
+    let mut world = naval_world(&["...................."]);
+    let truck = spawn(&mut world, 1, UnitType::SupplyTruck, 1, 0);
+    let tank = spawn(&mut world, 1, UnitType::Tank, 12, 0);
+    world.get_mut::<Fuel>(tank).unwrap().current = 0;
+    let result = decide_field_resupply(&mut world, PlayerId(1), &HashSet::default());
+    assert!(
+        matches!(result, Some((entity, AiCommand::Wait { target_pos })) if entity == truck && target_pos.x > 1 && target_pos.x < 12)
+    );
+}
+
+#[test]
+fn fuel_threshold_is_one_full_move() {
+    let mut world = naval_world(&["........"]);
+    spawn(&mut world, 1, UnitType::SupplyTruck, 1, 0);
+    let tank = spawn(&mut world, 1, UnitType::Tank, 3, 0);
+    let movement = world.get::<UnitStats>(tank).unwrap().max_movement;
+    world.get_mut::<Fuel>(tank).unwrap().current = movement;
+    assert!(decide_field_resupply(&mut world, PlayerId(1), &HashSet::default()).is_none());
+    world.get_mut::<Fuel>(tank).unwrap().current = movement - 1;
+    // 初回の割当は手番中に再計算しないため、新たな手番として初期化する。
+    world.remove_resource::<FieldResupplyAssignments>();
+    assert!(
+        matches!(decide_field_resupply(&mut world, PlayerId(1), &HashSet::default()), Some((_, AiCommand::Supply { target_entity, .. })) if target_entity == tank)
+    );
+}
+
+#[test]
+fn no_suicidal_stop_is_selected() {
+    let mut world = naval_world(&["........", "........"]);
+    let truck = spawn(&mut world, 1, UnitType::SupplyTruck, 1, 0);
+    world.get_mut::<Health>(truck).unwrap().current = 1;
+    let tank = spawn(&mut world, 1, UnitType::Tank, 3, 0);
+    world.get_mut::<Fuel>(tank).unwrap().current = 0;
+    spawn(&mut world, 2, UnitType::Tank, 3, 1);
+    let mut chart = DamageChart::new();
+    chart.insert_damage(UnitType::Tank, UnitType::SupplyTruck, 100);
+    world.insert_resource(chart);
+    let board = PlayerBoard::observe(&mut world, PlayerId(1));
+    let occupancy = board.occupancy();
+    let chart = world.resource::<DamageChart>();
+    let threat = ThreatMap::new(&board, chart, &occupancy, PlayerId(1));
+    let unit = board
+        .units
+        .iter()
+        .find(|unit| unit.entity == truck)
+        .unwrap();
+    let damages = stops(&board, &occupancy, unit)
+        .into_iter()
+        .map(|cell| (cell, threat.damage_hp(unit, cell)))
+        .collect::<Vec<_>>();
+    let result = decide_field_resupply(&mut world, PlayerId(1), &HashSet::default());
+    assert!(result.is_none(), "{result:?} 脅威 {damages:?}");
+}
+
+#[test]
+fn spare_truck_supplies_while_other_fetches_gun() {
+    let mut world = naval_world(&["................"]);
+    let fetcher = spawn(&mut world, 1, UnitType::SupplyTruck, 8, 0);
+    let spare = spawn(&mut world, 1, UnitType::SupplyTruck, 2, 0);
+    let tank = spawn(&mut world, 1, UnitType::Tank, 4, 0);
+    world.get_mut::<Fuel>(tank).unwrap().current = 0;
+    spawn(&mut world, 1, UnitType::Artillery, 14, 0);
+    let (entity, command) = crate::ai::v4::artillery_ferry::decide_artillery_ferry(
+        &mut world,
+        PlayerId(1),
+        &HashSet::default(),
+    )
+    .unwrap();
+    assert_eq!(entity, fetcher);
+    let AiCommand::Wait { target_pos } = command else {
+        panic!("砲台を迎えに行くはず")
+    };
+    *world.get_mut::<GridPosition>(fetcher).unwrap() = target_pos;
+    world.get_mut::<ActionCompleted>(fetcher).unwrap().0 = true;
+    assert!(
+        matches!(decide_field_resupply(&mut world, PlayerId(1), &HashSet::default()), Some((entity, AiCommand::Supply { target_entity, .. })) if entity == spare && target_entity == tank)
+    );
+}
