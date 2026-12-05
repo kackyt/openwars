@@ -2,8 +2,8 @@
 use crate::ai::command::AiCommand;
 use crate::ai::context::board::{BoardUnit, PlayerBoard};
 use crate::ai::v4::artillery_ferry::{
-    field_supply_need, is_artillery_carrier, is_ferried_gun, reserved_carriers, stops, supply_need,
-    supply_priority, travel_costs,
+    field_supply_need, is_artillery_carrier, is_ferried_gun, raw_supply_priority,
+    reserved_carriers, stops, supply_need, supply_priority, travel_costs,
 };
 use crate::ai::v4::maritime::threat::ThreatMap;
 use crate::collections::{HashMap, HashSet};
@@ -108,6 +108,49 @@ fn prune_assignments(
         assignments.targets.remove(&truck);
     }
     Some(!assignments.targets.is_empty())
+}
+
+/// 輸送車が決めた待機先を変えず、隣接する味方へついでに補給する。
+pub(crate) fn ride_along_supply(
+    board: &PlayerBoard,
+    skip: &HashSet<Entity>,
+    truck: Entity,
+    command: AiCommand,
+) -> AiCommand {
+    let AiCommand::Wait { target_pos } = command else {
+        return command;
+    };
+    let Some(carrier) = board.units.iter().find(|unit| unit.entity == truck) else {
+        return AiCommand::Wait { target_pos };
+    };
+    if !is_artillery_carrier(&carrier.stats) || !carrier.stats.can_supply {
+        return AiCommand::Wait { target_pos };
+    }
+    let target = board
+        .units
+        .iter()
+        .filter(|unit| {
+            unit.entity != truck
+                && unit.owner == board.player
+                && unit.is_deployed()
+                && unit.action_completed == Some(false)
+                && !skip.contains(&unit.entity)
+                && unit.health.is_some_and(|hp| hp > 0)
+                && crate::systems::supply::is_suppliable_unit_type(unit.stats.unit_type)
+                && board
+                    .map
+                    .distance(target_pos.x, target_pos.y, unit.position.x, unit.position.y)
+                    == 1
+        })
+        .filter_map(|unit| raw_supply_priority(unit).map(|priority| (priority, unit.entity)))
+        .min();
+    match target {
+        Some((_, target_entity)) => AiCommand::Supply {
+            target_pos,
+            target_entity,
+        },
+        None => AiCommand::Wait { target_pos },
+    }
 }
 
 /// 各補給対象に対して車両が進める安全な手と残り経路を求める。
@@ -292,7 +335,12 @@ pub(crate) fn decide_field_resupply(
     pairs.into_iter().find_map(|(truck, target)| {
         let truck = board.units.iter().find(|unit| unit.entity == truck)?;
         let target = board.units.iter().find(|unit| unit.entity == target)?;
-        action_for(&board, &threat, truck, target).map(|(_, command)| (truck.entity, command))
+        action_for(&board, &threat, truck, target).map(|(_, command)| {
+            (
+                truck.entity,
+                ride_along_supply(&board, skip, truck.entity, command),
+            )
+        })
     })
 }
 

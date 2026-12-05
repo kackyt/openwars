@@ -230,7 +230,18 @@ pub(crate) fn decide_artillery_ferry(
             .or_else(|| ferry.tend())
             .or_else(|| ferry.supply_neighbors())
             .or_else(|| ferry.vacate_facility())
-            .or_else(|| ferry.hold());
+            .or_else(|| ferry.hold())
+            .map(|(entity, command)| {
+                (
+                    entity,
+                    crate::ai::v4::field_resupply::ride_along_supply(
+                        ferry.board,
+                        skip,
+                        entity,
+                        command,
+                    ),
+                )
+            });
         if std::env::var("OPENWARS_ARTILLERY_FERRY_DEBUG").is_ok() {
             let guns = ferry
                 .board
@@ -710,7 +721,13 @@ pub(crate) fn supply_priority(
     unit: &BoardUnit,
     skip: &HashSet<Entity>,
 ) -> Option<(SupplyNeed, Reverse<u64>)> {
-    let need = field_supply_need(board, unit, skip)?;
+    field_supply_need(board, unit, skip)?;
+    raw_supply_priority(unit)
+}
+
+/// 拠点や任務による除外前の補給優先度。
+pub(crate) fn raw_supply_priority(unit: &BoardUnit) -> Option<(SupplyNeed, Reverse<u64>)> {
+    let need = supply_need(&unit.stats, unit.fuel, unit.ammo)?;
     let value =
         u64::from(unit.stats.cost) * u64::from(unit.health?) / u64::from(unit.max_health?.max(1));
     Some((need, Reverse(value)))
