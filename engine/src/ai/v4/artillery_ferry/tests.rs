@@ -1019,3 +1019,84 @@ fn unreachable_truck_on_another_island_does_not_steal_meet_role() {
         "同じ陸地の輸送車が砲台へ向かうはず: {command:?}"
     );
 }
+
+#[test]
+fn gun_and_truck_stay_behind_friendly_direct_screen() {
+    let mut world = line_world();
+    // 敵歩兵(x=0)、味方戦車(x=6)、味方補給輸送車(x=10, 砲台積載)。
+    // x=4 は敵歩兵から距離4（砲台射程6内かつ敵脅威0）だが、味方戦車(x=6)より前なので
+    // 砲台を降ろしてはならず、戦車の後ろ(x>=7)へ降ろすか後ろに留まるべき。
+    spawn(&mut world, 2, UnitType::Infantry, 0, 0);
+    spawn(&mut world, 1, UnitType::Tank, 6, 0);
+    let truck = spawn(&mut world, 1, UnitType::SupplyTruck, 10, 0);
+    load(&mut world, truck, UnitType::Artillery, 1);
+
+    let (entity, command) = decide(&mut world).unwrap();
+    assert_eq!(entity, truck);
+    match command {
+        AiCommand::Drop {
+            transport_target_pos,
+            cargo_drop_pos,
+            ..
+        } => {
+            assert!(
+                cargo_drop_pos.x > 6 && transport_target_pos.x > 6,
+                "味方戦車(x=6)より前の最前面へ降下・突出しではいけない: {command:?}"
+            );
+        }
+        AiCommand::Wait { target_pos } => {
+            assert!(
+                target_pos.x > 6,
+                "味方戦車(x=6)より前へ出てはいけない: {target_pos:?}"
+            );
+        }
+        other => panic!("戦車の後ろで展開または待機するはず: {other:?}"),
+    }
+}
+
+#[test]
+fn loaded_truck_prefers_offroad_emplacement_over_road_or_bridge() {
+    let mut world = naval_world(&["H..............H", "................", "................"]);
+    property(&mut world, 2, 0, 0);
+    property(&mut world, 1, 15, 0);
+    let mut map = world.remove_resource::<Map>().unwrap();
+    for x in 1..15 {
+        map.set_terrain(
+            x,
+            1,
+            if x == 8 {
+                Terrain::Bridge
+            } else {
+                Terrain::Road
+            },
+        )
+        .unwrap();
+    }
+    world.insert_resource(map);
+    let mut chart = DamageChart::new();
+    chart.insert_damage(UnitType::Artillery, UnitType::Infantry, 80);
+    world.insert_resource(chart);
+
+    // 敵歩兵(x=2, y=1)、味方戦車(x=5, y=1)、味方補給輸送車(x=10, y=1, 砲台積載)。
+    // y=1 は道路・橋、y=0 / y=2 は平地。道路・橋ではなく脇の平地へ砲台を降ろすべき。
+    spawn(&mut world, 2, UnitType::Infantry, 2, 1);
+    spawn(&mut world, 1, UnitType::Tank, 5, 1);
+    let truck = spawn(&mut world, 1, UnitType::SupplyTruck, 10, 1);
+    load(&mut world, truck, UnitType::Artillery, 1);
+
+    let (entity, command) = decide(&mut world).unwrap();
+    assert_eq!(entity, truck);
+    match command {
+        AiCommand::Drop { cargo_drop_pos, .. } => {
+            let map = world.resource::<Map>();
+            assert!(
+                !matches!(
+                    map.get_terrain(cargo_drop_pos.x, cargo_drop_pos.y),
+                    Some(Terrain::Road | Terrain::Bridge)
+                ),
+                "砲台は狭路の道路・橋上ではなく脇の平地へ降ろすべき: {cargo_drop_pos:?}"
+            );
+        }
+        other => panic!("道路以外の安全マスへ砲台を降ろすはず: {other:?}"),
+    }
+}

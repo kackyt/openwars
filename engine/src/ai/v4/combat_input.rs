@@ -319,17 +319,62 @@ fn collect_production_options(
     });
     // 運ぶ砲台は補給輸送車と組で使うので、計画は組の値段で評価して資金も組の分だけ確保する。
     // 補給輸送車は生産の段で、同じ手番に砲台の隣の施設へ確保した資金で買う。
-    if input.policy == ProductionPolicy::Standard
-        && let Some((_, carrier)) = scan
+    // ただし牽引砲だけでなく自走砲・ロケット砲を含む地上間接ユニット全体の比率を制限し、
+    // 狭路が間接砲で埋まって後続の戦車等を塞ぐことや前線崩壊を防ぐ。
+    const MAX_UNDEPLOYED_FERRIED_GUNS: usize = 2;
+    const MIN_GROUND_INDIRECT_BEFORE_RATIO_CAP: usize = 2;
+    const MIN_DIRECT_UNITS_PER_GROUND_INDIRECT: usize = 3;
+    let is_ground_indirect = |stats: &UnitStats| -> bool {
+        stats.min_range > 1
+            && !matches!(stats.movement_type, MovementType::Air | MovementType::Ship)
+    };
+    if input.policy == ProductionPolicy::Standard {
+        let undeployed_ferried_guns = scan.ferried_units.len();
+        let deployed_ground_indirect = scan
+            .my_units
+            .iter()
+            .filter(|unit| is_ground_indirect(&unit.stats))
+            .count();
+        let total_ground_indirect =
+            deployed_ground_indirect.saturating_add(undeployed_ferried_guns);
+        let direct_ground_units = scan
+            .my_units
+            .iter()
+            .filter(|unit| {
+                unit.stats.min_range <= 1
+                    && unit.stats.max_cargo == 0
+                    && !matches!(
+                        unit.stats.movement_type,
+                        MovementType::Air | MovementType::Ship
+                    )
+            })
+            .count();
+        let has_non_indirect_option = options
+            .iter()
+            .any(|option| !is_ground_indirect(&option.stats));
+        let suppress_ground_indirect = has_non_indirect_option
+            && total_ground_indirect >= MIN_GROUND_INDIRECT_BEFORE_RATIO_CAP
+            && direct_ground_units
+                < total_ground_indirect
+                    .saturating_add(1)
+                    .saturating_mul(MIN_DIRECT_UNITS_PER_GROUND_INDIRECT);
+        let suppress_ferried_gun =
+            undeployed_ferried_guns >= MAX_UNDEPLOYED_FERRIED_GUNS || suppress_ground_indirect;
+        if suppress_ground_indirect {
+            options.retain(|option| !is_ground_indirect(&option.stats));
+        } else if suppress_ferried_gun {
+            options.retain(|option| !crate::ai::v4::artillery_ferry::is_ferried_gun(&option.stats));
+        } else if let Some((_, carrier)) = scan
             .available_types
             .iter()
             .find(|(_, stats)| crate::ai::v4::artillery_ferry::is_artillery_carrier(stats))
-    {
-        for option in options
-            .iter_mut()
-            .filter(|option| crate::ai::v4::artillery_ferry::is_ferried_gun(&option.stats))
         {
-            option.purchase.cost = option.stats.cost.saturating_add(carrier.cost);
+            for option in options
+                .iter_mut()
+                .filter(|option| crate::ai::v4::artillery_ferry::is_ferried_gun(&option.stats))
+            {
+                option.purchase.cost = option.stats.cost.saturating_add(carrier.cost);
+            }
         }
     }
     for option in &mut options {

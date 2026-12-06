@@ -328,6 +328,42 @@ pub(crate) fn capital_route_waypoint(
     capital_route_tactical_target(world, player_id, entity).flatten()
 }
 
+/// DAG所属を保ったまま、回復だけは一時的に通常の修理経路へ委ねるHP閾値。
+pub(in crate::ai::v4) const CAPITAL_ROUTE_RECOVERY_HP_THRESHOLD: u32 = 70;
+
+/// 前線接触時に攻撃・展開窓として扱うSquadの現在位置・焦点情報。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct CapitalRouteCombatWindow {
+    /// 現在担当しているNodeの焦点（橋未通過なら橋出口、それ以外はNodeのanchor）。
+    pub(crate) focus: GridPosition,
+    /// `Advance` フェーズ（前衛）であるか。`false` は `Stage`（待機線）を表す。
+    pub(crate) is_advance: bool,
+}
+
+/// 前線接触時の局地戦闘参加や脇展開を許可するための、現在の焦点と役割を返す。
+///
+/// 回復中・`Hold`/`Supply`・DAG外のユニットは `None` を返す。
+pub(crate) fn capital_route_combat_window(
+    world: &World,
+    player_id: PlayerId,
+    entity: Entity,
+) -> Option<CapitalRouteCombatWindow> {
+    if capital_route_is_recovering(world, player_id, entity) {
+        return None;
+    }
+    let commitment = capital_route_commitment_for_entity(world, player_id, entity)?;
+    let is_advance = match commitment.phase {
+        CapitalRouteExecutionPhase::Advance => true,
+        CapitalRouteExecutionPhase::Stage => false,
+        CapitalRouteExecutionPhase::Hold | CapitalRouteExecutionPhase::Supply => return None,
+    };
+    let focus = commitment
+        .crossing_exit
+        .filter(|_| !commitment.crossed)
+        .unwrap_or(commitment.target_anchor);
+    Some(CapitalRouteCombatWindow { focus, is_advance })
+}
+
 /// DAG所属を保ったまま、回復だけは一時的に通常の修理経路へ委ねるかを返す。
 ///
 /// Recover Entity に古いSquad目標を与えると、修理拠点ではなく横の占領目標へ戻って
@@ -342,7 +378,7 @@ pub(crate) fn capital_route_is_recovering(
     capital_route_commitment_for_entity(world, player_id, entity).is_some()
         && world
             .get::<Health>(entity)
-            .is_some_and(|health| health.current < 70)
+            .is_some_and(|health| health.current < CAPITAL_ROUTE_RECOVERY_HP_THRESHOLD)
 }
 
 /// DAG所属Entityが指定地点を占領してよいかを返す。

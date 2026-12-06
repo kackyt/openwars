@@ -720,6 +720,69 @@ fn candidate_tiles(
             })
             .collect()
     };
+    if let Some(advance_dest) = route.advance_destination
+        && let Some(window) = crate::ai::v4::capital_route::tactical::capital_route_combat_window(
+            world,
+            tactical.player_id,
+            unit.entity,
+        )
+    {
+        // 前線焦点の近傍にいる敵への攻撃可能セルを、Advance/Stage 双方へ開放する。
+        // 無関係な後方・別枝の敵への逸脱は防ぎつつ、狭路での同時攻撃・砲撃参加を可能にする。
+        let attack_window = crate::ai::v4::capital_route::model::CAPITAL_ROUTE_REGION_RADIUS
+            .saturating_add(unit.stats.max_range);
+        let frontline_enemies = tactical
+            .action_targets
+            .units()
+            .iter()
+            .filter(|enemy| {
+                enemy.faction != tactical.player_id
+                    && !enemy.is_transporting
+                    && tactical.map.distance(
+                        window.focus.x,
+                        window.focus.y,
+                        enemy.position.x,
+                        enemy.position.y,
+                    ) <= attack_window
+            })
+            .map(|enemy| enemy.entity)
+            .collect::<HashSet<_>>();
+        if !frontline_enemies.is_empty() {
+            tiles.extend(reachable.iter().copied().filter(|&(x, y)| {
+                tactical
+                    .action_targets
+                    .action_targets_at(
+                        unit.entity,
+                        &unit.stats,
+                        GridPosition { x, y },
+                        (x, y) != origin,
+                    )
+                    .attackable_targets
+                    .iter()
+                    .any(|target| frontline_enemies.contains(target))
+            }));
+        }
+
+        // 前衛（Advance）が一本道で塞がれている場合、前線接触帯では焦点へ近づく（または維持する）
+        // 空きセルへの脇展開を許可し、後続が詰まって動けなくなるのを防ぐ。
+        let dest = (advance_dest.x, advance_dest.y);
+        let destination_blocked = dest == origin || tactical.occupancy.contains_key(&dest);
+        let origin_focus_distance =
+            tactical
+                .map
+                .distance(origin.0, origin.1, window.focus.x, window.focus.y);
+        let expand_window =
+            crate::ai::v4::capital_route::model::CAPITAL_ROUTE_REGION_RADIUS.saturating_add(2);
+        if window.is_advance && destination_blocked && origin_focus_distance <= expand_window {
+            tiles.extend(reachable.iter().copied().filter(|&(x, y)| {
+                !tactical.occupancy.contains_key(&(x, y))
+                    && tactical.map.distance(x, y, window.focus.x, window.focus.y)
+                        <= origin_focus_distance
+            }));
+        }
+        tiles.sort_unstable();
+        tiles.dedup();
+    }
     if let Some(planned_target) = deployment_target {
         // 生産計画が具体的な敵Entityとの初撃を契約した場合、DAGの一本道だけで候補を
         // 制限しない。この手番に射撃可能な全セルを加え、複数の快速直接戦闘unitが同じ入口へ

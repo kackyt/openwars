@@ -2377,3 +2377,257 @@ fn explicit_production_policy_controls_joint_capture_without_thread_path() {
         );
     }
 }
+
+#[test]
+fn undeployed_ferried_guns_suppress_additional_artillery_production() {
+    let map = flat_map(9, 3);
+    let artillery = UnitStats {
+        unit_type: UnitType::Artillery,
+        movement_type: MovementType::Artillery,
+        max_movement: 1,
+        min_range: 3,
+        max_range: 6,
+        cost: 6_000,
+        ..UnitStats::mock()
+    };
+    let truck = UnitStats {
+        unit_type: UnitType::SupplyTruck,
+        movement_type: MovementType::Tank,
+        max_movement: 5,
+        max_cargo: 1,
+        loadable_unit_types: vec![UnitType::Artillery],
+        ..stats(UnitType::SupplyTruck, 3_500)
+    };
+    let tank = UnitStats {
+        movement_type: MovementType::Tank,
+        max_movement: 6,
+        min_range: 1,
+        max_range: 1,
+        ..stats(UnitType::Tank, 7_000)
+    };
+    let mut damage_chart = DamageChart::new();
+    damage_chart.insert_damage(UnitType::Artillery, UnitType::Tank, 80);
+    damage_chart.insert_damage(UnitType::Tank, UnitType::Tank, 55);
+
+    let ferried_gun_snapshot = |id| UnitSnapshot {
+        entity: Some(Entity::from_raw(id)),
+        pos: pos(2, 1),
+        stats: artillery.clone(),
+        hp: 100,
+        free_cargo: 0,
+    };
+    let scan = BoardScan {
+        map: map.into(),
+        master_data: MasterDataRegistry::load().unwrap().into(),
+        damage_chart: damage_chart.into(),
+        current_turn: 10,
+        owned_cities: Vec::new(),
+        ferried_units: vec![ferried_gun_snapshot(101), ferried_gun_snapshot(102)],
+        economy_anchors: Vec::new(),
+        route_posture: None,
+        opening_policy: None,
+        funds: 20_000,
+        capital_position: Some(pos(0, 1)),
+        free_facilities: vec![(pos(1, 1), Terrain::Factory)],
+        production_facilities: vec![(pos(1, 1), Terrain::Factory)],
+        available_types: vec![
+            (UnitType::Artillery, artillery),
+            (UnitType::SupplyTruck, truck),
+            (UnitType::Tank, tank.clone()),
+        ],
+        my_units: Vec::new(),
+        enemy_units: vec![UnitSnapshot {
+            entity: Some(Entity::from_raw(901)),
+            pos: pos(6, 1),
+            stats: tank,
+            hp: 100,
+            free_cargo: 0,
+        }],
+        property_entities: HashMap::default(),
+        owned_airport_count: 0,
+        open_properties: vec![pos(6, 1)],
+        neutral_properties: Vec::new(),
+        enemy_income: 5_000,
+        enemy_production_slots: 1,
+        enemy_facilities: Vec::new(),
+        my_income: 10_000,
+        campaign_objectives: capture_objective(pos(6, 1)),
+        capital_assault_authorized: false,
+        capital_staging_anchor: None,
+        enemy_production_forecast: EnemyProductionForecastTrace::default(),
+    };
+    let mut op = operation(
+        OperationKind::Capture,
+        OperationSlots {
+            capture_units: 0,
+            combat_plan_required: 1,
+            ..OperationSlots::default()
+        },
+        OperationSlots::default(),
+    );
+    op.anchor = pos(6, 1);
+    op.reachable_threats.push(ThreatTarget {
+        entity: Some(Entity::from_raw(901)),
+        stats: scan.enemy_units[0].stats.clone(),
+        position: pos(6, 1),
+        current_hp: 100,
+        available_turn: 0,
+    });
+    let mut ctx = ReachCtx::default();
+    let input = combat_plan_input(
+        &scan,
+        &mut ctx,
+        &op,
+        &HashSet::default(),
+        &HashSet::default(),
+        &HashSet::default(),
+        20_000,
+        false,
+        PlayerId(1),
+        ProductionPolicy::Standard,
+    )
+    .expect("戦車候補があるため CombatPlanInput が構築される");
+
+    assert!(
+        input
+            .production_options
+            .iter()
+            .all(|opt| opt.stats.unit_type != UnitType::Artillery),
+        "未展開の積載砲台が2基以上あるときは追加の砲台生産を抑止する"
+    );
+    assert!(
+        input
+            .production_options
+            .iter()
+            .any(|opt| opt.stats.unit_type == UnitType::Tank),
+        "戦車などの直接戦闘部隊は引き続き生産候補に残る"
+    );
+}
+
+#[test]
+fn excess_ground_indirect_suppresses_self_propelled_indirect_production() {
+    let map = flat_map(9, 3);
+    let heavy_sp_gun = UnitStats {
+        unit_type: UnitType::HeavySpGun,
+        movement_type: MovementType::Tank,
+        max_movement: 4,
+        min_range: 2,
+        max_range: 5,
+        cost: 12_000,
+        ..UnitStats::mock()
+    };
+    let rockets = UnitStats {
+        unit_type: UnitType::Rockets,
+        movement_type: MovementType::Tank,
+        max_movement: 5,
+        min_range: 3,
+        max_range: 5,
+        cost: 15_000,
+        ..UnitStats::mock()
+    };
+    let tank = UnitStats {
+        movement_type: MovementType::Tank,
+        max_movement: 6,
+        min_range: 1,
+        max_range: 1,
+        ..stats(UnitType::Tank, 7_000)
+    };
+    let mut damage_chart = DamageChart::new();
+    damage_chart.insert_damage(UnitType::HeavySpGun, UnitType::Tank, 75);
+    damage_chart.insert_damage(UnitType::Rockets, UnitType::Tank, 85);
+    damage_chart.insert_damage(UnitType::Tank, UnitType::Tank, 55);
+
+    let snapshot = |id, pos_xy, unit_stats: &UnitStats| UnitSnapshot {
+        entity: Some(Entity::from_raw(id)),
+        pos: pos_xy,
+        stats: unit_stats.clone(),
+        hp: 100,
+        free_cargo: 0,
+    };
+    let scan = BoardScan {
+        map: map.into(),
+        master_data: MasterDataRegistry::load().unwrap().into(),
+        damage_chart: damage_chart.into(),
+        current_turn: 10,
+        owned_cities: Vec::new(),
+        ferried_units: Vec::new(),
+        economy_anchors: Vec::new(),
+        route_posture: None,
+        opening_policy: None,
+        funds: 20_000,
+        capital_position: Some(pos(0, 1)),
+        free_facilities: vec![(pos(1, 1), Terrain::Factory)],
+        production_facilities: vec![(pos(1, 1), Terrain::Factory)],
+        available_types: vec![
+            (UnitType::HeavySpGun, heavy_sp_gun.clone()),
+            (UnitType::Rockets, rockets),
+            (UnitType::Tank, tank.clone()),
+        ],
+        // 地上間接2両に対して直接地上2両（必要数9両未満）なので、自走間接砲も抑止される。
+        my_units: vec![
+            snapshot(101, pos(2, 1), &heavy_sp_gun),
+            snapshot(102, pos(2, 2), &heavy_sp_gun),
+            snapshot(103, pos(4, 1), &tank),
+            snapshot(104, pos(4, 2), &tank),
+        ],
+        enemy_units: vec![snapshot(901, pos(7, 1), &tank)],
+        property_entities: HashMap::default(),
+        owned_airport_count: 0,
+        open_properties: vec![pos(7, 1)],
+        neutral_properties: Vec::new(),
+        enemy_income: 5_000,
+        enemy_production_slots: 1,
+        enemy_facilities: Vec::new(),
+        my_income: 10_000,
+        campaign_objectives: capture_objective(pos(7, 1)),
+        capital_assault_authorized: false,
+        capital_staging_anchor: None,
+        enemy_production_forecast: EnemyProductionForecastTrace::default(),
+    };
+    let mut op = operation(
+        OperationKind::Capture,
+        OperationSlots {
+            capture_units: 0,
+            combat_plan_required: 1,
+            ..OperationSlots::default()
+        },
+        OperationSlots::default(),
+    );
+    op.anchor = pos(7, 1);
+    op.reachable_threats.push(ThreatTarget {
+        entity: Some(Entity::from_raw(901)),
+        stats: scan.enemy_units[0].stats.clone(),
+        position: pos(7, 1),
+        current_hp: 100,
+        available_turn: 0,
+    });
+    let mut ctx = ReachCtx::default();
+    let input = combat_plan_input(
+        &scan,
+        &mut ctx,
+        &op,
+        &HashSet::default(),
+        &HashSet::default(),
+        &HashSet::default(),
+        20_000,
+        false,
+        PlayerId(1),
+        ProductionPolicy::Standard,
+    )
+    .expect("戦車候補があるため CombatPlanInput が構築される");
+
+    assert!(
+        input.production_options.iter().all(|opt| !matches!(
+            opt.stats.unit_type,
+            UnitType::HeavySpGun | UnitType::Rockets
+        )),
+        "地上間接ユニットが過剰なときは自走砲・ロケット砲の追加生産も抑止する"
+    );
+    assert!(
+        input
+            .production_options
+            .iter()
+            .any(|opt| opt.stats.unit_type == UnitType::Tank),
+        "戦車などの直接戦闘部隊は引き続き生産候補に残る"
+    );
+}

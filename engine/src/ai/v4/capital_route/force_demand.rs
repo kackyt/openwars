@@ -498,8 +498,7 @@ pub(crate) fn same_land_pending_bridgeheads(
             map.get_terrain(position.x, position.y)
                 .is_some_and(|terrain| {
                     terrain != Terrain::Bridge
-                        && get_valid_movement_cost(master_data, MovementType::Tank, terrain)
-                            .is_some()
+                        && super::topology::is_armored_corridor_terrain(master_data, terrain)
                 })
         })
         .collect::<HashSet<_>>();

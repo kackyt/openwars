@@ -49,6 +49,17 @@ pub(in crate::ai::v4) fn terrain_component_membership(
 
 /// 装甲部隊が首都側の地域から最初に通る橋Gateを抽出する。
 /// 同じ川に橋が3本以上あっても、最も離れた2本を独立した作戦軸として採用する。
+/// 戦車などの装甲部隊が通常機動路（回廊・橋頭堡解析）として通行できる地形か。
+/// 新マスターデータでは川の移動コストが6と重く重/中戦車は渡河できないため、
+/// 回廊・橋頭堡解析では川を通常機動路から除外する。
+pub(in crate::ai::v4) fn is_armored_corridor_terrain(
+    master_data: &MasterDataRegistry,
+    terrain: Terrain,
+) -> bool {
+    terrain != Terrain::River
+        && get_valid_movement_cost(master_data, MovementType::Tank, terrain).is_some()
+}
+
 pub(in crate::ai::v4) fn armored_entry_bridge_gates(
     map: &Map,
     master_data: &MasterDataRegistry,
@@ -59,17 +70,22 @@ pub(in crate::ai::v4) fn armored_entry_bridge_gates(
         .flat_map(|y| (0..map.width).map(move |x| GridPosition { x, y }))
         .filter(|position| {
             map.get_terrain(position.x, position.y)
-                .is_some_and(|terrain| {
-                    get_valid_movement_cost(master_data, MovementType::Tank, terrain).is_some()
-                })
+                .is_some_and(|terrain| is_armored_corridor_terrain(master_data, terrain))
         })
         .collect::<HashSet<_>>();
     if !armored_cells.contains(&home) || !armored_cells.contains(&enemy_capital) {
         return Vec::new();
     }
+    // 戦車の川移動コストが有限値（6）であっても、川は通常機動路にならず橋頭堡を挟んだ
+    // 主戦線を分断するため、橋と同様に通常機動コンポーネントから除外して橋頭堡を検出する。
     let maneuver_cells = armored_cells
         .iter()
-        .filter(|position| map.get_terrain(position.x, position.y) != Some(Terrain::Bridge))
+        .filter(|position| {
+            !matches!(
+                map.get_terrain(position.x, position.y),
+                Some(Terrain::Bridge | Terrain::River)
+            )
+        })
         .copied()
         .collect::<HashSet<_>>();
     let maneuver_membership = terrain_component_membership(map, &maneuver_cells);
@@ -133,9 +149,14 @@ pub(in crate::ai::v4) fn movement_step_distances(
     movement_type: MovementType,
 ) -> HashMap<GridPosition, u32> {
     let mut distances = HashMap::default();
-    if !map.get_terrain(start.x, start.y).is_some_and(|terrain| {
-        get_valid_movement_cost(master_data, movement_type, terrain).is_some()
-    }) {
+    let can_step = |terrain: Terrain| -> bool {
+        if movement_type == MovementType::Tank {
+            is_armored_corridor_terrain(master_data, terrain)
+        } else {
+            get_valid_movement_cost(master_data, movement_type, terrain).is_some()
+        }
+    };
+    if !map.get_terrain(start.x, start.y).is_some_and(&can_step) {
         return distances;
     }
     distances.insert(start, 0);
@@ -144,11 +165,7 @@ pub(in crate::ai::v4) fn movement_step_distances(
         let distance = distances[&position];
         for (x, y) in map.get_adjacent(position.x, position.y) {
             let adjacent = GridPosition { x, y };
-            if distances.contains_key(&adjacent)
-                || !map.get_terrain(x, y).is_some_and(|terrain| {
-                    get_valid_movement_cost(master_data, movement_type, terrain).is_some()
-                })
-            {
+            if distances.contains_key(&adjacent) || !map.get_terrain(x, y).is_some_and(&can_step) {
                 continue;
             }
             distances.insert(adjacent, distance.saturating_add(1));

@@ -500,6 +500,17 @@ fn tile_score(
     let defense_bonus = unit_terrain_defense_bonus(board, position, state.stats.movement_type);
     let terrain = defense_bonus as i32 * 10;
     let mut score = terrain;
+    const INDIRECT_CORRIDOR_TILE_PENALTY: i32 = 40;
+    // 間接ユニットが狭路の道路・橋上に留まって後続の直接部隊を塞がないよう、
+    // 同条件なら脇の地形へ退避させる軽微なペナルティを課す。
+    if state.stats.min_range > 1
+        && matches!(
+            board.map.get_terrain(position.x, position.y),
+            Some(crate::resources::Terrain::Road | crate::resources::Terrain::Bridge)
+        )
+    {
+        score -= INDIRECT_CORRIDOR_TILE_PENALTY;
+    }
     let positioning = if board.uses_v3_tactics {
         // 攻勢中の直接攻撃unitは、敵の脅威圏への露出を理由に前進を止めない。
         let positioning = if unit.assault_objective.is_some() && state.stats.min_range <= 1 {
@@ -948,6 +959,42 @@ fn consider_merges(
                 target_pos: tile.position,
                 target_entity: target,
             },
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::probe_tests::{pos, spawn, world};
+    use super::*;
+    use crate::resources::{Map, Terrain, UnitType};
+
+    #[test]
+    fn indirect_unit_tile_score_prefers_offroad_over_road_or_bridge() {
+        let mut world = world(false);
+        let mut map = world.remove_resource::<Map>().unwrap();
+        map.set_terrain(2, 1, Terrain::Road).unwrap();
+        map.set_terrain(3, 1, Terrain::Bridge).unwrap();
+        world.insert_resource(map);
+
+        let gun = spawn(&mut world, PlayerId(1), UnitType::Rockets, pos(2, 1));
+        let (_, occupancy) =
+            movable_units_and_occupancy(&mut world, PlayerId(1), &HashSet::default(), None);
+        let squads = SquadRoles::from_manager(SquadManager::default());
+        let board = TacticalBoard::observe(&mut world, PlayerId(1), occupancy, squads);
+        let unit = UnitTactics::observe(&world, &board, gun, None).unwrap();
+        // 敵都市(3,2)から同距離(2)の Road(2,1) と Plains(2,3)、および Bridge(3,1) を比べる。
+        let (road_score, bridge_score, plain_score) =
+            with_turn_distances(&mut world, &board, |w, distances| {
+                let (road, _) = tile_score(w, &board, &unit, pos(2, 1), distances, false);
+                let (bridge, _) = tile_score(w, &board, &unit, pos(3, 1), distances, false);
+                let (plain, _) = tile_score(w, &board, &unit, pos(2, 3), distances, false);
+                (road, bridge, plain)
+            });
+
+        assert!(
+            plain_score > road_score && plain_score > bridge_score,
+            "間接ユニットは道路・橋の上より平地を高く評価するべき (plain={plain_score}, road={road_score}, bridge={bridge_score})"
         );
     }
 }

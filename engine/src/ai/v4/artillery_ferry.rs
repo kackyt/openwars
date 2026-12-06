@@ -888,18 +888,43 @@ impl ArtilleryFerry<'_> {
         })
     }
 
+    /// 盤上に味方の直接戦闘部隊（非輸送車）が存在するか。
+    fn has_friendly_direct_screen(&self) -> bool {
+        self.own()
+            .any(|unit| unit.stats.min_range <= 1 && unit.stats.max_cargo == 0)
+    }
+
+    /// 移動力1の砲台が居座ると後続の直接部隊を塞ぐ道路・橋マスか。
+    fn is_corridor_tile(&self, cell: Cell) -> bool {
+        matches!(
+            self.board.map.get_terrain(cell.0, cell.1),
+            Some(Terrain::Road | Terrain::Bridge)
+        )
+    }
+
     /// 砲台を守る味方の直接部隊が存在するか、または敵の脅威が届かない・軽微な位置か。
     /// 1ターンで撃破される位置（damage_hp >= gun_hp）はスクリーンがあっても禁止する。
-    /// 軽微な被弾（現在HPの35%未満）であればスクリーン無しでも布陣を許可し、それ以上はスクリーン必須とする。
+    /// 味方の直接戦闘部隊が存在する場合、交戦圏内（射程+HOLD_MARGIN以内）では
+    /// 被弾0であっても味方スクリーンより前の最前面への布陣を禁止する。
     fn can_safely_emplace(&self, gun: &BoardUnit, cell: Cell) -> bool {
-        if self.enemies().next().is_none() {
+        let Some(nearest_enemy_dist) = self
+            .enemies()
+            .map(|enemy| self.distance(cell, enemy.position))
+            .min()
+        else {
             return true;
-        }
+        };
         let gun_hp = gun.health.unwrap_or(100).max(1);
         let damage_hp = self.threat.damage_hp(gun, cell);
         // 1ターンで撃破される位置は味方スクリーンがあっても禁止する
         if damage_hp >= gun_hp {
             return false;
+        }
+        // 味方の直接部隊が存在し、交戦圏内に敵がいる場合は味方の盾の後ろを必須とする
+        if self.has_friendly_direct_screen()
+            && nearest_enemy_dist <= gun.stats.max_range.saturating_add(HOLD_MARGIN)
+        {
+            return self.screened(cell);
         }
         // 被弾ゼロ、または現在HPの35%未満の軽微な被弾であればスクリーン無しでも布陣を許可する
         if damage_hp == 0
@@ -1554,16 +1579,18 @@ impl ArtilleryFerry<'_> {
             vec![current]
         };
         let hp = carrier.health.unwrap_or(100).max(1);
-        // (輸送車が撃破されない, 降ろす位置の評価, 輸送車の被弾が少ない, 座標)。
-        type DropKey = (bool, i64, Reverse<u32>, Reverse<(Cell, Cell)>);
+        // (輸送車が撃破されない, 道路・橋上を避ける, 降ろす位置の評価, 輸送車の被弾が少ない, 座標)。
+        type DropKey = (bool, bool, i64, Reverse<u32>, Reverse<(Cell, Cell)>);
         let mut best_drop: Option<DropKey> = None;
         // 降ろせない手番で、候補マスが落ちた理由の内訳を記録する診断（既定では無効）。
         let drop_diag = drop_diagnostics_enabled();
         let mut diag = DropRejections::default();
-        // (撃破されない, 許容できる被弾以内, 前線に近い, 被弾が少ない, 座標) が最大の移動先。
-        // 即死しない軽微な被弾であれば前線への接近を優先し、過剰な停滞を防ぐ。
-        type MoveKey = (bool, bool, Reverse<u32>, Reverse<u32>, Reverse<Cell>);
+        // (撃破されない, 許容できる被弾以内, 味方スクリーンの後ろ, 前線に近い, 被弾が少ない, 座標) が最大の移動先。
+        // 即死しない軽微な被弾であれば前線への接近を優先し、過剰な停滞を防ぐ一方、
+        // 味方の直接戦闘部隊を追い越して最前面へ飛び出すのを防ぐ。
+        type MoveKey = (bool, bool, bool, Reverse<u32>, Reverse<u32>, Reverse<Cell>);
         let mut best_move: Option<MoveKey> = None;
+        let has_screen = self.has_friendly_direct_screen() && self.enemies().next().is_some();
         // 今手番に撃てる位置へ降ろせないときの向かう先: 近くの陣地、無ければ少し遠くまでで
         // 最も早く着ける陣地（今の戦線を押し上げる）。進軍路に割り当てた砲台は、陣地が
         // 無ければその要衝へ向かう。どれも無ければ前線の都市、都市も無ければ敵へ近づく。
@@ -1603,9 +1630,17 @@ impl ArtilleryFerry<'_> {
             let survives = threat_hp < hp;
             let acceptable_threat = threat_hp.saturating_mul(100)
                 < hp.saturating_mul(CARRIER_ACCEPTABLE_THREAT_PERCENT);
+            let in_front_zone = threat_hp > 0
+                || self
+                    .enemies()
+                    .map(|enemy| self.distance(stop, enemy.position))
+                    .min()
+                    .is_some_and(|dist| dist <= gun.stats.max_range.saturating_add(HOLD_MARGIN));
+            let behind_screen = !has_screen || !in_front_zone || self.screened(stop);
             let move_key = (
                 survives,
                 acceptable_threat,
+                behind_screen,
                 Reverse(front(stop)),
                 Reverse(threat_hp),
                 Reverse(stop),
@@ -1632,7 +1667,13 @@ impl ArtilleryFerry<'_> {
                 if value <= 0 {
                     continue;
                 }
-                let key = (survives, value, Reverse(threat_hp), Reverse((stop, cell)));
+                let key = (
+                    survives,
+                    !self.is_corridor_tile(cell),
+                    value,
+                    Reverse(threat_hp),
+                    Reverse((stop, cell)),
+                );
                 if best_drop.is_none_or(|best| key > best) {
                     best_drop = Some(key);
                 }
@@ -1652,7 +1693,7 @@ impl ArtilleryFerry<'_> {
             };
             diag.report(&subject, kind, &self.zone_context(zone));
         }
-        if let Some((true, _, _, Reverse((stop, cell)))) = best_drop {
+        if let Some((true, _, _, _, Reverse((stop, cell)))) = best_drop {
             return Some(AiCommand::Drop {
                 transport_target_pos: GridPosition {
                     x: stop.0,
@@ -1714,7 +1755,13 @@ impl ArtilleryFerry<'_> {
                             .min()
                             .unwrap_or_else(|| self.distance(*cell, home))
                     };
-                    (toward, self.threat.damage_hp(carrier, *stop), *stop, *cell)
+                    (
+                        self.is_corridor_tile(*cell),
+                        toward,
+                        self.threat.damage_hp(carrier, *stop),
+                        *stop,
+                        *cell,
+                    )
                 });
             if let Some((stop, cell)) = wait {
                 return Some(AiCommand::Drop {

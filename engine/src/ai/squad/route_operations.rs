@@ -12,7 +12,7 @@
 use super::{CampaignResponsibility, MissionType, SquadManager};
 use crate::ai::v4::capital_route::force_demand::RouteOrder;
 use crate::components::{Faction, GridPosition, Health, PlayerId, Property, UnitStats};
-use crate::resources::Map;
+use crate::resources::{Map, Terrain};
 use bevy_ecs::prelude::*;
 
 /// 攻めの作戦で、要衝の周りの敵とみなす距離（移動ターン）。
@@ -24,6 +24,9 @@ const FAR_FRONT_TURNS: u32 = 2;
 /// 作戦の部隊が攻撃に向かってよい敵の、作戦の目標からの距離（マス）。目標の地域と、
 /// その隣の地域まで。
 const ENGAGEMENT_RADIUS: u32 = 2 * crate::ai::v4::capital_route::model::CAPITAL_ROUTE_REGION_RADIUS;
+
+/// 守りの進軍路が要衝掃討後に攻勢へ転換するための、島全体の自軍/敵軍戦力比の倍率。
+const DEFENSE_BREAKOUT_FORCE_MULTIPLIER: u64 = 2;
 
 /// 今手番の進軍路作戦の所属。
 pub(super) struct RouteOperationPlan {
@@ -213,11 +216,16 @@ pub(super) fn responsibilities(
         }
         // 進出した攻めの作戦は攻撃任務にし、不利な交換も受け入れて要衝を取りに行く。
         // 守りの作戦と、集結点で待つ攻めの作戦は防衛任務（有利な交換だけ攻撃）にする。
-        let launched = !order.defend && launches(world, map, player, order, &members);
-        let target = if order.defend {
+        // ただし守りの作戦でも、要衝周辺が掃討され島全体で圧倒的優勢なら攻勢へ転換する。
+        let breakout =
+            order.defend && defended_route_can_break_out(world, map, player, island, order);
+        let launched = breakout || (!order.defend && launches(world, map, player, order, &members));
+        let target = if order.defend && !breakout {
             order.key_point
         } else if launched {
-            advanced_offensive_target(world, map, player, order, orders, &members, &enemies)
+            advanced_offensive_target(
+                world, map, player, order, orders, &members, &enemies, breakout,
+            )
         } else {
             order.staging
         };
@@ -466,8 +474,60 @@ fn is_indirect(world: &World, entity: Entity) -> bool {
         .is_some_and(|stats| stats.min_range > 1)
 }
 
+/// 守りの進軍路が要衝周辺の敵を掃討済みで、かつ島全体で圧倒的優勢（2倍以上）なら攻勢へ転換する。
+fn defended_route_can_break_out(
+    world: &World,
+    map: &Map,
+    player: PlayerId,
+    island: crate::ai::islands::IslandId,
+    order: &RouteOrder,
+) -> bool {
+    let island_map = world.get_resource::<crate::ai::islands::IslandMap>();
+    let mut island_friendly_value = 0_u64;
+    let mut island_enemy_value = 0_u64;
+
+    for entity in world.iter_entities() {
+        let (Some(faction), Some(pos), Some(_stats)) = (
+            entity.get::<Faction>(),
+            entity.get::<GridPosition>(),
+            entity.get::<UnitStats>(),
+        ) else {
+            continue;
+        };
+        if entity.get::<crate::components::Transporting>().is_some()
+            || entity
+                .get::<Health>()
+                .is_some_and(|health| health.current == 0)
+        {
+            continue;
+        }
+        if let Some(islands) = island_map
+            && islands
+                .get_island_at(pos)
+                .is_none_or(|found| found.id != island)
+        {
+            continue;
+        }
+        let value = u64::from(unit_value(world, entity.id()));
+        if faction.0 == player {
+            island_friendly_value = island_friendly_value.saturating_add(value);
+        } else {
+            if map.distance(pos.x, pos.y, order.key_point.x, order.key_point.y) <= ENGAGEMENT_RADIUS
+            {
+                return false;
+            }
+            island_enemy_value = island_enemy_value.saturating_add(value);
+        }
+    }
+
+    island_friendly_value > 0
+        && island_friendly_value
+            >= island_enemy_value.saturating_mul(DEFENSE_BREAKOUT_FORCE_MULTIPLIER)
+}
+
 /// 攻めの作戦で、現在の要衝が既に確保されたか味方が占領中であり十分な戦力がある場合、
 /// 進軍路の先にある未確保の施設、または敵部隊へ前哨目標を前進させる。
+#[allow(clippy::too_many_arguments)]
 fn advanced_offensive_target(
     world: &World,
     map: &Map,
@@ -476,6 +536,7 @@ fn advanced_offensive_target(
     orders: &[RouteOrder],
     members: &[Entity],
     enemies: &[(GridPosition, u32)],
+    ignore_defended_filter: bool,
 ) -> GridPosition {
     let key = order.key_point;
     let key_owned = world.iter_entities().any(|entity| {
@@ -537,7 +598,8 @@ fn advanced_offensive_target(
     // key から離れており、守りの進軍路の先ではない未所有施設
     next_properties.retain(|pos| {
         map.distance(pos.x, pos.y, key.x, key.y) > 0
-            && !super::objective_allocation::beyond_defended_route(map, *pos, orders)
+            && (ignore_defended_filter
+                || !super::objective_allocation::beyond_defended_route(map, *pos, orders))
     });
 
     if let Some(&next) = next_properties
@@ -754,6 +816,10 @@ fn firing_position(
             } else {
                 2
             };
+            let blocks_corridor = matches!(
+                map.get_terrain(cell.x, cell.y),
+                Some(Terrain::Road | Terrain::Bridge)
+            );
             (
                 class,
                 std::cmp::Reverse(target_value),
@@ -763,6 +829,8 @@ fn firing_position(
                 } else {
                     0
                 },
+                // 狭路の道路・橋上に間接ユニットが居座って後続の戦車等を塞がないよう、同条件なら脇のマスを優先する。
+                blocks_corridor,
                 !own_properties.contains(cell),
                 std::cmp::Reverse(threat(*cell).unwrap_or(u32::MAX)),
                 map.distance(cell.x, cell.y, at.x, at.y),
@@ -934,5 +1002,233 @@ mod tests {
         assert_eq!(plan.members[0], vec![unit]);
         assert!(plan.members[1].is_empty());
         assert!(plan.free.is_empty());
+    }
+
+    #[test]
+    fn launched_route_trailing_units_keep_attack_mission() {
+        let mut world = World::new();
+        let map = Map::new(
+            12,
+            6,
+            crate::resources::Terrain::Plains,
+            crate::resources::GridTopology::Square,
+        );
+        let island_map = crate::ai::islands::IslandMap::analyze(&map);
+        let island = island_map
+            .get_island_at(&GridPosition { x: 0, y: 2 })
+            .unwrap()
+            .id;
+        let master_data = crate::resources::master_data::MasterDataRegistry::load().unwrap();
+        let damage_chart = crate::resources::DamageChart::new();
+        world.insert_resource(island_map);
+        world.insert_resource(map);
+        world.insert_resource(master_data);
+        world.insert_resource(damage_chart);
+
+        let player = PlayerId(1);
+        let mut tank_stats = UnitStats::mock();
+        tank_stats.unit_type = crate::resources::UnitType::Tank;
+        tank_stats.movement_type = crate::resources::MovementType::Tank;
+        tank_stats.max_movement = 6;
+        tank_stats.min_range = 1;
+        tank_stats.max_range = 1;
+        tank_stats.cost = 7000;
+
+        let trailing = world
+            .spawn((
+                Faction(player),
+                GridPosition { x: 1, y: 2 },
+                Health {
+                    current: 100,
+                    max: 100,
+                },
+                tank_stats,
+            ))
+            .id();
+
+        let orders = [RouteOrder {
+            key_point: GridPosition { x: 9, y: 2 },
+            defend: false,
+            staging: GridPosition { x: 3, y: 2 },
+            force: 10_000,
+        }];
+        let plan = RouteOperationPlan {
+            members: vec![vec![trailing]],
+            free: Vec::new(),
+        };
+        let mut connectivity = crate::ai::turn_distance::TerrainConnectivity::default();
+        let (responsibilities, _) =
+            responsibilities(&world, player, island, &orders, plan, &mut connectivity);
+
+        assert_eq!(responsibilities.len(), 1);
+        assert_eq!(responsibilities[0].mission_type, MissionType::Attack);
+        assert!(responsibilities[0].members.contains(&trailing));
+    }
+
+    #[test]
+    fn defended_route_can_break_out_requires_clear_key_and_double_force() {
+        let mut world = World::new();
+        let map = Map::new(
+            20,
+            6,
+            crate::resources::Terrain::Plains,
+            crate::resources::GridTopology::Square,
+        );
+        let island_map = crate::ai::islands::IslandMap::analyze(&map);
+        let island = island_map
+            .get_island_at(&GridPosition { x: 0, y: 2 })
+            .unwrap()
+            .id;
+        world.insert_resource(island_map);
+
+        let player = PlayerId(1);
+        let enemy = PlayerId(2);
+        let mut tank_stats = UnitStats::mock();
+        tank_stats.cost = 7000;
+
+        world.spawn((
+            Faction(player),
+            GridPosition { x: 2, y: 2 },
+            Health {
+                current: 100,
+                max: 100,
+            },
+            tank_stats.clone(),
+        ));
+        let enemy_unit = world
+            .spawn((
+                Faction(enemy),
+                GridPosition { x: 10, y: 2 },
+                Health {
+                    current: 100,
+                    max: 100,
+                },
+                tank_stats.clone(),
+            ))
+            .id();
+
+        let order = RouteOrder {
+            key_point: GridPosition { x: 8, y: 2 },
+            defend: true,
+            staging: GridPosition { x: 8, y: 2 },
+            force: 10_000,
+        };
+
+        // 要衝(8,2)のENGAGEMENT_RADIUS(6)以内に敵(10,2)がいる間は false。
+        assert!(!defended_route_can_break_out(
+            &world, &map, player, island, &order
+        ));
+
+        // 敵を遠く(18,2)へ移しても、戦力1:1の均衡時は false。
+        *world.get_mut::<GridPosition>(enemy_unit).unwrap() = GridPosition { x: 18, y: 2 };
+        assert!(!defended_route_can_break_out(
+            &world, &map, player, island, &order
+        ));
+
+        // 味方を1体追加して2倍以上（14000 vs 7000）になると true。
+        world.spawn((
+            Faction(player),
+            GridPosition { x: 3, y: 2 },
+            Health {
+                current: 100,
+                max: 100,
+            },
+            tank_stats,
+        ));
+        assert!(defended_route_can_break_out(
+            &world, &map, player, island, &order
+        ));
+    }
+
+    #[test]
+    fn firing_position_avoids_road_and_bridge_when_offroad_tile_can_fire() {
+        let mut world = World::new();
+        let registry = crate::resources::master_data::MasterDataRegistry::load().unwrap();
+        world.insert_resource(registry);
+
+        let mut map = Map::new(
+            10,
+            4,
+            Terrain::Plains,
+            crate::resources::GridTopology::Square,
+        );
+        // y=1 を道路・橋の狭路にし、y=2 を平地にする。
+        for x in 0..10 {
+            map.set_terrain(
+                x,
+                1,
+                if x == 4 {
+                    Terrain::Bridge
+                } else {
+                    Terrain::Road
+                },
+            )
+            .unwrap();
+        }
+
+        let player = PlayerId(1);
+        let enemy = PlayerId(2);
+        let mut gun_stats = UnitStats::mock();
+        gun_stats.movement_type = crate::resources::MovementType::Tank;
+        gun_stats.min_range = 2;
+        gun_stats.max_range = 5;
+        gun_stats.cost = 12_000;
+
+        let mut tank_stats = UnitStats::mock();
+        tank_stats.movement_type = crate::resources::MovementType::Tank;
+        tank_stats.max_movement = 6;
+        tank_stats.cost = 7_000;
+
+        let gun = world
+            .spawn((
+                Faction(player),
+                GridPosition { x: 2, y: 1 },
+                Health {
+                    current: 100,
+                    max: 100,
+                },
+                gun_stats,
+            ))
+            .id();
+        // 前面を支える味方戦車を敵の手前に配置し、周囲の射撃候補マスを安全にする。
+        world.spawn((
+            Faction(player),
+            GridPosition { x: 6, y: 1 },
+            Health {
+                current: 100,
+                max: 100,
+            },
+            tank_stats.clone(),
+        ));
+        let enemy_pos = GridPosition { x: 7, y: 1 };
+        world.spawn((
+            Faction(enemy),
+            enemy_pos,
+            Health {
+                current: 100,
+                max: 100,
+            },
+            tank_stats,
+        ));
+
+        let chosen = firing_position(
+            &world,
+            &map,
+            player,
+            &[(enemy_pos, 6)],
+            gun,
+            enemy_pos,
+            GridPosition { x: 6, y: 1 },
+            &crate::collections::HashSet::default(),
+        )
+        .expect("安全な射撃陣地が見つかる");
+
+        assert!(
+            !matches!(
+                map.get_terrain(chosen.x, chosen.y),
+                Some(Terrain::Road | Terrain::Bridge)
+            ),
+            "同条件で射撃できるなら道路・橋以外のマスを優先すべき (chosen={chosen:?})"
+        );
     }
 }
