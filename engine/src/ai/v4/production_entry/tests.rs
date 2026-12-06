@@ -198,7 +198,7 @@ fn rejected_campaign_command_releases_its_planned_record() {
     );
 }
 
-/// 統合生産の購入案から、戦闘枠を除いた占領役・空輸機だけを、資金の範囲で先頭から確保する。
+/// 統合生産の購入案から、戦闘枠を除いた占領役・空輸機だけを、予算の範囲で先頭から確保する。
 #[test]
 fn capture_reservation_keeps_only_non_combat_purchases_within_funds() {
     let mut airlift = planned_capture(3);
@@ -210,11 +210,10 @@ fn capture_reservation_keeps_only_non_combat_purchases_within_funds() {
         planned_capture(2),
     ];
 
-    // 資金2,500では先頭から占領役(x=1)と空輸機(x=3)の2件だけが入る
-    let reservation = reserve_capture_purchases(unified, 2_500);
+    // 予算2,500では先頭から占領役(x=1)と空輸機(x=3)の2件だけが入る
+    let selected = select_unified_capture_purchases(unified, 2_500);
 
-    let reserved = reservation
-        .purchases
+    let reserved = selected
         .iter()
         .map(|purchase| (purchase.command.target_x, purchase.role))
         .collect::<Vec<_>>();
@@ -222,17 +221,12 @@ fn capture_reservation_keeps_only_non_combat_purchases_within_funds() {
         reserved,
         vec![(1, SlotKind::Capture), (3, SlotKind::Transport)]
     );
-    assert_eq!(reservation.funds, 2_000);
-    assert_eq!(
-        reservation.facilities,
-        vec![GridPosition { x: 1, y: 0 }, GridPosition { x: 3, y: 0 }]
-    );
+    assert_eq!(selected.iter().map(|p| p.cost).sum::<u32>(), 2_000);
 }
 
 /// 確保が無ければ何も買わず、作戦生産へ全額を残す。
 #[test]
 fn empty_capture_reservation_withholds_nothing() {
-    let reservation = reserve_capture_purchases(vec![planned_combat(0)], 5_000);
-    assert!(reservation.purchases.is_empty());
-    assert_eq!(reservation.funds, 0);
+    let selected = select_unified_capture_purchases(vec![planned_combat(0)], 5_000);
+    assert!(selected.is_empty());
 }

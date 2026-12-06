@@ -644,3 +644,112 @@ fn defending_gun_near_its_post_waits_without_a_target() {
         "その場で待つはず: {command:?}"
     );
 }
+
+#[test]
+fn loaded_truck_advances_through_light_threat_instead_of_stalling() {
+    let mut world = line_world();
+    // 敵の軽戦車(x=6)から届く軽微な脅威(ダメージ15)があるマス(x=12)を通って、
+    // 目標の前線方向へ進める場合は、被弾ゼロに固執せず前進する。
+    world
+        .resource_mut::<DamageChart>()
+        .insert_damage(UnitType::Tank, UnitType::SupplyTruck, 15);
+    let truck = spawn(&mut world, 1, UnitType::SupplyTruck, 14, 0);
+    load(&mut world, truck, UnitType::Artillery, 1);
+    spawn(&mut world, 2, UnitType::Tank, 6, 0);
+
+    let (entity, command) = decide(&mut world).unwrap();
+    assert_eq!(entity, truck);
+    match command {
+        AiCommand::Wait { target_pos } => assert!(
+            target_pos.x < 14,
+            "軽微な脅威を許容して前線へ前進するはず: {target_pos:?}"
+        ),
+        AiCommand::Drop { .. } => {}
+        other => panic!("前進または降車するはず: {other:?}"),
+    }
+}
+
+#[test]
+fn loaded_truck_unable_to_drop_or_move_holds_position() {
+    let mut world = naval_world(&["H....H"]);
+    property(&mut world, 2, 0, 0);
+    property(&mut world, 1, 5, 0);
+    let mut chart = DamageChart::new();
+    chart.insert_damage(UnitType::TankZ, UnitType::SupplyTruck, 120);
+    chart.insert_damage(UnitType::TankZ, UnitType::Artillery, 120);
+    world.insert_resource(chart);
+    // 自軍首都の隣(x=4)に積載済み輸送車が居て、x=1..=3 は敵の重戦車(x=0, 移動力5)の脅威で即死し、
+    // 後ろ(x=5)は施設、x=3 には味方が居て降車も安全な前進もできない状況では、
+    // None で通常戦術へ逃がさず現在地に留める。
+    let truck = spawn(&mut world, 1, UnitType::SupplyTruck, 4, 0);
+    load(&mut world, truck, UnitType::Artillery, 1);
+    spawn(&mut world, 1, UnitType::Infantry, 3, 0);
+    spawn(&mut world, 2, UnitType::TankZ, 0, 0);
+
+    let (entity, command) = decide(&mut world).unwrap();
+    assert_eq!(entity, truck);
+    assert!(
+        matches!(
+            command,
+            AiCommand::Wait { target_pos } if target_pos == GridPosition { x: 4, y: 0 }
+        ),
+        "積載輸送車は通常戦術へ漏れず現在地で待機するはず: {command:?}"
+    );
+}
+
+#[test]
+fn truck_prefers_drop_site_covering_more_enemies() {
+    let mut world = naval_world(&["H..............H"]);
+    property(&mut world, 2, 0, 0);
+    property(&mut world, 1, 15, 0);
+    let mut chart = DamageChart::new();
+    chart.insert_damage(UnitType::Artillery, UnitType::Infantry, 95);
+    world.insert_resource(chart);
+    // 敵の軽歩兵（移動力3）が x=1 と x=2 に居る。x=7 も x=8 も敵の攻撃圏外で安全。
+    // x=8 からは x=2 のみ射程内(距離6)だが、x=7 からは x=1(距離6) と x=2(距離5) の両方が射程内。
+    // より多くの敵を射程に含む x=7 を選ぶ。
+    let truck = spawn(&mut world, 1, UnitType::SupplyTruck, 9, 0);
+    let gun = load(&mut world, truck, UnitType::Artillery, 1);
+    spawn(&mut world, 2, UnitType::Infantry, 1, 0);
+    spawn(&mut world, 2, UnitType::Infantry, 2, 0);
+
+    let (entity, command) = decide(&mut world).unwrap();
+    assert_eq!(entity, truck);
+    assert!(
+        matches!(
+            command,
+            AiCommand::Drop { cargo_drop_pos, cargo_entity, .. }
+                if cargo_entity == gun && cargo_drop_pos == GridPosition { x: 7, y: 0 }
+        ),
+        "より多くの敵を射程に含む x=7 に降ろすはず: {command:?}"
+    );
+}
+
+#[test]
+fn truck_does_not_drop_gun_where_it_would_be_destroyed() {
+    let mut world = line_world();
+    // 味方歩兵(x=7)がスクリーンとして前に居ても、敵の重自走砲(x=2, ダメージ88)2両の集中砲火で
+    // 砲台が1ターンで撃破される(damage_hp >= 100)位置 x=6 には降ろさず、安全な x=8 に降ろす。
+    let truck = spawn(&mut world, 1, UnitType::SupplyTruck, 11, 0);
+    let gun = load(&mut world, truck, UnitType::Artillery, 1);
+    spawn(&mut world, 1, UnitType::Infantry, 7, 0);
+    spawn(&mut world, 2, UnitType::HeavySpGun, 2, 0);
+    spawn(&mut world, 2, UnitType::HeavySpGun, 3, 0);
+
+    let (entity, command) = decide(&mut world).unwrap();
+    assert_eq!(entity, truck);
+    match command {
+        AiCommand::Drop {
+            cargo_drop_pos,
+            cargo_entity,
+            ..
+        } => {
+            assert_eq!(cargo_entity, gun);
+            assert!(
+                cargo_drop_pos.x >= 9,
+                "即死する位置(x=6..=8)へ降ろしてはいけない: {cargo_drop_pos:?}"
+            );
+        }
+        other => panic!("安全な位置へ降ろすか移動するはず: {other:?}"),
+    }
+}
