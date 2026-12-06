@@ -331,6 +331,31 @@ fn committed_resupply_truck_on_own_factory_is_not_vacated_backward() {
 }
 
 #[test]
+fn truck_with_enough_fuel_tiles_crosses_forest_to_resupply() {
+    let mut world = naval_world(&[".........."]);
+    {
+        let mut map = world.resource_mut::<crate::resources::Map>();
+        for x in 2..=7 {
+            map.set_terrain(x, 0, crate::resources::Terrain::Forest)
+                .unwrap();
+        }
+    }
+    let truck = spawn(&mut world, 1, UnitType::SupplyTruck, 1, 0);
+    // (1,0) から補給位置 (7,0) まで 6 マス（消費燃料 6）。森の移動コストは 6 を超えるが燃料は足りる。
+    world.get_mut::<Fuel>(truck).unwrap().current = 6;
+    let tank = spawn(&mut world, 1, UnitType::Tank, 8, 0);
+    world.get_mut::<Fuel>(tank).unwrap().current = 0;
+
+    assert!(
+        matches!(
+            decide_field_resupply(&mut world, PlayerId(1), &HashSet::default()),
+            Some((entity, AiCommand::Wait { target_pos })) if entity == truck && target_pos.x > 1
+        ),
+        "地形コストではなく消費タイル数で燃料が足りるなら派遣されるはず"
+    );
+}
+
+#[test]
 fn closer_stranded_tank_is_resupplied_before_fetching_distant_gun() {
     // ケース1: 燃料0の戦車（今手番で即補給可能）の方が遠い砲台より早いなら野戦補給を優先。
     let mut world = naval_world(&["........................"]);

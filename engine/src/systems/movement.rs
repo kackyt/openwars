@@ -70,8 +70,12 @@ fn is_boardable_shoal_transport(
 ///
 /// ZOC・燃料・地形・占有の制約を一箇所で適用する。GB版AI移植では、この
 /// コスト付きの候補フィールドを使って後段の行動候補を絞り込む。
+/// 指定された地点から到達可能なすべてのタイルについて `(最小移動コスト, 消費燃料)` を計算します。
+///
+/// ZOC・燃料・地形・占有の制約を一箇所で適用する。1マスの移動につき燃料を1消費するため、
+/// 地形重み付きコストとは別に消費燃料（タイル数）を返す。
 #[allow(clippy::too_many_arguments)]
-pub fn calculate_reachable_tile_costs(
+pub fn calculate_reachable_tile_costs_and_fuel(
     map: &Map,
     unit_positions: &HashMap<(usize, usize), OccupantInfo>,
     start: (usize, usize),
@@ -81,7 +85,7 @@ pub fn calculate_reachable_tile_costs(
     player_id: PlayerId,
     moving_unit_type: UnitType,
     master_data: &crate::resources::master_data::MasterDataRegistry,
-) -> BTreeMap<(usize, usize), u32> {
+) -> BTreeMap<(usize, usize), (u32, u32)> {
     #[derive(Copy, Clone, Eq, PartialEq)]
     struct State {
         cost: u32,
@@ -126,7 +130,7 @@ pub fn calculate_reachable_tile_costs(
             continue;
         }
 
-        reachable.insert(position, cost);
+        reachable.insert(position, (cost, fuel_used));
 
         if fuel_used >= max_fuel {
             continue;
@@ -221,6 +225,38 @@ pub fn calculate_reachable_tile_costs(
         }
     });
     reachable
+}
+
+/// 指定された地点から到達可能なすべてのタイルの移動コストを計算します。
+///
+/// ZOC・燃料・地形・占有の制約を一箇所で適用する。GB版AI移植では、この
+/// コスト付きの候補フィールドを使って後段の行動候補を絞り込む。
+#[allow(clippy::too_many_arguments)]
+pub fn calculate_reachable_tile_costs(
+    map: &Map,
+    unit_positions: &HashMap<(usize, usize), OccupantInfo>,
+    start: (usize, usize),
+    movement_type: MovementType,
+    max_mp: u32,
+    max_fuel: u32,
+    player_id: PlayerId,
+    moving_unit_type: UnitType,
+    master_data: &crate::resources::master_data::MasterDataRegistry,
+) -> BTreeMap<(usize, usize), u32> {
+    calculate_reachable_tile_costs_and_fuel(
+        map,
+        unit_positions,
+        start,
+        movement_type,
+        max_mp,
+        max_fuel,
+        player_id,
+        moving_unit_type,
+        master_data,
+    )
+    .into_iter()
+    .map(|(pos, (cost, _))| (pos, cost))
+    .collect()
 }
 
 /// 指定された地点から到達可能なすべてのタイルの座標を計算します。

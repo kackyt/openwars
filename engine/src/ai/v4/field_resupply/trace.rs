@@ -7,11 +7,11 @@
 //! - `FRT` … 補給輸送車ごとの状態（同上）。`INIT` では砲台運搬の拘束理由と、野戦補給で使えるか。
 //! - `FRA` … 野戦補給の対象ごとの割り当て結果（割り当てた車両と到着見込み、または届かない理由）。
 //! - `FRC` … 補給輸送車へ出した命令（野戦補給の全命令と、砲台運搬の Supply 命令）。
-use super::{action_for, stop_costs};
+use super::{action_for, resupply_route_costs, stop_costs};
 use crate::ai::command::AiCommand;
 use crate::ai::context::board::{BoardUnit, PlayerBoard};
 use crate::ai::v4::artillery_ferry::{
-    field_supply_need, is_artillery_carrier, is_ferried_gun, supply_need, travel_costs,
+    field_supply_need, is_artillery_carrier, is_ferried_gun, supply_need,
 };
 use crate::ai::v4::maritime::threat::ThreatMap;
 use crate::collections::{HashMap, HashSet};
@@ -204,7 +204,7 @@ fn infeasible_reason(
     let hp = truck.health.unwrap_or(0);
     let safe = stop_costs(board, &occupancy, truck)
         .into_iter()
-        .filter(|(cell, _)| threat.damage_hp(truck, *cell) < hp)
+        .filter(|(cell, _, _)| threat.damage_hp(truck, *cell) < hp)
         .collect::<Vec<_>>();
     if safe.is_empty() {
         return "no_safe_stop";
@@ -212,26 +212,21 @@ fn infeasible_reason(
     if target.fuel != Some(0) {
         return "target_mobile";
     }
-    let mut costs = HashMap::<(usize, usize), u32>::default();
-    for goal in board.map.get_adjacent(target.position.x, target.position.y) {
-        for (cell, cost) in travel_costs(board, &occupancy, truck, goal) {
-            costs
-                .entry(cell)
-                .and_modify(|old| *old = (*old).min(cost))
-                .or_insert(cost);
-        }
-    }
-    let Some(&previous) = costs.get(&current) else {
+    let costs = resupply_route_costs(board, &occupancy, truck, target);
+    let Some(&(previous_cost, _)) = costs.get(&current) else {
         return "no_path";
     };
     let truck_fuel = truck.fuel.unwrap_or(truck.stats.max_fuel);
-    let has_progress = safe
-        .iter()
-        .any(|(cell, _)| *cell != current && costs.get(cell).is_some_and(|&cost| cost < previous));
-    let has_fueled_progress = safe.iter().any(|(cell, step_cost)| {
+    let has_progress = safe.iter().any(|(cell, _, _)| {
         *cell != current
-            && costs.get(cell).is_some_and(|&cost| {
-                cost < previous && step_cost.saturating_add(cost) <= truck_fuel
+            && costs
+                .get(cell)
+                .is_some_and(|&(cost, _)| cost < previous_cost)
+    });
+    let has_fueled_progress = safe.iter().any(|(cell, _, step_fuel)| {
+        *cell != current
+            && costs.get(cell).is_some_and(|&(cost, route_fuel)| {
+                cost < previous_cost && step_fuel.saturating_add(route_fuel) <= truck_fuel
             })
     });
     if has_progress && !has_fueled_progress {

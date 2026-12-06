@@ -51,7 +51,8 @@ use crate::collections::{HashMap, HashSet};
 use crate::components::{GridPosition, HasMoved, PlayerId, Transporting, UnitStats};
 use crate::resources::{DamageChart, MovementType, Terrain, UnitType};
 use crate::systems::movement::{
-    OccupantInfo, calculate_reachable_tile_costs, get_valid_movement_cost,
+    OccupantInfo, calculate_reachable_tile_costs, calculate_reachable_tile_costs_and_fuel,
+    get_valid_movement_cost,
 };
 use bevy_ecs::prelude::*;
 use std::cmp::Reverse;
@@ -1334,18 +1335,18 @@ impl ArtilleryFerry<'_> {
                 continue;
             }
             let hp = carrier.health.unwrap_or(100).max(1);
-            let within_fuel = calculate_reachable_tile_costs(
+            let within_fuel = calculate_reachable_tile_costs_and_fuel(
                 &self.board.map,
                 self.occupancy,
                 current,
                 carrier.stats.movement_type,
-                fuel,
+                u32::MAX,
                 fuel,
                 carrier.owner,
                 carrier.stats.unit_type,
                 &self.board.registry,
             );
-            let Some((best_base, base_cost)) = self
+            let Some((best_base, base_fuel)) = self
                 .board
                 .properties
                 .iter()
@@ -1362,23 +1363,29 @@ impl ArtilleryFerry<'_> {
                     if pos != current && self.occupancy.contains_key(&pos) {
                         return None;
                     }
-                    let base_cost = within_fuel.get(&pos).copied()?;
+                    let (base_cost, base_fuel) = within_fuel.get(&pos).copied()?;
                     let threat_hp = self.threat.damage_hp(carrier, pos);
                     (threat_hp < hp).then_some((
-                        (base_cost, self.on_own_facility(pos), threat_hp, pos),
+                        (
+                            base_fuel,
+                            base_cost,
+                            self.on_own_facility(pos),
+                            threat_hp,
+                            pos,
+                        ),
                         pos,
-                        base_cost,
+                        base_fuel,
                     ))
                 })
                 .min_by_key(|(key, _, _)| *key)
-                .map(|(_, pos, base_cost)| (pos, base_cost))
+                .map(|(_, pos, base_fuel)| (pos, base_fuel))
             else {
                 continue;
             };
-            if fuel > base_cost.saturating_add(carrier.stats.max_movement) {
+            if fuel > base_fuel.saturating_add(carrier.stats.max_movement) {
                 continue;
             }
-            let step_costs = calculate_reachable_tile_costs(
+            let step_costs = calculate_reachable_tile_costs_and_fuel(
                 &self.board.map,
                 self.occupancy,
                 current,
@@ -1400,17 +1407,32 @@ impl ArtilleryFerry<'_> {
                     },
                 ));
             }
-            let costs = travel_costs(self.board, self.occupancy, carrier, best_base);
-            let Some(&previous) = costs.get(&current) else {
+            let costs = calculate_reachable_tile_costs_and_fuel(
+                &self.board.map,
+                self.occupancy,
+                best_base,
+                carrier.stats.movement_type,
+                carrier
+                    .stats
+                    .max_movement
+                    .saturating_mul(FAR_SITE_SEARCH_TURNS.saturating_mul(4)),
+                u32::MAX,
+                self.board.player,
+                carrier.stats.unit_type,
+                &self.board.registry,
+            );
+            let Some(&(previous_cost, _)) = costs.get(&current) else {
                 continue;
             };
             if let Some(cell) = step_costs
                 .into_iter()
                 .filter(|(cell, _)| *cell != current && !self.occupancy.contains_key(cell))
-                .filter_map(|(cell, step_cost)| {
-                    let cost = costs.get(&cell).copied()?;
+                .filter_map(|(cell, (_, step_fuel))| {
+                    let (cost, route_fuel) = costs.get(&cell).copied()?;
                     let threat_hp = self.threat.damage_hp(carrier, cell);
-                    (threat_hp < hp && cost < previous && step_cost.saturating_add(cost) <= fuel)
+                    (threat_hp < hp
+                        && cost < previous_cost
+                        && step_fuel.saturating_add(route_fuel) <= fuel)
                         .then_some(((cost, threat_hp, cell), cell))
                 })
                 .min_by_key(|(key, _)| *key)
@@ -1988,6 +2010,47 @@ impl ArtilleryFerry<'_> {
         reserved_for_resupply
     }
 
+    /// 輸送車が実際に砲台へ近づける（別島や敵脅威で完全に到達不能でない）かを判定する。
+    fn can_meet_gun(&self, carrier: &BoardUnit, gun: &BoardUnit) -> bool {
+        let current = Self::cell(carrier.position);
+        if self.boardable_from(gun, current) {
+            return true;
+        }
+        let hp = carrier.health.unwrap_or(100).max(1);
+        let safe_stops = self
+            .stops(carrier)
+            .into_iter()
+            .filter(|stop| self.threat.damage_hp(carrier, *stop) < hp)
+            .collect::<Vec<_>>();
+        if safe_stops
+            .iter()
+            .any(|stop| self.boardable_from(gun, *stop))
+        {
+            return true;
+        }
+        let mut costs = HashMap::<Cell, u32>::default();
+        for goal in self
+            .board
+            .map
+            .get_adjacent(gun.position.x, gun.position.y)
+            .into_iter()
+            .filter(|goal| self.boardable_from(gun, *goal))
+        {
+            for (cell, cost) in travel_costs(self.board, self.occupancy, carrier, goal) {
+                costs
+                    .entry(cell)
+                    .and_modify(|old| *old = (*old).min(cost))
+                    .or_insert(cost);
+            }
+        }
+        let Some(&previous) = costs.get(&current) else {
+            return false;
+        };
+        safe_stops
+            .into_iter()
+            .any(|stop| stop != current && costs.get(&stop).is_some_and(|&c| c < previous))
+    }
+
     /// 積載中（`Loaded`）・付き添い中（`Tender`）・迎え担当（`Meet`）の車両を優先度順・重複なく決める。
     ///
     /// `Loaded` と `Tender` は常に最優先。継続中の野戦補給と、砲台迎えより早く到着できる
@@ -2017,7 +2080,17 @@ impl ArtilleryFerry<'_> {
         pairs.sort_unstable();
         let mut paired_guns = HashSet::default();
         for (_, carrier, gun) in pairs {
-            if !roles.contains_key(&carrier) && paired_guns.insert(gun) {
+            if roles.contains_key(&carrier) || paired_guns.contains(&gun) {
+                continue;
+            }
+            let Some(carrier_unit) = self.unit(carrier) else {
+                continue;
+            };
+            let Some(gun_unit) = self.unit(gun) else {
+                continue;
+            };
+            if self.can_meet_gun(carrier_unit, gun_unit) {
+                paired_guns.insert(gun);
                 roles.insert(carrier, ArtilleryCarrierRole::Meet);
             }
         }

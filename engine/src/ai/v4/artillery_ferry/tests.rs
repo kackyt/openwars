@@ -997,3 +997,25 @@ fn low_fuel_carrier_does_not_detour_to_lethal_city() {
         );
     }
 }
+
+#[test]
+fn unreachable_truck_on_another_island_does_not_steal_meet_role() {
+    let mut world = naval_world(&["..~~............"]);
+    let island_truck = spawn(&mut world, 1, UnitType::SupplyTruck, 1, 0);
+    spawn(&mut world, 1, UnitType::Artillery, 6, 0);
+    let same_land_truck = spawn(&mut world, 1, UnitType::SupplyTruck, 14, 0);
+
+    let roles = carrier_roles(&mut world, PlayerId(1), &HashSet::default());
+    assert_eq!(roles.get(&island_truck), None);
+    assert_eq!(
+        roles.get(&same_land_truck),
+        Some(&ArtilleryCarrierRole::Meet)
+    );
+
+    let (entity, command) = decide(&mut world).unwrap();
+    assert_eq!(entity, same_land_truck);
+    assert!(
+        matches!(command, AiCommand::Wait { target_pos } if target_pos.x < 14),
+        "同じ陸地の輸送車が砲台へ向かうはず: {command:?}"
+    );
+}

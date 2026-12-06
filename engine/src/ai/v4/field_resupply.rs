@@ -3,7 +3,7 @@ use crate::ai::command::AiCommand;
 use crate::ai::context::board::{BoardUnit, PlayerBoard};
 use crate::ai::v4::artillery_ferry::{
     ArtilleryCarrierRole, carrier_roles, field_supply_need, is_artillery_carrier, is_ferried_gun,
-    raw_supply_priority, supply_need, supply_priority, travel_costs,
+    raw_supply_priority, supply_need, supply_priority,
 };
 use crate::ai::v4::maritime::threat::ThreatMap;
 use crate::collections::{HashMap, HashSet};
@@ -11,7 +11,7 @@ use crate::components::{
     ActionCompleted, Ammo, Faction, Fuel, GridPosition, Health, PlayerId, Transporting, UnitStats,
 };
 use crate::resources::{DamageChart, MatchState};
-use crate::systems::movement::{OccupantInfo, calculate_reachable_tile_costs};
+use crate::systems::movement::{OccupantInfo, calculate_reachable_tile_costs_and_fuel};
 use bevy_ecs::prelude::*;
 
 /// 補給輸送車に手番ごとに割り当てる役割。
@@ -143,6 +143,7 @@ fn prune_assignments(
     if entry.turn != turn {
         return None;
     }
+    let initial_targets_count = entry.targets.len();
     let invalid = entry
         .targets
         .iter()
@@ -171,6 +172,9 @@ fn prune_assignments(
             (!(available(truck) && available(target) && needed && truck_fueled)).then_some(truck)
         })
         .collect::<Vec<_>>();
+    if invalid.is_empty() {
+        return Some(initial_targets_count > 0);
+    }
     let mut assignments = world.resource_mut::<FieldResupplyAssignments>();
     let targets = &mut assignments
         .by_player
@@ -226,14 +230,17 @@ pub(crate) fn ride_along_supply(
     }
 }
 
-/// 部隊が今手番に停止できる現在地または空きセルと、そこまでの移動コストを返す。
+/// 野戦補給で経路探索する最大手番数（マップ全体への高コスト探索を防ぐ）。
+const MAX_RESUPPLY_SEARCH_TURNS: u32 = 6;
+
+/// 部隊が今手番に停止できる現在地または空きセルと、そこまでの `(移動コスト, 消費燃料)` を返す。
 pub(super) fn stop_costs(
     board: &PlayerBoard,
     occupancy: &HashMap<(usize, usize), OccupantInfo>,
     unit: &BoardUnit,
-) -> Vec<((usize, usize), u32)> {
+) -> Vec<((usize, usize), u32, u32)> {
     let current = (unit.position.x, unit.position.y);
-    calculate_reachable_tile_costs(
+    calculate_reachable_tile_costs_and_fuel(
         &board.map,
         occupancy,
         current,
@@ -246,7 +253,54 @@ pub(super) fn stop_costs(
     )
     .into_iter()
     .filter(|(cell, _)| *cell == current || !occupancy.contains_key(cell))
+    .map(|(cell, (cost, fuel_used))| (cell, cost, fuel_used))
     .collect()
+}
+
+/// 補給対象の隣接マスから、探索上限手番以内の各セルへの `(移動コスト, 消費燃料)` を求める。
+pub(super) fn resupply_route_costs(
+    board: &PlayerBoard,
+    occupancy: &HashMap<(usize, usize), OccupantInfo>,
+    truck: &BoardUnit,
+    target: &BoardUnit,
+) -> HashMap<(usize, usize), (u32, u32)> {
+    let max_search_range = truck
+        .stats
+        .max_movement
+        .saturating_mul(MAX_RESUPPLY_SEARCH_TURNS);
+    let mut costs = HashMap::<(usize, usize), (u32, u32)>::default();
+    if board.map.distance(
+        truck.position.x,
+        truck.position.y,
+        target.position.x,
+        target.position.y,
+    ) > max_search_range.saturating_add(1)
+    {
+        return costs;
+    }
+    for goal in board.map.get_adjacent(target.position.x, target.position.y) {
+        for (cell, cost_and_fuel) in calculate_reachable_tile_costs_and_fuel(
+            &board.map,
+            occupancy,
+            goal,
+            truck.stats.movement_type,
+            max_search_range,
+            u32::MAX,
+            board.player,
+            truck.stats.unit_type,
+            &board.registry,
+        ) {
+            costs
+                .entry(cell)
+                .and_modify(|old| {
+                    if cost_and_fuel < *old {
+                        *old = cost_and_fuel;
+                    }
+                })
+                .or_insert(cost_and_fuel);
+        }
+    }
+    costs
 }
 
 /// 各補給対象に対して車両が進める安全な手と残り経路を求める。
@@ -261,9 +315,9 @@ pub(crate) fn action_for(
     let hp = truck.health.unwrap_or(0);
     let safe = stop_costs(board, &occupancy, truck)
         .into_iter()
-        .filter_map(|(cell, step_cost)| {
+        .filter_map(|(cell, _, step_fuel)| {
             let damage = threat.damage_hp(truck, cell);
-            (damage < hp).then_some((cell, step_cost, damage))
+            (damage < hp).then_some((cell, step_fuel, damage))
         })
         .collect::<Vec<_>>();
     if let Some((cell, _, _)) = safe
@@ -292,21 +346,15 @@ pub(crate) fn action_for(
         return None;
     }
     let truck_fuel = truck.fuel.unwrap_or(truck.stats.max_fuel);
-    let mut costs = HashMap::<(usize, usize), u32>::default();
-    for goal in board.map.get_adjacent(target.position.x, target.position.y) {
-        for (cell, cost) in travel_costs(board, &occupancy, truck, goal) {
-            costs
-                .entry(cell)
-                .and_modify(|old| *old = (*old).min(cost))
-                .or_insert(cost);
-        }
-    }
-    let previous = costs.get(&current).copied()?;
+    let costs = resupply_route_costs(board, &occupancy, truck, target);
+    let (previous_cost, _) = costs.get(&current).copied()?;
     let (cell, remaining, _) = safe
         .into_iter()
-        .filter_map(|(cell, step_cost, damage)| {
-            let cost = costs.get(&cell).copied()?;
-            (cell != current && cost < previous && step_cost.saturating_add(cost) <= truck_fuel)
+        .filter_map(|(cell, step_fuel, damage)| {
+            let (cost, route_fuel) = costs.get(&cell).copied()?;
+            (cell != current
+                && cost < previous_cost
+                && step_fuel.saturating_add(route_fuel) <= truck_fuel)
                 .then_some((cell, cost, damage))
         })
         .min_by_key(|(cell, cost, damage)| (*cost, *damage, *cell))?;
