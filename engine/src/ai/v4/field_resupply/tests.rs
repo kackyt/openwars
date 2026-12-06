@@ -356,6 +356,17 @@ fn truck_with_enough_fuel_tiles_crosses_forest_to_resupply() {
 }
 
 #[test]
+fn truck_does_not_head_toward_target_across_impassable_barrier() {
+    // 1マスの海を挟んだ対岸の燃料0戦車に対して、海マスを目標にした逆探索で前進しない。
+    let mut world = naval_world(&["...~."]);
+    spawn(&mut world, 1, UnitType::SupplyTruck, 1, 0);
+    let tank = spawn(&mut world, 1, UnitType::Tank, 4, 0);
+    world.get_mut::<Fuel>(tank).unwrap().current = 0;
+
+    assert!(decide_field_resupply(&mut world, PlayerId(1), &HashSet::default()).is_none());
+}
+
+#[test]
 fn closer_stranded_tank_is_resupplied_before_fetching_distant_gun() {
     // ケース1: 燃料0の戦車（今手番で即補給可能）の方が遠い砲台より早いなら野戦補給を優先。
     let mut world = naval_world(&["........................"]);

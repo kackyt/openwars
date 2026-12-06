@@ -278,7 +278,26 @@ pub(super) fn resupply_route_costs(
     {
         return costs;
     }
-    for goal in board.map.get_adjacent(target.position.x, target.position.y) {
+    let truck_pos = (truck.position.x, truck.position.y);
+    for goal in board
+        .map
+        .get_adjacent(target.position.x, target.position.y)
+        .into_iter()
+        .filter(|goal| {
+            (*goal == truck_pos || !occupancy.contains_key(goal))
+                && board
+                    .map
+                    .get_terrain(goal.0, goal.1)
+                    .and_then(|terrain| {
+                        crate::systems::movement::get_valid_movement_cost(
+                            &board.registry,
+                            truck.stats.movement_type,
+                            terrain,
+                        )
+                    })
+                    .is_some()
+        })
+    {
         for (cell, cost_and_fuel) in calculate_reachable_tile_costs_and_fuel(
             &board.map,
             occupancy,
