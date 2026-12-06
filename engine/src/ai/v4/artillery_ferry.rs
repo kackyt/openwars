@@ -1867,11 +1867,8 @@ impl ArtilleryFerry<'_> {
         None
     }
 
-    /// 積載中（`Loaded`）・付き添い中（`Tender`）・迎え担当（`Meet`）の車両を優先度順・重複なく決める。
-    ///
-    /// `Loaded` と `Tender` は常に最優先。継続中の野戦補給と、砲台迎えより早く到着できる
-    /// 燃料 0 部隊の救出には `Meet` を譲り、チャタリングを防ぐ。
-    fn carrier_roles(&self) -> HashMap<Entity, ArtilleryCarrierRole> {
+    /// 積載中（`Loaded`）・付き添い中（`Tender`）の車両を返す。
+    fn loaded_and_tender_roles(&self) -> HashMap<Entity, ArtilleryCarrierRole> {
         let mut roles = HashMap::default();
         for carrier in self
             .own()
@@ -1883,7 +1880,15 @@ impl ArtilleryFerry<'_> {
                 roles.insert(carrier.entity, ArtilleryCarrierRole::Tender);
             }
         }
-        let guns = self.idle_guns();
+        roles
+    }
+
+    /// 継続中の野戦補給と、砲台迎えより早く到着できる燃料 0 部隊救出に譲る輸送車集合を返す。
+    fn resupply_reserved_carriers(
+        &self,
+        roles: &HashMap<Entity, ArtilleryCarrierRole>,
+        guns: &[&BoardUnit],
+    ) -> HashSet<Entity> {
         let can_resupply_truck = |unit: &BoardUnit| {
             is_artillery_carrier(&unit.stats)
                 && unit.stats.can_supply
@@ -1980,6 +1985,17 @@ impl ArtilleryFerry<'_> {
                 }
             }
         }
+        reserved_for_resupply
+    }
+
+    /// 積載中（`Loaded`）・付き添い中（`Tender`）・迎え担当（`Meet`）の車両を優先度順・重複なく決める。
+    ///
+    /// `Loaded` と `Tender` は常に最優先。継続中の野戦補給と、砲台迎えより早く到着できる
+    /// 燃料 0 部隊の救出には `Meet` を譲り、チャタリングを防ぐ。
+    fn carrier_roles(&self) -> HashMap<Entity, ArtilleryCarrierRole> {
+        let mut roles = self.loaded_and_tender_roles();
+        let guns = self.idle_guns();
+        let reserved_for_resupply = self.resupply_reserved_carriers(&roles, &guns);
         let mut pairs = self
             .own()
             .filter(|carrier| {
@@ -2147,11 +2163,15 @@ impl ArtilleryFerry<'_> {
     /// 5.5 自軍生産施設（工場・首都など）の上にいる補給輸送車や砲台は、
     ///     施設を塞いで後続の生産を止めることを防ぐため、施設の外へ退く（vacate）。
     fn vacate_facility(&self) -> Option<(Entity, AiCommand)> {
-        // まず補給輸送車: 移動力があるので前線方向の空きマスへ進む
+        let roles = self.loaded_and_tender_roles();
+        let guns = self.idle_guns();
+        let reserved_for_resupply = self.resupply_reserved_carriers(&roles, &guns);
+        // まず補給輸送車: 移動力があるので前線方向の空きマスへ進む（野戦補給担当は目的方向へ動かすため除外）
         for carrier in self.own().filter(|unit| {
             is_artillery_carrier(&unit.stats)
                 && self.can_act(unit)
                 && !self.moved.contains(&unit.entity)
+                && !reserved_for_resupply.contains(&unit.entity)
                 && self.on_own_facility(Self::cell(unit.position))
         }) {
             let current = Self::cell(carrier.position);

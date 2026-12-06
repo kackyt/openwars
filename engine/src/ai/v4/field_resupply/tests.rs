@@ -256,8 +256,12 @@ fn committed_resupply_truck_is_not_hijacked_by_distant_gun_meet() {
     };
     assert_eq!(entity, truck);
 
-    // 輸送車を前進させて T2 へ進め、遠方に新しい砲台が出現しても途中奪取されない。
+    // 実戦と同様に T1 内で行動済み後の 2 回目呼び出しを挟んでから T2 へ進める。
     *world.get_mut::<GridPosition>(truck).unwrap() = target_pos;
+    world.get_mut::<ActionCompleted>(truck).unwrap().0 = true;
+    assert!(decide_field_resupply(&mut world, PlayerId(1), &HashSet::default()).is_none());
+
+    // T2 へ進め、遠方に新しい砲台が出現しても途中奪取されない。
     world.get_mut::<ActionCompleted>(truck).unwrap().0 = false;
     world
         .resource_mut::<crate::resources::MatchState>()
@@ -276,6 +280,53 @@ fn committed_resupply_truck_is_not_hijacked_by_distant_gun_meet() {
             Some((e, _)) if e == truck
         ),
         "T2 も同じ戦車の補給を継続するはず"
+    );
+}
+
+#[test]
+fn committed_resupply_truck_on_own_factory_is_not_vacated_backward() {
+    let mut world = naval_world(&[".....F.................."]);
+    property(&mut world, 1, 5, 0);
+    world.insert_resource(crate::resources::MatchState {
+        current_turn_number: crate::resources::TurnNumber(1),
+        ..Default::default()
+    });
+    let truck = spawn(&mut world, 1, UnitType::SupplyTruck, 1, 0);
+    let tank = spawn(&mut world, 1, UnitType::Tank, 12, 0);
+    world.get_mut::<Fuel>(tank).unwrap().current = 0;
+
+    // T1 で前進し、工場 (5, 0) の上で停止した状態で T2 を迎える。
+    assert!(matches!(
+        decide_field_resupply(&mut world, PlayerId(1), &HashSet::default()),
+        Some((entity, AiCommand::Wait { .. })) if entity == truck
+    ));
+    *world.get_mut::<GridPosition>(truck).unwrap() = GridPosition { x: 5, y: 0 };
+    world.get_mut::<ActionCompleted>(truck).unwrap().0 = true;
+    assert!(decide_field_resupply(&mut world, PlayerId(1), &HashSet::default()).is_none());
+
+    world.get_mut::<ActionCompleted>(truck).unwrap().0 = false;
+    world
+        .resource_mut::<crate::resources::MatchState>()
+        .current_turn_number = crate::resources::TurnNumber(2);
+    // 左側に敵がいて vacate_facility なら左へ退避する配置、かつ砲台が1基いる状態。
+    spawn(&mut world, 2, UnitType::Tank, 0, 0);
+    spawn(&mut world, 1, UnitType::Artillery, 22, 0);
+
+    let ferry_cmd = crate::ai::v4::artillery_ferry::decide_artillery_ferry(
+        &mut world,
+        PlayerId(1),
+        &HashSet::default(),
+    );
+    assert!(
+        !matches!(ferry_cmd, Some((entity, _)) if entity == truck),
+        "継続中の野戦補給輸送車を工場から逆方向へ退避させてはいけない: {ferry_cmd:?}"
+    );
+    assert!(
+        matches!(
+            decide_field_resupply(&mut world, PlayerId(1), &HashSet::default()),
+            Some((entity, AiCommand::Wait { target_pos })) if entity == truck && target_pos.x > 5
+        ),
+        "工場から戦車方向へ前進を続けるはず"
     );
 }
 

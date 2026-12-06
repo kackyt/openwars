@@ -71,7 +71,10 @@ struct FieldResupplyAssignments {
 
 struct PlayerResupplyAssignments {
     turn: u32,
+    /// 今手番でまだ行動していない割当キュー（`prune_assignments` で消化される）。
     targets: HashMap<Entity, Entity>,
+    /// 今手番に確定した割当の記録（行動済みになっても消さず、次手番の継続保護に使う）。
+    committed: HashMap<Entity, Entity>,
 }
 
 /// 記録されている直近の野戦補給割当（輸送車 → 補給対象）を返す。
@@ -79,7 +82,7 @@ pub(crate) fn committed_assignments(world: &World, player: PlayerId) -> HashMap<
     world
         .get_resource::<FieldResupplyAssignments>()
         .and_then(|assignments| assignments.by_player.get(&player))
-        .map(|entry| entry.targets.clone())
+        .map(|entry| entry.committed.clone())
         .unwrap_or_default()
 }
 
@@ -341,6 +344,7 @@ pub(crate) fn decide_field_resupply(
                 PlayerResupplyAssignments {
                     turn,
                     targets: HashMap::default(),
+                    committed: HashMap::default(),
                 },
             );
             return None;
@@ -459,9 +463,15 @@ pub(crate) fn decide_field_resupply(
             );
         }
         let mut assignments = world.get_resource_or_insert_with(FieldResupplyAssignments::default);
-        assignments
-            .by_player
-            .insert(player, PlayerResupplyAssignments { turn, targets });
+        let committed = targets.clone();
+        assignments.by_player.insert(
+            player,
+            PlayerResupplyAssignments {
+                turn,
+                targets,
+                committed,
+            },
+        );
     }
     let mut assignments = world.get_resource_mut::<FieldResupplyAssignments>()?;
     let entry = assignments.by_player.get_mut(&player)?;
