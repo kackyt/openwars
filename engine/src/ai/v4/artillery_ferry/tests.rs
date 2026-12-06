@@ -109,6 +109,23 @@ fn empty_truck_goes_next_to_an_idle_gun() {
 }
 
 #[test]
+fn only_one_truck_is_sent_for_one_distant_gun() {
+    let mut world = line_world();
+    let spare = spawn(&mut world, 1, UnitType::SupplyTruck, 2, 0);
+    let assigned = spawn(&mut world, 1, UnitType::SupplyTruck, 3, 0);
+    spawn(&mut world, 1, UnitType::Artillery, 14, 0);
+    let (entity, command) = decide(&mut world).unwrap();
+    assert_eq!(entity, assigned);
+    let AiCommand::Wait { target_pos } = command else {
+        panic!("迎えに向かうはず");
+    };
+    *world.get_mut::<GridPosition>(assigned).unwrap() = target_pos;
+    world.get_mut::<ActionCompleted>(assigned).unwrap().0 = true;
+    let (next, _) = decide(&mut world).unwrap();
+    assert_ne!(next, spare);
+}
+
+#[test]
 fn full_fuel_does_not_make_a_gun_need_refueling() {
     assert!(!needs_refueling(Some(1), 1));
     assert!(needs_refueling(Some(0), 1));
@@ -162,6 +179,61 @@ fn truck_next_to_an_engaged_gun_stays_instead_of_fetching_another() {
         command,
         AiCommand::Wait { target_pos } if target_pos == GridPosition { x: 9, y: 0 }
     ));
+}
+
+#[test]
+fn tender_ranks_targets_by_health_fraction() {
+    let mut world = naval_world(&["................", "................"]);
+    let truck = spawn(&mut world, 1, UnitType::SupplyTruck, 9, 0);
+    let gun = spawn(&mut world, 1, UnitType::Artillery, 8, 0);
+    world.get_mut::<ActionCompleted>(gun).unwrap().0 = true;
+    let weaker = spawn(&mut world, 1, UnitType::Tank, 10, 0);
+    world
+        .get_mut::<crate::components::Fuel>(weaker)
+        .unwrap()
+        .current = 0;
+    world
+        .get_mut::<crate::components::Health>(weaker)
+        .unwrap()
+        .current = 70;
+    let stronger = spawn(&mut world, 1, UnitType::Tank, 9, 1);
+    world
+        .get_mut::<crate::components::Fuel>(stronger)
+        .unwrap()
+        .current = 0;
+    *world
+        .get_mut::<crate::components::Health>(stronger)
+        .unwrap() = crate::components::Health {
+        current: 50,
+        max: 50,
+    };
+    spawn(&mut world, 2, UnitType::HeavySpGun, 2, 0);
+    let (entity, command) = decide(&mut world).unwrap();
+    assert_eq!(entity, truck);
+    assert!(
+        matches!(command, AiCommand::Supply { target_entity, .. } if target_entity == stronger)
+    );
+}
+
+#[test]
+fn tender_resupplies_adjacent_stranded_tank_without_moving() {
+    let mut world = line_world();
+    let truck = spawn(&mut world, 1, UnitType::SupplyTruck, 9, 0);
+    let gun = spawn(&mut world, 1, UnitType::Artillery, 8, 0);
+    world.get_mut::<ActionCompleted>(gun).unwrap().0 = true;
+    let tank = spawn(&mut world, 1, UnitType::Tank, 10, 0);
+    world
+        .get_mut::<crate::components::Fuel>(tank)
+        .unwrap()
+        .current = 0;
+    spawn(&mut world, 2, UnitType::HeavySpGun, 2, 0);
+
+    let (entity, command) = decide(&mut world).unwrap();
+    assert_eq!(entity, truck);
+    assert!(
+        matches!(command, AiCommand::Supply { target_pos, target_entity }
+        if target_pos == GridPosition { x: 9, y: 0 } && target_entity == tank)
+    );
 }
 
 #[test]
@@ -300,6 +372,80 @@ fn gun_with_a_target_keeps_firing_instead_of_moving_to_a_better_site() {
         ),
         "その場で撃ち続けるはず: {command:?}"
     );
+}
+
+/// 遠方の敵へ砲台を運ぶ途中で、輸送車の停止予定地の隣に戦車を置く。
+fn ride_along_world() -> (World, Entity, Entity, Entity, GridPosition) {
+    let mut world = naval_world(&[
+        "...............................",
+        "...............................",
+    ]);
+    let truck = spawn(&mut world, 1, UnitType::SupplyTruck, 20, 0);
+    let gun = load(&mut world, truck, UnitType::Artillery, 1);
+    spawn(&mut world, 2, UnitType::HeavySpGun, 1, 0);
+    let (_, command) = with_ferry(&mut world, PlayerId(1), &HashSet::default(), |f| {
+        f.deliver()
+    })
+    .unwrap();
+    let AiCommand::Wait { target_pos } = command else {
+        panic!("遠距離のため移動するはず: {command:?}");
+    };
+    let tank = spawn(&mut world, 1, UnitType::Tank, target_pos.x, 1);
+    world
+        .get_mut::<crate::components::Fuel>(tank)
+        .unwrap()
+        .current = 0;
+    let (_, raw) = with_ferry(&mut world, PlayerId(1), &HashSet::default(), |f| {
+        f.deliver()
+    })
+    .unwrap();
+    assert!(matches!(raw, AiCommand::Wait { target_pos: actual } if actual == target_pos));
+    (world, truck, gun, tank, target_pos)
+}
+
+#[test]
+fn loaded_truck_resupplies_tank_along_its_delivery_route() {
+    let (mut world, truck, gun, tank, stop) = ride_along_world();
+    let (entity, command) = decide(&mut world).unwrap();
+    assert_eq!(entity, truck);
+    assert!(
+        matches!(command, AiCommand::Supply { target_pos, target_entity } if target_pos == stop && target_entity == tank)
+    );
+    world.insert_resource(crate::resources::MatchState {
+        current_phase: crate::resources::Phase::Main,
+        ..Default::default()
+    });
+    world.insert_resource(crate::resources::Players(vec![
+        crate::resources::Player::new(1, "P1".into()),
+    ]));
+    world.insert_resource(Events::<crate::events::MoveUnitCommand>::default());
+    world.insert_resource(Events::<crate::events::UnitMovedEvent>::default());
+    world.insert_resource(Events::<crate::events::SupplyUnitCommand>::default());
+    world.insert_resource(Events::<crate::events::UnitSuppliedEvent>::default());
+    crate::ai::runtime::issue::execute_ai_command(&mut world, truck, command);
+    let mut schedule = Schedule::default();
+    schedule.add_systems(
+        (
+            crate::systems::movement::move_unit_system,
+            crate::systems::supply::supply_unit_system,
+        )
+            .chain(),
+    );
+    schedule.run(&mut world);
+    assert_eq!(
+        world.get::<crate::components::Fuel>(tank).unwrap().current,
+        world.get::<UnitStats>(tank).unwrap().max_fuel
+    );
+    assert_eq!(world.get::<Transporting>(gun).unwrap().0, truck);
+}
+
+#[test]
+fn delivery_wait_is_unchanged_if_tank_has_acted() {
+    let (mut world, truck, _, tank, stop) = ride_along_world();
+    world.get_mut::<ActionCompleted>(tank).unwrap().0 = true;
+    let (entity, command) = decide(&mut world).unwrap();
+    assert_eq!(entity, truck);
+    assert!(matches!(command, AiCommand::Wait { target_pos } if target_pos == stop));
 }
 
 #[test]
@@ -752,4 +898,124 @@ fn truck_does_not_drop_gun_where_it_would_be_destroyed() {
         }
         other => panic!("安全な位置へ降ろすか移動するはず: {other:?}"),
     }
+}
+
+#[test]
+fn low_fuel_loaded_carrier_detours_to_own_city_to_refuel() {
+    let mut world = naval_world(&["..C............."]);
+    property(&mut world, 1, 2, 0);
+    let mut chart = DamageChart::new();
+    chart.insert_damage(UnitType::Artillery, UnitType::HeavySpGun, 88);
+    world.insert_resource(chart);
+    let carrier = spawn(&mut world, 1, UnitType::SupplyTruck, 4, 0);
+    load(&mut world, carrier, UnitType::Artillery, 1);
+    spawn(&mut world, 2, UnitType::HeavySpGun, 14, 0);
+
+    // 燃料 7（都市 (2, 0) までのコスト 2 + 移動力 5）では都市へ立ち寄って給油する。
+    world
+        .get_mut::<crate::components::Fuel>(carrier)
+        .unwrap()
+        .current = 7;
+    let (entity, command) = decide(&mut world).unwrap();
+    assert_eq!(entity, carrier);
+    assert!(
+        matches!(
+            command,
+            AiCommand::Wait { target_pos } if target_pos == GridPosition { x: 2, y: 0 }
+        ),
+        "味方都市へ立ち寄るはず: {command:?}"
+    );
+
+    // 燃料が半分超（35）残っていれば都市へ戻らず前線方向へ運搬する。
+    world
+        .get_mut::<crate::components::Fuel>(carrier)
+        .unwrap()
+        .current = 35;
+    let (entity, command) = decide(&mut world).unwrap();
+    assert_eq!(entity, carrier);
+    assert!(
+        matches!(
+            command,
+            AiCommand::Drop { cargo_drop_pos, .. } if cargo_drop_pos.x > 4
+        ) || matches!(command, AiCommand::Wait { target_pos } if target_pos.x > 4),
+        "十分な燃料があれば前線へ運ぶはず: {command:?}"
+    );
+}
+
+#[test]
+fn adjacent_truck_refuels_low_fuel_carrier_before_it_moves() {
+    let mut world = naval_world(&["................"]);
+    let loaded = spawn(&mut world, 1, UnitType::SupplyTruck, 5, 0);
+    load(&mut world, loaded, UnitType::Artillery, 1);
+    world
+        .get_mut::<crate::components::Fuel>(loaded)
+        .unwrap()
+        .current = 2;
+    let helper = spawn(&mut world, 1, UnitType::SupplyTruck, 4, 0);
+    spawn(&mut world, 2, UnitType::Tank, 14, 0);
+
+    let (entity, command) = decide(&mut world).unwrap();
+    assert_eq!(entity, helper);
+    assert!(
+        matches!(
+            command,
+            AiCommand::Supply {
+                target_pos,
+                target_entity,
+            } if target_pos == GridPosition { x: 4, y: 0 } && target_entity == loaded
+        ),
+        "低燃料の輸送車が動く前に隣から補給するはず: {command:?}"
+    );
+}
+
+#[test]
+fn low_fuel_carrier_does_not_detour_to_lethal_city() {
+    let mut world = naval_world(&["..C.....", "........"]);
+    property(&mut world, 1, 2, 0);
+    let carrier = spawn(&mut world, 1, UnitType::SupplyTruck, 4, 0);
+    load(&mut world, carrier, UnitType::Artillery, 1);
+    world
+        .get_mut::<crate::components::Fuel>(carrier)
+        .unwrap()
+        .current = 7;
+    world
+        .get_mut::<crate::components::Health>(carrier)
+        .unwrap()
+        .current = 1;
+    spawn(&mut world, 2, UnitType::Tank, 2, 1);
+    let mut chart = DamageChart::new();
+    chart.insert_damage(UnitType::Tank, UnitType::SupplyTruck, 100);
+    world.insert_resource(chart);
+
+    if let Some((_, command)) = decide(&mut world) {
+        assert!(
+            !matches!(
+                command,
+                AiCommand::Wait { target_pos } if target_pos == GridPosition { x: 2, y: 0 }
+            ),
+            "撃破される都市へ立ち寄ってはいけない: {command:?}"
+        );
+    }
+}
+
+#[test]
+fn unreachable_truck_on_another_island_does_not_steal_meet_role() {
+    let mut world = naval_world(&["..~~............"]);
+    let island_truck = spawn(&mut world, 1, UnitType::SupplyTruck, 1, 0);
+    spawn(&mut world, 1, UnitType::Artillery, 6, 0);
+    let same_land_truck = spawn(&mut world, 1, UnitType::SupplyTruck, 14, 0);
+
+    let roles = carrier_roles(&mut world, PlayerId(1), &HashSet::default());
+    assert_eq!(roles.get(&island_truck), None);
+    assert_eq!(
+        roles.get(&same_land_truck),
+        Some(&ArtilleryCarrierRole::Meet)
+    );
+
+    let (entity, command) = decide(&mut world).unwrap();
+    assert_eq!(entity, same_land_truck);
+    assert!(
+        matches!(command, AiCommand::Wait { target_pos } if target_pos.x < 14),
+        "同じ陸地の輸送車が砲台へ向かうはず: {command:?}"
+    );
 }

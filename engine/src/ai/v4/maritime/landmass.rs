@@ -337,6 +337,7 @@ mod tests {
             transported: false,
             cargo: None,
             health: Some(100),
+            max_health: Some(100),
             ammo: None,
             fuel: None,
             action_completed: Some(false),

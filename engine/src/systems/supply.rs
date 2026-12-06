@@ -6,7 +6,7 @@ use bevy_ecs::prelude::*;
 /// 補給輸送車が補給できるユニット種別かを判定します。
 ///
 /// 地上ユニット全般と軽戦闘機だけを補給対象とし、艦船およびその他の航空ユニットは対象外です。
-fn is_suppliable_unit_type(unit_type: UnitType) -> bool {
+pub(crate) fn is_suppliable_unit_type(unit_type: UnitType) -> bool {
     matches!(
         unit_type,
         UnitType::Infantry

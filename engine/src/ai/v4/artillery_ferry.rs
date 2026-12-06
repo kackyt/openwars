@@ -51,7 +51,8 @@ use crate::collections::{HashMap, HashSet};
 use crate::components::{GridPosition, HasMoved, PlayerId, Transporting, UnitStats};
 use crate::resources::{DamageChart, MovementType, Terrain, UnitType};
 use crate::systems::movement::{
-    OccupantInfo, calculate_reachable_tile_costs, get_valid_movement_cost,
+    OccupantInfo, calculate_reachable_tile_costs, calculate_reachable_tile_costs_and_fuel,
+    get_valid_movement_cost,
 };
 use bevy_ecs::prelude::*;
 use std::cmp::Reverse;
@@ -213,14 +214,74 @@ pub(crate) fn decide_artillery_ferry(
         eprintln!("FERRY-TURN T{turn} P{player_id:?}");
     }
     // 砲台が1基も無い手番から記録し、後で作った砲台を新しい砲台として見分ける。
-    let routes = update_gun_routes(world, player_id, turn);
-    let guards = guard_posts(world, player_id, &routes);
+    update_gun_routes(world, player_id, turn);
     if cached_idle || !has_idle_gun_or_carrier(world, player_id, skip) {
         if std::env::var("OPENWARS_ARTILLERY_FERRY_DEBUG").is_ok() {
             eprintln!("FERRY-SKIP T{turn} P{player_id:?} cached={cached_idle}");
         }
         return None;
     }
+    let decision = with_ferry(world, player_id, skip, |ferry| {
+        let decision = ferry
+            .supply()
+            .or_else(|| ferry.supply_low_fuel_carrier())
+            .or_else(|| ferry.fire())
+            .or_else(|| ferry.refuel_carrier())
+            .or_else(|| ferry.deliver())
+            .or_else(|| ferry.board())
+            .or_else(|| ferry.meet())
+            .or_else(|| ferry.tend())
+            .or_else(|| ferry.supply_neighbors())
+            .or_else(|| ferry.vacate_facility())
+            .or_else(|| ferry.hold())
+            .map(|(entity, command)| {
+                (
+                    entity,
+                    crate::ai::v4::field_resupply::ride_along_supply(
+                        ferry.board,
+                        skip,
+                        entity,
+                        command,
+                    ),
+                )
+            });
+        if std::env::var("OPENWARS_ARTILLERY_FERRY_DEBUG").is_ok() {
+            let guns = ferry
+                .board
+                .units
+                .iter()
+                .filter(|unit| unit.owner == player_id && is_ferried_gun(&unit.stats))
+                .map(|unit| (unit.position, unit.action_completed, unit.fuel))
+                .collect::<Vec<_>>();
+            let carriers = ferry
+                .board
+                .units
+                .iter()
+                .filter(|unit| unit.owner == player_id && is_artillery_carrier(&unit.stats))
+                .map(|unit| (unit.position, unit.action_completed, unit.cargo))
+                .collect::<Vec<_>>();
+            eprintln!("FERRY T{turn} guns={guns:?} carriers={carriers:?} -> {decision:?}");
+        }
+        decision
+    });
+    if decision.is_none() {
+        world.insert_resource(ArtilleryFerryIdle { player_id, turn });
+    }
+    decision
+}
+
+/// 運搬の判断に必要な盤面と経路情報を構築して共有する。
+fn with_ferry<R>(
+    world: &mut World,
+    player_id: PlayerId,
+    skip: &HashSet<Entity>,
+    f: impl FnOnce(&ArtilleryFerry<'_>) -> R,
+) -> R {
+    let turn = world
+        .get_resource::<crate::resources::MatchState>()
+        .map_or(0, |state| state.current_turn_number.0);
+    let routes = update_gun_routes(world, player_id, turn);
+    let guards = guard_posts(world, player_id, &routes);
     let board = PlayerBoard::observe(world, player_id);
     let chart = world
         .get_resource::<DamageChart>()
@@ -247,6 +308,7 @@ pub(crate) fn decide_artillery_ferry(
         .collect::<HashMap<_, _>>();
     let occupancy = board.occupancy();
     let threat = ThreatMap::new(&board, &chart, &occupancy, player_id);
+    let committed_resupply = crate::ai::v4::field_resupply::committed_assignments(world, player_id);
     let ferry = ArtilleryFerry {
         board: &board,
         chart: &chart,
@@ -257,35 +319,41 @@ pub(crate) fn decide_artillery_ferry(
         skip,
         routes: &routes,
         guards: &guards,
+        committed_resupply: &committed_resupply,
     };
-    let decision = ferry
-        .supply()
-        .or_else(|| ferry.fire())
-        .or_else(|| ferry.deliver())
-        .or_else(|| ferry.board())
-        .or_else(|| ferry.meet())
-        .or_else(|| ferry.tend())
-        .or_else(|| ferry.vacate_facility())
-        .or_else(|| ferry.hold());
-    if std::env::var("OPENWARS_ARTILLERY_FERRY_DEBUG").is_ok() {
-        let guns = board
-            .units
-            .iter()
-            .filter(|unit| unit.owner == player_id && is_ferried_gun(&unit.stats))
-            .map(|unit| (unit.position, unit.action_completed, unit.fuel))
-            .collect::<Vec<_>>();
-        let carriers = board
-            .units
-            .iter()
-            .filter(|unit| unit.owner == player_id && is_artillery_carrier(&unit.stats))
-            .map(|unit| (unit.position, unit.action_completed, unit.cargo))
-            .collect::<Vec<_>>();
-        eprintln!("FERRY T{turn} guns={guns:?} carriers={carriers:?} -> {decision:?}");
+    f(&ferry)
+}
+
+/// 砲台運搬において補給輸送車に割り当てられる役割（優先度順）。
+///
+/// 1. `Loaded`: 砲台を積載して運搬中（最優先）
+/// 2. `Tender`: 交戦中の砲台に付き添い、補給・撤収に備える
+/// 3. `Meet`: 移動が必要な砲台を迎えに行く（1対1予約）
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum ArtilleryCarrierRole {
+    Loaded,
+    Tender,
+    Meet,
+}
+
+impl ArtilleryCarrierRole {
+    /// 診断トレース（`FRT`）に出力する役割ラベル。
+    pub(crate) fn trace_label(self) -> &'static str {
+        match self {
+            Self::Loaded => "loaded",
+            Self::Tender => "tender",
+            Self::Meet => "meet",
+        }
     }
-    if decision.is_none() {
-        world.insert_resource(ArtilleryFerryIdle { player_id, turn });
-    }
-    decision
+}
+
+/// 砲台運搬が確保する輸送車と、その役割（`Loaded` → `Tender` → `Meet` の優先順）を返す。
+pub(crate) fn carrier_roles(
+    world: &mut World,
+    player: PlayerId,
+    skip: &HashSet<Entity>,
+) -> HashMap<Entity, ArtilleryCarrierRole> {
+    with_ferry(world, player, skip, |ferry| ferry.carrier_roles())
 }
 
 /// 砲台の進軍路への割り当て（砲台 → 進軍路の要衝）と、これまでに見た砲台。
@@ -545,6 +613,125 @@ fn has_idle_gun_or_carrier(world: &mut World, player_id: PlayerId, skip: &HashSe
     has_gun && has_idle
 }
 
+/// 目的地から各セルへの移動コストを求める。
+pub(crate) fn travel_costs(
+    board: &PlayerBoard,
+    occupancy: &HashMap<Cell, OccupantInfo>,
+    carrier: &BoardUnit,
+    goal: Cell,
+) -> HashMap<Cell, u32> {
+    calculate_reachable_tile_costs(
+        &board.map,
+        occupancy,
+        goal,
+        carrier.stats.movement_type,
+        carrier
+            .stats
+            .max_movement
+            .saturating_mul(FAR_SITE_SEARCH_TURNS.saturating_mul(4)),
+        u32::MAX,
+        board.player,
+        carrier.stats.unit_type,
+        &board.registry,
+    )
+    .into_iter()
+    .collect()
+}
+
+/// 部隊が今手番に停止できる現在地または空きセルを返す。
+pub(crate) fn stops(
+    board: &PlayerBoard,
+    occupancy: &HashMap<Cell, OccupantInfo>,
+    unit: &BoardUnit,
+) -> Vec<Cell> {
+    let current = (unit.position.x, unit.position.y);
+    calculate_reachable_tile_costs(
+        &board.map,
+        occupancy,
+        current,
+        unit.stats.movement_type,
+        unit.stats.max_movement,
+        unit.fuel.unwrap_or(unit.stats.max_fuel),
+        unit.owner,
+        unit.stats.unit_type,
+        &board.registry,
+    )
+    .into_keys()
+    .filter(|cell| *cell == current || !occupancy.contains_key(cell))
+    .collect()
+}
+
+/// 野戦補給の緊急度。燃料切れや主武器の弾切れを先に扱う。
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum SupplyNeed {
+    CriticalLowFuel,
+    Critical,
+    LowFuel,
+}
+
+/// 砲台運搬とは別の野戦補給を受ける必要があるか。
+pub(crate) fn field_supply_need(
+    board: &PlayerBoard,
+    unit: &BoardUnit,
+    skip: &HashSet<Entity>,
+) -> Option<SupplyNeed> {
+    use crate::systems::supply::is_suppliable_unit_type;
+    if unit.owner != board.player
+        || !unit.is_deployed()
+        || unit.action_completed != Some(false)
+        || skip.contains(&unit.entity)
+        || unit.health.is_none_or(|hp| hp == 0)
+        || !is_suppliable_unit_type(unit.stats.unit_type)
+        || is_ferried_gun(&unit.stats)
+        || board.properties.iter().any(|property| {
+            property.position == unit.position
+                && property.owner == Some(board.player)
+                && crate::systems::turn_management::can_resupply_on_terrain(
+                    &board.registry,
+                    unit.stats.unit_type,
+                    property.terrain,
+                )
+        })
+    {
+        return None;
+    }
+    supply_need(&unit.stats, unit.fuel, unit.ammo)
+}
+
+/// 燃料と主武器の残量から補給の緊急度を決める。
+pub(crate) fn supply_need(
+    stats: &UnitStats,
+    fuel: Option<u32>,
+    ammo: Option<(u32, u32)>,
+) -> Option<SupplyNeed> {
+    let low_fuel = fuel.is_some_and(|fuel| fuel < stats.max_movement);
+    let critical = fuel == Some(0) || (stats.max_ammo1 > 0 && ammo.is_some_and(|ammo| ammo.0 == 0));
+    match (critical, low_fuel) {
+        (true, true) => Some(SupplyNeed::CriticalLowFuel),
+        (true, false) => Some(SupplyNeed::Critical),
+        (false, true) => Some(SupplyNeed::LowFuel),
+        (false, false) => None,
+    }
+}
+
+/// 緊急度と残存価値を共通の辞書式順序にする。
+pub(crate) fn supply_priority(
+    board: &PlayerBoard,
+    unit: &BoardUnit,
+    skip: &HashSet<Entity>,
+) -> Option<(SupplyNeed, Reverse<u64>)> {
+    field_supply_need(board, unit, skip)?;
+    raw_supply_priority(unit)
+}
+
+/// 拠点や任務による除外前の補給優先度。
+pub(crate) fn raw_supply_priority(unit: &BoardUnit) -> Option<(SupplyNeed, Reverse<u64>)> {
+    let need = supply_need(&unit.stats, unit.fuel, unit.ammo)?;
+    let value =
+        u64::from(unit.stats.cost) * u64::from(unit.health?) / u64::from(unit.max_health?.max(1));
+    Some((need, Reverse(value)))
+}
+
 /// 運搬の判断で共有する盤面。
 struct ArtilleryFerry<'a> {
     board: &'a PlayerBoard,
@@ -560,6 +747,8 @@ struct ArtilleryFerry<'a> {
     routes: &'a HashMap<Entity, GridPosition>,
     /// 攻めに割り当てていない砲台から、守り場所へ（[`guard_posts`]）。
     guards: &'a HashMap<Entity, GridPosition>,
+    /// 直近の野戦補給割当（輸送車 → 補給対象）。
+    committed_resupply: &'a HashMap<Entity, Entity>,
 }
 
 impl ArtilleryFerry<'_> {
@@ -830,24 +1019,9 @@ impl ArtilleryFerry<'_> {
             .map(|(cell, ..)| cell)
     }
 
-    /// `goal` から各マスへの、輸送車の移動コスト（向かう先までの近さを道のりで測る）。
+    /// 目的地からの道のりを求める。
     fn travel_costs(&self, carrier: &BoardUnit, goal: Cell) -> HashMap<Cell, u32> {
-        calculate_reachable_tile_costs(
-            &self.board.map,
-            self.occupancy,
-            goal,
-            carrier.stats.movement_type,
-            carrier
-                .stats
-                .max_movement
-                .saturating_mul(FAR_SITE_SEARCH_TURNS.saturating_mul(4)),
-            u32::MAX,
-            self.board.player,
-            carrier.stats.unit_type,
-            &self.board.registry,
-        )
-        .into_iter()
-        .collect()
+        travel_costs(self.board, self.occupancy, carrier, goal)
     }
 
     /// 前線の都市: 敵に最も近い自軍の都市（降ろした後に乗り直せる都市に限る）。撃てる敵が
@@ -880,29 +1054,9 @@ impl ArtilleryFerry<'_> {
         })
     }
 
-    fn reachable(&self, unit: &BoardUnit) -> Vec<Cell> {
-        calculate_reachable_tile_costs(
-            &self.board.map,
-            self.occupancy,
-            Self::cell(unit.position),
-            unit.stats.movement_type,
-            unit.stats.max_movement,
-            unit.fuel.unwrap_or(unit.stats.max_fuel),
-            unit.owner,
-            unit.stats.unit_type,
-            &self.board.registry,
-        )
-        .into_keys()
-        .collect()
-    }
-
     /// 部隊が止まれるセル（現在地か空きセル）。
     fn stops(&self, unit: &BoardUnit) -> Vec<Cell> {
-        let current = Self::cell(unit.position);
-        self.reachable(unit)
-            .into_iter()
-            .filter(|cell| *cell == current || !self.occupancy.contains_key(cell))
-            .collect()
+        stops(self.board, self.occupancy, unit)
     }
 
     fn passable(&self, stats: &UnitStats, cell: Cell) -> bool {
@@ -1076,6 +1230,226 @@ impl ArtilleryFerry<'_> {
                     },
                 ))
             })
+    }
+
+    /// 指定セルがユニット自身の補給を受けられる自軍拠点か。
+    fn on_own_resupply_base(&self, unit: &BoardUnit, cell: Cell) -> bool {
+        self.board.properties.iter().any(|property| {
+            property.position.x == cell.0
+                && property.position.y == cell.1
+                && property.owner == Some(self.board.player)
+                && crate::systems::turn_management::can_resupply_on_terrain(
+                    &self.board.registry,
+                    unit.stats.unit_type,
+                    property.terrain,
+                )
+        })
+    }
+
+    /// 0.5. 燃料が 1 手番分未満になった自軍の補給輸送車が動く前に、別の自軍補給輸送車が補給する。
+    ///      砲台任務を持つ輸送車は現在地を変えずに届くときだけ補給し、余力車両は移動してでも補給する。
+    fn supply_low_fuel_carrier(&self) -> Option<(Entity, AiCommand)> {
+        let mut recipients = self
+            .own()
+            .filter(|unit| {
+                is_artillery_carrier(&unit.stats)
+                    && self.can_act(unit)
+                    && unit.fuel.is_some_and(|fuel| fuel < unit.stats.max_movement)
+                    && !self.on_own_resupply_base(unit, Self::cell(unit.position))
+            })
+            .collect::<Vec<_>>();
+        recipients.sort_by_key(|unit| (unit.fuel.unwrap_or(0), unit.entity));
+        if recipients.is_empty() {
+            return None;
+        }
+        let roles = self.carrier_roles();
+        for recipient in recipients {
+            for supplier in self.own().filter(|unit| {
+                is_artillery_carrier(&unit.stats)
+                    && unit.stats.can_supply
+                    && self.can_act(unit)
+                    && !self.moved.contains(&unit.entity)
+                    && unit.entity != recipient.entity
+            }) {
+                if roles.contains_key(&supplier.entity) {
+                    if self.distance(Self::cell(supplier.position), recipient.position) == 1 {
+                        return Some((
+                            supplier.entity,
+                            AiCommand::Supply {
+                                target_pos: supplier.position,
+                                target_entity: recipient.entity,
+                            },
+                        ));
+                    }
+                    continue;
+                }
+                let hp = supplier.health.unwrap_or(100).max(1);
+                if let Some((stop, _)) = self
+                    .stops(supplier)
+                    .into_iter()
+                    .filter(|stop| self.distance(*stop, recipient.position) == 1)
+                    .filter_map(|stop| {
+                        let threat_hp = self.threat.damage_hp(supplier, stop);
+                        (threat_hp < hp).then_some((stop, threat_hp))
+                    })
+                    .min_by_key(|(stop, threat_hp)| (*threat_hp, *stop))
+                {
+                    return Some((
+                        supplier.entity,
+                        AiCommand::Supply {
+                            target_pos: GridPosition {
+                                x: stop.0,
+                                y: stop.1,
+                            },
+                            target_entity: recipient.entity,
+                        },
+                    ));
+                }
+            }
+        }
+        None
+    }
+
+    /// 1.5. 砲台運搬の補給輸送車が最寄りの安全な自軍補給拠点へ戻れるギリギリの燃料になったら、
+    ///      味方都市などの補給拠点へ立ち寄って給油する。
+    fn refuel_carrier(&self) -> Option<(Entity, AiCommand)> {
+        for carrier in self.own().filter(|unit| {
+            is_artillery_carrier(&unit.stats)
+                && self.can_act(unit)
+                && !self.moved.contains(&unit.entity)
+                && unit
+                    .fuel
+                    .is_some_and(|fuel| fuel > 0 && fuel <= unit.stats.max_fuel / 2)
+        }) {
+            let fuel = carrier.fuel?;
+            let current = Self::cell(carrier.position);
+            if self.on_own_resupply_base(carrier, current) {
+                if fuel < carrier.stats.max_movement {
+                    return Some((
+                        carrier.entity,
+                        AiCommand::Wait {
+                            target_pos: carrier.position,
+                        },
+                    ));
+                }
+                continue;
+            }
+            let hp = carrier.health.unwrap_or(100).max(1);
+            let within_fuel = calculate_reachable_tile_costs_and_fuel(
+                &self.board.map,
+                self.occupancy,
+                current,
+                carrier.stats.movement_type,
+                u32::MAX,
+                fuel,
+                carrier.owner,
+                carrier.stats.unit_type,
+                &self.board.registry,
+            );
+            let Some((best_base, base_fuel)) = self
+                .board
+                .properties
+                .iter()
+                .filter(|property| {
+                    property.owner == Some(self.board.player)
+                        && crate::systems::turn_management::can_resupply_on_terrain(
+                            &self.board.registry,
+                            carrier.stats.unit_type,
+                            property.terrain,
+                        )
+                })
+                .filter_map(|property| {
+                    let pos = (property.position.x, property.position.y);
+                    if pos != current && self.occupancy.contains_key(&pos) {
+                        return None;
+                    }
+                    let (base_cost, base_fuel) = within_fuel.get(&pos).copied()?;
+                    let threat_hp = self.threat.damage_hp(carrier, pos);
+                    (threat_hp < hp).then_some((
+                        (
+                            base_fuel,
+                            base_cost,
+                            self.on_own_facility(pos),
+                            threat_hp,
+                            pos,
+                        ),
+                        pos,
+                        base_fuel,
+                    ))
+                })
+                .min_by_key(|(key, _, _)| *key)
+                .map(|(_, pos, base_fuel)| (pos, base_fuel))
+            else {
+                continue;
+            };
+            if fuel > base_fuel.saturating_add(carrier.stats.max_movement) {
+                continue;
+            }
+            let step_costs = calculate_reachable_tile_costs_and_fuel(
+                &self.board.map,
+                self.occupancy,
+                current,
+                carrier.stats.movement_type,
+                carrier.stats.max_movement,
+                fuel,
+                carrier.owner,
+                carrier.stats.unit_type,
+                &self.board.registry,
+            );
+            if step_costs.contains_key(&best_base) {
+                return Some((
+                    carrier.entity,
+                    AiCommand::Wait {
+                        target_pos: GridPosition {
+                            x: best_base.0,
+                            y: best_base.1,
+                        },
+                    },
+                ));
+            }
+            let costs = calculate_reachable_tile_costs_and_fuel(
+                &self.board.map,
+                self.occupancy,
+                best_base,
+                carrier.stats.movement_type,
+                carrier
+                    .stats
+                    .max_movement
+                    .saturating_mul(FAR_SITE_SEARCH_TURNS.saturating_mul(4)),
+                u32::MAX,
+                self.board.player,
+                carrier.stats.unit_type,
+                &self.board.registry,
+            );
+            let Some(&(previous_cost, _)) = costs.get(&current) else {
+                continue;
+            };
+            if let Some(cell) = step_costs
+                .into_iter()
+                .filter(|(cell, _)| *cell != current && !self.occupancy.contains_key(cell))
+                .filter_map(|(cell, (_, step_fuel))| {
+                    let (cost, route_fuel) = costs.get(&cell).copied()?;
+                    let threat_hp = self.threat.damage_hp(carrier, cell);
+                    (threat_hp < hp
+                        && cost < previous_cost
+                        && step_fuel.saturating_add(route_fuel) <= fuel)
+                        .then_some(((cost, threat_hp, cell), cell))
+                })
+                .min_by_key(|(key, _)| *key)
+                .map(|(_, cell)| cell)
+            {
+                return Some((
+                    carrier.entity,
+                    AiCommand::Wait {
+                        target_pos: GridPosition {
+                            x: cell.0,
+                            y: cell.1,
+                        },
+                    },
+                ));
+            }
+        }
+        None
     }
 
     /// 1. 射程に敵が居る砲台は、動かずに最も価値の高い敵を撃つ。
@@ -1515,8 +1889,217 @@ impl ArtilleryFerry<'_> {
         None
     }
 
+    /// 積載中（`Loaded`）・付き添い中（`Tender`）の車両を返す。
+    fn loaded_and_tender_roles(&self) -> HashMap<Entity, ArtilleryCarrierRole> {
+        let mut roles = HashMap::default();
+        for carrier in self
+            .own()
+            .filter(|carrier| is_artillery_carrier(&carrier.stats))
+        {
+            if self.cargo_of.contains_key(&carrier.entity) {
+                roles.insert(carrier.entity, ArtilleryCarrierRole::Loaded);
+            } else if self.tends_engaged_gun(carrier) {
+                roles.insert(carrier.entity, ArtilleryCarrierRole::Tender);
+            }
+        }
+        roles
+    }
+
+    /// 継続中の野戦補給と、砲台迎えより早く到着できる燃料 0 部隊救出に譲る輸送車集合を返す。
+    fn resupply_reserved_carriers(
+        &self,
+        roles: &HashMap<Entity, ArtilleryCarrierRole>,
+        guns: &[&BoardUnit],
+    ) -> HashSet<Entity> {
+        let can_resupply_truck = |unit: &BoardUnit| {
+            is_artillery_carrier(&unit.stats)
+                && unit.stats.can_supply
+                && self.has_room(unit)
+                && self.can_act(unit)
+                && unit.fuel.is_some_and(|fuel| fuel > 0)
+                && !roles.contains_key(&unit.entity)
+        };
+        let mut reserved_for_resupply = HashSet::default();
+        let mut covered_targets = HashSet::default();
+        // 1. 継続中の燃料0部隊救出を保護する。
+        let mut committed = self.committed_resupply.iter().collect::<Vec<_>>();
+        committed.sort_unstable();
+        for (&truck_entity, &target_entity) in committed {
+            let Some(truck) = self
+                .unit(truck_entity)
+                .filter(|unit| unit.owner == self.board.player && unit.is_deployed())
+                .filter(|unit| can_resupply_truck(unit))
+            else {
+                continue;
+            };
+            let Some(target) = self.unit(target_entity).filter(|unit| {
+                unit.owner == self.board.player
+                    && unit.is_deployed()
+                    && unit.fuel == Some(0)
+                    && field_supply_need(self.board, unit, self.skip).is_some()
+            }) else {
+                continue;
+            };
+            if crate::ai::v4::field_resupply::action_for(self.board, self.threat, truck, target)
+                .is_some()
+                && !reserved_for_resupply.contains(&truck.entity)
+                && covered_targets.insert(target.entity)
+            {
+                reserved_for_resupply.insert(truck.entity);
+            }
+        }
+        // 2. 未カバーの燃料0部隊に対し、砲台迎えより早く到着できるなら野戦補給に譲る。
+        if !guns.is_empty() {
+            let stranded = self
+                .own()
+                .filter(|unit| {
+                    unit.fuel == Some(0)
+                        && !covered_targets.contains(&unit.entity)
+                        && field_supply_need(self.board, unit, self.skip).is_some()
+                })
+                .collect::<Vec<_>>();
+            if !stranded.is_empty() {
+                let mut candidates = Vec::new();
+                for truck in self.own().filter(|unit| {
+                    can_resupply_truck(unit) && !reserved_for_resupply.contains(&unit.entity)
+                }) {
+                    for &target in &stranded {
+                        if target.entity == truck.entity {
+                            continue;
+                        }
+                        if let Some((resupply_turns, _)) = crate::ai::v4::field_resupply::action_for(
+                            self.board,
+                            self.threat,
+                            truck,
+                            target,
+                        ) {
+                            candidates.push((
+                                resupply_turns,
+                                self.distance(Self::cell(truck.position), target.position),
+                                target.entity,
+                                truck.entity,
+                            ));
+                        }
+                    }
+                }
+                candidates.sort_unstable();
+                for (resupply_turns, _, target_entity, truck_entity) in candidates {
+                    if reserved_for_resupply.contains(&truck_entity)
+                        || covered_targets.contains(&target_entity)
+                    {
+                        continue;
+                    }
+                    let Some(truck) = self.unit(truck_entity) else {
+                        continue;
+                    };
+                    let min_gun_dist = guns
+                        .iter()
+                        .map(|gun| self.distance(Self::cell(truck.position), gun.position))
+                        .min()
+                        .unwrap_or(u32::MAX);
+                    let meet_turns = min_gun_dist
+                        .saturating_sub(1)
+                        .div_ceil(truck.stats.max_movement.max(1));
+                    if resupply_turns < meet_turns {
+                        reserved_for_resupply.insert(truck_entity);
+                        covered_targets.insert(target_entity);
+                    }
+                }
+            }
+        }
+        reserved_for_resupply
+    }
+
+    /// 輸送車が実際に砲台へ近づける（別島や敵脅威で完全に到達不能でない）かを判定する。
+    fn can_meet_gun(&self, carrier: &BoardUnit, gun: &BoardUnit) -> bool {
+        let current = Self::cell(carrier.position);
+        if self.boardable_from(gun, current) {
+            return true;
+        }
+        let hp = carrier.health.unwrap_or(100).max(1);
+        let safe_stops = self
+            .stops(carrier)
+            .into_iter()
+            .filter(|stop| self.threat.damage_hp(carrier, *stop) < hp)
+            .collect::<Vec<_>>();
+        if safe_stops
+            .iter()
+            .any(|stop| self.boardable_from(gun, *stop))
+        {
+            return true;
+        }
+        let mut costs = HashMap::<Cell, u32>::default();
+        for goal in self
+            .board
+            .map
+            .get_adjacent(gun.position.x, gun.position.y)
+            .into_iter()
+            .filter(|goal| self.boardable_from(gun, *goal))
+        {
+            for (cell, cost) in travel_costs(self.board, self.occupancy, carrier, goal) {
+                costs
+                    .entry(cell)
+                    .and_modify(|old| *old = (*old).min(cost))
+                    .or_insert(cost);
+            }
+        }
+        let Some(&previous) = costs.get(&current) else {
+            return false;
+        };
+        safe_stops
+            .into_iter()
+            .any(|stop| stop != current && costs.get(&stop).is_some_and(|&c| c < previous))
+    }
+
+    /// 積載中（`Loaded`）・付き添い中（`Tender`）・迎え担当（`Meet`）の車両を優先度順・重複なく決める。
+    ///
+    /// `Loaded` と `Tender` は常に最優先。継続中の野戦補給と、砲台迎えより早く到着できる
+    /// 燃料 0 部隊の救出には `Meet` を譲り、チャタリングを防ぐ。
+    fn carrier_roles(&self) -> HashMap<Entity, ArtilleryCarrierRole> {
+        let mut roles = self.loaded_and_tender_roles();
+        let guns = self.idle_guns();
+        let reserved_for_resupply = self.resupply_reserved_carriers(&roles, &guns);
+        let mut pairs = self
+            .own()
+            .filter(|carrier| {
+                is_artillery_carrier(&carrier.stats)
+                    && self.has_room(carrier)
+                    && !roles.contains_key(&carrier.entity)
+                    && !reserved_for_resupply.contains(&carrier.entity)
+            })
+            .flat_map(|carrier| {
+                guns.iter().map(move |gun| {
+                    (
+                        self.distance(Self::cell(carrier.position), gun.position),
+                        carrier.entity,
+                        gun.entity,
+                    )
+                })
+            })
+            .collect::<Vec<_>>();
+        pairs.sort_unstable();
+        let mut paired_guns = HashSet::default();
+        for (_, carrier, gun) in pairs {
+            if roles.contains_key(&carrier) || paired_guns.contains(&gun) {
+                continue;
+            }
+            let Some(carrier_unit) = self.unit(carrier) else {
+                continue;
+            };
+            let Some(gun_unit) = self.unit(gun) else {
+                continue;
+            };
+            if self.can_meet_gun(carrier_unit, gun_unit) {
+                paired_guns.insert(gun);
+                roles.insert(carrier, ArtilleryCarrierRole::Meet);
+            }
+        }
+        roles
+    }
+
     /// 4. 空の補給輸送車が、運ぶべき砲台の隣へ迎えに行く。既に隣に迎えが居る砲台は除く。
     fn meet(&self) -> Option<(Entity, AiCommand)> {
+        let roles = self.carrier_roles();
         let pending = self
             .idle_guns()
             .into_iter()
@@ -1537,7 +2120,7 @@ impl ArtilleryFerry<'_> {
                 && self.can_act(unit)
                 && self.has_room(unit)
                 && !self.moved.contains(&unit.entity)
-                && !self.tends_engaged_gun(unit)
+                && roles.get(&unit.entity) == Some(&ArtilleryCarrierRole::Meet)
         }) {
             let hp = carrier.health.unwrap_or(100).max(1);
             // (撃破されない, 砲台が乗れる, 砲台に近い, 被弾が少ない, 座標) が最大の待ち合わせ先。
@@ -1621,14 +2204,47 @@ impl ArtilleryFerry<'_> {
             })
     }
 
+    /// 砲台の付き添いを維持したまま隣の部隊へ補給する。
+    fn supply_neighbors(&self) -> Option<(Entity, AiCommand)> {
+        self.own()
+            .filter(|carrier| {
+                self.can_act(carrier)
+                    && carrier.stats.can_supply
+                    && !self.moved.contains(&carrier.entity)
+                    && self.tends_engaged_gun(carrier)
+            })
+            .find_map(|carrier| {
+                let target = self
+                    .own()
+                    .filter_map(|unit| {
+                        let priority = supply_priority(self.board, unit, self.skip)?;
+                        (unit.entity != carrier.entity
+                            && self.distance(Self::cell(carrier.position), unit.position) == 1)
+                            .then_some((priority, unit.entity))
+                    })
+                    .min()?;
+                Some((
+                    carrier.entity,
+                    AiCommand::Supply {
+                        target_pos: carrier.position,
+                        target_entity: target.1,
+                    },
+                ))
+            })
+    }
+
     /// 5.5 自軍生産施設（工場・首都など）の上にいる補給輸送車や砲台は、
     ///     施設を塞いで後続の生産を止めることを防ぐため、施設の外へ退く（vacate）。
     fn vacate_facility(&self) -> Option<(Entity, AiCommand)> {
-        // まず補給輸送車: 移動力があるので前線方向の空きマスへ進む
+        let roles = self.loaded_and_tender_roles();
+        let guns = self.idle_guns();
+        let reserved_for_resupply = self.resupply_reserved_carriers(&roles, &guns);
+        // まず補給輸送車: 移動力があるので前線方向の空きマスへ進む（野戦補給担当は目的方向へ動かすため除外）
         for carrier in self.own().filter(|unit| {
             is_artillery_carrier(&unit.stats)
                 && self.can_act(unit)
                 && !self.moved.contains(&unit.entity)
+                && !reserved_for_resupply.contains(&unit.entity)
                 && self.on_own_facility(Self::cell(unit.position))
         }) {
             let current = Self::cell(carrier.position);
