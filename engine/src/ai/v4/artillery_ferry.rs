@@ -307,6 +307,7 @@ fn with_ferry<R>(
         .collect::<HashMap<_, _>>();
     let occupancy = board.occupancy();
     let threat = ThreatMap::new(&board, &chart, &occupancy, player_id);
+    let committed_resupply = crate::ai::v4::field_resupply::committed_assignments(world, player_id);
     let ferry = ArtilleryFerry {
         board: &board,
         chart: &chart,
@@ -317,6 +318,7 @@ fn with_ferry<R>(
         skip,
         routes: &routes,
         guards: &guards,
+        committed_resupply: &committed_resupply,
     };
     f(&ferry)
 }
@@ -744,6 +746,8 @@ struct ArtilleryFerry<'a> {
     routes: &'a HashMap<Entity, GridPosition>,
     /// 攻めに割り当てていない砲台から、守り場所へ（[`guard_posts`]）。
     guards: &'a HashMap<Entity, GridPosition>,
+    /// 直近の野戦補給割当（輸送車 → 補給対象）。
+    committed_resupply: &'a HashMap<Entity, Entity>,
 }
 
 impl ArtilleryFerry<'_> {
@@ -1864,6 +1868,9 @@ impl ArtilleryFerry<'_> {
     }
 
     /// 積載中（`Loaded`）・付き添い中（`Tender`）・迎え担当（`Meet`）の車両を優先度順・重複なく決める。
+    ///
+    /// `Loaded` と `Tender` は常に最優先。継続中の野戦補給と、砲台迎えより早く到着できる
+    /// 燃料 0 部隊の救出には `Meet` を譲り、チャタリングを防ぐ。
     fn carrier_roles(&self) -> HashMap<Entity, ArtilleryCarrierRole> {
         let mut roles = HashMap::default();
         for carrier in self
@@ -1877,12 +1884,109 @@ impl ArtilleryFerry<'_> {
             }
         }
         let guns = self.idle_guns();
+        let can_resupply_truck = |unit: &BoardUnit| {
+            is_artillery_carrier(&unit.stats)
+                && unit.stats.can_supply
+                && self.has_room(unit)
+                && self.can_act(unit)
+                && unit.fuel.is_some_and(|fuel| fuel > 0)
+                && !roles.contains_key(&unit.entity)
+        };
+        let mut reserved_for_resupply = HashSet::default();
+        let mut covered_targets = HashSet::default();
+        // 1. 継続中の燃料0部隊救出を保護する。
+        let mut committed = self.committed_resupply.iter().collect::<Vec<_>>();
+        committed.sort_unstable();
+        for (&truck_entity, &target_entity) in committed {
+            let Some(truck) = self
+                .unit(truck_entity)
+                .filter(|unit| unit.owner == self.board.player && unit.is_deployed())
+                .filter(|unit| can_resupply_truck(unit))
+            else {
+                continue;
+            };
+            let Some(target) = self.unit(target_entity).filter(|unit| {
+                unit.owner == self.board.player
+                    && unit.is_deployed()
+                    && unit.fuel == Some(0)
+                    && field_supply_need(self.board, unit, self.skip).is_some()
+            }) else {
+                continue;
+            };
+            if crate::ai::v4::field_resupply::action_for(self.board, self.threat, truck, target)
+                .is_some()
+                && !reserved_for_resupply.contains(&truck.entity)
+                && covered_targets.insert(target.entity)
+            {
+                reserved_for_resupply.insert(truck.entity);
+            }
+        }
+        // 2. 未カバーの燃料0部隊に対し、砲台迎えより早く到着できるなら野戦補給に譲る。
+        if !guns.is_empty() {
+            let stranded = self
+                .own()
+                .filter(|unit| {
+                    unit.fuel == Some(0)
+                        && !covered_targets.contains(&unit.entity)
+                        && field_supply_need(self.board, unit, self.skip).is_some()
+                })
+                .collect::<Vec<_>>();
+            if !stranded.is_empty() {
+                let mut candidates = Vec::new();
+                for truck in self.own().filter(|unit| {
+                    can_resupply_truck(unit) && !reserved_for_resupply.contains(&unit.entity)
+                }) {
+                    for &target in &stranded {
+                        if target.entity == truck.entity {
+                            continue;
+                        }
+                        if let Some((resupply_turns, _)) = crate::ai::v4::field_resupply::action_for(
+                            self.board,
+                            self.threat,
+                            truck,
+                            target,
+                        ) {
+                            candidates.push((
+                                resupply_turns,
+                                self.distance(Self::cell(truck.position), target.position),
+                                target.entity,
+                                truck.entity,
+                            ));
+                        }
+                    }
+                }
+                candidates.sort_unstable();
+                for (resupply_turns, _, target_entity, truck_entity) in candidates {
+                    if reserved_for_resupply.contains(&truck_entity)
+                        || covered_targets.contains(&target_entity)
+                    {
+                        continue;
+                    }
+                    let Some(truck) = self.unit(truck_entity) else {
+                        continue;
+                    };
+                    let min_gun_dist = guns
+                        .iter()
+                        .map(|gun| self.distance(Self::cell(truck.position), gun.position))
+                        .min()
+                        .unwrap_or(u32::MAX);
+                    let meet_turns = min_gun_dist
+                        .saturating_sub(1)
+                        .div_ceil(truck.stats.max_movement.max(1));
+                    if resupply_turns < meet_turns {
+                        reserved_for_resupply.insert(truck_entity);
+                        covered_targets.insert(target_entity);
+                    }
+                }
+            }
+        }
         let mut pairs = self
             .own()
             .filter(|carrier| {
                 is_artillery_carrier(&carrier.stats)
                     && self.has_room(carrier)
                     && !roles.contains_key(&carrier.entity)
+                    && !reserved_for_resupply.contains(&carrier.entity)
             })
             .flat_map(|carrier| {
                 guns.iter().map(move |gun| {

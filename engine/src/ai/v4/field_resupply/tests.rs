@@ -237,3 +237,80 @@ fn artillery_roles_take_priority_over_field_resupply() {
     assert_eq!(roles.get(&tender), Some(&ArtilleryCarrierRole::Tender));
     assert!(decide_field_resupply(&mut world, PlayerId(1), &HashSet::default()).is_none());
 }
+
+#[test]
+fn committed_resupply_truck_is_not_hijacked_by_distant_gun_meet() {
+    let mut world = naval_world(&["........................"]);
+    world.insert_resource(crate::resources::MatchState {
+        current_turn_number: crate::resources::TurnNumber(1),
+        ..Default::default()
+    });
+    let truck = spawn(&mut world, 1, UnitType::SupplyTruck, 1, 0);
+    let tank = spawn(&mut world, 1, UnitType::Tank, 12, 0);
+    world.get_mut::<Fuel>(tank).unwrap().current = 0;
+
+    let Some((entity, AiCommand::Wait { target_pos })) =
+        decide_field_resupply(&mut world, PlayerId(1), &HashSet::default())
+    else {
+        panic!("T1 で戦車へ向かって前進するはず");
+    };
+    assert_eq!(entity, truck);
+
+    // 輸送車を前進させて T2 へ進め、遠方に新しい砲台が出現しても途中奪取されない。
+    *world.get_mut::<GridPosition>(truck).unwrap() = target_pos;
+    world.get_mut::<ActionCompleted>(truck).unwrap().0 = false;
+    world
+        .resource_mut::<crate::resources::MatchState>()
+        .current_turn_number = crate::resources::TurnNumber(2);
+    spawn(&mut world, 1, UnitType::Artillery, 22, 0);
+
+    let roles =
+        crate::ai::v4::artillery_ferry::carrier_roles(&mut world, PlayerId(1), &HashSet::default());
+    assert!(
+        !roles.contains_key(&truck),
+        "継続中の野戦補給輸送車が砲台迎えに奪われてはいけない: {roles:?}"
+    );
+    assert!(
+        matches!(
+            decide_field_resupply(&mut world, PlayerId(1), &HashSet::default()),
+            Some((e, _)) if e == truck
+        ),
+        "T2 も同じ戦車の補給を継続するはず"
+    );
+}
+
+#[test]
+fn closer_stranded_tank_is_resupplied_before_fetching_distant_gun() {
+    // ケース1: 燃料0の戦車（今手番で即補給可能）の方が遠い砲台より早いなら野戦補給を優先。
+    let mut world = naval_world(&["........................"]);
+    let truck = spawn(&mut world, 1, UnitType::SupplyTruck, 5, 0);
+    let tank = spawn(&mut world, 1, UnitType::Tank, 3, 0);
+    world.get_mut::<Fuel>(tank).unwrap().current = 0;
+    spawn(&mut world, 1, UnitType::Artillery, 20, 0);
+
+    let ferry_cmd = crate::ai::v4::artillery_ferry::decide_artillery_ferry(
+        &mut world,
+        PlayerId(1),
+        &HashSet::default(),
+    );
+    assert!(
+        !matches!(ferry_cmd, Some((entity, _)) if entity == truck),
+        "近い燃料0戦車より遠い砲台迎えを優先してはいけない: {ferry_cmd:?}"
+    );
+    assert!(matches!(
+        decide_field_resupply(&mut world, PlayerId(1), &HashSet::default()),
+        Some((entity, AiCommand::Supply { target_entity, .. }))
+            if entity == truck && target_entity == tank
+    ));
+
+    // ケース2: 近い砲台の方が早く迎えられるなら砲台迎えを優先。
+    let mut world = naval_world(&["........................"]);
+    let truck = spawn(&mut world, 1, UnitType::SupplyTruck, 5, 0);
+    spawn(&mut world, 1, UnitType::Artillery, 8, 0);
+    let tank = spawn(&mut world, 1, UnitType::Tank, 20, 0);
+    world.get_mut::<Fuel>(tank).unwrap().current = 0;
+
+    let roles =
+        crate::ai::v4::artillery_ferry::carrier_roles(&mut world, PlayerId(1), &HashSet::default());
+    assert_eq!(roles.get(&truck), Some(&ArtilleryCarrierRole::Meet));
+}

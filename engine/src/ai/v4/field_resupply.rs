@@ -62,12 +62,25 @@ impl SupplyTruckRole {
     }
 }
 
-/// 手番内は最初に決めた車両と補給対象の対応を維持する。
-#[derive(Resource)]
+/// プレイヤーごとの野戦補給の割当履歴。手番内は初回割当を維持し、
+/// 次手番では継続中の救出任務を砲台迎え（`Meet`）に奪われないよう参照する。
+#[derive(Resource, Default)]
 struct FieldResupplyAssignments {
-    player: PlayerId,
+    by_player: HashMap<PlayerId, PlayerResupplyAssignments>,
+}
+
+struct PlayerResupplyAssignments {
     turn: u32,
     targets: HashMap<Entity, Entity>,
+}
+
+/// 記録されている直近の野戦補給割当（輸送車 → 補給対象）を返す。
+pub(crate) fn committed_assignments(world: &World, player: PlayerId) -> HashMap<Entity, Entity> {
+    world
+        .get_resource::<FieldResupplyAssignments>()
+        .and_then(|assignments| assignments.by_player.get(&player))
+        .map(|entry| entry.targets.clone())
+        .unwrap_or_default()
 }
 
 /// 盤面を構築する前に、補給対象と補給車の両方が存在するか調べる。
@@ -120,11 +133,14 @@ fn prune_assignments(
     turn: u32,
     skip: &HashSet<Entity>,
 ) -> Option<bool> {
-    let assignments = world.get_resource::<FieldResupplyAssignments>()?;
-    if assignments.player != player || assignments.turn != turn {
+    let entry = world
+        .get_resource::<FieldResupplyAssignments>()?
+        .by_player
+        .get(&player)?;
+    if entry.turn != turn {
         return None;
     }
-    let invalid = assignments
+    let invalid = entry
         .targets
         .iter()
         .filter_map(|(&truck, &target)| {
@@ -153,10 +169,15 @@ fn prune_assignments(
         })
         .collect::<Vec<_>>();
     let mut assignments = world.resource_mut::<FieldResupplyAssignments>();
+    let targets = &mut assignments
+        .by_player
+        .get_mut(&player)
+        .expect("player entry checked above")
+        .targets;
     for truck in invalid {
-        assignments.targets.remove(&truck);
+        targets.remove(&truck);
     }
-    Some(!assignments.targets.is_empty())
+    Some(!targets.is_empty())
 }
 
 /// 輸送車が決めた待機先を変えず、隣接する味方へついでに補給する。
@@ -226,7 +247,7 @@ pub(super) fn stop_costs(
 }
 
 /// 各補給対象に対して車両が進める安全な手と残り経路を求める。
-fn action_for(
+pub(crate) fn action_for(
     board: &PlayerBoard,
     threat: &ThreatMap<'_>,
     truck: &BoardUnit,
@@ -313,11 +334,15 @@ pub(crate) fn decide_field_resupply(
         None if !has_candidates(world, player, skip) => {
             // 診断（既定では無効）: 対象か車両が無い手番も、部隊の状態を残す。
             trace::initial_without_candidates(world, player, skip);
-            world.insert_resource(FieldResupplyAssignments {
+            let mut assignments =
+                world.get_resource_or_insert_with(FieldResupplyAssignments::default);
+            assignments.by_player.insert(
                 player,
-                turn,
-                targets: HashMap::default(),
-            });
+                PlayerResupplyAssignments {
+                    turn,
+                    targets: HashMap::default(),
+                },
+            );
             return None;
         }
         None => {}
@@ -360,26 +385,62 @@ pub(crate) fn decide_field_resupply(
     };
     let needs_initial = world
         .get_resource::<FieldResupplyAssignments>()
-        .is_none_or(|assignments| assignments.player != player || assignments.turn != turn);
+        .and_then(|assignments| assignments.by_player.get(&player))
+        .is_none_or(|entry| entry.turn != turn);
     if needs_initial {
+        let prev_targets = committed_assignments(world, player);
+        let mut targets = HashMap::default();
+        let mut assigned_targets = HashSet::default();
+        // 前手番から継続中の燃料0部隊の救出任務を最優先で引き継ぐ（チャタリング防止）。
+        let mut prev_pairs = prev_targets.into_iter().collect::<Vec<_>>();
+        prev_pairs.sort_unstable();
+        for (truck_entity, target_entity) in prev_pairs {
+            let Some(truck) = board
+                .units
+                .iter()
+                .find(|unit| unit.entity == truck_entity && eligible_truck(unit))
+            else {
+                continue;
+            };
+            let Some(target) = board.units.iter().find(|unit| {
+                unit.entity == target_entity
+                    && unit.fuel == Some(0)
+                    && field_supply_need(&board, unit, skip).is_some()
+            }) else {
+                continue;
+            };
+            if action_for(&board, &threat, truck, target).is_some()
+                && !targets.contains_key(&truck.entity)
+                && assigned_targets.insert(target.entity)
+            {
+                targets.insert(truck.entity, target.entity);
+                truck_roles.insert(
+                    truck.entity,
+                    SupplyTruckRole::FieldResupply {
+                        target: target.entity,
+                    },
+                );
+            }
+        }
         let mut pairs = Vec::new();
         for target in &board.units {
+            if assigned_targets.contains(&target.entity) {
+                continue;
+            }
             let Some(priority) = supply_priority(&board, target, skip) else {
                 continue;
             };
-            for truck in board
-                .units
-                .iter()
-                .filter(|unit| eligible_truck(unit) && unit.entity != target.entity)
-            {
+            for truck in board.units.iter().filter(|unit| {
+                eligible_truck(unit)
+                    && unit.entity != target.entity
+                    && !targets.contains_key(&unit.entity)
+            }) {
                 if let Some((arrival, _)) = action_for(&board, &threat, truck, target) {
                     pairs.push((priority, arrival, target.entity, truck.entity));
                 }
             }
         }
         pairs.sort_unstable();
-        let mut targets = HashMap::default();
-        let mut assigned_targets = HashSet::default();
         for (_, _, target, truck) in pairs {
             if !targets.contains_key(&truck) && assigned_targets.insert(target) {
                 targets.insert(truck, target);
@@ -397,14 +458,14 @@ pub(crate) fn decide_field_resupply(
                 Some(&targets),
             );
         }
-        world.insert_resource(FieldResupplyAssignments {
-            player,
-            turn,
-            targets,
-        });
+        let mut assignments = world.get_resource_or_insert_with(FieldResupplyAssignments::default);
+        assignments
+            .by_player
+            .insert(player, PlayerResupplyAssignments { turn, targets });
     }
     let mut assignments = world.get_resource_mut::<FieldResupplyAssignments>()?;
-    assignments.targets.retain(|truck, target| {
+    let entry = assignments.by_player.get_mut(&player)?;
+    entry.targets.retain(|truck, target| {
         board
             .units
             .iter()
@@ -416,7 +477,7 @@ pub(crate) fn decide_field_resupply(
                 .find(|unit| unit.entity == *target)
                 .is_some_and(|unit| field_supply_need(&board, unit, skip).is_some())
     });
-    let mut pairs = assignments
+    let mut pairs = entry
         .targets
         .iter()
         .map(|(truck, target)| (*truck, *target))
