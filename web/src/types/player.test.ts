@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
+  AI_VERSION_OPTIONS,
   applyPlayerMenuValue,
   createDefaultPlayerSettings,
+  HUMAN_MENU_VALUE,
   isAiPhase,
   mergeLoadedAiVersions,
   normalizeLoadedPlayerAiVersions,
@@ -11,9 +13,10 @@ import {
 } from "./player";
 
 describe("player settings helpers", () => {
-  it("exposes all public AI versions in the menu", () => {
-    expect(PLAYER_MENU_OPTIONS).toEqual(["Human", "AI V1", "AI V3", "AI V4", "AI V100", "AI V200"]);
-    expect((PLAYER_MENU_OPTIONS as readonly string[]).includes("AI V2")).toBe(false);
+  it("exposes all public AI versions in the menu without V2", () => {
+    const values = PLAYER_MENU_OPTIONS.map((option) => option.value);
+    expect(values).toEqual([HUMAN_MENU_VALUE, ...AI_VERSION_OPTIONS.map((option) => option.value)]);
+    expect((values as readonly string[]).includes("V2")).toBe(false);
   });
 
   it("creates the default P1 Human / P2 AI V4 settings", () => {
@@ -32,7 +35,7 @@ describe("player settings helpers", () => {
     ).toEqual({ 1: "V1", 2: "V4" });
   });
 
-  it("normalizes loaded V2 and missing versions to V3 while preserving V1 and V4", () => {
+  it("normalizes loaded V2 and missing versions to V3 while preserving public versions", () => {
     expect(normalizeLoadedPlayerAiVersions({ 1: "V1", 2: "V2" })).toEqual({
       1: "V1",
       2: "V3",
@@ -61,19 +64,19 @@ describe("player settings helpers", () => {
   });
 
   it("keeps the remembered version when switching to Human", () => {
-    const human = applyPlayerMenuValue({ controlMode: "ai", aiVersion: "V1" }, "Human");
+    const human = applyPlayerMenuValue({ controlMode: "ai", aiVersion: "V1" }, HUMAN_MENU_VALUE);
 
     expect(human).toEqual({ controlMode: "human", aiVersion: "V1" });
-    expect(toPlayerMenuValue(human)).toBe("Human");
-    expect(applyPlayerMenuValue(human, "AI V3")).toEqual({
+    expect(toPlayerMenuValue(human)).toBe(HUMAN_MENU_VALUE);
+    expect(applyPlayerMenuValue(human, "V3")).toEqual({
       controlMode: "ai",
       aiVersion: "V3",
     });
-    expect(applyPlayerMenuValue(human, "AI V4")).toEqual({
+    expect(applyPlayerMenuValue(human, "V4")).toEqual({
       controlMode: "ai",
       aiVersion: "V4",
     });
-    expect(toPlayerMenuValue({ controlMode: "ai", aiVersion: "V4" })).toBe("AI V4");
+    expect(toPlayerMenuValue({ controlMode: "ai", aiVersion: "V4" })).toBe("V4");
   });
 
   it("detects AI phases from the typed settings record", () => {

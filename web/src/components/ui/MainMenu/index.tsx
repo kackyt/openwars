@@ -1,7 +1,7 @@
 import { Button, Container, Group, Paper, Select, Stack, Title } from "@mantine/core";
 import { useState } from "react";
-import { MAIN_MENU_MARGIN_TOP } from "../../../constants/rendering";
 import { MAP_OPTIONS } from "../../../constants/maps";
+import { MAIN_MENU_MARGIN_TOP } from "../../../constants/rendering";
 import { useGameStore } from "../../../store/gameStore";
 import {
   applyPlayerMenuValue,
@@ -28,10 +28,10 @@ export const MainMenu = () => {
   const [loadOpened, setLoadOpened] = useState(false);
 
   const updatePlayerSelection = (playerId: PlayerId, value: string | null) => {
-    const menuValue = (value || "Human") as PlayerMenuValue;
+    if (!value) return;
     setPlayerSettings({
       ...playerSettings,
-      [playerId]: applyPlayerMenuValue(playerSettings[playerId], menuValue),
+      [playerId]: applyPlayerMenuValue(playerSettings[playerId], value as PlayerMenuValue),
     });
   };
 
