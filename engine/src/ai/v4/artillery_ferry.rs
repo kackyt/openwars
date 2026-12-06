@@ -629,39 +629,49 @@ impl ArtilleryFerry<'_> {
     /// 自軍都市の上ならターン開始時に修復（最大20HP）が効くため、受ける損害の実効リスクが相殺される。
     /// 味方スクリーンに守られている場合は全敵集中砲火の上限見積もりを割り引く。
     fn emplacement_value(&self, gun: &BoardUnit, cell: Cell) -> i64 {
-        let mut shot_values = self
-            .enemies()
-            .filter(|enemy| {
-                (gun.stats.min_range..=gun.stats.max_range)
-                    .contains(&self.distance(cell, enemy.position))
-            })
-            .map(|enemy| self.shot_value(gun, enemy))
-            .filter(|&value| value > 0)
-            .collect::<Vec<_>>();
-        if shot_values.is_empty() {
+        let mut max_shot = 0_i64;
+        let mut total_sum = 0_i64;
+        let mut has_any = false;
+
+        // 射程内の敵に対する射撃価値の最大値と合計値を計算（ヒープ割当を避けるため単一ループで処理）
+        for enemy in self.enemies().filter(|enemy| {
+            (gun.stats.min_range..=gun.stats.max_range)
+                .contains(&self.distance(cell, enemy.position))
+        }) {
+            let value = self.shot_value(gun, enemy);
+            if value > 0 {
+                has_any = true;
+                max_shot = max_shot.max(value);
+                total_sum = total_sum.saturating_add(value);
+            }
+        }
+        if !has_any {
             return 0;
         }
+
         let gun_hp = gun.health.unwrap_or(100).max(1);
         let damage_hp = self.threat.damage_hp(gun, cell);
+        // 1ターンで撃破される位置は危険なため負値で棄却する
         if damage_hp >= gun_hp {
             return -1;
         }
-        shot_values.sort_unstable_by(|a, b| b.cmp(a));
-        let max_shot = shot_values[0];
-        let extra_sum: i64 = shot_values[1..].iter().sum();
-        let fire_value = max_shot + extra_sum * EXTRA_TARGET_WEIGHT_PERCENT / 100;
+
+        // 最良の標的以外の敵の価値も一定割合で加算し、より多くの敵を射程に含む位置を優遇する
+        let extra_sum = total_sum.saturating_sub(max_shot);
+        let fire_value = max_shot.saturating_add(extra_sum * EXTRA_TARGET_WEIGHT_PERCENT / 100);
         let net_damage_hp = if self.on_own_property(cell) {
             damage_hp.saturating_sub(20)
         } else {
             damage_hp
         };
         let raw_risk = i64::from(net_damage_hp) * i64::from(gun.stats.cost) / 100;
+        // 味方スクリーンがある場合は全敵集中砲火の上限見積もりリスクを割り引く
         let risk = if self.screened(cell) {
             raw_risk * SCREENED_RISK_WEIGHT_PERCENT / 100
         } else {
             raw_risk
         };
-        fire_value - risk
+        fire_value.saturating_sub(risk)
     }
 
     /// 自軍の盾の後ろか。最も近い敵との間に、その敵へより近い自軍の直接攻撃部隊がいる。
@@ -698,14 +708,17 @@ impl ArtilleryFerry<'_> {
         }
         let gun_hp = gun.health.unwrap_or(100).max(1);
         let damage_hp = self.threat.damage_hp(gun, cell);
+        // 1ターンで撃破される位置は味方スクリーンがあっても禁止する
         if damage_hp >= gun_hp {
             return false;
         }
+        // 被弾ゼロ、または現在HPの35%未満の軽微な被弾であればスクリーン無しでも布陣を許可する
         if damage_hp == 0
             || damage_hp.saturating_mul(100) < gun_hp.saturating_mul(GUN_LIGHT_THREAT_PERCENT)
         {
             return true;
         }
+        // それ以上の被弾がある場合は前方に味方直接部隊の盾（スクリーン）を必須とする
         self.screened(cell)
     }
 

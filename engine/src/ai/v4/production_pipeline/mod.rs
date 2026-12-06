@@ -366,6 +366,7 @@ fn allocate_unified_captures(
     let Some(extras) = input.unified_capture_extras else {
         return;
     };
+    // 予備資金や未発行計画の予約コストを差し引いた残余予算を計算する
     let contingency_reserve = state
         .operations
         .iter()
@@ -380,6 +381,8 @@ fn allocate_unified_captures(
     if remaining_budget == 0 {
         return;
     }
+
+    // 必須枠の確保後に残っている未使用の空き工場を抽出する
     let remaining_facilities = input
         .scan
         .free_facilities
@@ -391,6 +394,7 @@ fn allocate_unified_captures(
         return;
     }
 
+    // 残余予算と空き工場を反映した一時的な盤面走査情報を作成して統合生産を計画する
     let mut capture_scan = input.scan.clone();
     capture_scan.funds = remaining_budget;
     capture_scan.free_facilities = remaining_facilities;
@@ -402,6 +406,8 @@ fn allocate_unified_captures(
         input.allow_structural_slots,
         &[],
     );
+
+    // 戦闘枠以外の占領役・空輸機のみを予算内で確保し、施設予約とトレースを記録する
     for purchase in select_unified_capture_purchases(unified, remaining_budget) {
         let facility = GridPosition {
             x: purchase.command.target_x,
