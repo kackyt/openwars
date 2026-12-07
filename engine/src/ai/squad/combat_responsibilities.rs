@@ -379,6 +379,14 @@ mod tests {
             GridTopology::Square,
         )
         .expect("map_26 initialization should succeed");
+        // 戦車が川を渡れる（移動コスト6）ようになったため、実マップの川のままでは橋が装甲部隊の
+        // 関門にならない。橋が唯一の通路になる旧来の移動コストを再現するため、川を戦車が通れない山へ置き換える。
+        world
+            .resource_mut::<Map>()
+            .tiles
+            .iter_mut()
+            .filter(|tile| **tile == Terrain::River)
+            .for_each(|tile| *tile = Terrain::Mountain);
         let player = PlayerId(1);
         let own_capital = world
             .iter_entities()

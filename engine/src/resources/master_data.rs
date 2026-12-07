@@ -910,10 +910,10 @@ mod tests {
     fn test_load_movement() {
         let registry = MasterDataRegistry::load().unwrap();
 
-        // 歩兵 in 森 should be 2
+        // 歩兵 in 森 should be 1
         assert_eq!(
             registry.get_movement_cost(crate::resources::MovementType::Infantry, "森"),
-            Some(2)
+            Some(1)
         );
         // 戦車 in 山 should be 99
         assert_eq!(

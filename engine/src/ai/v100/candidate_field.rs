@@ -347,7 +347,14 @@ mod tests {
             GridTopology::Hex,
         )
         .unwrap();
-        let map = world.resource::<Map>().clone();
+        let mut map = world.resource::<Map>().clone();
+        // 歩兵の森コストは平地と同じ1になったため、移動コストが2の山へ置き換えて
+        // 「地形コストを無視して搭載数だけ合わせない」という検証意図を保つ。
+        for tile in &mut map.tiles {
+            if *tile == crate::resources::Terrain::Forest {
+                *tile = crate::resources::Terrain::Mountain;
+            }
+        }
         let stats = master_data
             .create_unit_stats(&UnitName(UnitType::Infantry.as_str().to_owned()))
             .unwrap();
@@ -377,7 +384,7 @@ mod tests {
                 candidates
                     .iter()
                     .all(|candidate| candidate.position != target),
-                "OpenWarsの森移動コストを無視してGB版の搭載数だけ合わせてはならない"
+                "OpenWarsの地形移動コストを無視してGB版の搭載数だけ合わせてはならない"
             );
         }
 

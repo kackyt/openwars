@@ -793,7 +793,7 @@ fn bridge_gates_split_one_island_into_two_active_route_fronts() {
     let master_data = MasterDataRegistry::load().unwrap();
     let mut map = flat_map(7, 7);
     for y in 0..map.height {
-        map.set_terrain(3, y, Terrain::River).unwrap();
+        map.set_terrain(3, y, Terrain::Mountain).unwrap();
     }
     map.set_terrain(3, 1, Terrain::Bridge).unwrap();
     map.set_terrain(3, 5, Terrain::Bridge).unwrap();
@@ -845,7 +845,7 @@ fn route_milestone_requires_the_nearest_unsecured_property_before_advancing() {
     let master_data = MasterDataRegistry::load().unwrap();
     let mut map = flat_map(7, 7);
     for y in 0..map.height {
-        map.set_terrain(3, y, Terrain::River).unwrap();
+        map.set_terrain(3, y, Terrain::Mountain).unwrap();
     }
     map.set_terrain(3, 1, Terrain::Bridge).unwrap();
     map.set_terrain(3, 5, Terrain::Bridge).unwrap();
@@ -1529,6 +1529,14 @@ fn map26_bridge_route_fronts_have_post_bridge_positions() {
         GridTopology::Square,
     )
     .expect("map_26 initialization should succeed");
+    // 戦車が川を渡れる（移動コスト6）ようになったため、実マップの川のままでは橋が装甲部隊の
+    // 関門にならない。橋が唯一の通路になる旧来の移動コストを再現するため、川を戦車が通れない山へ置き換える。
+    world
+        .resource_mut::<Map>()
+        .tiles
+        .iter_mut()
+        .filter(|tile| **tile == Terrain::River)
+        .for_each(|tile| *tile = Terrain::Mountain);
     let player = PlayerId(1);
     let own_capital = world
         .iter_entities()

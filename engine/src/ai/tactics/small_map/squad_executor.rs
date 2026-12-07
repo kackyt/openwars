@@ -1941,9 +1941,12 @@ mod tests {
             .create_unit_stats(&UnitName(UnitType::Tank.as_str().to_owned()))
             .unwrap();
 
-        // 重歩兵 (移動2) が (1, 0) から前進する: 1歩先の森 (2, 0) と2歩先の道路 (3, 0) に到達可能。
+        // 重歩兵 (移動2) が (1, 0) から前進する: 歩兵系の森コストは1なので、1歩先の森 (2, 0) と
+        // 2歩先の道路 (3, 0) の両方に到達可能。
         // 道路 (3, 0) は目標に1マス近いが防御0%で被ダメージ75%、森 (2, 0) は防御30%で被ダメージ52%（23%軽減）。
-        let mech = spawn_v3_test_unit(&mut world, player, 1, 100, mech_stats);
+        // HP を70にして、道路なら次の敵手番に倒され、森なら耐える状況にする。
+        // （HP100だと道路でも生存するため、安全な前進先として道路が選ばれ、地形選好の検証にならない。）
+        let mech = spawn_v3_test_unit(&mut world, player, 1, 70, mech_stats);
         let enemy_tank = spawn_v3_test_unit(&mut world, enemy, 6, 100, tank_stats);
         world
             .entity_mut(enemy_tank)
