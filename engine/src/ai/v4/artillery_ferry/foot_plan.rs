@@ -469,6 +469,23 @@ impl ArtilleryFerry<'_> {
                     // 前の行き先は残す（次に選び直すとき、同じ方面を先に探す）
                     return None;
                 };
+                if super::drop_diagnostics_enabled()
+                    && let Some(prev) = previous
+                {
+                    // 前の行き先を捨てた理由（方面の入れ替わりを調べる）
+                    eprintln!(
+                        "FERRY-REPLAN id={} gun_at={:?} prev={:?} why={} new={:?} foot={} turns={} heavy={}",
+                        carrier.entity.to_bits(),
+                        current,
+                        prev,
+                        self.foot_site_reject(gun, prev, current, &vanguard, true)
+                            .unwrap_or("-"),
+                        candidate.cell,
+                        candidate.foot,
+                        candidate.turns,
+                        candidate.heavy,
+                    );
+                }
                 (
                     candidate.cell,
                     if candidate.foot { "new-foot" } else { "new" },
@@ -545,6 +562,9 @@ impl ArtilleryFerry<'_> {
             return Some(Some(
                 self.foot_drop(carrier, gun, target, reason, "drop", stop, cell),
             ));
+        }
+        if fresh && super::drop_diagnostics_enabled() {
+            self.diagnose_no_drop(carrier, gun, target, &vanguard, &safe_stops);
         }
         // 降ろせなければ行き先へ近づく。行き先の隣まで来ていれば、そこで待つ（前衛が未着）。
         let costs = self.travel_costs(carrier, target);
@@ -820,6 +840,114 @@ impl ArtilleryFerry<'_> {
                 y: next.1,
             },
         }))
+    }
+
+    /// 診断用: 行き先の近くに降ろせない理由を出す（`FERRY-BLOCK`）。行き先と隣のマスごとに、
+    /// 降ろせない条件・立っている部隊・隣の止まれるマスの状態を並べ、味方の部隊が居なければ
+    /// 降ろせたか（`cf_no_own`）も出す。
+    fn diagnose_no_drop(
+        &self,
+        carrier: &BoardUnit,
+        gun: &BoardUnit,
+        target: Cell,
+        vanguard: &[&BoardUnit],
+        safe_stops: &[Cell],
+    ) {
+        let current = Self::cell(carrier.position);
+        let map = &self.board.map;
+        let occupant = |cell: Cell| {
+            self.board.units.iter().find(|unit| {
+                unit.is_deployed()
+                    && Self::cell(unit.position) == cell
+                    && unit.entity != carrier.entity
+            })
+        };
+        let describe = |unit: &BoardUnit| {
+            let side = if unit.owner == self.board.player {
+                if self.moved.contains(&unit.entity) {
+                    "own-moved"
+                } else if self.may_still_move(unit) {
+                    "own-unmoved"
+                } else {
+                    "own-acted"
+                }
+            } else {
+                "enemy"
+            };
+            format!("{side}:{:?}", unit.stats.unit_type)
+        };
+        // 輸送車が今手番に通れるマス（味方は通り抜けられる）
+        let reach = calculate_reachable_tile_costs(
+            map,
+            self.occupancy,
+            current,
+            carrier.stats.movement_type,
+            carrier.stats.max_movement,
+            carrier.fuel.unwrap_or(carrier.stats.max_fuel),
+            carrier.owner,
+            carrier.stats.unit_type,
+            &self.board.registry,
+        );
+        let mut near = vec![target];
+        near.extend(map.get_adjacent(target.0, target.1));
+        let mut parts = Vec::new();
+        for cell in &near {
+            let reason = self
+                .foot_site_reject(gun, *cell, current, vanguard, false)
+                .unwrap_or("ok");
+            let who = occupant(*cell).map(describe).unwrap_or_default();
+            let stops = map
+                .get_adjacent(cell.0, cell.1)
+                .into_iter()
+                .filter(|stop| stop != cell)
+                .map(|stop| {
+                    if safe_stops.contains(&stop) {
+                        "S".to_string()
+                    } else if let Some(unit) = occupant(stop) {
+                        if reach.contains_key(&stop) {
+                            format!("[{}]", describe(unit))
+                        } else {
+                            format!("[far {}]", describe(unit))
+                        }
+                    } else if reach.contains_key(&stop) {
+                        "unsafe".to_string()
+                    } else {
+                        "far".to_string()
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join(",");
+            parts.push(format!("{cell:?}:{reason}{{{who}}}<{stops}>"));
+        }
+        // 味方の部隊が居なければ（敵だけ）、行き先の近くへ降ろせたか
+        let enemy_only = self
+            .occupancy
+            .iter()
+            .filter(|(_, info)| info.player_id != self.board.player)
+            .map(|(cell, info)| (*cell, info.clone()))
+            .collect::<HashMap<_, _>>();
+        let hp = carrier.health.unwrap_or(100).max(1);
+        let stops_cf = super::stops(self.board, &enemy_only, carrier)
+            .into_iter()
+            .filter(|stop| self.threat.damage_hp(carrier, *stop) < hp)
+            .collect::<Vec<_>>();
+        let cf_no_own = near.iter().any(|cell| {
+            let reason = self.foot_site_reject(gun, *cell, current, vanguard, false);
+            let own_occupied = occupant(*cell).is_some_and(|unit| unit.owner == self.board.player);
+            (reason.is_none() || (reason == Some("occupied") && own_occupied))
+                && stops_cf
+                    .iter()
+                    .any(|stop| stop != cell && map.get_adjacent(stop.0, stop.1).contains(cell))
+        });
+        eprintln!(
+            "FERRY-BLOCK id={} gun_at={:?} plan={:?} final={} cf_no_own={} near={}",
+            carrier.entity.to_bits(),
+            current,
+            target,
+            self.final_pass,
+            cf_no_own,
+            parts.join(" "),
+        );
     }
 
     /// 砲台を降ろす命令（行き先は使い終わるので消す）。

@@ -58,6 +58,7 @@ python -X utf8 $D/rollout_criteria.py           # 1段目にユーザーの判�
 | `branch_vs_human.py` | 人間の盤面から分岐した結果の降ろし先を、人間の降ろし先と並べる |
 | `branch_foot_plan.py` | 人間が砲台を積んだ直後の盤面 15 か所から分岐させ、V4 が同じ砲台をどこへいつ降ろすかを記録する（`on` で `OPENWARS_FERRY_FOOT_PLAN=1`） |
 | `branch_foot_summary.py` | `branch_foot_plan.py` の結果を seed をまとめて集計する |
+| `branch_foot_block.py` | 同じ分岐ログの `FERRY-BLOCK`（降ろさなかった手番。味方が居なければ降ろせたか）と `FERRY-REPLAN`（行き先の選び直しの理由）を集計する |
 
 ## これまでの結果（2026-12-08 更新）
 
