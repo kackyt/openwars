@@ -115,6 +115,7 @@ V4 の砲台（`砲台`、射程 3〜6、移動力 1、弾数 5、補給輸送�
 | 同 `deliver_one`・`best_site_by_time`・`emplacement_value` | 今の行き先の選び方（修正 C を含む） |
 | `engine/src/ai/planning/assignment/squad_model.rs` の `SquadManager` | `route_operation_members`（部隊 → 所属する要衝）。時間つきの計画はない |
 | `engine/tests/branch_sim.rs`、`scripts/run_branch_sim.py` | 人間の盤面から分岐する（ignored テスト） |
+| `scripts/convert_human_log.py` | 人間プレイログ（`.jsonl`）を `branch_sim` 用 `seed0.json` へ変換 |
 
 ## Code Context
 
@@ -163,10 +164,13 @@ SCORES = {'前衛を出した足元＞最も前': ..., '最も前（手番の終
 4. 9 割に届いたら、Rust に実装する。先にテストを書く（`engine/src/ai/v4/artillery_ferry/tests.rs`）。
    - 分岐で確かめる（**1 本ずつ実行する**。並列はメモリ不足になる）:
      ```bash
-     uv run python scripts/run_branch_sim.py --logs <人間ログを分岐用に変換したディレクトリ> --out-dir .tmp/art20/h_from24s --from 24 --turns 6 --warmup 23 --map map_20 --player 2 --env OPENWARS_FERRY_DROP_DIAG=1
+     # 事前に人間ログ（.jsonl）を分岐シミュレーター用の seed0.json に変換する
+     uv run python scripts/convert_human_log.py --input battle_map20_v200_vs_human.jsonl --output .tmp/human_map20/seed0.json --map map_20
+
+     uv run python scripts/run_branch_sim.py --logs .tmp/human_map20 --out-dir .tmp/art20/h_from24s --from 24 --turns 6 --warmup 23 --map map_20 --player 2 --env OPENWARS_FERRY_DROP_DIAG=1
      python -X utf8 scripts/artillery_destination/branch_vs_human.py .tmp/art20/h_from24s
      ```
-     `--logs` には、`data/human_map20_seed0.json` を `seed0.json` という名前で置いたディレクトリを渡す。
+     `scripts/convert_human_log.py` は最終ラン（序盤のやり直しがあれば最後の開始以降）の `TurnSnapshot`・積載・破壊イベントから各ラウンド終了盤面を復元し、ユニット名を日本語化して出力する。`--logs` には `seed0.json` を置いたディレクトリ（または `data/human_map20_seed0.json` を `seed0.json` という名前で置いたディレクトリ）を渡す。
    - 通し対局で比べる:
      ```bash
      cargo build --release -p mcp-server && cp target/release/mcp-server.exe .tmp/art20/bin/mcp-new.exe
