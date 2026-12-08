@@ -10,8 +10,18 @@
 //!   その場所から前衛を動かして砲台を据える、を 1 組で考える（判断基準 3）。
 //! - 一度決めた行き先は、まだ据えられる見込みがある間は持ち続ける（毎手番選び直すと、前線と一緒に
 //!   動く行き先を追いかけて降ろせない）。
-//! - 行き先の前衛（または味方）がこの手番にまだ動けるなら、輸送車の判断を保留して先に動かす。
-//!   空かなければ、手番の終わりに行き先から 1 マス以内へ降ろすか、隣で待つ（判断基準 C）。
+//!   行き先を捨てるのは、敵が入った・前線の敵の隣になった・1 手番で倒される位置になったときだけ。
+//!   前線が進んで前衛の盾の後ろでなくなった・まだ動けない味方が立っているだけなら、前の行き先から
+//!   5 マス以内（同じ方面）で選び直す。そこに候補が無ければ前の行き先に最も近い前衛（10 マス以内）から
+//!   5 マス以内で選び直し（同じ方面の前線について行く）、それも無ければ（前線に置き場が無い）積んだまま前の行き先の
+//!   近くで待つ（方面を勝手に替えない。人間も前線が詰まっている間は積んだまま待つ）。
+//! - 行き先にできるマスが前線のどこにも無いときも、その場に降ろさず、積んだまま最寄りの前衛へ近づく
+//!   （近づけないときだけ従来の運び方に任せる）。
+//! - 行き先から 1 マス以内の降ろすマスや、輸送車が止まるマスに、まだ動ける味方（前衛を含む）が
+//!   立っていて降ろせないなら、その 2 マスを砲台の置き場として予約する。立っている味方は通常の
+//!   戦術より先に動いて置き場を空け（`gun_site_blockers`）、ほかの部隊も置き場には入らない
+//!   （`reserved_gun_sites`）。空いたら輸送車がその手番に降ろす。空かなければ、手番の終わりに
+//!   行き先から 1 マス以内へ降ろすか、隣で待つ（判断基準 C）。
 //!   前線の後ろが空くかは手番の終わりの占有で決まるので、まだ動ける味方が立つマスも候補にし、
 //!   従来の受け持ちの範囲（in_zone）では絞らない。他の輸送車が行き先に決めたマスは選ばない。
 //! - 候補は「着いて撃ち始められる手番が早い順、その中で敵の首都に近い順」に並べる（「撃ち続けられる所」）。
@@ -43,6 +53,8 @@ const VANGUARD_CONTACT_DISTANCE: u32 = 2;
 /// 行き先を選び直すとき、前の行き先からの距離をこのマス数＋1 刻みの段に分け、近い段から選ぶ。前線が少し動いただけで
 /// 別の方面へ行き先が移り、輸送車が往復するのを防ぐ。
 const REPLAN_NEAR_DISTANCE: u32 = 3;
+/// 同じ方面とみなす、前の行き先からの距離の上限（マス）。前線が進んだだけのときは、この範囲で行き先を移す。
+const SECTOR_DISTANCE: u32 = 5;
 
 /// 前衛の足元を行き先にする運搬の切り替え（入れれば環境変数より優先する。テスト用）。
 #[derive(Resource, Clone, Copy)]
@@ -70,6 +82,11 @@ pub(crate) struct FerryDeferred {
     pub(super) turn: u32,
     pub(super) carriers: HashSet<Entity>,
     pub(super) final_pass: bool,
+    /// 砲台の置き場として予約したマス（降ろすマスと、輸送車が止まるマス）。立っている味方は
+    /// 通常の戦術より先にどき、ほかの部隊もこの手番は入らない。
+    pub(super) sites: HashSet<Cell>,
+    /// 置き場からどかそうとした部隊（同じ手番に 2 度は試さない）。
+    pub(super) tried: HashSet<Entity>,
 }
 
 /// この手番に判断を保留している輸送車（通常の戦術から外す）。
@@ -79,6 +96,67 @@ pub(crate) fn deferred_carriers(world: &World, player_id: PlayerId, turn: u32) -
         .filter(|deferred| deferred.player_id == Some(player_id) && deferred.turn == turn)
         .map(|deferred| deferred.carriers.clone())
         .unwrap_or_default()
+}
+
+/// 砲台の置き場として予約したマス（この手番の、このプレイヤーの分）。通常の戦術は移動先から外す。
+pub(crate) fn reserved_gun_sites(world: &World, player_id: PlayerId) -> HashSet<Cell> {
+    let turn = world
+        .get_resource::<crate::resources::MatchState>()
+        .map_or(0, |state| state.current_turn_number.0);
+    world
+        .get_resource::<FerryDeferred>()
+        .filter(|state| state.player_id == Some(player_id) && state.turn == turn)
+        .map(|state| state.sites.clone())
+        .unwrap_or_default()
+}
+
+/// 砲台の置き場に立っていて、まだ動ける自軍の部隊（先にどかす）。まだ試していないものだけ。
+pub(crate) fn gun_site_blockers(
+    world: &World,
+    player_id: PlayerId,
+    skip: &HashSet<Entity>,
+) -> Vec<Entity> {
+    let turn = world
+        .get_resource::<crate::resources::MatchState>()
+        .map_or(0, |state| state.current_turn_number.0);
+    let Some(state) = world
+        .get_resource::<FerryDeferred>()
+        .filter(|state| state.player_id == Some(player_id) && state.turn == turn)
+    else {
+        return Vec::new();
+    };
+    if state.sites.is_empty() {
+        return Vec::new();
+    }
+    let mut blockers = Vec::new();
+    for entity in world.iter_entities() {
+        let (Some(faction), Some(position), Some(done)) = (
+            entity.get::<crate::components::Faction>(),
+            entity.get::<GridPosition>(),
+            entity.get::<crate::components::ActionCompleted>(),
+        ) else {
+            continue;
+        };
+        if faction.0 == player_id
+            && !done.0
+            && entity.get::<crate::components::Transporting>().is_none()
+            && state.sites.contains(&(position.x, position.y))
+            && !skip.contains(&entity.id())
+            && !state.carriers.contains(&entity.id())
+            && !state.tried.contains(&entity.id())
+        {
+            blockers.push(entity.id());
+        }
+    }
+    blockers.sort();
+    blockers
+}
+
+/// 置き場からどかそうとした部隊を記録する（同じ手番に 2 度は試さない）。
+pub(crate) fn mark_gun_site_blocker_tried(world: &mut World, entity: Entity) {
+    if let Some(mut state) = world.get_resource_mut::<FerryDeferred>() {
+        state.tried.insert(entity);
+    }
 }
 
 /// 保留した輸送車が残っていれば、保留を解いて運搬の判断をもう一度させる（手番の終わりの1回）。
@@ -307,13 +385,29 @@ impl ArtilleryFerry<'_> {
         }
     }
 
-    /// 行き先を選ぶ（[`FAR_SITE_SEARCH_TURNS`] 手番以内に着けるマスから）。
+    /// 前の行き先を捨てる理由か。敵が入った・敵の隣になった・1 手番で倒される位置になった、
+    /// のように据えられなくなったときだけ捨てる。前線が進んだ（not_behind）・味方が立っている
+    /// （occupied）だけなら、同じ方面の中で行き先を移す（方面を勝手に替えない）。
+    fn plan_lost(&self, cell: Cell, why: &str) -> bool {
+        match why {
+            "not_behind" => false,
+            "occupied" => self
+                .occupancy
+                .get(&cell)
+                .is_some_and(|occupant| occupant.player_id != self.board.player),
+            _ => true,
+        }
+    }
+
+    /// 行き先を選ぶ（[`FAR_SITE_SEARCH_TURNS`] 手番以内に着けるマスから）。`sector` があれば、
+    /// そのマスから [`SECTOR_DISTANCE`] マス以内の候補だけから選ぶ（同じ方面で選び直す）。
     fn choose_foot_site(
         &self,
         carrier: &BoardUnit,
         gun: &BoardUnit,
         vanguard: &[&BoardUnit],
         previous: Option<Cell>,
+        sector: Option<Cell>,
     ) -> Option<Candidate> {
         let current = Self::cell(carrier.position);
         let reach = calculate_reachable_tile_costs(
@@ -349,7 +443,17 @@ impl ArtilleryFerry<'_> {
         let mut candidates = drop_cost
             .into_iter()
             .filter(|(cell, _)| {
-                !taken.contains(cell) && self.foot_site_ok(gun, *cell, current, vanguard, true)
+                !taken.contains(cell)
+                    && sector.is_none_or(|center| {
+                        self.distance(
+                            *cell,
+                            GridPosition {
+                                x: center.0,
+                                y: center.1,
+                            },
+                        ) <= SECTOR_DISTANCE
+                    })
+                    && self.foot_site_ok(gun, *cell, current, vanguard, true)
             })
             .map(|(cell, cost)| {
                 let turns = Self::turns_to_drop(carrier, cost);
@@ -451,11 +555,77 @@ impl ArtilleryFerry<'_> {
         let current = Self::cell(carrier.position);
         let fresh = !self.moved.contains(&carrier.entity);
         let previous = self.foot_plans.borrow().get(&carrier.entity).copied();
-        let kept = previous.filter(|cell| self.foot_site_ok(gun, *cell, current, &vanguard, true));
-        let (target, reason) = match kept {
-            Some(cell) => (cell, "kept"),
-            None => {
-                let Some(candidate) = self.choose_foot_site(carrier, gun, &vanguard, previous)
+        // 前の行き先が据えられなくなった理由（据えられるなら None）。
+        let previous_reject = previous.map(|cell| {
+            (
+                cell,
+                self.foot_site_reject(gun, cell, current, &vanguard, true),
+            )
+        });
+        // 前線が進んだ・味方が立っているだけなら、同じ方面で移すか、前の行き先を持ち続ける。
+        let soft = previous_reject
+            .filter(|(cell, why)| why.is_some_and(|why| !self.plan_lost(*cell, why)));
+        let (target, reason) = match (previous_reject, soft) {
+            (Some((cell, None)), _) => (cell, "kept"),
+            (_, Some((cell, why))) => {
+                // 前の行き先の近くに候補が無ければ（前線が先へ進んだ）、前の行き先に最も近い前衛の
+                // 近くで探す（同じ方面の前線について行く）。
+                let shifted = self
+                    .choose_foot_site(carrier, gun, &vanguard, previous, Some(cell))
+                    .or_else(|| {
+                        let anchor = vanguard
+                            .iter()
+                            .filter(|unit| {
+                                // その方面の前線が消えたなら、別の方面の前衛は追わない
+                                self.distance(cell, unit.position) <= 2 * SECTOR_DISTANCE
+                            })
+                            .min_by_key(|unit| {
+                                (
+                                    self.distance(cell, unit.position),
+                                    Self::cell(unit.position),
+                                )
+                            })
+                            .map(|unit| Self::cell(unit.position))?;
+                        self.choose_foot_site(carrier, gun, &vanguard, previous, Some(anchor))
+                    });
+                if super::drop_diagnostics_enabled() {
+                    eprintln!(
+                        "FERRY-SHIFT id={} gun_at={:?} prev={:?} why={} -> {}",
+                        carrier.entity.to_bits(),
+                        current,
+                        cell,
+                        why.unwrap_or("-"),
+                        shifted.as_ref().map_or_else(
+                            || {
+                                // 前衛の後ろのマスが行き先にならない理由（前の行き先に近い前衛の方面）
+                                format!(
+                                    "hold rejects={:?}",
+                                    self.foot_rejects(carrier, gun, &vanguard)
+                                )
+                            },
+                            |candidate| format!(
+                                "new={:?} foot={} turns={} heavy={}",
+                                candidate.cell, candidate.foot, candidate.turns, candidate.heavy
+                            ),
+                        ),
+                    );
+                }
+                match shifted {
+                    Some(candidate) => (
+                        candidate.cell,
+                        if candidate.foot {
+                            "shift-foot"
+                        } else {
+                            "shift"
+                        },
+                    ),
+                    // 同じ方面に候補が無ければ、前の行き先へ向かい続け、その近くへ降ろす。
+                    None => (cell, "hold"),
+                }
+            }
+            _ => {
+                let Some(candidate) =
+                    self.choose_foot_site(carrier, gun, &vanguard, previous, None)
                 else {
                     if super::drop_diagnostics_enabled() {
                         eprintln!(
@@ -466,8 +636,10 @@ impl ArtilleryFerry<'_> {
                             self.foot_rejects(carrier, gun, &vanguard),
                         );
                     }
-                    // 前の行き先は残す（次に選び直すとき、同じ方面を先に探す）
-                    return None;
+                    // 前線に置き場が無い: 積んだまま最寄りの前衛へ近づく（その場に降ろさない）。
+                    // 近づけないときだけ従来の運び方に任せる。前の行き先は残す（次に選び直すとき、
+                    // 同じ方面を先に探す）。
+                    return self.approach_vanguard(carrier, &vanguard, fresh).map(Some);
                 };
                 if super::drop_diagnostics_enabled()
                     && let Some(prev) = previous
@@ -504,27 +676,6 @@ impl ArtilleryFerry<'_> {
             .copied()
             .filter(|stop| self.threat.damage_hp(carrier, *stop) < hp)
             .collect::<Vec<_>>();
-        // 行き先にまだ前衛（か味方）が立っていて、この手番に動けるなら、先に動かす（判断を保留）。
-        if fresh
-            && !self.final_pass
-            && target != current
-            && let Some(unit) = self.movable_own_on(target)
-            && safe_stops
-                .iter()
-                .any(|stop| *stop != target && self.distance(*stop, unit.position) <= 1)
-        {
-            self.deferred.borrow_mut().insert(carrier.entity);
-            if super::drop_diagnostics_enabled() {
-                eprintln!(
-                    "FERRY-FOOT id={} gun_at={:?} plan={:?} {reason} -> defer({:?} on plan)",
-                    carrier.entity.to_bits(),
-                    current,
-                    target,
-                    unit.stats.unit_type,
-                );
-            }
-            return Some(None);
-        }
         let target_pos = GridPosition {
             x: target.0,
             y: target.1,
@@ -558,10 +709,40 @@ impl ArtilleryFerry<'_> {
                     Reverse((*stop, *cell)),
                 )
             });
-        if let Some((stop, cell)) = near {
+        // 味方がどけば降ろせる組（行き先の足元を先に）。予約して、立っている味方を先に動かす。
+        // 行き先の足元に味方が立っているときは、隣へ今降ろせても足元を待つ（判断基準 3）。
+        let vacate = (fresh && !self.final_pass)
+            .then(|| self.vacate_pair(carrier, gun, target, &vanguard))
+            .flatten();
+        let foot_waiting = vacate.is_some_and(|(_, cell)| cell == target);
+        if let Some((stop, cell)) = near
+            && !foot_waiting
+        {
             return Some(Some(
                 self.foot_drop(carrier, gun, target, reason, "drop", stop, cell),
             ));
+        }
+        if let Some((stop, cell)) = vacate {
+            self.deferred.borrow_mut().insert(carrier.entity);
+            let mut sites = self.reserved_sites.borrow_mut();
+            sites.insert(stop);
+            sites.insert(cell);
+            if super::drop_diagnostics_enabled() {
+                let blockers = [stop, cell]
+                    .iter()
+                    .filter_map(|site| self.vacatable_own_on(*site))
+                    .map(|unit| format!("{:?}", unit.stats.unit_type))
+                    .collect::<Vec<_>>();
+                eprintln!(
+                    "FERRY-FOOT id={} gun_at={:?} plan={:?} {reason} -> reserve stop={:?} cell={:?} blockers={blockers:?}",
+                    carrier.entity.to_bits(),
+                    current,
+                    target,
+                    stop,
+                    cell,
+                );
+            }
+            return Some(None);
         }
         if fresh && super::drop_diagnostics_enabled() {
             self.diagnose_no_drop(carrier, gun, target, &vanguard, &safe_stops);
@@ -582,7 +763,11 @@ impl ArtilleryFerry<'_> {
             .unwrap_or(current);
         // 前の手番から持ち越した行き先へ近づけない（隣でもない）なら、待っても進まないので、
         // 今降ろせる所のうち最も前へ降ろす（決めた手番は 1 手番だけ待つ）。
-        if fresh && reason == "kept" && next == current && self.distance(current, target_pos) > 1 {
+        if fresh
+            && matches!(reason, "kept" | "hold")
+            && next == current
+            && self.distance(current, target_pos) > 1
+        {
             let stuck = drops.iter().copied().max_by_key(|(stop, cell)| {
                 (
                     self.heavy_in_range(gun, *cell),
@@ -623,6 +808,65 @@ impl ArtilleryFerry<'_> {
                 y: next.1,
             },
         }))
+    }
+
+    /// 前線に置き場が無いとき、砲台を積んだまま最寄りの前衛へ近づく 1 手（`Wait`）。
+    /// この手番にもう動いた・近づけない・手番の終わりなら None（従来の運び方に任せる）。
+    fn approach_vanguard(
+        &self,
+        carrier: &BoardUnit,
+        vanguard: &[&BoardUnit],
+        fresh: bool,
+    ) -> Option<AiCommand> {
+        if !fresh || self.final_pass {
+            return None;
+        }
+        let current = Self::cell(carrier.position);
+        let anchor = vanguard
+            .iter()
+            .map(|unit| Self::cell(unit.position))
+            .min_by_key(|cell| {
+                (
+                    self.distance(
+                        current,
+                        GridPosition {
+                            x: cell.0,
+                            y: cell.1,
+                        },
+                    ),
+                    *cell,
+                )
+            })?;
+        let costs = self.travel_costs(carrier, anchor);
+        let hp = carrier.health.unwrap_or(100).max(1);
+        let here = costs.get(&current).copied().unwrap_or(u32::MAX);
+        let next = self
+            .stops(carrier)
+            .into_iter()
+            .filter(|stop| self.threat.damage_hp(carrier, *stop) < hp)
+            .filter(|stop| costs.get(stop).copied().unwrap_or(u32::MAX) < here)
+            .min_by_key(|stop| {
+                (
+                    costs.get(stop).copied().unwrap_or(u32::MAX),
+                    self.threat.damage_hp(carrier, *stop),
+                    *stop,
+                )
+            })?;
+        if super::drop_diagnostics_enabled() {
+            eprintln!(
+                "FERRY-FOOT id={} gun_at={:?} no-site -> approach vanguard={:?} to={:?}",
+                carrier.entity.to_bits(),
+                current,
+                anchor,
+                next,
+            );
+        }
+        Some(AiCommand::Wait {
+            target_pos: GridPosition {
+                x: next.0,
+                y: next.1,
+            },
+        })
     }
 
     /// 迎え撃つ要衝（前線ができる前の行き先）。`rollout.py` の `model_target` と同じ:
@@ -840,6 +1084,75 @@ impl ArtilleryFerry<'_> {
                 y: next.1,
             },
         }))
+    }
+
+    /// 置き場から先にどかせる自軍の部隊: まだ動けて、運ぶ砲台・砲台を積んだ輸送車・判断を
+    /// 保留中の輸送車ではないもの。
+    fn vacatable_own_on(&self, cell: Cell) -> Option<&BoardUnit> {
+        self.movable_own_on(cell).filter(|unit| {
+            !is_ferried_gun(&unit.stats)
+                && !self.cargo_of.contains_key(&unit.entity)
+                && !self.deferred.borrow().contains(&unit.entity)
+        })
+    }
+
+    /// 味方がどけば、この手番に行き先から 1 マス以内へ降ろせる（止まるマス, 降ろすマス）の組。
+    /// どかす味方が 1 体も要らない組は返さない（それは今降ろせる）。行き先の足元を先に選ぶ。
+    fn vacate_pair(
+        &self,
+        carrier: &BoardUnit,
+        gun: &BoardUnit,
+        target: Cell,
+        vanguard: &[&BoardUnit],
+    ) -> Option<(Cell, Cell)> {
+        let current = Self::cell(carrier.position);
+        let target_pos = GridPosition {
+            x: target.0,
+            y: target.1,
+        };
+        // どかせる味方を除いた占有で、輸送車が今手番に止まれるマス
+        let relaxed = self
+            .occupancy
+            .iter()
+            .filter(|(cell, _)| self.vacatable_own_on(**cell).is_none())
+            .map(|(cell, info)| (*cell, info.clone()))
+            .collect::<HashMap<_, _>>();
+        let hp = carrier.health.unwrap_or(100).max(1);
+        let stops = super::stops(self.board, &relaxed, carrier)
+            .into_iter()
+            .filter(|stop| self.threat.damage_hp(carrier, *stop) < hp)
+            .collect::<Vec<_>>();
+        let blocked = |cell: Cell| cell != current && self.vacatable_own_on(cell).is_some();
+        stops
+            .iter()
+            .flat_map(|stop| {
+                self.board
+                    .map
+                    .get_adjacent(stop.0, stop.1)
+                    .into_iter()
+                    .map(move |cell| (*stop, cell))
+            })
+            .filter(|(stop, cell)| {
+                cell != stop
+                    && self.distance(*cell, target_pos) <= 1
+                    && (blocked(*stop) || blocked(*cell))
+                    && match self.foot_site_reject(gun, *cell, current, vanguard, false) {
+                        None => true,
+                        Some("occupied") => blocked(*cell),
+                        Some(_) => false,
+                    }
+            })
+            .max_by_key(|(stop, cell)| {
+                (
+                    *cell == target,
+                    self.heavy_in_range(gun, *cell),
+                    self.emplacement_value(gun, *cell),
+                    self.on_own_property(*cell),
+                    Reverse(self.distance(*cell, target_pos)),
+                    Reverse(self.threat.damage_hp(carrier, *stop)),
+                    Reverse((*stop, *cell)),
+                )
+            })
     }
 
     /// 診断用: 行き先の近くに降ろせない理由を出す（`FERRY-BLOCK`）。行き先と隣のマスごとに、

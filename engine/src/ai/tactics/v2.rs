@@ -337,6 +337,7 @@ fn best_action_for_unit(
     let state = &unit.state;
     let mut best = BestAction::default();
     let mut tiles = unit.candidate_tiles(board);
+    vacate_reserved_gun_sites(world, board, &mut tiles, probe.as_deref_mut());
     if unit.treats_target_as_reference() {
         // 敵の生産口は、占領役の予約より占位（補充の遮断）を優先して候補に残す。
         // 予約で外すと、占領役が着くまで敵が空いた生産口で補充を続ける。
@@ -445,6 +446,30 @@ fn best_action_for_unit(
         consider_merges(world, unit, &tile, &mut best, probe.as_deref_mut());
     }
     best
+}
+
+/// 砲台の輸送車が予約した砲台の置き場（降ろすマスと止まるマス）を移動先から外す（V4、
+/// `OPENWARS_FERRY_FOOT_PLAN`）。置き場に立っている部隊は、ほかへ動いて置き場を空ける。
+/// 他に行き先が無いときは外さない（その場に残る）。
+fn vacate_reserved_gun_sites(
+    world: &World,
+    board: &TacticalBoard,
+    tiles: &mut std::collections::BTreeSet<(usize, usize)>,
+    mut probe: Option<&mut UnitProbe>,
+) {
+    let reserved = crate::ai::v4::artillery_ferry::reserved_gun_sites(world, board.player_id);
+    if reserved.is_empty() || tiles.iter().all(|tile| reserved.contains(tile)) {
+        return;
+    }
+    for (x, y) in reserved {
+        if tiles.remove(&(x, y))
+            && let Some(trace) = probe.as_deref_mut()
+        {
+            trace.reject("tile_reserved_for_gun_site", GridPosition { x, y }, || {
+                json!({})
+            });
+        }
+    }
 }
 
 /// 非占領unitが、友軍の占領予定の未所有施設を踏んで占領を物理的に塞がないようにする。

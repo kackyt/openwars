@@ -151,6 +151,31 @@ pub(crate) fn execute_turn_step(world: &mut World, player_id: PlayerId) -> Optio
         crate::ai::v4::field_resupply::trace::command(world, "ferry", entity, &command);
         return Some(issue_transport_command(world, entity, command));
     }
+    // 砲台の置き場（降ろすマスと輸送車が止まるマス）に立っている味方を、通常の戦術より先に
+    // 動かして置き場を空ける（V4）。置き場は通常の戦術の移動先から外れるので、どくことになる。
+    if step.is_v4 && step.tactics == TurnTactics::Standard {
+        let base_skip = decision_skip_entities(world, &step);
+        for blocker in
+            crate::ai::v4::artillery_ferry::gun_site_blockers(world, player_id, &base_skip)
+        {
+            crate::ai::v4::artillery_ferry::mark_gun_site_blocker_tried(world, blocker);
+            // その部隊だけを通常の戦術で動かす（ほかの自軍の部隊は今は外す）
+            let mut only = base_skip.clone();
+            only.extend(
+                world
+                    .query::<(Entity, &crate::components::Faction)>()
+                    .iter(world)
+                    .filter(|(entity, faction)| faction.0 == player_id && *entity != blocker)
+                    .map(|(entity, _)| entity),
+            );
+            if let Some((entity, command)) = decide_ai_action_v2(world, player_id, &only) {
+                if crate::ai::v4::artillery_ferry::drop_diagnostics_enabled() {
+                    eprintln!("FERRY-VACATE e={} cmd={command:?}", entity.to_bits());
+                }
+                return Some(issue_unit_command(world, entity, command));
+            }
+        }
+    }
     // 砲台運搬の担当外の補給輸送車を、消耗した味方へ派遣する（V4）。
     if step.is_v4
         && step.tactics == TurnTactics::Standard

@@ -62,7 +62,10 @@ use std::cell::RefCell;
 use std::cmp::Reverse;
 
 mod foot_plan;
-pub(crate) use foot_plan::{FerryDeferred, FerryFootPlans, deferred_carriers, final_ferry_pass};
+pub(crate) use foot_plan::{
+    FerryDeferred, FerryFootPlans, deferred_carriers, final_ferry_pass, gun_site_blockers,
+    mark_gun_site_blocker_tried, reserved_gun_sites,
+};
 
 /// 盤面のセル座標。
 type Cell = (usize, usize);
@@ -97,7 +100,7 @@ const SCREENED_RISK_WEIGHT_PERCENT: i64 = 50;
 const EXTRA_TARGET_WEIGHT_PERCENT: i64 = 25;
 
 /// 降車できなかった手番の、候補マスが落ちた理由の診断を標準エラーへ出すか。
-fn drop_diagnostics_enabled() -> bool {
+pub(crate) fn drop_diagnostics_enabled() -> bool {
     std::env::var_os("OPENWARS_FERRY_DROP_DIAG").is_some()
 }
 
@@ -343,6 +346,7 @@ fn with_ferry<R>(
         capital_costs: &capital_costs,
         foot_plans: RefCell::new(foot_plans),
         deferred: RefCell::new(HashSet::default()),
+        reserved_sites: RefCell::new(HashSet::default()),
         final_pass,
         foot_plan,
     };
@@ -351,6 +355,7 @@ fn with_ferry<R>(
         let ArtilleryFerry {
             foot_plans,
             deferred,
+            reserved_sites,
             ..
         } = ferry;
         world
@@ -360,10 +365,12 @@ fn with_ferry<R>(
         let mut state = world.get_resource_or_insert_with(FerryDeferred::default);
         if state.player_id != Some(player_id) || state.turn != turn {
             state.final_pass = false;
+            state.tried.clear();
         }
         state.player_id = Some(player_id);
         state.turn = turn;
         state.carriers = deferred.into_inner();
+        state.sites = reserved_sites.into_inner();
     }
     result
 }
@@ -799,6 +806,8 @@ struct ArtilleryFerry<'a> {
     foot_plans: RefCell<HashMap<Entity, Cell>>,
     /// この呼び出しで判断を保留した輸送車（前衛が行き先を空けるのを待つ）。
     deferred: RefCell<HashSet<Entity>>,
+    /// この呼び出しで砲台の置き場として予約したマス（立っている味方を先にどかす）。
+    reserved_sites: RefCell<HashSet<Cell>>,
     /// 手番の終わりの1回（保留しない）。
     final_pass: bool,
     /// 前衛の足元を行き先にする運搬を使うか。

@@ -5,7 +5,7 @@
 import json, sys, glob, statistics
 sys.path.insert(0, 'scripts/artillery_destination')
 from hexlib import dist
-for tag in ('off', 'on'):
+for tag in (sys.argv[1:] or ['off', 'pre', 'on']):  # 版の名前（branch_foot_plan.py の TAG）
     per = {}
     allr = []
     for f in sorted(glob.glob(f'.tmp/art20/{tag}_s*_summary.json')):

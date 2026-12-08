@@ -27,7 +27,7 @@ for gun, F, dr, hdrop in TRIPS:
     out = f'.tmp/art20/{TAG}_s{SEED}/g{gun}_f{F}'
     turns = min(dr - F + 1 + EXTRA, 34 - F + 1)
     env = ['--env', 'OPENWARS_FERRY_DROP_DIAG=1']
-    if TAG == 'on':
+    if TAG != 'off':  # off 以外は新しい規則（on・hold など版ごとの名前）
         env += ['--env', 'OPENWARS_FERRY_FOOT_PLAN=1']
     if not os.path.exists(f'{out}/seed0.json'):
         subprocess.run(['uv', 'run', 'python', 'scripts/run_branch_sim.py', '--logs', '.tmp/art20/logs', '--out-dir', out,

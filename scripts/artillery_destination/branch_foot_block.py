@@ -4,7 +4,8 @@ import re, glob, sys, collections
 sys.path.insert(0, 'scripts/artillery_destination')
 from hexlib import dist
 block = {}; replan = {}
-for log in sorted(glob.glob('.tmp/art20/on_s*/g*/seed0.log')):
+TAG = sys.argv[1] if len(sys.argv) > 1 else 'on'  # 版の名前（branch_foot_plan.py の TAG）
+for log in sorted(glob.glob(f'.tmp/art20/{TAG}_s*/g*/seed0.log')):
     run = log.split('/')[2] + '/' + log.split('/')[3]
     t = None
     for l in open(log, encoding='utf8', errors='replace'):
