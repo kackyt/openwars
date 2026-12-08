@@ -58,7 +58,11 @@ use crate::systems::movement::{
     get_valid_movement_cost,
 };
 use bevy_ecs::prelude::*;
+use std::cell::RefCell;
 use std::cmp::Reverse;
+
+mod foot_plan;
+pub(crate) use foot_plan::{FerryDeferred, FerryFootPlans, deferred_carriers, final_ferry_pass};
 
 /// 盤面のセル座標。
 type Cell = (usize, usize);
@@ -221,7 +225,7 @@ pub(crate) fn decide_artillery_ferry(
         }
         return None;
     }
-    let decision = with_ferry(world, player_id, skip, |ferry| {
+    let (decision, deferred) = with_ferry(world, player_id, skip, true, |ferry| {
         let decision = ferry
             .supply()
             .or_else(|| ferry.supply_low_fuel_carrier())
@@ -263,19 +267,22 @@ pub(crate) fn decide_artillery_ferry(
                 .collect::<Vec<_>>();
             eprintln!("FERRY T{turn} guns={guns:?} carriers={carriers:?} -> {decision:?}");
         }
-        decision
+        (decision, !ferry.deferred.borrow().is_empty())
     });
-    if decision.is_none() {
+    // 前衛が行き先を空けるのを待って判断を保留した輸送車があれば、この手番の後で呼び直す。
+    if decision.is_none() && !deferred {
         world.insert_resource(ArtilleryFerryIdle { player_id, turn });
     }
     decision
 }
 
 /// 運搬の判断に必要な盤面と経路情報を構築して共有する。
+/// `persist` なら、決めた行き先と保留した輸送車を World に書き戻す（読むだけの呼び出しは false）。
 fn with_ferry<R>(
     world: &mut World,
     player_id: PlayerId,
     skip: &HashSet<Entity>,
+    persist: bool,
     f: impl FnOnce(&ArtilleryFerry<'_>) -> R,
 ) -> R {
     let turn = world
@@ -310,6 +317,18 @@ fn with_ferry<R>(
     let occupancy = board.occupancy();
     let threat = ThreatMap::new(&board, &chart, &occupancy, player_id);
     let committed_resupply = crate::ai::v4::field_resupply::committed_assignments(world, player_id);
+    // 前衛の足元を行き先にする運搬（既定は無効）の、敵の首都までのコストと持ち越した行き先。
+    let foot_plan = foot_plan::foot_plan_enabled(world);
+    let capital_costs = if foot_plan {
+        foot_plan::capital_costs(&board)
+    } else {
+        HashMap::default()
+    };
+    let foot_plans = world
+        .get_resource::<FerryFootPlans>()
+        .and_then(|plans| plans.plans.get(&player_id).cloned())
+        .unwrap_or_default();
+    let final_pass = foot_plan::is_final_pass(world, player_id, turn);
     let ferry = ArtilleryFerry {
         board: &board,
         chart: &chart,
@@ -321,8 +340,32 @@ fn with_ferry<R>(
         routes: &routes,
         guards: &guards,
         committed_resupply: &committed_resupply,
+        capital_costs: &capital_costs,
+        foot_plans: RefCell::new(foot_plans),
+        deferred: RefCell::new(HashSet::default()),
+        final_pass,
+        foot_plan,
     };
-    f(&ferry)
+    let result = f(&ferry);
+    if persist && foot_plan {
+        let ArtilleryFerry {
+            foot_plans,
+            deferred,
+            ..
+        } = ferry;
+        world
+            .get_resource_or_insert_with(FerryFootPlans::default)
+            .plans
+            .insert(player_id, foot_plans.into_inner());
+        let mut state = world.get_resource_or_insert_with(FerryDeferred::default);
+        if state.player_id != Some(player_id) || state.turn != turn {
+            state.final_pass = false;
+        }
+        state.player_id = Some(player_id);
+        state.turn = turn;
+        state.carriers = deferred.into_inner();
+    }
+    result
 }
 
 /// 砲台運搬において補給輸送車に割り当てられる役割（優先度順）。
@@ -354,7 +397,7 @@ pub(crate) fn carrier_roles(
     player: PlayerId,
     skip: &HashSet<Entity>,
 ) -> HashMap<Entity, ArtilleryCarrierRole> {
-    with_ferry(world, player, skip, |ferry| ferry.carrier_roles())
+    with_ferry(world, player, skip, false, |ferry| ferry.carrier_roles())
 }
 
 /// 砲台の進軍路への割り当て（砲台 → 進軍路の要衝）と、これまでに見た砲台。
@@ -750,6 +793,16 @@ struct ArtilleryFerry<'a> {
     guards: &'a HashMap<Entity, GridPosition>,
     /// 直近の野戦補給割当（輸送車 → 補給対象）。
     committed_resupply: &'a HashMap<Entity, Entity>,
+    /// 敵の首都から各マスへの輸送車の移動コスト（前衛の足元を行き先にする運搬のときだけ）。
+    capital_costs: &'a HashMap<Cell, u32>,
+    /// 輸送車ごとに決めた行き先（前衛の足元を行き先にする運搬）。
+    foot_plans: RefCell<HashMap<Entity, Cell>>,
+    /// この呼び出しで判断を保留した輸送車（前衛が行き先を空けるのを待つ）。
+    deferred: RefCell<HashSet<Entity>>,
+    /// 手番の終わりの1回（保留しない）。
+    final_pass: bool,
+    /// 前衛の足元を行き先にする運搬を使うか。
+    foot_plan: bool,
 }
 
 impl ArtilleryFerry<'_> {
@@ -772,7 +825,9 @@ impl ArtilleryFerry<'_> {
     }
 
     fn can_act(&self, unit: &BoardUnit) -> bool {
-        unit.action_completed == Some(false) && !self.skip.contains(&unit.entity)
+        unit.action_completed == Some(false)
+            && !self.skip.contains(&unit.entity)
+            && !self.deferred.borrow().contains(&unit.entity)
     }
 
     fn distance(&self, from: Cell, to: GridPosition) -> u32 {
@@ -1595,6 +1650,12 @@ impl ArtilleryFerry<'_> {
     }
 
     fn deliver_one(&self, carrier: &BoardUnit, gun: &BoardUnit) -> Option<AiCommand> {
+        // 前衛の足元を行き先にする運搬（既定は無効）。前衛が居ないなどで判断しないときは従来の運び方。
+        if self.foot_plan
+            && let Some(decision) = self.deliver_by_foot_plan(carrier, gun)
+        {
+            return decision;
+        }
         let current = Self::cell(carrier.position);
         let fresh = !self.moved.contains(&carrier.entity);
         let stops = if fresh {

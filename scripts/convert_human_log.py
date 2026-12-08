@@ -77,6 +77,21 @@ def extract_player_funds(players_funds: object, player_id: int) -> int:
     return 0
 
 
+def with_cargo(snap: dict, loaded_by: dict[int, int], last_seen: dict[int, dict]) -> dict:
+    """TurnSnapshot に、載っていない積載中の部隊を補う（輸送車の位置に、最後に見えたときの兵種・HPで置く）。"""
+    present = {u["entity_index"]: u for u in snap["units"]}
+    extra = []
+    for cargo_id, transport_id in loaded_by.items():
+        transport = present.get(transport_id)
+        seen = last_seen.get(cargo_id)
+        if cargo_id in present or transport is None or seen is None:
+            continue
+        extra.append({**seen, "x": transport["x"], "y": transport["y"], "player": transport["player"]})
+    if not extra:
+        return snap
+    return {**snap, "units": snap["units"] + extra}
+
+
 def convert_jsonl_to_branch_sim(
     input_path: Path,
     map_name: str = "map_20",
@@ -93,9 +108,14 @@ def convert_jsonl_to_branch_sim(
     )
 
     loaded_by: dict[int, int] = {}
+    # 積載中の部隊は TurnSnapshot に載らないので、最後に盤面で見えたときの記録を持っておく
+    last_seen: dict[int, dict] = {}
     round_end_snaps: dict[int, tuple[dict, dict[int, int]]] = {}
     for ev in events:
         kind = ev.get("event")
+        if kind == "TurnSnapshot":
+            for u in ev["units"]:
+                last_seen[u["entity_index"]] = u
         if kind == "UnitLoaded":
             loaded_by[ev["cargo"]] = ev["transport"]
         elif kind == "UnitUnloaded":
@@ -111,10 +131,10 @@ def convert_jsonl_to_branch_sim(
             player = ev["player"]
             # P1(turn = r + 1) 開始時のスナップショット = ラウンド r 終了時点の盤面
             if player == 1 and turn >= 2:
-                round_end_snaps[turn - 1] = (ev, dict(loaded_by))
+                round_end_snaps[turn - 1] = (with_cargo(ev, loaded_by, last_seen), dict(loaded_by))
             # 最終ラウンドは次ラウンドの P1 開始が無いため、最終 P2 開始時点を補助として保持
             if turn == max_snapshot_turn and player == 2 and turn not in round_end_snaps:
-                round_end_snaps[turn] = (ev, dict(loaded_by))
+                round_end_snaps[turn] = (with_cargo(ev, loaded_by, last_seen), dict(loaded_by))
 
     strategic_history = []
     metrics = []

@@ -211,6 +211,16 @@ pub(crate) fn execute_turn_step(world: &mut World, player_id: PlayerId) -> Optio
             return Some(issue_unit_command(world, entity, command));
         }
     }
+    // 前衛が行き先を空けるのを待って判断を保留した砲台の輸送車は、手番の終わりにもう一度判断させる（V4）。
+    if step.is_v4
+        && step.tactics == TurnTactics::Standard
+        && let Some((entity, command)) =
+            crate::ai::v4::artillery_ferry::final_ferry_pass(world, player_id, &step.acted)
+    {
+        trace_loaded_carrier_command(world, entity, "ferry", &format!("{command:?}"));
+        crate::ai::v4::field_resupply::trace::command(world, "ferry", entity, &command);
+        return Some(issue_transport_command(world, entity, command));
+    }
     issue_production_or_end_turn(world, &step)
 }
 
@@ -334,6 +344,12 @@ fn select_transport_step(world: &mut World, step: &TurnStep) -> Option<(Entity, 
 /// 残りが通常行動へ漏れ、空荷で前線へ進んでしまう。
 fn decision_skip_entities(world: &World, step: &TurnStep) -> HashSet<Entity> {
     let mut skip = step.acted.clone();
+    // 前衛が行き先を空けるのを待っている砲台の輸送車は、通常の戦術で動かさない。
+    skip.extend(crate::ai::v4::artillery_ferry::deferred_carriers(
+        world,
+        step.player_id,
+        step.turn,
+    ));
     if let Some(manager) = world.get_resource::<SquadManager>() {
         for squad in manager
             .squads
@@ -549,7 +565,16 @@ fn decide_beachhead_route_action(
 /// 再接続後の通常行動。輸送Squadのunitも対象に含める（行動済みだけを除外する）。
 fn decide_reassigned_action(world: &mut World, step: &TurnStep) -> Option<(Entity, AiCommand)> {
     match step.tactics {
-        TurnTactics::Standard => decide_ai_action_v2(world, step.player_id, &step.acted),
+        TurnTactics::Standard => {
+            // 前衛が行き先を空けるのを待っている砲台の輸送車は動かさない。
+            let mut skip = step.acted.clone();
+            skip.extend(crate::ai::v4::artillery_ferry::deferred_carriers(
+                world,
+                step.player_id,
+                step.turn,
+            ));
+            decide_ai_action_v2(world, step.player_id, &skip)
+        }
         TurnTactics::SmallMapSquads => decide_squad_action_v4(world, step.player_id, &step.acted),
     }
 }

@@ -130,6 +130,15 @@ pub(crate) fn place_snapshot(
             HasMoved(false),
             ActionCompleted(false),
         );
+        // ログの部隊番号は撃破の後に別の部隊へ使い回される。所有者か兵種が違えば別の部隊として置き直す
+        if let Some(&entity) = entities.get(&id)
+            && world.get_entity(entity).is_ok()
+            && (world.get::<Faction>(entity).map(|faction| faction.0) != Some(owner)
+                || world.get::<UnitStats>(entity).map(|stats| stats.unit_type) != Some(unit_type))
+        {
+            world.despawn(entity);
+            entities.remove(&id);
+        }
         let entity = match entities.get(&id) {
             Some(&entity) if world.get_entity(entity).is_ok() => {
                 world.entity_mut(entity).insert(fresh);
@@ -331,6 +340,8 @@ fn branch_sim() {
     schedule.run(&mut world);
 
     let mut rounds = vec![snapshot_json(&mut world, &md, from - 1)];
+    // ここから先が分岐本番（標準エラーの診断行を、記憶を温めた手番の分と分けて読めるように）
+    eprintln!("BRANCH start round {from}");
     loop {
         let (turn, active, over) = {
             let state = world.resource::<MatchState>();

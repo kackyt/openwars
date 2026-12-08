@@ -383,7 +383,7 @@ fn ride_along_world() -> (World, Entity, Entity, Entity, GridPosition) {
     let truck = spawn(&mut world, 1, UnitType::SupplyTruck, 20, 0);
     let gun = load(&mut world, truck, UnitType::Artillery, 1);
     spawn(&mut world, 2, UnitType::HeavySpGun, 1, 0);
-    let (_, command) = with_ferry(&mut world, PlayerId(1), &HashSet::default(), |f| {
+    let (_, command) = with_ferry(&mut world, PlayerId(1), &HashSet::default(), false, |f| {
         f.deliver()
     })
     .unwrap();
@@ -395,7 +395,7 @@ fn ride_along_world() -> (World, Entity, Entity, Entity, GridPosition) {
         .get_mut::<crate::components::Fuel>(tank)
         .unwrap()
         .current = 0;
-    let (_, raw) = with_ferry(&mut world, PlayerId(1), &HashSet::default(), |f| {
+    let (_, raw) = with_ferry(&mut world, PlayerId(1), &HashSet::default(), false, |f| {
         f.deliver()
     })
     .unwrap();
@@ -1256,4 +1256,100 @@ fn loaded_truck_passes_a_weak_straggler_to_head_for_the_screened_front() {
         panic!("弱った敵1体のために降ろさず、前線の陣地へ向かうはず: {command:?}");
     };
     assert_eq!(target_pos, GridPosition { x: 15, y: 0 });
+}
+
+/// 前衛の足元を行き先にする運搬の盤面。左端が敵首都、右端が自軍首都。
+/// 敵の戦車 (2,1) の 2 マス手前 (4,1) に自軍の戦車（前衛）、砲台を積んだ輸送車は (8,1)。
+fn foot_plan_world() -> (World, Entity, Entity, Entity) {
+    let mut world = naval_world(&["...............", "H.............H", "..............."]);
+    world.insert_resource(foot_plan::FerryFootPlanSwitch(true));
+    property(&mut world, 2, 0, 1);
+    property(&mut world, 1, 14, 1);
+    spawn(&mut world, 2, UnitType::Tank, 2, 1);
+    let vanguard = spawn(&mut world, 1, UnitType::Tank, 4, 1);
+    let truck = spawn(&mut world, 1, UnitType::SupplyTruck, 8, 1);
+    let gun = load(&mut world, truck, UnitType::Artillery, 1);
+    (world, truck, gun, vanguard)
+}
+
+fn deferred_now(world: &World) -> HashSet<Entity> {
+    deferred_carriers(world, PlayerId(1), 0)
+}
+
+/// 砲台を行き先 (4,1) から 1 マス以内へ降ろす命令か。
+fn drops_near_plan(command: &AiCommand, gun: Entity) -> bool {
+    matches!(
+        command,
+        AiCommand::Drop { cargo_entity, cargo_drop_pos, .. }
+            if *cargo_entity == gun
+                && cargo_drop_pos.x.abs_diff(4) + cargo_drop_pos.y.abs_diff(1) <= 1
+    )
+}
+
+#[test]
+fn foot_plan_waits_for_the_vanguard_to_vacate_then_drops_at_its_feet() {
+    let (mut world, truck, gun, vanguard) = foot_plan_world();
+    // 前衛がまだ動けるので、輸送車は判断を保留する（前衛を先に動かす）。
+    assert!(decide(&mut world).is_none());
+    assert!(deferred_now(&world).contains(&truck));
+
+    // 前衛が前へ出て足元を空けたら、そこへ降ろす。
+    *world.get_mut::<GridPosition>(vanguard).unwrap() = GridPosition { x: 3, y: 0 };
+    world.get_mut::<HasMoved>(vanguard).unwrap().0 = true;
+    world.get_mut::<ActionCompleted>(vanguard).unwrap().0 = true;
+    let (entity, command) = decide(&mut world).unwrap();
+    assert_eq!(entity, truck);
+    assert!(drops_near_plan(&command, gun), "{command:?}");
+}
+
+#[test]
+fn foot_plan_final_pass_drops_beside_a_vanguard_that_stayed() {
+    let (mut world, truck, gun, _) = foot_plan_world();
+    assert!(decide(&mut world).is_none());
+    // 前衛が動かずに手番の終わりが来たら、保留を解いて足元の隣へ降ろす。
+    let (entity, command) = final_ferry_pass(&mut world, PlayerId(1), &HashSet::default()).unwrap();
+    assert_eq!(entity, truck);
+    assert!(drops_near_plan(&command, gun), "{command:?}");
+    assert!(
+        !matches!(command, AiCommand::Drop { cargo_drop_pos, .. } if cargo_drop_pos == GridPosition { x: 4, y: 1 }),
+        "前衛の居るマスには降ろせない: {command:?}"
+    );
+    assert!(deferred_now(&world).is_empty());
+}
+
+#[test]
+fn foot_plan_drops_at_once_when_the_vanguard_has_already_acted() {
+    let (mut world, truck, gun, vanguard) = foot_plan_world();
+    world.get_mut::<HasMoved>(vanguard).unwrap().0 = true;
+    world.get_mut::<ActionCompleted>(vanguard).unwrap().0 = true;
+    // 前衛はもう空けられないので待たない。足元は行き先から外れ、前衛から 2 マス以内で
+    // 前衛より前に出ない空きマスのうち、敵の首都に最も近い所へ降ろす。
+    let (entity, command) = decide(&mut world).unwrap();
+    assert_eq!(entity, truck);
+    assert!(
+        matches!(
+            command,
+            AiCommand::Drop { cargo_entity, cargo_drop_pos, .. }
+                if cargo_entity == gun
+                    && cargo_drop_pos.x == 3
+                    && cargo_drop_pos.y != 1
+        ),
+        "{command:?}"
+    );
+    assert!(deferred_now(&world).is_empty());
+}
+
+#[test]
+fn foot_plan_ignores_infantry_on_a_mountain_as_a_front() {
+    let mut world = naval_world(&["...............", "H.^...........H", "..............."]);
+    world.insert_resource(foot_plan::FerryFootPlanSwitch(true));
+    property(&mut world, 2, 0, 1);
+    property(&mut world, 1, 14, 1);
+    // 山の上の歩兵だけでは前線にならない（前衛が居ない）ので、従来の運び方で判断する。
+    spawn(&mut world, 2, UnitType::Infantry, 2, 1);
+    spawn(&mut world, 1, UnitType::Tank, 4, 1);
+    let truck = spawn(&mut world, 1, UnitType::SupplyTruck, 8, 1);
+    load(&mut world, truck, UnitType::Artillery, 1);
+    let _ = decide(&mut world);
+    assert!(deferred_now(&world).is_empty());
 }
