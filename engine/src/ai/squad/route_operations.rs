@@ -25,9 +25,6 @@ const FAR_FRONT_TURNS: u32 = 2;
 /// その隣の地域まで。
 const ENGAGEMENT_RADIUS: u32 = 2 * crate::ai::v4::capital_route::model::CAPITAL_ROUTE_REGION_RADIUS;
 
-/// 守りの進軍路が要衝掃討後に攻勢へ転換するための、島全体の自軍/敵軍戦力比の倍率。
-const DEFENSE_BREAKOUT_FORCE_MULTIPLIER: u64 = 2;
-
 /// 今手番の進軍路作戦の所属。
 pub(super) struct RouteOperationPlan {
     /// 作戦ごとの所属部隊（前の手番から引き継いだ戦闘部隊）。
@@ -216,16 +213,11 @@ pub(super) fn responsibilities(
         }
         // 進出した攻めの作戦は攻撃任務にし、不利な交換も受け入れて要衝を取りに行く。
         // 守りの作戦と、集結点で待つ攻めの作戦は防衛任務（有利な交換だけ攻撃）にする。
-        // ただし守りの作戦でも、要衝周辺が掃討され島全体で圧倒的優勢なら攻勢へ転換する。
-        let breakout =
-            order.defend && defended_route_can_break_out(world, map, player, island, order);
-        let launched = breakout || (!order.defend && launches(world, map, player, order, &members));
-        let target = if order.defend && !breakout {
+        let launched = !order.defend && launches(world, map, player, order, &members);
+        let target = if order.defend {
             order.key_point
         } else if launched {
-            advanced_offensive_target(
-                world, map, player, order, orders, &members, &enemies, breakout,
-            )
+            advanced_offensive_target(world, map, player, order, orders, &members, &enemies)
         } else {
             order.staging
         };
@@ -474,60 +466,8 @@ fn is_indirect(world: &World, entity: Entity) -> bool {
         .is_some_and(|stats| stats.min_range > 1)
 }
 
-/// 守りの進軍路が要衝周辺の敵を掃討済みで、かつ島全体で圧倒的優勢（2倍以上）なら攻勢へ転換する。
-fn defended_route_can_break_out(
-    world: &World,
-    map: &Map,
-    player: PlayerId,
-    island: crate::ai::islands::IslandId,
-    order: &RouteOrder,
-) -> bool {
-    let island_map = world.get_resource::<crate::ai::islands::IslandMap>();
-    let mut island_friendly_value = 0_u64;
-    let mut island_enemy_value = 0_u64;
-
-    for entity in world.iter_entities() {
-        let (Some(faction), Some(pos), Some(_stats)) = (
-            entity.get::<Faction>(),
-            entity.get::<GridPosition>(),
-            entity.get::<UnitStats>(),
-        ) else {
-            continue;
-        };
-        if entity.get::<crate::components::Transporting>().is_some()
-            || entity
-                .get::<Health>()
-                .is_some_and(|health| health.current == 0)
-        {
-            continue;
-        }
-        if let Some(islands) = island_map
-            && islands
-                .get_island_at(pos)
-                .is_none_or(|found| found.id != island)
-        {
-            continue;
-        }
-        let value = u64::from(unit_value(world, entity.id()));
-        if faction.0 == player {
-            island_friendly_value = island_friendly_value.saturating_add(value);
-        } else {
-            if map.distance(pos.x, pos.y, order.key_point.x, order.key_point.y) <= ENGAGEMENT_RADIUS
-            {
-                return false;
-            }
-            island_enemy_value = island_enemy_value.saturating_add(value);
-        }
-    }
-
-    island_friendly_value > 0
-        && island_friendly_value
-            >= island_enemy_value.saturating_mul(DEFENSE_BREAKOUT_FORCE_MULTIPLIER)
-}
-
 /// 攻めの作戦で、現在の要衝が既に確保されたか味方が占領中であり十分な戦力がある場合、
 /// 進軍路の先にある未確保の施設、または敵部隊へ前哨目標を前進させる。
-#[allow(clippy::too_many_arguments)]
 fn advanced_offensive_target(
     world: &World,
     map: &Map,
@@ -536,7 +476,6 @@ fn advanced_offensive_target(
     orders: &[RouteOrder],
     members: &[Entity],
     enemies: &[(GridPosition, u32)],
-    ignore_defended_filter: bool,
 ) -> GridPosition {
     let key = order.key_point;
     let key_owned = world.iter_entities().any(|entity| {
@@ -598,8 +537,7 @@ fn advanced_offensive_target(
     // key から離れており、守りの進軍路の先ではない未所有施設
     next_properties.retain(|pos| {
         map.distance(pos.x, pos.y, key.x, key.y) > 0
-            && (ignore_defended_filter
-                || !super::objective_allocation::beyond_defended_route(map, *pos, orders))
+            && !super::objective_allocation::beyond_defended_route(map, *pos, orders)
     });
 
     if let Some(&next) = next_properties
@@ -1002,142 +940,6 @@ mod tests {
         assert_eq!(plan.members[0], vec![unit]);
         assert!(plan.members[1].is_empty());
         assert!(plan.free.is_empty());
-    }
-
-    #[test]
-    fn launched_route_trailing_units_keep_attack_mission() {
-        let mut world = World::new();
-        let map = Map::new(
-            12,
-            6,
-            crate::resources::Terrain::Plains,
-            crate::resources::GridTopology::Square,
-        );
-        let island_map = crate::ai::islands::IslandMap::analyze(&map);
-        let island = island_map
-            .get_island_at(&GridPosition { x: 0, y: 2 })
-            .unwrap()
-            .id;
-        let master_data = crate::resources::master_data::MasterDataRegistry::load().unwrap();
-        let damage_chart = crate::resources::DamageChart::new();
-        world.insert_resource(island_map);
-        world.insert_resource(map);
-        world.insert_resource(master_data);
-        world.insert_resource(damage_chart);
-
-        let player = PlayerId(1);
-        let mut tank_stats = UnitStats::mock();
-        tank_stats.unit_type = crate::resources::UnitType::Tank;
-        tank_stats.movement_type = crate::resources::MovementType::Tank;
-        tank_stats.max_movement = 6;
-        tank_stats.min_range = 1;
-        tank_stats.max_range = 1;
-        tank_stats.cost = 7000;
-
-        let trailing = world
-            .spawn((
-                Faction(player),
-                GridPosition { x: 1, y: 2 },
-                Health {
-                    current: 100,
-                    max: 100,
-                },
-                tank_stats,
-            ))
-            .id();
-
-        let orders = [RouteOrder {
-            key_point: GridPosition { x: 9, y: 2 },
-            defend: false,
-            staging: GridPosition { x: 3, y: 2 },
-            force: 10_000,
-        }];
-        let plan = RouteOperationPlan {
-            members: vec![vec![trailing]],
-            free: Vec::new(),
-        };
-        let mut connectivity = crate::ai::turn_distance::TerrainConnectivity::default();
-        let (responsibilities, _) =
-            responsibilities(&world, player, island, &orders, plan, &mut connectivity);
-
-        assert_eq!(responsibilities.len(), 1);
-        assert_eq!(responsibilities[0].mission_type, MissionType::Attack);
-        assert!(responsibilities[0].members.contains(&trailing));
-    }
-
-    #[test]
-    fn defended_route_can_break_out_requires_clear_key_and_double_force() {
-        let mut world = World::new();
-        let map = Map::new(
-            20,
-            6,
-            crate::resources::Terrain::Plains,
-            crate::resources::GridTopology::Square,
-        );
-        let island_map = crate::ai::islands::IslandMap::analyze(&map);
-        let island = island_map
-            .get_island_at(&GridPosition { x: 0, y: 2 })
-            .unwrap()
-            .id;
-        world.insert_resource(island_map);
-
-        let player = PlayerId(1);
-        let enemy = PlayerId(2);
-        let mut tank_stats = UnitStats::mock();
-        tank_stats.cost = 7000;
-
-        world.spawn((
-            Faction(player),
-            GridPosition { x: 2, y: 2 },
-            Health {
-                current: 100,
-                max: 100,
-            },
-            tank_stats.clone(),
-        ));
-        let enemy_unit = world
-            .spawn((
-                Faction(enemy),
-                GridPosition { x: 10, y: 2 },
-                Health {
-                    current: 100,
-                    max: 100,
-                },
-                tank_stats.clone(),
-            ))
-            .id();
-
-        let order = RouteOrder {
-            key_point: GridPosition { x: 8, y: 2 },
-            defend: true,
-            staging: GridPosition { x: 8, y: 2 },
-            force: 10_000,
-        };
-
-        // 要衝(8,2)のENGAGEMENT_RADIUS(6)以内に敵(10,2)がいる間は false。
-        assert!(!defended_route_can_break_out(
-            &world, &map, player, island, &order
-        ));
-
-        // 敵を遠く(18,2)へ移しても、戦力1:1の均衡時は false。
-        *world.get_mut::<GridPosition>(enemy_unit).unwrap() = GridPosition { x: 18, y: 2 };
-        assert!(!defended_route_can_break_out(
-            &world, &map, player, island, &order
-        ));
-
-        // 味方を1体追加して2倍以上（14000 vs 7000）になると true。
-        world.spawn((
-            Faction(player),
-            GridPosition { x: 3, y: 2 },
-            Health {
-                current: 100,
-                max: 100,
-            },
-            tank_stats,
-        ));
-        assert!(defended_route_can_break_out(
-            &world, &map, player, island, &order
-        ));
     }
 
     #[test]

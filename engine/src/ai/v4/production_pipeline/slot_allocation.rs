@@ -259,6 +259,7 @@ pub(super) fn purchase_operation_slot(
         plan_trace,
         allocation,
         rolling_plans,
+        commands,
         ..
     } = state;
     let SlotRequest {
@@ -272,12 +273,21 @@ pub(super) fn purchase_operation_slot(
         ..
     } = request;
     let rolling_plan = rolling_plans.get(&op_index);
+    let planned_capturers = commands
+        .iter()
+        .filter(|planned| {
+            scan.available_types.iter().any(|(unit_type, stats)| {
+                *unit_type == planned.command.unit_type && stats.can_capture
+            })
+        })
+        .count();
     let (candidate, planned_purchase) = select_slot_purchase(
         input,
         ctx,
         &operations[op_index],
         allocation,
         rolling_plan,
+        planned_capturers,
         request,
     );
     let Some(candidate) = candidate else {
@@ -802,6 +812,7 @@ fn select_slot_purchase(
     operation: &Operation,
     allocation: &AllocationState,
     rolling_plan: Option<&SelectedPlan>,
+    planned_capturers: usize,
     request: SlotRequest,
 ) -> (Option<SlotCandidate>, Option<rolling_plan::PlannedPurchase>) {
     let ProductionInputs {
@@ -832,6 +843,34 @@ fn select_slot_purchase(
                     }
                 })
         })
+    } else if input.policy == ProductionPolicy::Standard
+        && slot_kind == SlotKind::Capture
+        && !operation.facts.requires_transport
+    {
+        // 標準経路の陸続き作戦で自軍の占領可能ユニットが既に十分いる場合、
+        // 遠方の目標に対して HQ 工場から歩兵を増産し続けると首都周辺が渋滞する。
+        const MAX_STANDARD_CAPTURE_SLOT_UNITS: usize = 16;
+        let own_capturers = scan
+            .my_units
+            .iter()
+            .filter(|unit| unit.stats.can_capture)
+            .count();
+        if own_capturers.saturating_add(planned_capturers) >= MAX_STANDARD_CAPTURE_SLOT_UNITS {
+            None
+        } else {
+            input.policy.select_candidate(
+                scan,
+                ctx,
+                operation,
+                slot_kind,
+                allocation.used_facilities(),
+                CandidateConstraints {
+                    remaining_funds: spendable_funds,
+                    per_slot_budget,
+                },
+                player_id,
+            )
+        }
     } else {
         input.policy.select_candidate(
             scan,
@@ -946,6 +985,18 @@ fn choose_rolling_plan(
         .as_ref()
         .map(|(previous, evaluated)| {
             if evaluated.is_ok() {
+                return HashSet::default();
+            }
+            // ポリシー変更（占領役飽和による歩兵除外など）で計画内の兵種自体が候補から
+            // 外れた場合、施設競合として繰延べ（ProductionSlotDeferred）すると古い歩兵計画が
+            // 延命してしまうため、空集合を返して計画の再構築へ進める。
+            let all_types_still_producible = previous.purchases.iter().all(|purchase| {
+                combat_input
+                    .production_options
+                    .iter()
+                    .any(|option| option.purchase.unit_type == purchase.unit_type)
+            });
+            if !all_types_still_producible {
                 return HashSet::default();
             }
             conflicted_facilities_for_plan(

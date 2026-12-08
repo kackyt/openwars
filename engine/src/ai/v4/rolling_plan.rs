@@ -3080,6 +3080,14 @@ fn attack_readiness_turns(distance: u32, stats: &UnitStats) -> u32 {
     travel.saturating_add(u32::from(travel > 0 && stats.min_range > 1))
 }
 
+/// 輸送専用ユニット（非武装の補給輸送車、または空・海の輸送機/輸送船）かどうか。
+/// 装甲車のように地上戦闘武器を持ちつつ歩兵を搭載できる戦闘車両は除外しない。
+pub(crate) fn is_non_combat_transport(stats: &UnitStats) -> bool {
+    stats.max_cargo > 0
+        && (stats.max_range == 0
+            || matches!(stats.movement_type, MovementType::Air | MovementType::Ship))
+}
+
 /// 生産可能施設から、現在手番と将来2手番分の離散的な生産slotを作る。
 pub(crate) fn production_options(
     current_facilities: &[(GridPosition, Terrain)],
@@ -3100,7 +3108,7 @@ pub(crate) fn production_options(
         for (facility, terrain) in facilities {
             for (unit_type, stats) in available_types {
                 if stats.cost == 0
-                    || (!allow_cargo && stats.max_cargo > 0)
+                    || (!allow_cargo && is_non_combat_transport(stats))
                     || !master_data.can_produce_unit(terrain.as_str(), *unit_type)
                     || !can_reach(*facility, stats)
                 {

@@ -37,8 +37,11 @@
 //!
 //! 撃つ敵が居なくなった（その戦線の敵を掃討し終えた）砲台は、輸送車で前へ運ぶ。行き先は
 //! 「陣地」（自軍の直接攻撃部隊の盾の後ろで、次の手番に撃てる敵の価値が受ける損害を上回り、
-//! 乗り直せるマス）とし、[`SITE_SEARCH_TURNS`] 手番以内で最も評価の高い陣地、無ければ
-//! [`FAR_SITE_SEARCH_TURNS`] 手番以内で最も早く着ける陣地へ向かう。敵に最も近い自軍の都市
+//! 乗り直せるマス）とし、[`FAR_SITE_SEARCH_TURNS`] 手番以内の陣地のうち、評価を着くまでの
+//! 手番数で割り引いた値（評価 ÷（手番数＋1））が最も大きい陣地へ向かう。近いだけで弱った敵
+//! 1体しか撃てない陣地より、遠くても中戦車・重自走砲の集まる前線の陣地を選ぶ。その手番に
+//! 降ろせる位置も同じ値（手番数0）で比べ、割り引いた陣地の方が大きければ降ろさずに向かう。
+//! 陣地は盾の後ろに限るので、前衛の出ていない序盤は遠くの陣地が候補に入らない。敵に最も近い自軍の都市
 //! （盤面全体で一つ）へ向かうと、掃討した戦線から別の戦線へ運ばれてしまうので、今居る戦線を
 //! 前へ押し上げる向きの陣地を先に探す。撃てる敵が居る砲台は動かさない。陣地の評価は今の
 //! 敵の位置で決まるので、撃てる砲台を「より良い陣地」へ移すと、着く頃には敵が動いていて
@@ -71,10 +74,7 @@ pub(crate) fn route_zone_radius(gun: &UnitStats) -> u32 {
     gun.max_range.saturating_add(ROUTE_ZONE_MARGIN)
 }
 
-/// 陣地を探す範囲（輸送車の移動手番）。
-const SITE_SEARCH_TURNS: u32 = 2;
-
-/// 近くに陣地が無いときに、向かう陣地を探す範囲（輸送車の移動手番）。
+/// 向かう陣地を探す範囲（輸送車の移動手番）。
 const FAR_SITE_SEARCH_TURNS: u32 = 4;
 
 /// 陣地が無いとき、受け持ちの範囲に入る降車マスを探す範囲（輸送車の移動手番）。
@@ -228,6 +228,7 @@ pub(crate) fn decide_artillery_ferry(
             .or_else(|| ferry.fire())
             .or_else(|| ferry.refuel_carrier())
             .or_else(|| ferry.deliver())
+            .or_else(|| ferry.pre_step_for_boarding())
             .or_else(|| ferry.board())
             .or_else(|| ferry.meet())
             .or_else(|| ferry.tend())
@@ -877,7 +878,7 @@ impl ArtilleryFerry<'_> {
         let reach = self.distance(cell, enemy.position);
         self.own().any(|unit| {
             unit.stats.min_range <= 1
-                && unit.stats.max_cargo == 0
+                && !crate::ai::v4::rolling_plan::is_non_combat_transport(&unit.stats)
                 && self.distance(cell, unit.position) < reach
                 && self.board.map.distance(
                     unit.position.x,
@@ -888,10 +889,12 @@ impl ArtilleryFerry<'_> {
         })
     }
 
-    /// 盤上に味方の直接戦闘部隊（非輸送車）が存在するか。
+    /// 盤上に味方の直接戦闘部隊（非輸送専用ユニット。装甲車等の戦闘車両は含む）が存在するか。
     fn has_friendly_direct_screen(&self) -> bool {
-        self.own()
-            .any(|unit| unit.stats.min_range <= 1 && unit.stats.max_cargo == 0)
+        self.own().any(|unit| {
+            unit.stats.min_range <= 1
+                && !crate::ai::v4::rolling_plan::is_non_combat_transport(&unit.stats)
+        })
     }
 
     /// 移動力1の砲台が居座ると後続の直接部隊を塞ぐ道路・橋マスか。
@@ -1027,21 +1030,39 @@ impl ArtilleryFerry<'_> {
             .map(|(cell, _)| cell)
     }
 
-    /// `turns` 手番以内に運べる陣地のうち、評価が最も大きいマスとその評価。
-    fn best_site(&self, gun: &BoardUnit, origin: Cell, turns: u32) -> Option<(Cell, i64)> {
-        self.sites(gun, origin, turns)
-            .into_iter()
-            .max_by_key(|(cell, value, _)| (*value, Reverse(*cell)))
-            .map(|(cell, value, _)| (cell, value))
+    /// 陣地へ着いて降ろせるまでに要る、その手番より後の手番数（その手番のうちに降ろせれば0）。
+    /// `cost` は輸送車が降ろすマスの隣へ着くまでの移動コスト。
+    fn turns_to_drop(carrier: &BoardUnit, cost: u32) -> u32 {
+        cost.saturating_sub(1) / carrier.stats.max_movement.max(1)
     }
 
-    /// `turns` 手番以内に運べる陣地のうち、最も早く着けるマス（同じなら評価の大きい方）。
-    /// 近くに陣地が無いとき、今の戦線を前へ押し上げる向きの行き先にする。
-    fn nearest_site(&self, gun: &BoardUnit, origin: Cell, turns: u32) -> Option<Cell> {
+    /// 陣地の、着くまでの手番で割り引いた評価: 評価 ÷（着くまでの手番数＋1）。
+    /// 遠くても中戦車・重自走砲の集まる陣地は、近いだけで弱った敵1体しか撃てない陣地に勝つ。
+    fn discounted_value(value: i64, turns: u32) -> i64 {
+        value / (i64::from(turns) + 1)
+    }
+
+    /// `turns` 手番以内に運べる陣地のうち、着くまでの手番で割り引いた評価が最も大きいマスと
+    /// その割り引いた評価。陣地は [`Self::sites`] と同じく盾の後ろに限るので、前衛がまだ前に
+    /// 出ていない序盤は遠くの陣地が候補に入らず、前線が押し上がると前の陣地が候補に入る。
+    fn best_site_by_time(
+        &self,
+        carrier: &BoardUnit,
+        gun: &BoardUnit,
+        origin: Cell,
+        turns: u32,
+    ) -> Option<(Cell, i64)> {
         self.sites(gun, origin, turns)
             .into_iter()
-            .min_by_key(|(cell, value, cost)| (*cost, Reverse(*value), *cell))
-            .map(|(cell, ..)| cell)
+            .filter_map(|(cell, value, cost)| {
+                let turns = Self::turns_to_drop(carrier, cost);
+                // 次の手番以降に着く陣地は、自軍の盾の後ろにあるときだけ目指す。盾の無いまま
+                // 遠くへ運ぶと、着く前後に敵に詰められて砲台と輸送車を失う（序盤に多い）。
+                (turns == 0 || self.screened(cell))
+                    .then(|| (cell, Self::discounted_value(value, turns), cost))
+            })
+            .max_by_key(|(cell, score, cost)| (*score, Reverse(*cost), Reverse(*cell)))
+            .map(|(cell, score, _)| (cell, score))
     }
 
     /// 目的地からの道のりを求める。
@@ -1513,7 +1534,10 @@ impl ArtilleryFerry<'_> {
             .min();
         let front = self
             .own()
-            .filter(|unit| unit.stats.min_range <= 1 && unit.stats.max_cargo == 0)
+            .filter(|unit| {
+                unit.stats.min_range <= 1
+                    && !crate::ai::v4::rolling_plan::is_non_combat_transport(&unit.stats)
+            })
             .map(|unit| self.distance(center, unit.position))
             .min();
         let show = |value: Option<u32>| value.map_or("-".to_owned(), |v| v.to_string());
@@ -1591,14 +1615,20 @@ impl ArtilleryFerry<'_> {
         type MoveKey = (bool, bool, bool, Reverse<u32>, Reverse<u32>, Reverse<Cell>);
         let mut best_move: Option<MoveKey> = None;
         let has_screen = self.has_friendly_direct_screen() && self.enemies().next().is_some();
-        // 今手番に撃てる位置へ降ろせないときの向かう先: 近くの陣地、無ければ少し遠くまでで
-        // 最も早く着ける陣地（今の戦線を押し上げる）。進軍路に割り当てた砲台は、陣地が
-        // 無ければその要衝へ向かう。どれも無ければ前線の都市、都市も無ければ敵へ近づく。
-        let destination = self
-            .best_site(gun, current, SITE_SEARCH_TURNS)
+        // 向かう先: 着くまでの手番で割り引いた評価が最も大きい陣地。進軍路に割り当てた砲台は、
+        // 陣地が無ければその要衝へ向かう。どれも無ければ前線の都市、都市も無ければ敵へ近づく。
+        let site = self.best_site_by_time(carrier, gun, current, FAR_SITE_SEARCH_TURNS);
+        let destination = site
             .map(|(cell, _)| cell)
-            .or_else(|| self.nearest_site(gun, current, FAR_SITE_SEARCH_TURNS))
-            .or_else(|| self.zone_entry_site(carrier, gun, current, ZONE_ENTRY_TURNS))
+            // 範囲の入口は、まだ範囲の外に居るときだけの行き先。既に範囲の中なら入口は
+            // 自分のすぐ隣になり、そこへ向かっても足踏みになる。要衝（下）へ向かう。
+            .or_else(|| {
+                if self.in_zone(gun, current) {
+                    None
+                } else {
+                    self.zone_entry_site(carrier, gun, current, ZONE_ENTRY_TURNS)
+                }
+            })
             .or_else(|| {
                 self.routes
                     .get(&gun.entity)
@@ -1693,7 +1723,40 @@ impl ArtilleryFerry<'_> {
             };
             diag.report(&subject, kind, &self.zone_context(zone));
         }
-        if let Some((true, _, _, _, Reverse((stop, cell)))) = best_drop {
+        // この手番に降ろせる位置より、着くまでの手番で割り引いても評価の大きい陣地があれば、
+        // 降ろさずにそこへ向かう（弱った敵1体を撃つだけの近い位置に据えて前進が止まるのを防ぐ）。
+        // 既に動いた輸送車はもう進めないので、降ろせる位置があれば降ろす。
+        let heading_to_site = fresh
+            && site.is_some_and(|(_, score)| {
+                best_drop.is_none_or(|(survives, _, value, ..)| !survives || value < score)
+            });
+        if let Some((true, _, value, _, Reverse((stop, cell)))) =
+            best_drop.filter(|_| !heading_to_site)
+        {
+            if drop_diag {
+                // 降ろす位置で撃てる最良の敵（兵種・位置・HP）と評価。手番の後半に他の部隊が
+                // 倒す敵を当てにしていないかを、手番後の盤面と突き合わせて調べるための診断。
+                let target = self.best_shot(gun, cell).map(|(enemy, _)| {
+                    (
+                        enemy.stats.unit_type,
+                        enemy.position.x,
+                        enemy.position.y,
+                        enemy.health.unwrap_or(100),
+                    )
+                });
+                eprintln!(
+                    "FERRY-DROP-OK id={} at={:?} drop={:?} value={value} target={target:?} in_range={}",
+                    carrier.entity.to_bits(),
+                    current,
+                    cell,
+                    self.enemies()
+                        .filter(|enemy| {
+                            (gun.stats.min_range..=gun.stats.max_range)
+                                .contains(&self.distance(cell, enemy.position))
+                        })
+                        .count(),
+                );
+            }
             return Some(AiCommand::Drop {
                 transport_target_pos: GridPosition {
                     x: stop.0,
@@ -1710,11 +1773,13 @@ impl ArtilleryFerry<'_> {
         // 出ない）に据えて待つ。攻めの砲台は要衝から射程以内（距離<=3）まで前進してから据える。
         // ただし、味方スクリーンに守られた自軍都市（修復・自動補給拠点）に到達した場合は
         // 敵の接近を安全に待ち受けるため早期据え付けを許可する。
-        if let Some(home) = self
-            .routes
-            .get(&gun.entity)
-            .or_else(|| self.guards.get(&gun.entity))
-            .copied()
+        // 向かう陣地があるときは、待つための据え付けはしない（陣地へ向かう）。
+        if !heading_to_site
+            && let Some(home) = self
+                .routes
+                .get(&gun.entity)
+                .or_else(|| self.guards.get(&gun.entity))
+                .copied()
         {
             let attacking = self.routes.contains_key(&gun.entity);
             let stops = if fresh {
@@ -1778,7 +1843,7 @@ impl ArtilleryFerry<'_> {
             }
         }
         // 前線の都市の隣まで来られるなら、味方の盾の後ろであることを厳格に確認して都市の上へ据える。
-        if let Some(city) = frontline {
+        if !heading_to_site && let Some(city) = frontline {
             let city_cell = Self::cell(city);
             let city_free = city_cell == current || !self.occupancy.contains_key(&city_cell);
             let stop = if fresh {
@@ -1817,18 +1882,24 @@ impl ArtilleryFerry<'_> {
             // 目標へ最も近い停止先（安全を無視）と、実際に選んだ停止先の脅威・近さを比べる。
             let closest = stops.iter().copied().min_by_key(|cell| front(*cell));
             let threat_at = |cell: Cell| self.threat.damage_hp(carrier, cell);
+            // 行き先の陣地で撃つ予定の最良の敵（兵種・位置・HP）。
+            let dest_target = destination.and_then(|cell| {
+                self.best_shot(gun, cell).map(|(enemy, _)| {
+                    (
+                        enemy.stats.unit_type,
+                        enemy.position.x,
+                        enemy.position.y,
+                        enemy.health.unwrap_or(100),
+                    )
+                })
+            });
             eprintln!(
-                "FERRY-MOVE-DIAG id={} hp={} dest={} dest_src={} dest_cell={:?} at={:?} to={:?} stops={} cur(threat={},front={}) chosen(threat={},front={}) closest(threat={},front={})",
+                "FERRY-MOVE-DIAG id={} hp={} dest={} dest_src={} dest_cell={:?} dest_target={dest_target:?} at={:?} to={:?} stops={} cur(threat={},front={}) chosen(threat={},front={}) closest(threat={},front={})",
                 carrier.entity.to_bits(),
                 hp,
                 destination.is_some(),
-                if self.best_site(gun, current, SITE_SEARCH_TURNS).is_some() {
-                    "best_site"
-                } else if self
-                    .nearest_site(gun, current, FAR_SITE_SEARCH_TURNS)
-                    .is_some()
-                {
-                    "nearest_site"
+                if site.is_some() {
+                    "site"
                 } else {
                     "route_or_guard"
                 },
@@ -1863,10 +1934,33 @@ impl ArtilleryFerry<'_> {
                     && !self.moved.contains(&gun.entity)
                     && gun.fuel.is_none_or(|fuel| fuel > 0)
                     && (self.out_of_zone(gun)
+                        // 弾の尽きた砲台は、射程に敵が居てももう撃てない。補給か運搬のために
+                        // 輸送車を呼ぶ（呼ばないと、交戦中と見なされたまま据わり続ける）。
+                        || !Self::has_ammo(gun)
                         || (self.best_shot(gun, Self::cell(gun.position)).is_none()
                             && self.has_better_place(gun)))
             })
             .collect()
+    }
+
+    /// 主武器の弾が残っているか（弾を使わない武器なら常に真）。
+    fn has_ammo(gun: &BoardUnit) -> bool {
+        gun.ammo
+            .is_none_or(|(primary, _)| primary > 0 || gun.stats.max_ammo1 == 0)
+    }
+
+    /// 弾の尽きた砲台が、射程に敵の居る位置で、隣の補給輸送車の補給を待つべきか。
+    /// 補給は手番の初めの [`Self::supply`] で行われ、その手番のうちにその場で撃てる。
+    /// 撃つ敵が居なければ待たずに積んで前へ運ぶ（撃ち尽くした砲台を前へ送る）。
+    fn awaits_resupply(&self, gun: &BoardUnit) -> bool {
+        !Self::has_ammo(gun)
+            && self.best_shot(gun, Self::cell(gun.position)).is_some()
+            && self.own().any(|carrier| {
+                is_artillery_carrier(&carrier.stats)
+                    && carrier.stats.can_supply
+                    && self.has_room(carrier)
+                    && self.distance(Self::cell(carrier.position), gun.position) == 1
+            })
     }
 
     /// 撃てる敵の居ない砲台に、運んで撃てる場所、または前進すべき攻めの作戦目標があるか。
@@ -1904,9 +1998,87 @@ impl ArtilleryFerry<'_> {
         self.distance(cell, gun.position) == 1 && self.passable(&gun.stats, cell)
     }
 
+    /// 3a. 砲台の隣に居る未移動の空輸送車が、積載前に前線側へ一歩寄せられるなら先に移動する。
+    ///
+    /// 砲台を積んだ時点で輸送車は移動済みになりその手番に動けなくなるため、先に砲台を挟んで
+    /// 前線側の隣接マスへ寄せてから同手番内に積み込むことで、次手番の展開を1ターン早める。
+    fn pre_step_for_boarding(&self) -> Option<(Entity, AiCommand)> {
+        for gun in self.idle_guns() {
+            let already_has_moved_carrier = self.own().any(|carrier| {
+                is_artillery_carrier(&carrier.stats)
+                    && self.has_room(carrier)
+                    && (!self.can_act(carrier) || self.moved.contains(&carrier.entity))
+                    && self.boardable_from(gun, Self::cell(carrier.position))
+            });
+            if already_has_moved_carrier {
+                continue;
+            }
+            let Some(dest) = self
+                .routes
+                .get(&gun.entity)
+                .or_else(|| self.guards.get(&gun.entity))
+                .copied()
+                .or_else(|| {
+                    self.enemies()
+                        .min_by_key(|enemy| {
+                            (
+                                self.distance(Self::cell(gun.position), enemy.position),
+                                enemy.position.y,
+                                enemy.position.x,
+                            )
+                        })
+                        .map(|enemy| enemy.position)
+                })
+            else {
+                continue;
+            };
+            let mut candidates = self
+                .own()
+                .filter(|carrier| {
+                    is_artillery_carrier(&carrier.stats)
+                        && self.has_room(carrier)
+                        && self.can_act(carrier)
+                        && !self.moved.contains(&carrier.entity)
+                        && self.boardable_from(gun, Self::cell(carrier.position))
+                })
+                .collect::<Vec<_>>();
+            candidates.sort_by_key(|carrier| (carrier.position.y, carrier.position.x));
+            for carrier in candidates {
+                let current = Self::cell(carrier.position);
+                let current_dist = self.distance(current, dest);
+                let best_step = self
+                    .stops(carrier)
+                    .into_iter()
+                    .filter(|&step| {
+                        step != current
+                            && !self.occupancy.contains_key(&step)
+                            && self.boardable_from(gun, step)
+                            && self.threat.damage_hp(carrier, step) == 0
+                            && self.distance(step, dest) < current_dist
+                    })
+                    .min_by_key(|&step| (self.distance(step, dest), step.1, step.0));
+                if let Some(step) = best_step {
+                    return Some((
+                        carrier.entity,
+                        AiCommand::Wait {
+                            target_pos: GridPosition {
+                                x: step.0,
+                                y: step.1,
+                            },
+                        },
+                    ));
+                }
+            }
+        }
+        None
+    }
+
     /// 3. 運ぶべき砲台が、隣の空の補給輸送車へ乗る。
     fn board(&self) -> Option<(Entity, AiCommand)> {
         for gun in self.idle_guns() {
+            if self.awaits_resupply(gun) {
+                continue;
+            }
             // まだ動ける輸送車へ乗るとその手番には運べないが、既に隣に居るなら次の手番に
             // 運べる。迎えに来て行動を終えた輸送車を優先する。
             let carrier = self

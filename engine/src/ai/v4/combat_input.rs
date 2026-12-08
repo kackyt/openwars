@@ -165,7 +165,9 @@ fn collect_existing_force(input: &CombatInputs<'_>, ctx: &mut ReachCtx, draft: &
     let required_capture_survivors = draft.required_capture_survivors;
     let mut existing_units = Vec::new();
     for unit in scan.my_units.iter().chain(&scan.ferried_units) {
-        if input.policy == ProductionPolicy::Standard && unit.stats.max_cargo > 0 {
+        if input.policy == ProductionPolicy::Standard
+            && crate::ai::v4::rolling_plan::is_non_combat_transport(&unit.stats)
+        {
             continue;
         }
         let Some(entity) = unit.entity else {
@@ -276,7 +278,7 @@ fn collect_production_options(
         |facility, stats| {
             // 計画内のどの敵にも損害を与えられない兵種（地上敵しかいない盤面の対空戦車等）は、
             // 作戦地点へ合流できても戦闘に寄与せず、敵の攻撃を吸うだけの駒になる。
-            if stats.max_cargo == 0
+            if !crate::ai::v4::rolling_plan::is_non_combat_transport(stats)
                 && !enemies.iter().any(|enemy| {
                     best_damage(&scan.damage_chart, stats.unit_type, enemy.stats.unit_type) > 0
                 })
@@ -342,7 +344,7 @@ fn collect_production_options(
             .iter()
             .filter(|unit| {
                 unit.stats.min_range <= 1
-                    && unit.stats.max_cargo == 0
+                    && !crate::ai::v4::rolling_plan::is_non_combat_transport(&unit.stats)
                     && !matches!(
                         unit.stats.movement_type,
                         MovementType::Air | MovementType::Ship
@@ -375,6 +377,24 @@ fn collect_production_options(
             {
                 option.purchase.cost = option.stats.cost.saturating_add(carrier.cost);
             }
+        }
+        // 占領用の歩兵は Capture 枠・合同占領枠で賄い、盤面に十分な歩兵系がいる状態で
+        // Combat 純粋戦闘枠の工場を安価な歩兵系で埋めて首都周辺が渋滞するのを防ぐ。
+        const MAX_COMBAT_SLOT_CAPTURER_UNITS: usize = 16;
+        let capturer_units = scan
+            .my_units
+            .iter()
+            .filter(|unit| unit.stats.can_capture)
+            .count();
+        let has_affordable_armored_direct = options.iter().any(|option| {
+            option.capture_target.is_none()
+                && !option.stats.can_capture
+                && option.stats.min_range <= 1
+                && !crate::ai::v4::rolling_plan::is_non_combat_transport(&option.stats)
+                && (option.purchase.build_turn > 0 || option.purchase.cost <= input.remaining_funds)
+        });
+        if capturer_units >= MAX_COMBAT_SLOT_CAPTURER_UNITS && has_affordable_armored_direct {
+            options.retain(|option| option.capture_target.is_some() || !option.stats.can_capture);
         }
     }
     for option in &mut options {
@@ -473,7 +493,12 @@ fn finish_combat_input(input: &CombatInputs<'_>, draft: CombatDraft) -> Option<R
         interdiction_deadlines,
         // 戦力節約の守りは、評価で割り振った互角分までしか使わない。
         current_funds: economy_budget.map_or(remaining_funds, |budget| remaining_funds.min(budget)),
-        income_per_turn: scan.my_income,
+        // 戦力節約予算は複数ターン分の配分総額なので、通常収入を重ねて将来予約させない。
+        income_per_turn: if economy_budget.is_some() {
+            0
+        } else {
+            scan.my_income
+        },
         hard_deadline,
         capture_completion_turn,
         required_capture_survivors,

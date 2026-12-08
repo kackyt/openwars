@@ -2631,3 +2631,256 @@ fn excess_ground_indirect_suppresses_self_propelled_indirect_production() {
         "戦車などの直接戦闘部隊は引き続き生産候補に残る"
     );
 }
+
+#[test]
+fn excess_capturers_suppress_infantry_in_combat_slot_when_armor_is_affordable() {
+    let map = flat_map(9, 3);
+    let infantry = UnitStats {
+        unit_type: UnitType::Infantry,
+        movement_type: MovementType::Infantry,
+        max_movement: 3,
+        min_range: 1,
+        max_range: 1,
+        can_capture: true,
+        cost: 1_000,
+        ..UnitStats::mock()
+    };
+    let tank = UnitStats {
+        movement_type: MovementType::Tank,
+        max_movement: 6,
+        min_range: 1,
+        max_range: 1,
+        ..stats(UnitType::Tank, 7_000)
+    };
+    let mut damage_chart = DamageChart::new();
+    damage_chart.insert_damage(UnitType::Infantry, UnitType::Tank, 10);
+    damage_chart.insert_damage(UnitType::Tank, UnitType::Tank, 55);
+
+    let snapshot = |id, pos_xy, unit_stats: &UnitStats| UnitSnapshot {
+        entity: Some(Entity::from_raw(id)),
+        pos: pos_xy,
+        stats: unit_stats.clone(),
+        hp: 100,
+        free_cargo: 0,
+    };
+    let my_units = (0..16)
+        .map(|idx| snapshot(100 + idx, pos((idx % 5) as usize, 0), &infantry))
+        .collect::<Vec<_>>();
+
+    let scan = BoardScan {
+        map: map.into(),
+        master_data: MasterDataRegistry::load().unwrap().into(),
+        damage_chart: damage_chart.into(),
+        current_turn: 20,
+        owned_cities: Vec::new(),
+        ferried_units: Vec::new(),
+        economy_anchors: Vec::new(),
+        route_posture: None,
+        opening_policy: None,
+        funds: 15_000,
+        capital_position: Some(pos(0, 1)),
+        free_facilities: vec![(pos(1, 1), Terrain::Factory)],
+        production_facilities: vec![(pos(1, 1), Terrain::Factory)],
+        available_types: vec![
+            (UnitType::Infantry, infantry),
+            (UnitType::Tank, tank.clone()),
+        ],
+        my_units,
+        enemy_units: vec![snapshot(901, pos(7, 1), &tank)],
+        property_entities: HashMap::default(),
+        owned_airport_count: 0,
+        open_properties: vec![pos(7, 1)],
+        neutral_properties: Vec::new(),
+        enemy_income: 5_000,
+        enemy_production_slots: 1,
+        enemy_facilities: Vec::new(),
+        my_income: 10_000,
+        campaign_objectives: capture_objective(pos(7, 1)),
+        capital_assault_authorized: false,
+        capital_staging_anchor: None,
+        enemy_production_forecast: EnemyProductionForecastTrace::default(),
+    };
+    let mut op = operation(
+        OperationKind::Capture,
+        OperationSlots {
+            capture_units: 0,
+            combat_plan_required: 1,
+            ..OperationSlots::default()
+        },
+        OperationSlots::default(),
+    );
+    op.anchor = pos(7, 1);
+    op.reachable_threats.push(ThreatTarget {
+        entity: Some(Entity::from_raw(901)),
+        stats: scan.enemy_units[0].stats.clone(),
+        position: pos(7, 1),
+        current_hp: 100,
+        available_turn: 0,
+    });
+    let mut ctx = ReachCtx::default();
+    let input = combat_plan_input(
+        &scan,
+        &mut ctx,
+        &op,
+        &HashSet::default(),
+        &HashSet::default(),
+        &HashSet::default(),
+        15_000,
+        false,
+        PlayerId(1),
+        ProductionPolicy::Standard,
+    )
+    .expect("戦車候補があるため CombatPlanInput が構築される");
+
+    assert!(
+        input
+            .production_options
+            .iter()
+            .all(|opt| opt.capture_target.is_some() || opt.stats.unit_type != UnitType::Infantry),
+        "十分な歩兵と戦車購入余力があるときは Combat 純粋戦闘枠から歩兵を除外する"
+    );
+    assert!(
+        input
+            .production_options
+            .iter()
+            .any(|opt| opt.stats.unit_type == UnitType::Tank),
+        "戦車は引き続き生産候補に残る"
+    );
+}
+
+#[test]
+fn is_non_combat_transport_excludes_only_unarmed_or_air_sea_transports() {
+    let _code_path = crate::ai::code_path::enter(crate::ai::code_path::CodePath::MainCompatible);
+    let recon = UnitStats {
+        max_cargo: 1,
+        max_range: 1,
+        min_range: 1,
+        max_movement: 6,
+        movement_type: MovementType::ArmoredCar,
+        ..stats(UnitType::Recon, 4200)
+    };
+    let supply = UnitStats {
+        max_cargo: 1,
+        max_range: 0,
+        min_range: 0,
+        max_movement: 5,
+        movement_type: MovementType::Tank,
+        ..stats(UnitType::SupplyTruck, 3500)
+    };
+    let heli = UnitStats {
+        max_cargo: 1,
+        max_range: 1,
+        min_range: 1,
+        max_movement: 7,
+        movement_type: MovementType::Air,
+        ..stats(UnitType::TransportHelicopter, 4000)
+    };
+    let ship = UnitStats {
+        max_cargo: 2,
+        max_range: 1,
+        min_range: 1,
+        max_movement: 5,
+        movement_type: MovementType::Ship,
+        ..stats(UnitType::Lander, 16500)
+    };
+
+    assert!(!crate::ai::v4::rolling_plan::is_non_combat_transport(
+        &recon
+    ));
+    assert!(crate::ai::v4::rolling_plan::is_non_combat_transport(
+        &supply
+    ));
+    assert!(crate::ai::v4::rolling_plan::is_non_combat_transport(&heli));
+    assert!(crate::ai::v4::rolling_plan::is_non_combat_transport(&ship));
+
+    let master_data = MasterDataRegistry::load().unwrap();
+    let facilities = vec![(pos(1, 1), Terrain::Factory)];
+    let available = vec![(UnitType::Recon, recon), (UnitType::SupplyTruck, supply)];
+    let options = crate::ai::v4::rolling_plan::production_options(
+        &facilities,
+        &facilities,
+        &available,
+        &master_data,
+        1,
+        |_, _| true,
+    );
+    assert!(
+        options
+            .iter()
+            .any(|opt| opt.purchase.unit_type == UnitType::Recon),
+        "Standard 経路でも戦闘車両である装甲車は生産候補に含まれる"
+    );
+    assert!(
+        options
+            .iter()
+            .all(|opt| opt.purchase.unit_type != UnitType::SupplyTruck),
+        "非武装の補給輸送車は汎用戦闘候補から除外される"
+    );
+}
+
+#[test]
+fn standard_land_capture_slot_stops_producing_when_capturers_are_saturated() {
+    let _code_path = crate::ai::code_path::enter(crate::ai::code_path::CodePath::MainCompatible);
+    let mut map = flat_map(20, 4);
+    map.set_terrain(0, 1, Terrain::Capital).unwrap();
+    map.set_terrain(1, 1, Terrain::Factory).unwrap();
+    map.set_terrain(18, 1, Terrain::City).unwrap();
+
+    let infantry = UnitStats {
+        can_capture: true,
+        max_movement: 3,
+        min_range: 1,
+        max_range: 1,
+        movement_type: MovementType::Infantry,
+        ..stats(UnitType::Infantry, 1000)
+    };
+    let snapshot = |id, pos_xy, unit_stats: &UnitStats| UnitSnapshot {
+        entity: Some(Entity::from_raw(id)),
+        pos: pos_xy,
+        stats: unit_stats.clone(),
+        hp: 100,
+        free_cargo: 0,
+    };
+    let my_units = (0..16)
+        .map(|i| snapshot(100 + i, pos(0, 1), &infantry))
+        .collect::<Vec<_>>();
+    let scan = BoardScan {
+        map: map.into(),
+        master_data: MasterDataRegistry::load().unwrap().into(),
+        damage_chart: DamageChart::new().into(),
+        current_turn: 20,
+        owned_cities: Vec::new(),
+        ferried_units: Vec::new(),
+        economy_anchors: Vec::new(),
+        route_posture: None,
+        opening_policy: None,
+        funds: 10_000,
+        capital_position: Some(pos(0, 1)),
+        free_facilities: vec![(pos(1, 1), Terrain::Factory)],
+        production_facilities: vec![(pos(1, 1), Terrain::Factory)],
+        available_types: vec![(UnitType::Infantry, infantry)],
+        my_units,
+        enemy_units: Vec::new(),
+        property_entities: HashMap::default(),
+        owned_airport_count: 0,
+        open_properties: vec![pos(18, 1)],
+        neutral_properties: vec![pos(18, 1)],
+        enemy_income: 5_000,
+        enemy_production_slots: 1,
+        enemy_facilities: Vec::new(),
+        my_income: 5_000,
+        campaign_objectives: capture_objective(pos(18, 1)),
+        capital_assault_authorized: false,
+        capital_staging_anchor: None,
+        enemy_production_forecast: EnemyProductionForecastTrace::default(),
+    };
+
+    let (commands, _) = plan_production(&scan, PlayerId(1), true, &HashMap::default());
+    assert!(
+        commands
+            .iter()
+            .all(|cmd| !(cmd.role == SlotKind::Capture
+                && cmd.command.unit_type == UnitType::Infantry)),
+        "占領可能ユニットが16体以上のときは陸続きCapture枠で歩兵を追加生産しない: commands={commands:?}"
+    );
+}

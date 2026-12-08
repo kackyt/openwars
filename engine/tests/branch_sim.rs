@@ -166,10 +166,12 @@ pub(crate) fn place_snapshot(
             entities.remove(&cargo_id);
             continue;
         };
+        // 盤面は手番の開始時点として置く。エンジンは手番の開始時に積荷の行動済みも解除するので、
+        // 積荷も未行動で置く（行動済みにすると、ウォームアップで降ろす判断が再現されない）。
         world.entity_mut(cargo).insert((
             GridPosition { x: 9999, y: 9999 },
             Transporting(carrier),
-            ActionCompleted(true),
+            ActionCompleted(false),
         ));
         if let Some(mut capacity) = world.get_mut::<CargoCapacity>(carrier) {
             capacity.loaded.push(cargo);

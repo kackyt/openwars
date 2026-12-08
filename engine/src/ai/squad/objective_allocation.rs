@@ -971,12 +971,6 @@ fn combat_responsibilities_for_objectives(
         mut responsibilities,
         ..
     } = allocation;
-    if local_only {
-        // 進軍路作戦（route_operations）では、前面を妨げる敵への直接Attack割当だけを返し、
-        // 残りの部隊は呼び出し元で作戦自身の mission_type（Attack/Defense）と前面目標へ前進させる。
-        // ここで汎用Defenseや別進軍路の前線へ再配分しない。
-        return responsibilities;
-    }
     // 3. 排除に要らない部隊は施設の前衛・護衛として前進させる。施設へも届かない部隊だけ
     // 従来どおり届く敵の排除または現地防御に回す。
     let mut remaining = fighters
@@ -988,13 +982,15 @@ fn combat_responsibilities_for_objectives(
     // 進軍路が2本以上の島では、余った戦闘役を占領目標そのものへ集めず、首都ルートの
     // 各進軍路の現在の前線へ、ルートごとの必要戦力に応じて配る。進軍路が1本以下の島は従来どおり
     // 占領目標へ前進させる。
-    responsibilities.extend(route_front_responsibilities(
-        world,
-        board.map,
-        player,
-        island,
-        &mut remaining,
-    ));
+    if !local_only {
+        responsibilities.extend(route_front_responsibilities(
+            world,
+            board.map,
+            player,
+            island,
+            &mut remaining,
+        ));
+    }
     let static_fronts =
         crate::ai::v4::capital_route::topology::same_land_route_fronts(world, player, island);
     let pending_bridgeheads =

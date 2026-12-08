@@ -1100,3 +1100,160 @@ fn loaded_truck_prefers_offroad_emplacement_over_road_or_bridge() {
         other => panic!("道路以外の安全マスへ砲台を降ろすはず: {other:?}"),
     }
 }
+
+#[test]
+fn recon_counts_as_friendly_direct_screen_for_artillery_emplacement() {
+    let mut world = line_world();
+    world
+        .resource_mut::<DamageChart>()
+        .insert_damage(UnitType::Artillery, UnitType::Infantry, 80);
+    // 敵歩兵(x=2)、味方装甲車(x=6)、味方補給輸送車(x=10, 砲台積載)。
+    // 装甲車は歩兵を搭載できるが地上戦闘車両なので、砲台の盾（スクリーン）として機能する。
+    spawn(&mut world, 2, UnitType::Infantry, 2, 0);
+    spawn(&mut world, 1, UnitType::Recon, 6, 0);
+    let truck = spawn(&mut world, 1, UnitType::SupplyTruck, 10, 0);
+    load(&mut world, truck, UnitType::Artillery, 1);
+
+    let (entity, command) = decide(&mut world).unwrap();
+    assert_eq!(entity, truck);
+    match command {
+        AiCommand::Drop { cargo_drop_pos, .. } => {
+            assert!(
+                cargo_drop_pos.x > 6,
+                "装甲車(x=6)をスクリーンとして後ろへ降ろすべき: {cargo_drop_pos:?}"
+            );
+        }
+        other => panic!("装甲車の後ろで展開するはず: {other:?}"),
+    }
+}
+
+#[test]
+fn unmoved_adjacent_truck_pre_steps_toward_front_before_gun_boards() {
+    let mut world = line_world();
+    // 敵重自走砲(x=2)、味方砲台(x=14)、未移動の補給輸送車(x=15)。
+    // そのまま x=15 で乗ると次手番の出足が 2 マス遅れるため、先に x=13 へ寄せてから乗る。
+    spawn(&mut world, 2, UnitType::HeavySpGun, 2, 0);
+    spawn(&mut world, 1, UnitType::Artillery, 14, 0);
+    let truck = spawn(&mut world, 1, UnitType::SupplyTruck, 15, 0);
+
+    let (entity, command) = decide(&mut world).unwrap();
+    assert_eq!(entity, truck);
+    assert!(
+        matches!(
+            command,
+            AiCommand::Wait {
+                target_pos: GridPosition { x: 13, y: 0 }
+            }
+        ),
+        "積載前に砲台の反対側（前線寄り x=13）へ移動するはず: {command:?}"
+    );
+}
+
+#[test]
+fn truck_comes_to_a_gun_that_ran_out_of_ammo_with_a_target_in_range() {
+    let mut world = line_world();
+    // 弾を撃ち尽くした砲台(x=8)。重自走砲(x=2)は射程に居るが、もう撃てない。
+    // 射程に敵が居ても撃てない砲台は、補給か運搬のために輸送車(x=13)を呼ぶ。
+    let gun = spawn(&mut world, 1, UnitType::Artillery, 8, 0);
+    world.get_mut::<crate::components::Ammo>(gun).unwrap().ammo1 = 0;
+    let truck = spawn(&mut world, 1, UnitType::SupplyTruck, 13, 0);
+    spawn(&mut world, 2, UnitType::HeavySpGun, 2, 0);
+
+    let (entity, command) = decide(&mut world).unwrap();
+    assert_eq!(entity, truck);
+    // 隣まで来て、その場で補給する（移動と補給を1つの命令で行う）。
+    let AiCommand::Supply {
+        target_pos,
+        target_entity,
+    } = command
+    else {
+        panic!("弾の尽きた砲台の隣へ来て補給するはず: {command:?}");
+    };
+    assert_eq!(target_entity, gun);
+    assert_eq!(world.resource::<Map>().distance(target_pos.x, 0, 8, 0), 1);
+}
+
+#[test]
+fn gun_out_of_ammo_waits_for_resupply_while_a_target_is_in_range() {
+    let mut world = line_world();
+    // 弾の尽きた砲台(x=8)の隣に、この手番に動き終えた補給輸送車(x=9)が居る。射程に敵が
+    // 居る間は積まずに待てば、次の手番の初めに補給を受けてその場で撃てる。
+    let gun = spawn(&mut world, 1, UnitType::Artillery, 8, 0);
+    world.get_mut::<crate::components::Ammo>(gun).unwrap().ammo1 = 0;
+    let truck = spawn(&mut world, 1, UnitType::SupplyTruck, 9, 0);
+    world.get_mut::<ActionCompleted>(truck).unwrap().0 = true;
+    spawn(&mut world, 2, UnitType::HeavySpGun, 2, 0);
+
+    let decision = decide(&mut world);
+    assert!(
+        !matches!(decision, Some((_, AiCommand::Load { .. }))),
+        "射程に敵が居る間は積まずに補給を待つはず: {decision:?}"
+    );
+}
+
+#[test]
+fn loaded_truck_inside_its_zone_heads_for_the_key_point_when_no_site_has_a_target() {
+    let mut world = naval_world(&["H.............................H"]);
+    property(&mut world, 2, 0, 0);
+    property(&mut world, 1, 30, 0);
+    // 攻めの要衝は x=3（受け持ちの範囲は x<=13）。輸送車(x=13)は既に範囲の中に居るが、
+    // 撃てる敵の居る陣地は無い。範囲の入口（自分のすぐ隣）で足踏みせず、要衝へ向けて進む。
+    set_route_posture(
+        &mut world,
+        GridPosition { x: 3, y: 0 },
+        GridPosition { x: 29, y: 0 },
+    );
+    let truck = spawn(&mut world, 1, UnitType::SupplyTruck, 13, 0);
+    let gun = load(&mut world, truck, UnitType::Artillery, 1);
+    let mut memory = GunRouteAssignment::default();
+    memory.by_player.insert(
+        PlayerId(1),
+        GunRoutes {
+            turn: u32::MAX,
+            routes: [(gun, GridPosition { x: 3, y: 0 })].into_iter().collect(),
+            seen: [gun].into_iter().collect(),
+        },
+    );
+    world.insert_resource(memory);
+
+    let (entity, command) = decide(&mut world).unwrap();
+    assert_eq!(entity, truck);
+    let AiCommand::Wait { target_pos } = command else {
+        panic!("要衝へ向けて進むはず: {command:?}");
+    };
+    assert_eq!(
+        target_pos,
+        GridPosition { x: 8, y: 0 },
+        "移動力いっぱい要衝へ近づくはず"
+    );
+}
+
+#[test]
+fn loaded_truck_passes_a_weak_straggler_to_head_for_the_screened_front() {
+    let mut world = naval_world(&["H.............................H"]);
+    property(&mut world, 2, 0, 0);
+    property(&mut world, 1, 30, 0);
+    let mut chart = DamageChart::new();
+    chart.insert_damage(UnitType::Artillery, UnitType::MdTank, 87);
+    chart.insert_damage(UnitType::Artillery, UnitType::Infantry, 95);
+    world.insert_resource(chart);
+    // 前線: 敵の中戦車(x=2)の前に味方の戦車(x=4)が盾として立つ。後方: 弱った敵歩兵(x=26, HP10)。
+    // 輸送車(x=20)はこの手番に歩兵を撃てる位置へ降ろせるが、着くまで2手番かかっても
+    // 中戦車を撃てる盾の後ろの陣地の方が、割り引いても評価が大きい。降ろさずに前へ向かう。
+    spawn(&mut world, 2, UnitType::MdTank, 2, 0);
+    spawn(&mut world, 1, UnitType::Tank, 4, 0);
+    let straggler = spawn(&mut world, 2, UnitType::Infantry, 26, 0);
+    world
+        .get_mut::<crate::components::Health>(straggler)
+        .unwrap()
+        .current = 10;
+    let truck = spawn(&mut world, 1, UnitType::SupplyTruck, 20, 0);
+    load(&mut world, truck, UnitType::Artillery, 1);
+
+    let (entity, command) = decide(&mut world).unwrap();
+    assert_eq!(entity, truck);
+    let AiCommand::Wait { target_pos } = command else {
+        panic!("弱った敵1体のために降ろさず、前線の陣地へ向かうはず: {command:?}");
+    };
+    assert_eq!(target_pos, GridPosition { x: 15, y: 0 });
+}

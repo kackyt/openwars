@@ -297,10 +297,16 @@ pub(super) fn campaign_combat_responsibilities_for_enemies(
                 source.to_bits(),
             )
         });
-        let Some((_, target, reachable, _)) = hold_candidates.into_iter().next() else {
+        let Some((source, target, reachable, _)) = hold_candidates.into_iter().next() else {
             break;
         };
-        let assigned: Vec<_> = reachable.iter().map(|(member, _)| *member).collect();
+        let mut assigned: Vec<_> = reachable.iter().map(|(member, _)| *member).collect();
+        if assigned.is_empty() {
+            // 自分の位置へも到達できない部隊（輸送車に積まれて盤外の座標に居る部隊など）は、
+            // 自分だけでその場の防御にする。誰も割り当てないと remaining が減らず、ループが
+            // 終わらずに空の責務を積み続ける。
+            assigned.push(source);
+        }
         let assigned_set: HashSet<_> = assigned.iter().copied().collect();
         remaining.retain(|member| !assigned_set.contains(member));
         responsibilities.push(CampaignResponsibility {
@@ -363,6 +369,37 @@ mod tests {
         world.insert_resource(crate::ai::islands::IslandMap::analyze(&map));
         world.insert_resource(SquadManager::new());
         world
+    }
+
+    #[test]
+    fn member_that_cannot_reach_any_position_still_gets_a_hold_and_ends() {
+        // 輸送車に積まれた部隊は盤外の座標(9999, 9999)に居て、どの位置へも到達できない。
+        // 以前はこの部隊が残るとループが進まず、空の責務を積み続けてメモリを使い果たした。
+        let mut world = setup_test_world();
+        let player = PlayerId(1);
+        let carried = world
+            .spawn((
+                Faction(player),
+                GridPosition { x: 9999, y: 9999 },
+                UnitStats {
+                    unit_type: UnitType::Infantry,
+                    movement_type: MovementType::Infantry,
+                    max_movement: 3,
+                    ..UnitStats::mock()
+                },
+            ))
+            .id();
+
+        let responsibilities = campaign_combat_responsibilities_for_enemies(
+            &world,
+            &[carried],
+            Vec::new(),
+            &mut TerrainConnectivity::default(),
+        );
+
+        assert_eq!(responsibilities.len(), 1);
+        assert_eq!(responsibilities[0].members, vec![carried]);
+        assert_eq!(responsibilities[0].mission_type, MissionType::Defense);
     }
 
     #[test]
