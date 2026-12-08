@@ -5,7 +5,13 @@ Issue #115 の調査用。V4 の砲台（`砲台`、射程 3〜6、移動力 1�
 
 ## データ
 
-**人間ログはリポジトリに含めない（Google ドライブに置く）。** 実行前に、次の 2 ファイルを `data/` へ置くこと。`data/` はコミットしない。
+**人間ログはリポジトリに含めない（Google ドライブの `openwars/map_20` に置く）。** 実行前に、次の 2 ファイルを `data/` へ置くこと。`data/` は `.gitignore` 済み。
+ドライブにあるのは `.jsonl` だけ。`seed0.json` はリポジトリ直下で次のように作る。
+
+```bash
+uv run python scripts/convert_human_log.py --input scripts/artillery_destination/data/battle_map20_v200_vs_human.jsonl \
+  --output scripts/artillery_destination/data/human_map20_seed0.json --map map_20
+```
 
 | ファイル | 内容 |
 |---|---|
@@ -28,6 +34,7 @@ python -X utf8 $D/dest_phase.py                 # 静的評価: 接触なし→Z
 python -X utf8 $D/dest_accuracy.py              # 静的評価の当たりを運搬の段階ごとに集計
 python -X utf8 $D/rollout.py                    # 手番を進める試験（式で輸送車だけ動かし、他は人間ログどおり）
 python -X utf8 $D/rollout_oracle.py             # 同、前線の計画を人間ログの実現値で与える（1段目の検証）
+python -X utf8 $D/rollout_criteria.py           # 1段目にユーザーの判断基準（3/C・B・A）を1つずつ足した表（-v で経過、--all-detours で方面の帯を変える）
 ```
 
 `dest_features.py` は 1 回あたり数分かかる。
@@ -44,12 +51,13 @@ python -X utf8 $D/rollout_oracle.py             # 同、前線の計画を人間
 | `dest_accuracy.py` | 静的評価の段階別の当たり |
 | `rollout.py` | 手番を進める試験。輸送車と対象の砲台だけを式で動かし、他の部隊は人間ログの位置を使う |
 | `rollout_oracle.py` | 上に「前線の計画（人間の手番の終わりの前衛の位置）」を与える版。ロジックの良し悪しを見込みの誤差と切り分ける |
+| `rollout_criteria.py` | `rollout_oracle.py` にユーザーの判断基準（決めて待つ・前衛の足元・散らす・方面）を入れた版。基準を1つずつ足した当たりの表を出す |
 | `front_track.py` | 経路上の自軍の最前線（敵首都までのコスト）を手番ごとに出す |
 | `move_step_safe.py` | 手番ごとの輸送車の進め方の当たり（人間の位置から 1 手番だけ） |
 | `heavy_hits.py` | 対局結果から、砲台が中戦車・重自走砲を撃った数を数える（主な物差し） |
 | `branch_vs_human.py` | 人間の盤面から分岐した結果の降ろし先を、人間の降ろし先と並べる |
 
-## これまでの結果（2026-12-08）
+## これまでの結果（2026-12-08 更新）
 
 | 物差し | 最良 | 内容 |
 |---|---|---|
@@ -57,5 +65,6 @@ python -X utf8 $D/rollout_oracle.py             # 同、前線の計画を人間
 | 降ろす手番に、輸送車から 1 手番で届く範囲で降ろすマス | 14/15 | 射程内の中戦車・重自走砲の数で選ぶ |
 | 手番を進めて人間と同じ所へ降ろせるか（式だけ） | 5/15（1 マス以内） | `rollout.py` |
 | 同、前線の計画を正解で与える | 7/15（1 マス以内）、10〜12/15（2 マス以内） | `rollout_oracle.py` |
+| 同、ユーザーの判断基準を入れる | 14/15（1 マス以内、方面の帯 迂回≤3）、13/15（迂回≤2・帯なし） | `rollout_criteria.py` |
 
 詳しい経緯・否定した仮説・ユーザーの判断基準は、リポジトリ直下の `HANDOFF.md` を参照。
