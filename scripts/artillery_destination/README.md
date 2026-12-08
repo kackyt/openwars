@@ -56,6 +56,8 @@ python -X utf8 $D/rollout_criteria.py           # 1段目にユーザーの判�
 | `move_step_safe.py` | 手番ごとの輸送車の進め方の当たり（人間の位置から 1 手番だけ） |
 | `heavy_hits.py` | 対局結果から、砲台が中戦車・重自走砲を撃った数を数える（主な物差し） |
 | `branch_vs_human.py` | 人間の盤面から分岐した結果の降ろし先を、人間の降ろし先と並べる |
+| `branch_foot_plan.py` | 人間が砲台を積んだ直後の盤面 15 か所から分岐させ、V4 が同じ砲台をどこへいつ降ろすかを記録する（`on` で `OPENWARS_FERRY_FOOT_PLAN=1`） |
+| `branch_foot_summary.py` | `branch_foot_plan.py` の結果を seed をまとめて集計する |
 
 ## これまでの結果（2026-12-08 更新）
 
