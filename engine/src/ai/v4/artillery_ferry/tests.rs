@@ -1497,3 +1497,172 @@ fn foot_plan_approaches_the_vanguard_loaded_when_the_front_has_no_site() {
         "{command:?}"
     );
 }
+
+#[test]
+fn foot_plan_approaches_as_close_as_the_truck_can_reach() {
+    let mut world = naval_world(&[
+        "...^................",
+        "H.^^^..............H",
+        "...^................",
+    ]);
+    world.insert_resource(foot_plan::FerryFootPlanSwitch(true));
+    property(&mut world, 2, 0, 1);
+    property(&mut world, 1, 19, 1);
+    spawn(&mut world, 2, UnitType::Tank, 1, 1);
+    // 前衛は 2 つ: 山の上の歩兵 (3,1) と戦車 (1,2)。どちらも輸送車は山にさえぎられて隣まで行けない。
+    spawn(&mut world, 1, UnitType::Infantry, 3, 1);
+    spawn(&mut world, 1, UnitType::Tank, 1, 2);
+    // 前衛の後ろの置き場は、撃ち終えた砲台でふさがっている。
+    for (x, y) in [(2, 2), (5, 1), (4, 0), (4, 2), (2, 0)] {
+        let unit = spawn(&mut world, 1, UnitType::Artillery, x, y);
+        world.get_mut::<HasMoved>(unit).unwrap().0 = true;
+        world.get_mut::<ActionCompleted>(unit).unwrap().0 = true;
+    }
+    let truck = spawn(&mut world, 1, UnitType::SupplyTruck, 15, 1);
+    load(&mut world, truck, UnitType::Artillery, 1);
+    // 前衛のマスへの道が無くても諦めず、行ける所のうち前衛に近い所へ積んだまま近づく。
+    let (entity, command) = decide(&mut world).unwrap();
+    assert_eq!(entity, truck);
+    assert!(
+        matches!(command, AiCommand::Wait { target_pos } if target_pos.x < 15),
+        "{command:?}"
+    );
+}
+
+#[test]
+fn foot_plan_truck_steps_closer_even_when_only_one_cell_closer_is_open() {
+    // foot_plan_approaches_as_close_as_the_truck_can_reach と同じ盤面で、輸送車を前衛の近くに置く。
+    // この手番に寄れるのは 1 マスだけ。この手番の移動を「1 手番かかる」と数えると、
+    // 「その場（0 手番＋距離）」と「1 マス寄る（1 手番＋距離−1）」が同点になって寄らない。
+    let mut world = naval_world(&[
+        "...^................",
+        "H.^^^..............H",
+        "...^................",
+    ]);
+    world.insert_resource(foot_plan::FerryFootPlanSwitch(true));
+    property(&mut world, 2, 0, 1);
+    property(&mut world, 1, 19, 1);
+    spawn(&mut world, 2, UnitType::Tank, 1, 1);
+    spawn(&mut world, 1, UnitType::Infantry, 3, 1);
+    spawn(&mut world, 1, UnitType::Tank, 1, 2);
+    for (x, y) in [(2, 2), (5, 1), (4, 0), (4, 2), (2, 0)] {
+        let unit = spawn(&mut world, 1, UnitType::Artillery, x, y);
+        world.get_mut::<HasMoved>(unit).unwrap().0 = true;
+        world.get_mut::<ActionCompleted>(unit).unwrap().0 = true;
+    }
+    let truck = spawn(&mut world, 1, UnitType::SupplyTruck, 6, 0);
+    load(&mut world, truck, UnitType::Artillery, 1);
+    // 旧規則に任せても寄ることがあるので、前衛へ寄る判断（approach_vanguard）そのものを確かめる。
+    let command = with_ferry(
+        &mut world,
+        PlayerId(1),
+        &HashSet::default(),
+        false,
+        |ferry| {
+            let carrier = ferry.unit(truck).unwrap();
+            let vanguard = ferry.vanguard();
+            ferry.approach_vanguard(carrier, &vanguard, true)
+        },
+    );
+    assert!(
+        matches!(command, Some(AiCommand::Wait { target_pos }) if (target_pos.x, target_pos.y) != (6, 0)),
+        "1 マスでも前衛へ寄るはず: {command:?}"
+    );
+}
+
+#[test]
+fn foot_plan_gun_outside_its_route_fires_instead_of_boarding() {
+    let mut world = naval_world(&["H.............................H"]);
+    world.insert_resource(foot_plan::FerryFootPlanSwitch(true));
+    property(&mut world, 2, 0, 0);
+    property(&mut world, 1, 30, 0);
+    let mut chart = DamageChart::new();
+    chart.insert_damage(UnitType::Artillery, UnitType::HeavySpGun, 88);
+    world.insert_resource(chart);
+    // gun_away_from_its_attack_route_boards_even_with_a_target_in_range と同じ盤面。
+    // 前衛の足元の運搬では降ろし先を受け持ち範囲と関係なく決めるので、受け持ち範囲の外でも
+    // 射程に敵（x=21 の重自走砲）が居る砲台は、乗り直さずにその場で撃つ。
+    set_route_posture(
+        &mut world,
+        GridPosition { x: 3, y: 0 },
+        GridPosition { x: 29, y: 0 },
+    );
+    set_previous_guns(&mut world, &[]);
+    let gun = spawn(&mut world, 1, UnitType::Artillery, 16, 0);
+    spawn(&mut world, 1, UnitType::SupplyTruck, 15, 0);
+    let target = spawn(&mut world, 2, UnitType::HeavySpGun, 21, 0);
+    spawn(&mut world, 2, UnitType::HeavySpGun, 0, 0);
+
+    let (entity, command) = decide(&mut world).unwrap();
+    assert_eq!(entity, gun);
+    assert!(
+        matches!(command, AiCommand::Attack { target_entity, .. } if target_entity == target),
+        "射程の重自走砲を撃つはず: {command:?}"
+    );
+}
+
+/// 受け持ち（`post`）と、そのマスが受け持ちの範囲か（`in_zone`）を、読むだけの判断で求める。
+fn post_and_zone(
+    world: &mut World,
+    gun: Entity,
+    cells: &[(usize, usize)],
+) -> (Option<post::GunPost>, Vec<bool>) {
+    with_ferry(world, PlayerId(1), &HashSet::default(), false, |ferry| {
+        let unit = ferry.unit(gun).unwrap();
+        (
+            ferry.post(unit),
+            cells
+                .iter()
+                .map(|cell| ferry.in_zone(unit, *cell))
+                .collect(),
+        )
+    })
+}
+
+#[test]
+fn foot_plan_post_is_the_front_behind_the_vanguard() {
+    let mut world = naval_world(&["...............", "H.............H", "..............."]);
+    world.insert_resource(foot_plan::FerryFootPlanSwitch(true));
+    property(&mut world, 2, 0, 1);
+    property(&mut world, 1, 14, 1);
+    spawn(&mut world, 2, UnitType::Tank, 2, 1);
+    spawn(&mut world, 1, UnitType::Tank, 4, 1);
+    let gun = spawn(&mut world, 1, UnitType::Artillery, 12, 1);
+    // 受け持ちは前線: 向かう先は最寄りの前衛 (4,1)。範囲は前衛から射程以内で前衛より前に出ないマス
+    // （従来の守り場所は使わない）。
+    let (post, zone) = post_and_zone(&mut world, gun, &[(6, 1), (4, 1), (7, 1), (12, 1)]);
+    let post = post.unwrap();
+    assert_eq!(post.kind, post::PostKind::Front);
+    assert_eq!(post.point, GridPosition { x: 4, y: 1 });
+    // 砲台の射程は 3〜6: (7,1) は前衛から 3 マスで範囲の中、(12,1) は 8 マスで範囲の外。
+    assert_eq!(zone, vec![true, true, true, false]);
+}
+
+#[test]
+fn foot_plan_post_of_a_loaded_gun_is_its_carrier_destination() {
+    let (mut world, truck, gun, _) = foot_plan_world();
+    preset_foot_plan(&mut world, truck, (5, 0));
+    let (post, _) = post_and_zone(&mut world, gun, &[]);
+    assert_eq!(post.unwrap().point, GridPosition { x: 5, y: 0 });
+}
+
+#[test]
+fn foot_plan_gun_left_behind_the_front_boards_to_move_up() {
+    let mut world = naval_world(&["...............", "H.............H", "..............."]);
+    world.insert_resource(foot_plan::FerryFootPlanSwitch(true));
+    property(&mut world, 2, 0, 1);
+    property(&mut world, 1, 14, 1);
+    spawn(&mut world, 2, UnitType::Tank, 2, 1);
+    spawn(&mut world, 1, UnitType::Tank, 4, 1);
+    // 前線 (4,1) から射程より後ろに取り残された、撃てる敵の居ない砲台は、隣の輸送車へ乗って前へ出る。
+    let gun = spawn(&mut world, 1, UnitType::Artillery, 11, 1);
+    let truck = spawn(&mut world, 1, UnitType::SupplyTruck, 10, 1);
+    world.get_mut::<HasMoved>(truck).unwrap().0 = true;
+    world.get_mut::<ActionCompleted>(truck).unwrap().0 = true;
+    let (entity, command) = decide(&mut world).unwrap();
+    assert_eq!(entity, gun);
+    assert!(
+        matches!(command, AiCommand::Load { transport_entity, .. } if transport_entity == truck),
+        "{command:?}"
+    );
+}

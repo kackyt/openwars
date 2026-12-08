@@ -15,8 +15,9 @@
 //!   5 マス以内（同じ方面）で選び直す。そこに候補が無ければ前の行き先に最も近い前衛（10 マス以内）から
 //!   5 マス以内で選び直し（同じ方面の前線について行く）、それも無ければ（前線に置き場が無い）積んだまま前の行き先の
 //!   近くで待つ（方面を勝手に替えない。人間も前線が詰まっている間は積んだまま待つ）。
-//! - 行き先にできるマスが前線のどこにも無いときも、その場に降ろさず、積んだまま最寄りの前衛へ近づく
-//!   （近づけないときだけ従来の運び方に任せる）。
+//! - 行き先にできるマスが前線のどこにも無いときも、その場に降ろさず、積んだまま前衛へ近づく。
+//!   前衛のマスへの道が無くても（山の上の歩兵、隣が味方でふさがる）、輸送車が止まれるマスのうち
+//!   「着くまでの手番＋前衛までの距離」が最も小さい所へ向かう（もう前衛の隣に居るときだけ従来の運び方に任せる）。
 //! - 行き先から 1 マス以内の降ろすマスや、輸送車が止まるマスに、まだ動ける味方（前衛を含む）が
 //!   立っていて降ろせないなら、その 2 マスを砲台の置き場として予約する。立っている味方は通常の
 //!   戦術より先に動いて置き場を空け（`gun_site_blockers`）、ほかの部隊も置き場には入らない
@@ -259,7 +260,7 @@ impl ArtilleryFerry<'_> {
     }
 
     /// 前衛: 前線の敵から [`VANGUARD_CONTACT_DISTANCE`] マス以内に居る自軍の直接攻撃部隊。
-    fn vanguard(&self) -> Vec<&BoardUnit> {
+    pub(super) fn vanguard(&self) -> Vec<&BoardUnit> {
         let enemies = self
             .enemies()
             .filter(|enemy| self.front_enemy(enemy))
@@ -276,7 +277,7 @@ impl ArtilleryFerry<'_> {
     }
 
     /// 敵の首都までの輸送車の移動コスト（小さいほど前）。
-    fn to_capital(&self, cell: Cell) -> u32 {
+    pub(super) fn to_capital(&self, cell: Cell) -> u32 {
         self.capital_costs.get(&cell).copied().unwrap_or(u32::MAX)
     }
 
@@ -812,46 +813,112 @@ impl ArtilleryFerry<'_> {
 
     /// 前線に置き場が無いとき、砲台を積んだまま最寄りの前衛へ近づく 1 手（`Wait`）。
     /// この手番にもう動いた・近づけない・手番の終わりなら None（従来の運び方に任せる）。
-    fn approach_vanguard(
+    pub(super) fn approach_vanguard(
         &self,
         carrier: &BoardUnit,
         vanguard: &[&BoardUnit],
         fresh: bool,
     ) -> Option<AiCommand> {
+        let current = Self::cell(carrier.position);
+        // 診断用: 近づけなかった理由を出す
+        let give_up = |why: String| {
+            if super::drop_diagnostics_enabled() {
+                eprintln!(
+                    "FERRY-FOOT id={} gun_at={:?} no-site -> cannot-approach {why}",
+                    carrier.entity.to_bits(),
+                    current,
+                );
+            }
+        };
         if !fresh || self.final_pass {
+            give_up(format!("fresh={fresh} final={}", self.final_pass));
             return None;
         }
-        let current = Self::cell(carrier.position);
-        let anchor = vanguard
+        // 輸送車が実際に行ける所から前衛へ近づく（山の上の歩兵のように、そのマスにも隣にも輸送車が
+        // 入れない前衛や、隣が味方でふさがった前衛もある）。輸送車が止まれるマスのうち、
+        // 「この手番の後に着くまでかかる手番＋最寄りの前衛までの距離」が最も小さい所へ向かう。
+        let reach = calculate_reachable_tile_costs(
+            &self.board.map,
+            self.occupancy,
+            current,
+            carrier.stats.movement_type,
+            carrier
+                .stats
+                .max_movement
+                .saturating_mul(FAR_SITE_SEARCH_TURNS.saturating_mul(4)),
+            u32::MAX,
+            self.board.player,
+            carrier.stats.unit_type,
+            &self.board.registry,
+        );
+        let Some((_, _, anchor)) = reach
             .iter()
-            .map(|unit| Self::cell(unit.position))
-            .min_by_key(|cell| {
-                (
-                    self.distance(
-                        current,
-                        GridPosition {
-                            x: cell.0,
-                            y: cell.1,
-                        },
-                    ),
-                    *cell,
-                )
-            })?;
+            .filter(|(cell, _)| **cell == current || !self.occupancy.contains_key(*cell))
+            .filter_map(|(cell, cost)| {
+                let to_vanguard = vanguard
+                    .iter()
+                    .map(|unit| self.distance(*cell, unit.position))
+                    .min()?;
+                // この手番のうちに着けるマスは 0 手番と数える（現在地と同じ）。切り上げで 1 手番と数えると、
+                // 1 マスしか寄れない場面で「その場」と「1 マス寄る」が同点になり、寄らなくなる。
+                let turns = cost.saturating_sub(1) / carrier.stats.max_movement.max(1);
+                Some((turns + to_vanguard, *cost, *cell))
+            })
+            .min()
+        else {
+            give_up(format!("unreachable vanguard={}", vanguard.len()));
+            return None;
+        };
         let costs = self.travel_costs(carrier, anchor);
         let hp = carrier.health.unwrap_or(100).max(1);
         let here = costs.get(&current).copied().unwrap_or(u32::MAX);
-        let next = self
-            .stops(carrier)
-            .into_iter()
-            .filter(|stop| self.threat.damage_hp(carrier, *stop) < hp)
+        let stops = self.stops(carrier);
+        let closer = stops
+            .iter()
+            .copied()
             .filter(|stop| costs.get(stop).copied().unwrap_or(u32::MAX) < here)
+            .collect::<Vec<_>>();
+        let Some(next) = closer
+            .iter()
+            .copied()
+            .filter(|stop| self.threat.damage_hp(carrier, *stop) < hp)
             .min_by_key(|stop| {
                 (
                     costs.get(stop).copied().unwrap_or(u32::MAX),
                     self.threat.damage_hp(carrier, *stop),
                     *stop,
                 )
-            })?;
+            })
+        else {
+            // 最寄りの前衛と、この手番に止まれるマスから前衛までの最短距離（診断用）
+            let nearest = vanguard
+                .iter()
+                .min_by_key(|unit| self.distance(current, unit.position))
+                .map(|unit| {
+                    (
+                        Self::cell(unit.position),
+                        unit.stats.unit_type,
+                        self.distance(current, unit.position),
+                    )
+                });
+            let best_stop = stops
+                .iter()
+                .filter_map(|stop| {
+                    vanguard
+                        .iter()
+                        .map(|unit| self.distance(*stop, unit.position))
+                        .min()
+                })
+                .min();
+            give_up(format!(
+                "goal={anchor:?} here_cost={} stops={} closer={} (all closer unsafe={}) nearest_vanguard={nearest:?} best_stop_to_vanguard={best_stop:?}",
+                if here == u32::MAX { -1 } else { here as i64 },
+                stops.len(),
+                closer.len(),
+                !closer.is_empty(),
+            ));
+            return None;
+        };
         if super::drop_diagnostics_enabled() {
             eprintln!(
                 "FERRY-FOOT id={} gun_at={:?} no-site -> approach vanguard={:?} to={:?}",
@@ -876,7 +943,7 @@ impl ArtilleryFerry<'_> {
     /// - 自軍の直接攻撃部隊が敵より遅れずに着ける
     ///
     /// マスを、拠点の上を先に、自軍の首都から遠い（前の）順、輸送車から近い順に選ぶ。
-    fn intercept_site(&self, carrier: &BoardUnit, gun: &BoardUnit) -> Option<Cell> {
+    pub(super) fn intercept_site(&self, carrier: &BoardUnit, gun: &BoardUnit) -> Option<Cell> {
         let map = &self.board.map;
         let own_capital = self.board.properties.iter().find(|property| {
             property.terrain == Terrain::Capital && property.owner == Some(self.board.player)

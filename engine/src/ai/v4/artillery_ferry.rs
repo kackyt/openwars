@@ -58,10 +58,11 @@ use crate::systems::movement::{
     get_valid_movement_cost,
 };
 use bevy_ecs::prelude::*;
-use std::cell::RefCell;
+use std::cell::{OnceCell, RefCell};
 use std::cmp::Reverse;
 
 mod foot_plan;
+mod post;
 pub(crate) use foot_plan::{
     FerryDeferred, FerryFootPlans, deferred_carriers, final_ferry_pass, gun_site_blockers,
     mark_gun_site_blocker_tried, reserved_gun_sites,
@@ -349,6 +350,8 @@ fn with_ferry<R>(
         reserved_sites: RefCell::new(HashSet::default()),
         final_pass,
         foot_plan,
+        front: OnceCell::new(),
+        intercept: RefCell::new(HashMap::default()),
     };
     let result = f(&ferry);
     if persist && foot_plan {
@@ -812,6 +815,10 @@ struct ArtilleryFerry<'a> {
     final_pass: bool,
     /// 前衛の足元を行き先にする運搬を使うか。
     foot_plan: bool,
+    /// 前衛のマス（受け持ちの範囲の判定で使う。判断ごとに 1 回だけ求める）。
+    front: OnceCell<Vec<Cell>>,
+    /// 前線ができる前の受け持ち（輸送車ごとの迎え撃つ要衝。判断ごとに 1 回だけ求める）。
+    intercept: RefCell<HashMap<Entity, Option<Cell>>>,
 }
 
 impl ArtilleryFerry<'_> {
@@ -1180,18 +1187,6 @@ impl ArtilleryFerry<'_> {
             })
     }
 
-    /// そのマスが、砲台の受け持ちの範囲か。攻めの進軍路に割り当てた砲台は要衝から
-    /// 射程＋[`ROUTE_ZONE_MARGIN`]マスまで、守りの砲台は守り場所（工場付近）を射程に収める
-    /// マスまで（敵を追って前へ出ない）。配分案が無ければどこでもよい。
-    fn in_zone(&self, gun: &BoardUnit, cell: Cell) -> bool {
-        if let Some(point) = self.routes.get(&gun.entity) {
-            return self.distance(cell, *point) <= route_zone_radius(&gun.stats);
-        }
-        self.guards
-            .get(&gun.entity)
-            .is_none_or(|point| self.distance(cell, *point) <= gun.stats.max_range)
-    }
-
     /// 自軍の生産施設の上か（砲台が据わると、その施設で生産できなくなる）。
     fn on_own_facility(&self, cell: Cell) -> bool {
         self.board.properties.iter().any(|property| {
@@ -1215,6 +1210,14 @@ impl ArtilleryFerry<'_> {
     /// 進軍路に割り当てた砲台が、受け持ちの範囲の外に据わっているか（撃てる敵が居ても運ぶ）。
     fn out_of_zone(&self, gun: &BoardUnit) -> bool {
         gun.is_deployed() && !self.in_zone(gun, Self::cell(gun.position))
+    }
+
+    /// 受け持ちの範囲の外として、撃たずに範囲へ運び直す砲台か。前衛の足元の運搬（`foot_plan`）では、
+    /// 射程に敵が居る砲台は範囲の外でもその場で撃つ（前線は手番の途中でも動くので、撃てるのに
+    /// 乗せて運び去らない）。
+    fn leaves_zone(&self, gun: &BoardUnit) -> bool {
+        self.out_of_zone(gun)
+            && !(self.foot_plan && self.best_shot(gun, Self::cell(gun.position)).is_some())
     }
 
     /// 砲台をそのマスへ降ろしても、後で隣の輸送車へ乗り直せるか（隣に砲台の通れるマスがある）。
@@ -1262,7 +1265,7 @@ impl ArtilleryFerry<'_> {
         if !is_ferried_gun(&gun.stats)
             || !gun.is_deployed()
             || !self.enemy_near(gun)
-            || self.out_of_zone(gun)
+            || self.leaves_zone(gun)
         {
             return None;
         }
@@ -1572,7 +1575,7 @@ impl ArtilleryFerry<'_> {
                     && gun
                         .ammo
                         .is_none_or(|(primary, _)| primary > 0 || gun.stats.max_ammo1 == 0)
-                    && !self.out_of_zone(gun)
+                    && !self.leaves_zone(gun)
             })
             .find_map(|gun| {
                 let (enemy, _) = self.best_shot(gun, Self::cell(gun.position))?;
@@ -1699,12 +1702,7 @@ impl ArtilleryFerry<'_> {
                     self.zone_entry_site(carrier, gun, current, ZONE_ENTRY_TURNS)
                 }
             })
-            .or_else(|| {
-                self.routes
-                    .get(&gun.entity)
-                    .or_else(|| self.guards.get(&gun.entity))
-                    .map(|point| Self::cell(*point))
-            });
+            .or_else(|| self.post(gun).map(|post| Self::cell(post.point)));
         let frontline = self.frontline_city(gun);
         let travel = destination
             .or(frontline.map(Self::cell))
@@ -1780,10 +1778,11 @@ impl ArtilleryFerry<'_> {
             }
         }
         if drop_diag && !matches!(best_drop, Some((true, ..))) {
-            let (kind, zone) = match self.routes.get(&gun.entity) {
-                Some(point) => ("route", Some(*point)),
-                None => ("guard", self.guards.get(&gun.entity).copied()),
-            };
+            let post = self.post(gun);
+            let (kind, zone) = (
+                post.map_or("none", |post| post.label()),
+                post.map(|post| post.point),
+            );
             let subject = DropDiagSubject {
                 player: self.board.player,
                 carrier_id: carrier.entity.to_bits(),
@@ -1844,14 +1843,9 @@ impl ArtilleryFerry<'_> {
         // ただし、味方スクリーンに守られた自軍都市（修復・自動補給拠点）に到達した場合は
         // 敵の接近を安全に待ち受けるため早期据え付けを許可する。
         // 向かう陣地があるときは、待つための据え付けはしない（陣地へ向かう）。
-        if !heading_to_site
-            && let Some(home) = self
-                .routes
-                .get(&gun.entity)
-                .or_else(|| self.guards.get(&gun.entity))
-                .copied()
-        {
-            let attacking = self.routes.contains_key(&gun.entity);
+        if !heading_to_site && let Some(post) = self.post(gun) {
+            let home = post.point;
+            let attacking = post.advancing();
             let stops = if fresh {
                 self.stops(carrier)
             } else {
@@ -2003,7 +1997,7 @@ impl ArtilleryFerry<'_> {
                     && self.can_act(gun)
                     && !self.moved.contains(&gun.entity)
                     && gun.fuel.is_none_or(|fuel| fuel > 0)
-                    && (self.out_of_zone(gun)
+                    && (self.leaves_zone(gun)
                         // 弾の尽きた砲台は、射程に敵が居てももう撃てない。補給か運搬のために
                         // 輸送車を呼ぶ（呼ばないと、交戦中と見なされたまま据わり続ける）。
                         || !Self::has_ammo(gun)
@@ -2041,10 +2035,15 @@ impl ArtilleryFerry<'_> {
         if self.on_own_facility(current) {
             return true;
         }
-        // 配分案の無い砲台は常に運ぶ。
-        if !self.routes.contains_key(&gun.entity) && !self.guards.contains_key(&gun.entity) {
-            return true;
-        }
+        // 受け持ちの無い砲台は、従来は常に運ぶ（配分案が無い）。前衛の足元の運搬では敵が居ないときなので、
+        // 撃てる陣地が無ければ運ばない。
+        let Some(post) = self.post(gun) else {
+            return !self.foot_plan
+                || self
+                    .sites(gun, current, FAR_SITE_SEARCH_TURNS)
+                    .iter()
+                    .any(|(cell, ..)| *cell != current);
+        };
         // 4手番以内に今すぐ敵を撃てる陣地があるなら運ぶ。
         if self
             .sites(gun, current, FAR_SITE_SEARCH_TURNS)
@@ -2054,10 +2053,9 @@ impl ArtilleryFerry<'_> {
             return true;
         }
         // 攻めの砲台は、撃てる敵が居なくなっても要衝（進軍目標）が遠いなら前進のために運ぶ。
-        // （守りの砲台は陣地で寄ってくる敵を待つため、前進運搬はしない）
-        if let Some(home) = self.routes.get(&gun.entity)
-            && self.distance(current, *home) > 2
-        {
+        // （守りの砲台は陣地で寄ってくる敵を待つため、前進運搬はしない。前線の受け持ちは範囲が前衛に
+        // ついて動くので、範囲の外に出たときに運ぶ）
+        if post.presses_to_point() && self.distance(current, post.point) > 2 {
             return true;
         }
         false
@@ -2083,23 +2081,17 @@ impl ArtilleryFerry<'_> {
             if already_has_moved_carrier {
                 continue;
             }
-            let Some(dest) = self
-                .routes
-                .get(&gun.entity)
-                .or_else(|| self.guards.get(&gun.entity))
-                .copied()
-                .or_else(|| {
-                    self.enemies()
-                        .min_by_key(|enemy| {
-                            (
-                                self.distance(Self::cell(gun.position), enemy.position),
-                                enemy.position.y,
-                                enemy.position.x,
-                            )
-                        })
-                        .map(|enemy| enemy.position)
-                })
-            else {
+            let Some(dest) = self.post(gun).map(|post| post.point).or_else(|| {
+                self.enemies()
+                    .min_by_key(|enemy| {
+                        (
+                            self.distance(Self::cell(gun.position), enemy.position),
+                            enemy.position.y,
+                            enemy.position.x,
+                        )
+                    })
+                    .map(|enemy| enemy.position)
+            }) else {
                 continue;
             };
             let mut candidates = self
@@ -2166,6 +2158,22 @@ impl ArtilleryFerry<'_> {
                     )
                 });
             if let Some(carrier) = carrier {
+                if drop_diagnostics_enabled() {
+                    // 砲台が乗る理由（受け持ち範囲の外・弾切れ・撃てる敵が居ない）
+                    let current = Self::cell(gun.position);
+                    eprintln!(
+                        "FERRY-BOARD gun={} at={:?} carrier={} out_of_zone={} post={:?} ammo={} shot={} better={}",
+                        gun.entity.to_bits(),
+                        current,
+                        carrier.entity.to_bits(),
+                        self.out_of_zone(gun),
+                        self.post(gun)
+                            .map(|post| (post.label(), post.point.x, post.point.y)),
+                        Self::has_ammo(gun),
+                        self.best_shot(gun, current).is_some(),
+                        self.has_better_place(gun),
+                    );
+                }
                 return Some((
                     gun.entity,
                     AiCommand::Load {

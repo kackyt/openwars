@@ -340,6 +340,11 @@ fn branch_sim() {
     schedule.run(&mut world);
 
     let mut rounds = vec![snapshot_json(&mut world, &md, from - 1)];
+    // 分岐本番の攻撃を記録する（砲台の戦力の貢献を人間ログと比べるため）。
+    let mut attack_cursor = world
+        .resource::<Events<engine::events::UnitAttackedEvent>>()
+        .get_cursor();
+    let mut attacks = Vec::new();
     // ここから先が分岐本番（標準エラーの診断行を、記憶を温めた手番の分と分けて読めるように）
     eprintln!("BRANCH start round {from}");
     loop {
@@ -356,8 +361,35 @@ fn branch_sim() {
             break;
         }
         for _ in 0..400 {
+            // 撃破されたunitは消えるので、兵種は命令の前に控えておく
+            let types = world
+                .query::<(Entity, &UnitStats)>()
+                .iter(&world)
+                .map(|(entity, stats)| (entity, stats.unit_type))
+                .collect::<HashMap<_, _>>();
             let action = execute_ai_turn(&mut world, active);
             schedule.run(&mut world);
+            let events = world.resource::<Events<engine::events::UnitAttackedEvent>>();
+            for event in attack_cursor.read(events) {
+                let type_of = |entity: Entity| {
+                    types
+                        .get(&entity)
+                        .map(|unit_type| format!("{unit_type:?}"))
+                        .unwrap_or_default()
+                };
+                attacks.push(serde_json::json!({
+                    "round": turn,
+                    "player": active.0,
+                    "attacker": event.attacker.to_bits(),
+                    "attacker_type": type_of(event.attacker),
+                    "defender": event.defender.to_bits(),
+                    "defender_type": type_of(event.defender),
+                    "damage_dealt": event.damage_dealt,
+                    "defender_hp_before": event.defender_hp_before,
+                    "defender_hp_after": event.defender_hp_after,
+                    "counter_damage_dealt": event.counter_damage_dealt,
+                }));
+            }
             if action.is_none() {
                 break;
             }
@@ -368,6 +400,6 @@ fn branch_sim() {
             eprintln!("BRANCH round {turn} done");
         }
     }
-    let output = serde_json::json!({"results": [{"strategic_history": rounds, "from": from, "turns": turns}]});
+    let output = serde_json::json!({"results": [{"strategic_history": rounds, "attacks": attacks, "from": from, "turns": turns}]});
     std::fs::write(&out, serde_json::to_string(&output).unwrap()).unwrap();
 }
