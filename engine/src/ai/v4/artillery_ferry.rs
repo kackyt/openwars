@@ -1661,6 +1661,20 @@ impl ArtilleryFerry<'_> {
         None
     }
 
+    /// 砲台をそのマスに降ろして据えてよいか（空いていて、入れて、また積めて、受け持ちの範囲で、
+    /// 自軍の生産施設・未占領の拠点・修理待ちの都市でなく、据えても撃破されない）。
+    /// `current` は輸送車の今のマス（輸送車が動けば空く）。
+    fn can_emplace_at(&self, gun: &BoardUnit, cell: Cell, current: Cell) -> bool {
+        (cell == current || !self.occupancy.contains_key(&cell))
+            && self.passable(&gun.stats, cell)
+            && self.reboardable(gun, cell)
+            && self.in_zone(gun, cell)
+            && !self.on_own_facility(cell)
+            && !self.on_unowned_property(cell)
+            && !self.is_city_reserved_for_repair(cell, gun)
+            && self.can_safely_emplace(gun, cell)
+    }
+
     fn deliver_one(&self, carrier: &BoardUnit, gun: &BoardUnit) -> Option<AiCommand> {
         // 前衛の足元を行き先にする運搬（既定は無効）。前衛が居ないなどで判断しないときは従来の運び方。
         if self.foot_plan
@@ -1750,15 +1764,7 @@ impl ArtilleryFerry<'_> {
                 if drop_diag {
                     diag.tally(self.drop_rejection(gun, cell, current));
                 }
-                if (cell != current && self.occupancy.contains_key(&cell))
-                    || !self.passable(&gun.stats, cell)
-                    || !self.reboardable(gun, cell)
-                    || !self.in_zone(gun, cell)
-                    || self.on_own_facility(cell)
-                    || self.on_unowned_property(cell)
-                    || self.is_city_reserved_for_repair(cell, gun)
-                    || !self.can_safely_emplace(gun, cell)
-                {
+                if !self.can_emplace_at(gun, cell, current) {
                     continue;
                 }
                 let value = self.emplacement_value(gun, cell);
@@ -1862,14 +1868,7 @@ impl ArtilleryFerry<'_> {
                         .map(move |cell| (stop, cell))
                 })
                 .filter(|(_, cell)| {
-                    (*cell == current || !self.occupancy.contains_key(cell))
-                        && self.passable(&gun.stats, *cell)
-                        && self.reboardable(gun, *cell)
-                        && self.in_zone(gun, *cell)
-                        && !self.on_own_facility(*cell)
-                        && !self.on_unowned_property(*cell)
-                        && !self.is_city_reserved_for_repair(*cell, gun)
-                        && self.can_safely_emplace(gun, *cell)
+                    self.can_emplace_at(gun, *cell, current)
                         && (!attacking
                             || self.distance(*cell, home) <= 3
                             || self.on_own_property(*cell)

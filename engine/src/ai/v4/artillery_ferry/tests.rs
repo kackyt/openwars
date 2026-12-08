@@ -1570,6 +1570,103 @@ fn foot_plan_truck_steps_closer_even_when_only_one_cell_closer_is_open() {
     );
 }
 
+/// 前衛の隣の輸送車: 1 列の陸地で、山の上の前衛の歩兵 (3,0) の後ろ (4,0) に砲台を積んだ輸送車が居る。
+/// 砲台は山（前衛のマス）に入れず、前衛の後ろの置き場 (5,0) は撃ち終えた砲台でふさがっていて、
+/// 前衛の足元の置き場が無い。輸送車の今のマスは前衛の隣で、これ以上は寄れない。
+fn alongside_world(enemy: UnitType) -> (World, Entity) {
+    let mut world = naval_world(&["H..^............H"]);
+    property(&mut world, 2, 0, 0);
+    property(&mut world, 1, 16, 0);
+    let mut chart = DamageChart::new();
+    chart.insert_damage(UnitType::Artillery, UnitType::HeavySpGun, 88);
+    world.insert_resource(chart);
+    world.insert_resource(foot_plan::FerryFootPlanSwitch(true));
+    spawn(&mut world, 2, enemy, 1, 0);
+    spawn(&mut world, 1, UnitType::Infantry, 3, 0);
+    let blocker = spawn(&mut world, 1, UnitType::Artillery, 5, 0);
+    world.get_mut::<HasMoved>(blocker).unwrap().0 = true;
+    world.get_mut::<ActionCompleted>(blocker).unwrap().0 = true;
+    let truck = spawn(&mut world, 1, UnitType::SupplyTruck, 4, 0);
+    load(&mut world, truck, UnitType::Artillery, 1);
+    (world, truck)
+}
+
+#[test]
+fn foot_plan_truck_alongside_the_vanguard_drops_where_the_gun_has_a_target() {
+    // 射程（3〜6）に重自走砲が入る (6,0)〜(7,0) に降ろせる。前衛の隣でこれ以上寄れないので、
+    // 積んだまま待たずに降ろす。
+    let (mut world, truck) = alongside_world(UnitType::HeavySpGun);
+    let (entity, command) = decide(&mut world).unwrap();
+    assert_eq!(entity, truck);
+    assert!(
+        matches!(command, AiCommand::Drop { cargo_drop_pos, .. } if cargo_drop_pos.x >= 6),
+        "射程に敵が入るマスに降ろすはず: {command:?}"
+    );
+}
+
+#[test]
+fn foot_plan_truck_alongside_the_vanguard_holds_when_no_drop_has_a_target() {
+    // 敵（軽戦車）は砲台で撃っても価値が無く（損害表に無い）、降ろす所が無い。前衛の隣のまま積んで待ち、
+    // 従来の運び方のように陣地や要衝を探して前衛から離れない。
+    let (mut world, truck) = alongside_world(UnitType::Tank);
+    let command = decide(&mut world);
+    assert!(
+        command.as_ref().is_none_or(|(entity, command)| *entity != truck
+            || matches!(command, AiCommand::Wait { target_pos } if (target_pos.x, target_pos.y) == (4, 0))),
+        "前衛の隣で積んだまま待つはず: {command:?}"
+    );
+}
+
+#[test]
+fn foot_plan_truck_alongside_the_vanguard_backs_out_of_fire_while_holding() {
+    // 敵の砲台 (1,0)（射程 3〜6）が輸送車の今のマス (4,0) を撃てる。こちらの砲台で撃っても価値が無く
+    // （損害表に無い）、降ろす所も無い。積んだままでは撃てないので、撃たれるマスに居座らず、
+    // 撃たれないマスのうち前衛に最も近い (8,0) まで下がって待つ。
+    let (mut world, truck) = alongside_world(UnitType::Artillery);
+    world.resource_mut::<DamageChart>().insert_damage(
+        UnitType::Artillery,
+        UnitType::SupplyTruck,
+        40,
+    );
+    let (entity, command) = decide(&mut world).unwrap();
+    assert_eq!(entity, truck);
+    assert!(
+        matches!(command, AiCommand::Wait { target_pos } if (target_pos.x, target_pos.y) == (8, 0)),
+        "撃たれないマスまで下がって待つはず: {command:?}"
+    );
+}
+
+#[test]
+fn foot_plan_truck_that_cannot_approach_holds_instead_of_following_the_old_rule() {
+    // foot_plan_approaches_as_close_as_the_truck_can_reach と同じ盤面で、輸送車はもう寄れる限り寄った (5,0)。
+    // 前衛の隣ではないが、これ以上は寄れず、降ろす所も無い。従来の運び方は届かない前衛のマス (1,2) を
+    // 目指して動くが、前衛の足元の運搬は従来の運び方に任せず、撃たれないその場で積んだまま待つ。
+    let mut world = naval_world(&[
+        "...^................",
+        "H.^^^..............H",
+        "...^................",
+    ]);
+    world.insert_resource(foot_plan::FerryFootPlanSwitch(true));
+    property(&mut world, 2, 0, 1);
+    property(&mut world, 1, 19, 1);
+    spawn(&mut world, 2, UnitType::Tank, 1, 1);
+    spawn(&mut world, 1, UnitType::Infantry, 3, 1);
+    spawn(&mut world, 1, UnitType::Tank, 1, 2);
+    for (x, y) in [(2, 2), (5, 1), (4, 0), (4, 2), (2, 0)] {
+        let unit = spawn(&mut world, 1, UnitType::Artillery, x, y);
+        world.get_mut::<HasMoved>(unit).unwrap().0 = true;
+        world.get_mut::<ActionCompleted>(unit).unwrap().0 = true;
+    }
+    let truck = spawn(&mut world, 1, UnitType::SupplyTruck, 5, 0);
+    load(&mut world, truck, UnitType::Artillery, 1);
+    let command = decide(&mut world);
+    assert!(
+        command.as_ref().is_none_or(|(entity, command)| *entity != truck
+            || matches!(command, AiCommand::Wait { target_pos } if (target_pos.x, target_pos.y) == (5, 0))),
+        "その場で積んだまま待つはず: {command:?}"
+    );
+}
+
 #[test]
 fn foot_plan_gun_outside_its_route_fires_instead_of_boarding() {
     let mut world = naval_world(&["H.............................H"]);

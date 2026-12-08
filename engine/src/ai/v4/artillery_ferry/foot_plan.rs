@@ -17,7 +17,11 @@
 //!   近くで待つ（方面を勝手に替えない。人間も前線が詰まっている間は積んだまま待つ）。
 //! - 行き先にできるマスが前線のどこにも無いときも、その場に降ろさず、積んだまま前衛へ近づく。
 //!   前衛のマスへの道が無くても（山の上の歩兵、隣が味方でふさがる）、輸送車が止まれるマスのうち
-//!   「着くまでの手番＋前衛までの距離」が最も小さい所へ向かう（もう前衛の隣に居るときだけ従来の運び方に任せる）。
+//!   「この手番の後に着くまでかかる手番＋前衛までの距離」が最も小さい所へ向かう。
+//! - それでも近づけない（前衛の隣に居る・寄るマスがどれも撃たれる・地形で寄れない）ときは、
+//!   受け持ちの範囲（前線）で射程に敵が入るマスがあれば降ろし、無ければ敵に撃たれないマスのうち
+//!   前衛に近い所で積んだまま待つ。従来の運び方（前線と関係なく遠くの陣地や要衝を探す）には任せない。
+//!   従来の運び方に任せるのは、前衛が居ず迎え撃つ要衝も決まらないときだけ。
 //! - 行き先から 1 マス以内の降ろすマスや、輸送車が止まるマスに、まだ動ける味方（前衛を含む）が
 //!   立っていて降ろせないなら、その 2 マスを砲台の置き場として予約する。立っている味方は通常の
 //!   戦術より先に動いて置き場を空け（`gun_site_blockers`）、ほかの部隊も置き場には入らない
@@ -638,9 +642,16 @@ impl ArtilleryFerry<'_> {
                         );
                     }
                     // 前線に置き場が無い: 積んだまま最寄りの前衛へ近づく（その場に降ろさない）。
-                    // 近づけないときだけ従来の運び方に任せる。前の行き先は残す（次に選び直すとき、
-                    // 同じ方面を先に探す）。
-                    return self.approach_vanguard(carrier, &vanguard, fresh).map(Some);
+                    // 近づけなければ（前衛の隣に居る・寄るマスがどれも撃たれる・地形で寄れない）、
+                    // 射程に敵が入るマスがあれば降ろし、無ければ前線の近くで積んだまま待つ。
+                    // 従来の運び方には任せない（前線と関係なく遠くの陣地へ向かうため）。
+                    // 前の行き先は残す（次に選び直すとき、同じ方面を先に探す）。
+                    return Some(
+                        self.approach_vanguard(carrier, &vanguard, fresh)
+                            .or_else(|| {
+                                self.drop_or_hold_near_front(carrier, gun, &vanguard, fresh)
+                            }),
+                    );
                 };
                 if super::drop_diagnostics_enabled()
                     && let Some(prev) = previous
@@ -932,6 +943,112 @@ impl ArtilleryFerry<'_> {
             target_pos: GridPosition {
                 x: next.0,
                 y: next.1,
+            },
+        })
+    }
+
+    /// 前線に置き場が無く、前衛へ近づけもしないとき: 受け持ちの範囲（前線）で射程に敵が入るマスに降ろす。
+    /// 降ろせなければ積んだまま待つ（前線と関係なく遠くの陣地や要衝へ向かう動きはしない）。
+    /// 待つマスは、敵に撃たれない所のうち前衛に近く、なるべく動かない所。
+    fn drop_or_hold_near_front(
+        &self,
+        carrier: &BoardUnit,
+        gun: &BoardUnit,
+        vanguard: &[&BoardUnit],
+        fresh: bool,
+    ) -> Option<AiCommand> {
+        let current = Self::cell(carrier.position);
+        let hp = carrier.health.unwrap_or(100).max(1);
+        let stops = if fresh {
+            self.stops(carrier)
+        } else {
+            vec![current]
+        };
+        // (道路・橋上を避ける, 降ろす位置の評価, 輸送車の被弾が少ない, 座標) が最大の降ろし方。
+        let drop = stops
+            .iter()
+            .copied()
+            .filter(|stop| self.threat.damage_hp(carrier, *stop) < hp)
+            .flat_map(|stop| {
+                self.board
+                    .map
+                    .get_adjacent(stop.0, stop.1)
+                    .into_iter()
+                    .map(move |cell| (stop, cell))
+            })
+            .filter(|(_, cell)| self.can_emplace_at(gun, *cell, current))
+            .filter_map(|(stop, cell)| {
+                let value = self.emplacement_value(gun, cell);
+                (value > 0).then_some((
+                    !self.is_corridor_tile(cell),
+                    value,
+                    Reverse(self.threat.damage_hp(carrier, stop)),
+                    Reverse((stop, cell)),
+                ))
+            })
+            .max();
+        if let Some((_, value, _, Reverse((stop, cell)))) = drop {
+            if super::drop_diagnostics_enabled() {
+                eprintln!(
+                    "FERRY-FOOT id={} gun_at={:?} near-front -> drop stop={:?} cell={:?} value={value}",
+                    carrier.entity.to_bits(),
+                    current,
+                    stop,
+                    cell,
+                );
+            }
+            return Some(AiCommand::Drop {
+                transport_target_pos: GridPosition {
+                    x: stop.0,
+                    y: stop.1,
+                },
+                cargo_drop_pos: GridPosition {
+                    x: cell.0,
+                    y: cell.1,
+                },
+                cargo_entity: gun.entity,
+            });
+        }
+        let to_vanguard = |cell: Cell| {
+            vanguard
+                .iter()
+                .map(|unit| self.distance(cell, unit.position))
+                .min()
+                .unwrap_or(u32::MAX)
+        };
+        // 積んだままでは砲台は撃てないので、撃たれるマスに居座っても得るものが無い。
+        // 撃たれないマスを先に、その中で前衛に近い所を選ぶ（撃たれないマスが無ければ被弾の少ない所）。
+        let hold = stops.iter().copied().min_by_key(|stop| {
+            let threat = self.threat.damage_hp(carrier, *stop);
+            (
+                threat >= hp,
+                threat > 0,
+                to_vanguard(*stop),
+                self.distance(
+                    *stop,
+                    GridPosition {
+                        x: current.0,
+                        y: current.1,
+                    },
+                ),
+                threat,
+                *stop,
+            )
+        })?;
+        if super::drop_diagnostics_enabled() {
+            eprintln!(
+                "FERRY-FOOT id={} gun_at={:?} near-front -> hold at={:?} threat={}",
+                carrier.entity.to_bits(),
+                current,
+                hold,
+                self.threat.damage_hp(carrier, hold),
+            );
+        }
+        // その場で待つなら命令は出さない（従来の運び方と同じ）
+        (hold != current).then_some(AiCommand::Wait {
+            target_pos: GridPosition {
+                x: hold.0,
+                y: hold.1,
             },
         })
     }
