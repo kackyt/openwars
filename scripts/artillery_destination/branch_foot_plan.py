@@ -6,7 +6,9 @@
     python3 scripts/artillery_destination/branch_foot_plan.py <BIN> on 3 1   # on=OPENWARS_FERRY_FOOT_PLAN=1, off=従来
     python3 scripts/artillery_destination/branch_foot_summary.py
 
-引数: BIN TAG(on/off) EXTRA(人間が降ろした後に進めるラウンド数) SEED。
+引数: BIN TAG(on/off) EXTRA(人間が降ろした後に進めるラウンド数) SEED [FORCED]。
+FORCED に購入の一覧（branch_sim.rs の BRANCH_FORCED_PURCHASES の形）を渡すと、両軍の生産をその一覧に固定する。
+環境変数 BRANCH_EXTRA_ENV に空白区切りの NAME=VALUE を入れると、分岐の実行に環境変数として渡す。
 出力: .tmp/art20/<TAG>_s<SEED>/g<砲台>_f<開始>/（分岐の結果）と .tmp/art20/<TAG>_s<SEED>_summary.json。
 運搬 15 回 × 1 seed で 5 分ほどかかる。
 """
@@ -17,6 +19,7 @@ BIN = sys.argv[1]
 TAG = sys.argv[2]           # on / off
 EXTRA = int(sys.argv[3]) if len(sys.argv) > 3 else 3
 SEED = int(sys.argv[4]) if len(sys.argv) > 4 else 1
+FORCED = sys.argv[5] if len(sys.argv) > 5 else None
 H = {s['turn']: s for s in json.load(open('.tmp/art20/logs/seed0.json'))['results'][0]['strategic_history']}
 # (砲台, 分岐開始ラウンド F, 人間が降ろしたラウンド, 人間の降ろし先)
 TRIPS = [(56,3,4,(10,18)),(69,4,5,(11,18)),(76,5,15,(2,17)),(95,7,10,(6,17)),(63,10,17,(5,14)),
@@ -29,6 +32,11 @@ for gun, F, dr, hdrop in TRIPS:
     env = ['--env', 'OPENWARS_FERRY_DROP_DIAG=1']
     if TAG != 'off':  # off 以外は新しい規則（on・hold など版ごとの名前）
         env += ['--env', 'OPENWARS_FERRY_FOOT_PLAN=1']
+    if FORCED:  # 両軍の生産を一覧に固定する
+        env += ['--env', f'BRANCH_FORCED_PURCHASES={os.path.abspath(FORCED)}', '--env', 'BRANCH_FORCED_PLAYERS=1,2']
+    # 環境変数 BRANCH_EXTRA_ENV（空白区切りの NAME=VALUE）で診断などの設定を足す
+    for kv in os.environ.get('BRANCH_EXTRA_ENV', '').split():
+        env += ['--env', kv]
     if not os.path.exists(f'{out}/seed0.json'):
         subprocess.run(['uv', 'run', 'python', 'scripts/run_branch_sim.py', '--logs', '.tmp/art20/logs', '--out-dir', out,
                         '--from', str(F), '--turns', str(turns), '--warmup', str(F - 1), '--map', 'map_20', '--player', '2',

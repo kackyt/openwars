@@ -41,6 +41,7 @@ mod assault_tests;
 mod capture_blockade_tests;
 #[cfg(test)]
 mod detour_tests;
+mod indirect_diag;
 #[cfg(test)]
 mod probe_tests;
 #[cfg(test)]
@@ -59,6 +60,7 @@ pub(crate) fn decide_action(
     if movable_units.is_empty() {
         return None;
     }
+    indirect_diag::begin();
     let squads = SquadRoles::from_manager(
         world
             .get_resource::<SquadManager>()
@@ -173,6 +175,21 @@ pub(crate) fn decide_action(
     });
     if let (Some(call), Some((rank, entity, command))) = (probe_call, best.evaluated_choice()) {
         call.finish(world, entity, command, rank);
+    }
+    indirect_diag::report(world, best.evaluated_choice());
+    if crate::ai::runtime::action_log::enabled()
+        && let Some(((priority, score), entity, _)) = best.evaluated_choice()
+    {
+        // 診断: 選んだ手の優先度・score・任務・分隊の目標を、発行時の行動ログに添える
+        crate::ai::runtime::action_log::note_tactics_choice(
+            entity,
+            serde_json::json!({
+                "priority": format!("{priority:?}"),
+                "score": score,
+                "mission": format!("{:?}", board.squads.mission(entity)),
+                "squad_target": board.squads.target(entity).map(|target| [target.x, target.y]),
+            }),
+        );
     }
     if std::env::var_os("OPENWARS_PRIORITY_DIAG").is_some()
         && let Some((rank, entity, command)) = best.evaluated_choice()
@@ -699,8 +716,17 @@ fn consider_attacks(
     best: &mut BestAction,
     mut probe: Option<&mut UnitProbe>,
 ) {
+    // 診断: 間接部隊がその場から撃つ候補の扱いを記録する（既定では無効）
+    let diag = indirect_diag::enabled() && unit.state.stats.min_range > 1 && tile.is_stationary;
+    let note =
+        |target: Entity, outcome: Result<crate::ai::tactics::scoring::Rank, &str>, damage| {
+            if diag {
+                indirect_diag::record(world, unit.state.entity, target, outcome, damage);
+            }
+        };
     for target in tile.actions.attackable_targets.iter().copied() {
         if !assault_capture::needs_attack(world, board, unit, target) {
+            note(target, Err("needs_attack"), None);
             continue;
         }
         // 攻勢中のunitは作戦の標的に限らず、盤面の敵を攻撃できる。
@@ -712,6 +738,7 @@ fn consider_attacks(
                 target,
             )
         {
+            note(target, Err("campaign_constraint"), None);
             if let Some(trace) = probe.as_deref_mut() {
                 trace.reject(
                     "attack_campaign_constraint",
@@ -728,6 +755,7 @@ fn consider_attacks(
             tile.position,
             &board.damage_chart,
         ) else {
+            note(target, Err("exchange_unavailable"), None);
             if let Some(trace) = probe.as_deref_mut() {
                 trace.reject(
                     "attack_exchange_unavailable",
@@ -738,6 +766,11 @@ fn consider_attacks(
             continue;
         };
         let Some(attack) = assess_attack(world, board, &unit.state, target, &exchange) else {
+            note(
+                target,
+                Err("assessment_rejected"),
+                Some(exchange.expected_damage),
+            );
             if let Some(trace) = probe.as_deref_mut() {
                 trace.reject("attack_assessment_rejected",tile.position,||json!({"target_id":target.to_bits(),"damage":exchange.expected_damage,"counter_damage":exchange.expected_counter_damage}));
             }
@@ -757,12 +790,22 @@ fn consider_attacks(
                 priority
             }
         }) else {
+            note(
+                target,
+                Err("priority_rejected"),
+                Some(exchange.expected_damage),
+            );
             if let Some(trace) = probe.as_deref_mut() {
                 trace.reject("attack_priority_rejected",tile.position,||json!({"target_id":target.to_bits(),"damage":exchange.expected_damage,"counter_damage":exchange.expected_counter_damage,"favorable":exchange.is_favorable_matchup()}));
             }
             continue;
         };
         let attack_score = attack.score;
+        note(
+            target,
+            Ok((priority, tile.base_score + attack_score)),
+            Some(exchange.expected_damage),
+        );
         observe_offer(
             probe.as_deref_mut(),
             unit,

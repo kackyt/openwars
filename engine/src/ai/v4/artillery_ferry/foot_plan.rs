@@ -4,7 +4,10 @@
 //! （`scripts/artillery_destination/rollout_criteria.py` の 1 段目の試験で 15 回中 14 回、
 //! 前線の見積もりを使わず今の盤面だけで判断した版で 11〜12 回、人間の降ろし先から 1 マス以内）。
 //!
-//! - 前線ができる前（前衛が居ない）は、迎え撃つ要衝（敵がこちらの首都へ向かう道の上の、橋や拠点の
+//! - 方面: 最初に選んだ迎え撃つ要衝を方面の起点にし、そこから敵の首都への道の帯（輸送車の迂回 3 以内。
+//!   `rollout_oracle.py` の `ROUTE_DETOUR`）の前衛と行き先だけを使う。別の方面の前線へは運ばない
+//!   （map_20 の P2 なら、起点 (10,18) から見て西の道は迂回 0〜3、東の前線は迂回 22〜24）。
+//! - 前線ができる前（方面の帯に前衛が居ない）は、迎え撃つ要衝（敵がこちらの首都へ向かう道の上の、橋や拠点の
 //!   近くで、敵より先に着けるマス。`rollout.py` の `model_target`）とその隣へ降ろす。
 //! - 行き先は「前衛（前線の敵から 2 マス以内に居る自軍の直接攻撃部隊）が立っているマス」を先に選ぶ。
 //!   その場所から前衛を動かして砲台を据える、を 1 組で考える（判断基準 3）。
@@ -60,6 +63,9 @@ const VANGUARD_CONTACT_DISTANCE: u32 = 2;
 const REPLAN_NEAR_DISTANCE: u32 = 3;
 /// 同じ方面とみなす、前の行き先からの距離の上限（マス）。前線が進んだだけのときは、この範囲で行き先を移す。
 const SECTOR_DISTANCE: u32 = 5;
+/// 方面の帯の幅: 方面の起点（最初に選んだ迎え撃つ要衝）から敵の首都への道に対する迂回の上限
+/// （輸送車の移動コスト）。`rollout_oracle.py` の `ROUTE_DETOUR` と同じ値（1 段目の試験で 15 回中 14 回）。
+const ROUTE_BAND_DETOUR: u32 = 3;
 
 /// 前衛の足元を行き先にする運搬の切り替え（入れれば環境変数より優先する。テスト用）。
 #[derive(Resource, Clone, Copy)]
@@ -77,6 +83,8 @@ pub(super) fn foot_plan_enabled(world: &World) -> bool {
 #[derive(Resource, Default)]
 pub(crate) struct FerryFootPlans {
     pub(super) plans: HashMap<PlayerId, HashMap<Entity, Cell>>,
+    /// 方面の起点（最初に選んだ迎え撃つ要衝。手番をまたいで持ち続ける）。
+    pub(super) anchors: HashMap<PlayerId, Cell>,
 }
 
 /// この呼び出しで判断を保留した輸送車（前衛が行き先を空けるのを待つ）。手番の通常の戦術は
@@ -263,7 +271,9 @@ impl ArtilleryFerry<'_> {
             && !is_ferried_gun(&unit.stats)
     }
 
-    /// 前衛: 前線の敵から [`VANGUARD_CONTACT_DISTANCE`] マス以内に居る自軍の直接攻撃部隊。
+    /// 前衛: 前線の敵から [`VANGUARD_CONTACT_DISTANCE`] マス以内に居る自軍の直接攻撃部隊のうち、
+    /// 方面の帯（[`Self::in_route_band`]）に居るもの。別の方面の前線は、砲台の前線として扱わない
+    /// （人間ログ map_20 の P2 は砲台を西の道で前へ出し、東の前線へは運ばない）。
     pub(super) fn vanguard(&self) -> Vec<&BoardUnit> {
         let enemies = self
             .enemies()
@@ -276,8 +286,65 @@ impl ArtilleryFerry<'_> {
                         self.distance(Self::cell(unit.position), enemy.position)
                             <= VANGUARD_CONTACT_DISTANCE
                     })
+                    && self.in_route_band(Self::cell(unit.position))
             })
             .collect()
+    }
+
+    /// 方面の帯の中か: 方面の起点から敵の首都への道に対する輸送車の迂回
+    /// （起点からそのマスまでのコスト＋そのマスから敵の首都までのコスト−起点から敵の首都までのコスト）が
+    /// [`ROUTE_BAND_DETOUR`] 以内。起点がまだ無い（迎え撃つ要衝を選んでいない）・コストが求まらないときは
+    /// 絞らない。
+    pub(super) fn in_route_band(&self, cell: Cell) -> bool {
+        if !self.route_band {
+            return true;
+        }
+        let Some(anchor) = self.route_anchor.get() else {
+            return true;
+        };
+        let base = self.to_capital(anchor);
+        let costs = self.band_costs.get_or_init(|| self.costs_from(anchor));
+        if base == u32::MAX || costs.is_empty() {
+            return true;
+        }
+        match (costs.get(&cell), self.capital_costs.get(&cell)) {
+            (Some(via), Some(rest)) => {
+                via.saturating_add(*rest).saturating_sub(base) <= ROUTE_BAND_DETOUR
+            }
+            _ => false,
+        }
+    }
+
+    /// あるマスから各マスへの、補給輸送車の移動コスト（部隊は無視）。輸送車が居なければ空。
+    fn costs_from(&self, start: Cell) -> HashMap<Cell, u32> {
+        let Some(carrier) = self.own().find(|unit| is_artillery_carrier(&unit.stats)) else {
+            return HashMap::default();
+        };
+        calculate_reachable_tile_costs(
+            &self.board.map,
+            &HashMap::default(),
+            start,
+            carrier.stats.movement_type,
+            u32::MAX / 2,
+            u32::MAX,
+            self.board.player,
+            carrier.stats.unit_type,
+            &self.board.registry,
+        )
+        .into_iter()
+        .collect()
+    }
+
+    /// 前線ができる前（方面の帯に前衛が居ない）の行き先: 迎え撃つ要衝（方面の帯の中）。帯の中に
+    /// 無ければ方面の起点。最初に選んだ要衝を方面の起点にする（以後は変えない）。
+    pub(super) fn sector_site(&self, carrier: &BoardUnit, gun: &BoardUnit) -> Option<Cell> {
+        let site = self
+            .intercept_site(carrier, gun)
+            .or_else(|| self.route_anchor.get());
+        if self.route_anchor.get().is_none() {
+            self.route_anchor.set(site);
+        }
+        site
     }
 
     /// 敵の首都までの輸送車の移動コスト（小さいほど前）。
@@ -335,6 +402,28 @@ impl ArtilleryFerry<'_> {
         unit.action_completed == Some(false)
             && !self.skip.contains(&unit.entity)
             && !self.moved.contains(&unit.entity)
+    }
+
+    /// 砲台を積んだまま動く輸送車の止まるマスの順位（小さいほど良い）: 撃たれないマスを先に、
+    /// その中で行き先へ近いマス、受ける損害の少ないマスの順。
+    ///
+    /// 輸送車が撃たれると、積んだ砲台の HP は輸送車の HP まで下がり（`sync_cargo_health_system`）、
+    /// 輸送車が倒されれば砲台も失う。輸送車が倒されないマスでも、砲台（20000）はほとんどの HP を
+    /// 失いうる（重自走砲の 1 発で 100→4 になった例がある）。人間の対局では、砲台を積んだ輸送車は
+    /// 一度も撃たれていない（積んだ輸送車の 63 手番で被弾 0）。
+    fn laden_stop_rank(
+        &self,
+        carrier: &BoardUnit,
+        stop: Cell,
+        costs: &HashMap<Cell, u32>,
+    ) -> (bool, u32, u32, Cell) {
+        let threat = self.threat.damage_hp(carrier, stop);
+        (
+            threat > 0,
+            costs.get(&stop).copied().unwrap_or(u32::MAX),
+            threat,
+            stop,
+        )
     }
 
     /// 行き先にできるマスか。`allow_foot` なら、前衛が立っているマスも認める（空けるのを待つ）。
@@ -458,6 +547,7 @@ impl ArtilleryFerry<'_> {
                             },
                         ) <= SECTOR_DISTANCE
                     })
+                    && self.in_route_band(*cell)
                     && self.foot_site_ok(gun, *cell, current, vanguard, true)
             })
             .map(|(cell, cost)| {
@@ -479,7 +569,7 @@ impl ArtilleryFerry<'_> {
             candidates.retain(|candidate| candidate.now || candidate.heavy > 0);
         }
         // 前の行き先があれば、その近くの候補を先に選ぶ（4 マス刻みで近い段から。同じ方面で選び直す）。
-        candidates.into_iter().max_by_key(|candidate| {
+        let chosen = candidates.iter().max_by_key(|candidate| {
             (
                 Reverse(previous.map_or(0, |cell| {
                     self.distance(
@@ -497,7 +587,64 @@ impl ArtilleryFerry<'_> {
                 self.emplacement_value(gun, candidate.cell),
                 Reverse(candidate.cell),
             )
-        })
+        });
+        if super::drop_diagnostics_enabled()
+            && let Some(chosen) = chosen
+        {
+            self.report_cities_near_site(carrier, gun, vanguard, chosen, &candidates);
+        }
+        chosen.copied()
+    }
+
+    /// 診断: 選んだ行き先の近く（3 マス以内）の自軍の都市が、行き先にならなかった理由。
+    fn report_cities_near_site(
+        &self,
+        carrier: &BoardUnit,
+        gun: &BoardUnit,
+        vanguard: &[&BoardUnit],
+        chosen: &Candidate,
+        candidates: &[Candidate],
+    ) {
+        let current = Self::cell(carrier.position);
+        let describe = |candidate: &Candidate| {
+            format!(
+                "turns={} foot={} now={} to_cap={} heavy={} value={}",
+                candidate.turns,
+                candidate.foot,
+                candidate.now,
+                self.to_capital(candidate.cell),
+                candidate.heavy,
+                self.emplacement_value(gun, candidate.cell)
+            )
+        };
+        let cities = self
+            .board
+            .properties
+            .iter()
+            .filter(|property| {
+                property.owner == Some(self.board.player)
+                    && property.terrain == Terrain::City
+                    && self.distance(chosen.cell, property.position) <= 3
+            })
+            .map(|property| {
+                let cell = Self::cell(property.position);
+                let why = match candidates.iter().find(|candidate| candidate.cell == cell) {
+                    Some(candidate) => format!("candidate {}", describe(candidate)),
+                    None => self
+                        .foot_site_reject(gun, cell, current, vanguard, true)
+                        .unwrap_or("unreachable_or_filtered")
+                        .to_string(),
+                };
+                format!("{cell:?}:{why}")
+            })
+            .collect::<Vec<_>>();
+        eprintln!(
+            "FERRY-CITY id={} chosen={:?} {} cities=[{}]",
+            carrier.entity.to_bits(),
+            chosen.cell,
+            describe(chosen),
+            cities.join("; "),
+        );
     }
 
     /// 診断用: 前衛から [`FRONT_SCREEN_DISTANCE`] マス以内のマスを、行き先にできない理由ごとに数える。
@@ -538,12 +685,12 @@ impl ArtilleryFerry<'_> {
         gun: &BoardUnit,
     ) -> Option<Option<AiCommand>> {
         let vanguard = self.vanguard();
-        // 前線ができる前（前衛が居ない）は、迎え撃つ要衝へ運ぶ。
+        // 前線ができる前（方面の帯に前衛が居ない）は、迎え撃つ要衝へ運ぶ。
         if vanguard.is_empty()
             && !self.capital_costs.is_empty()
-            && let Some(decision) = self.deliver_to_intercept(carrier, gun)
+            && let Some(target) = self.sector_site(carrier, gun)
         {
-            return Some(decision);
+            return Some(self.deliver_to_intercept(carrier, gun, target));
         }
         if vanguard.is_empty() || self.capital_costs.is_empty() {
             if super::drop_diagnostics_enabled() {
@@ -760,18 +907,13 @@ impl ArtilleryFerry<'_> {
             self.diagnose_no_drop(carrier, gun, target, &vanguard, &safe_stops);
         }
         // 降ろせなければ行き先へ近づく。行き先の隣まで来ていれば、そこで待つ（前衛が未着）。
+        // 砲台を積んだままなので、撃たれないマスを先に選ぶ（[`Self::laden_stop_rank`]）。
         let costs = self.travel_costs(carrier, target);
         let next = safe_stops
             .iter()
             .copied()
             .filter(|stop| *stop != target)
-            .min_by_key(|stop| {
-                (
-                    costs.get(stop).copied().unwrap_or(u32::MAX),
-                    self.threat.damage_hp(carrier, *stop),
-                    *stop,
-                )
-            })
+            .min_by_key(|stop| self.laden_stop_rank(carrier, *stop, &costs))
             .unwrap_or(current);
         // 前の手番から持ち越した行き先へ近づけない（隣でもない）なら、待っても進まないので、
         // 今降ろせる所のうち最も前へ降ろす（決めた手番は 1 手番だけ待つ）。
@@ -881,7 +1023,6 @@ impl ArtilleryFerry<'_> {
             return None;
         };
         let costs = self.travel_costs(carrier, anchor);
-        let hp = carrier.health.unwrap_or(100).max(1);
         let here = costs.get(&current).copied().unwrap_or(u32::MAX);
         let stops = self.stops(carrier);
         let closer = stops
@@ -889,17 +1030,13 @@ impl ArtilleryFerry<'_> {
             .copied()
             .filter(|stop| costs.get(stop).copied().unwrap_or(u32::MAX) < here)
             .collect::<Vec<_>>();
+        // 砲台を積んだまま近づくので、撃たれないマスだけへ進む。撃たれずに近づけるマスが無ければ
+        // 近づかない（前線の近くで降ろすか、撃たれないマスで待つ: `drop_or_hold_near_front`）。
         let Some(next) = closer
             .iter()
             .copied()
-            .filter(|stop| self.threat.damage_hp(carrier, *stop) < hp)
-            .min_by_key(|stop| {
-                (
-                    costs.get(stop).copied().unwrap_or(u32::MAX),
-                    self.threat.damage_hp(carrier, *stop),
-                    *stop,
-                )
-            })
+            .filter(|stop| self.threat.damage_hp(carrier, *stop) == 0)
+            .min_by_key(|stop| self.laden_stop_rank(carrier, *stop, &costs))
         else {
             // 最寄りの前衛と、この手番に止まれるマスから前衛までの最短距離（診断用）
             let nearest = vanguard
@@ -1138,7 +1275,7 @@ impl ArtilleryFerry<'_> {
         };
         from_carrier
             .iter()
-            .filter(|(cell, _)| self.passable(&gun.stats, **cell))
+            .filter(|(cell, _)| self.passable(&gun.stats, **cell) && self.in_route_band(**cell))
             .filter(|(cell, _)| {
                 bridges
                     .iter()
@@ -1169,14 +1306,14 @@ impl ArtilleryFerry<'_> {
             .map(|(cell, _)| *cell)
     }
 
-    /// 前線ができる前の運搬: 迎え撃つ要衝とその隣へ降ろし、降ろせなければ近づく。
-    /// 要衝が無ければ None（従来の運び方に任せる）。
+    /// 前線ができる前の運搬: 迎え撃つ要衝 `target` とその隣へ降ろし、降ろせなければ近づく。
+    /// None は、この手番にもう動いた輸送車の判断を保留する。
     fn deliver_to_intercept(
         &self,
         carrier: &BoardUnit,
         gun: &BoardUnit,
-    ) -> Option<Option<AiCommand>> {
-        let target = self.intercept_site(carrier, gun)?;
+        target: Cell,
+    ) -> Option<AiCommand> {
         let current = Self::cell(carrier.position);
         let fresh = !self.moved.contains(&carrier.entity);
         let stops = if fresh {
@@ -1226,28 +1363,15 @@ impl ArtilleryFerry<'_> {
                 )
             });
         if let Some((stop, cell)) = drop {
-            return Some(Some(self.foot_drop(
-                carrier,
-                gun,
-                target,
-                "intercept",
-                "drop",
-                stop,
-                cell,
-            )));
+            return Some(self.foot_drop(carrier, gun, target, "intercept", "drop", stop, cell));
         }
+        // 砲台を積んだままなので、撃たれないマスを先に選ぶ（[`Self::laden_stop_rank`]）。
         let costs = self.travel_costs(carrier, target);
         let next = safe_stops
             .iter()
             .copied()
             .filter(|stop| *stop != target)
-            .min_by_key(|stop| {
-                (
-                    costs.get(stop).copied().unwrap_or(u32::MAX),
-                    self.threat.damage_hp(carrier, *stop),
-                    *stop,
-                )
-            })
+            .min_by_key(|stop| self.laden_stop_rank(carrier, *stop, &costs))
             .unwrap_or(current);
         if super::drop_diagnostics_enabled() {
             eprintln!(
@@ -1260,14 +1384,14 @@ impl ArtilleryFerry<'_> {
             );
         }
         if !fresh {
-            return Some(None);
+            return None;
         }
-        Some(Some(AiCommand::Wait {
+        Some(AiCommand::Wait {
             target_pos: GridPosition {
                 x: next.0,
                 y: next.1,
             },
-        }))
+        })
     }
 
     /// 置き場から先にどかせる自軍の部隊: まだ動けて、運ぶ砲台・砲台を積んだ輸送車・判断を
@@ -1483,4 +1607,15 @@ impl ArtilleryFerry<'_> {
             cargo_entity: gun.entity,
         }
     }
+}
+
+/// 方面の帯で前衛と行き先を絞るか（`OPENWARS_FERRY_ROUTE_BAND`、既定は有効。"0" で無効）。
+pub(super) fn route_band_enabled() -> bool {
+    std::env::var("OPENWARS_FERRY_ROUTE_BAND").map_or(true, |value| value != "0")
+}
+
+/// 守りの要衝を射程に収めて据わった砲台を守りに残すか（`OPENWARS_FERRY_DEFENSE_GUNS`、既定は有効。
+/// "0" で無効）。
+pub(super) fn defense_guns_enabled() -> bool {
+    std::env::var("OPENWARS_FERRY_DEFENSE_GUNS").map_or(true, |value| value != "0")
 }

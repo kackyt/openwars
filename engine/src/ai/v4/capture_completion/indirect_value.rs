@@ -225,6 +225,15 @@ pub(super) fn indirect_base(world: &World, shooter: &UnitView, foe: &UnitView) -
     )
 }
 
+/// 撃ち手と標的の比べ方。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ShotRanking {
+    /// 撃破が成立する射撃を、価値より先に比べる（小規模マップの陣地線）。
+    KillsFirst,
+    /// 1発の価値だけで比べる。後の直接攻撃で倒しやすくなる分は価値に含まれている。
+    ValueOnly,
+}
+
 /// 選択された間接射撃の詳細。
 pub(super) struct ShotChoice {
     pub(super) shooter: Entity,
@@ -243,8 +252,15 @@ pub(super) fn best_shot(
     directs: &[(&UnitView, BTreeSet<Cell>)],
     occupied: &HashMap<Cell, crate::systems::movement::OccupantInfo>,
 ) -> Option<(Entity, crate::components::GridPosition, Entity, u64)> {
-    best_shot_detail(world, player, all, directs, occupied)
-        .map(|c| (c.shooter, c.position, c.target, c.value))
+    best_shot_detail(
+        world,
+        player,
+        all,
+        directs,
+        occupied,
+        ShotRanking::KillsFirst,
+    )
+    .map(|c| (c.shooter, c.position, c.target, c.value))
 }
 
 /// 間接部隊の最良射撃と、撃破成立フラグ・価値を返す。
@@ -254,6 +270,7 @@ pub(super) fn best_shot_detail(
     all: &[UnitView],
     directs: &[(&UnitView, BTreeSet<Cell>)],
     occupied: &HashMap<Cell, crate::systems::movement::OccupantInfo>,
+    ranking: ShotRanking,
 ) -> Option<ShotChoice> {
     let valuer = Valuer::new(world, directs, occupied)?;
     let chart = valuer.chart;
@@ -316,7 +333,7 @@ pub(super) fn best_shot_detail(
                         || valuer.net_direct_kill_with(foe, foe.hp.saturating_sub(shot), MEAN_BONUS)
                             > 0
                 });
-            let rank = (enables_kill, value);
+            let rank = (ranking == ShotRanking::KillsFirst && enables_kill, value);
             if value > 0 {
                 candidates.push((rank, shooter, foe));
             }
@@ -523,7 +540,10 @@ fn trace(
             "TRACE_INDIRECT_VALUE {}",
             serde_json::json!({
                 "shooter": [shooter.position.x, shooter.position.y],
+                "shooter_type": shooter.stats.unit_type.as_str(),
                 "target": [foe.position.x, foe.position.y],
+                "target_entity": foe.entity.to_bits(),
+                "target_type": foe.stats.unit_type.as_str(),
                 "target_hp": foe.hp,
                 "expected": expected,
                 "minimum": minimum,
@@ -539,6 +559,7 @@ fn trace(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ai::command::AiCommand;
     use crate::ai::v4::capture_completion::{occupancy, units};
     use crate::collections::HashSet;
     use crate::components::{
@@ -634,6 +655,29 @@ mod tests {
 
         assert_ne!(infantry, tank);
         assert_eq!(shoot(&world).map(|(t, _)| t), Some(infantry));
+    }
+
+    /// 価値だけで比べる版では、1発で倒せる安い敵より、高価な敵を大きく削る方を撃つ。
+    #[test]
+    fn value_only_prefers_a_larger_chip_over_a_cheap_kill() {
+        let mut world = fixture();
+        let rocket = unit(&mut world, 1, UnitType::Rockets, (0, 0), 100);
+        let range = world.get::<UnitStats>(rocket).unwrap().min_range as usize;
+        let gun = unit(&mut world, 2, UnitType::HeavySpGun, (range, 0), 100);
+        let infantry = unit(&mut world, 2, UnitType::Infantry, (0, range), 100);
+        let all = units(&world, &HashSet::default());
+        let find = |e: Entity| all.iter().find(|u| u.entity == e).unwrap();
+        let minimum = indirect_base(&world, find(rocket), find(infantry));
+        world.get_mut::<Health>(infantry).unwrap().current = minimum;
+
+        let all = units(&world, &HashSet::default());
+        let occupied = occupancy(all.iter());
+        let target = |ranking| {
+            best_shot_detail(&world, PlayerId(1), &all, &[], &occupied, ranking)
+                .map(|choice| choice.target)
+        };
+        assert_eq!(target(ShotRanking::KillsFirst), Some(infantry));
+        assert_eq!(target(ShotRanking::ValueOnly), Some(gun));
     }
 
     /// 直接攻撃で倒しきれる敵にも、先に削ると仕上げ役が受ける反撃が減る分の価値がある。
@@ -867,6 +911,62 @@ mod tests {
                 &choice,
                 &all,
                 &occupancy(all.iter())
+            )
+            .is_none()
+        );
+    }
+
+    /// 移動力のある重自走砲も、動かずに撃てる敵がいれば間接射撃の撃ち手になる（通常経路の
+    /// 間接射撃の先撃ち）。隣の味方の歩兵が後から叩く敵を、先に削る。
+    #[test]
+    fn indirect_shot_uses_a_mobile_heavy_gun_that_has_not_moved() {
+        let mut world = fixture();
+        let gun = unit(&mut world, 1, UnitType::HeavySpGun, (0, 0), 100);
+        let range = world.get::<UnitStats>(gun).unwrap().min_range as usize;
+        let foe = unit(&mut world, 2, UnitType::Infantry, (range, 0), 100);
+        unit(&mut world, 1, UnitType::Infantry, (range + 1, 0), 100);
+
+        let action = super::super::decide_indirect_shot(
+            &world,
+            PlayerId(1),
+            &HashSet::default(),
+            &HashMap::default(),
+            ShotRanking::KillsFirst,
+        );
+        assert!(
+            matches!(action, Some((shooter, AiCommand::Attack { target_entity, target_pos }))
+                if shooter == gun && target_entity == foe && target_pos == GridPosition { x: 0, y: 0 }),
+            "{action:?}"
+        );
+    }
+
+    /// 動いた後の間接部隊と、`skip` に入れた間接部隊（運搬が運び直す砲台など）は撃たない。
+    #[test]
+    fn indirect_shot_skips_moved_and_held_shooters() {
+        let mut world = fixture();
+        let gun = unit(&mut world, 1, UnitType::HeavySpGun, (0, 0), 100);
+        let range = world.get::<UnitStats>(gun).unwrap().min_range as usize;
+        unit(&mut world, 2, UnitType::Infantry, (range, 0), 100);
+
+        let held = HashSet::from_iter([gun]);
+        assert!(
+            super::super::decide_indirect_shot(
+                &world,
+                PlayerId(1),
+                &held,
+                &HashMap::default(),
+                ShotRanking::KillsFirst
+            )
+            .is_none()
+        );
+        world.get_mut::<HasMoved>(gun).unwrap().0 = true;
+        assert!(
+            super::super::decide_indirect_shot(
+                &world,
+                PlayerId(1),
+                &HashSet::default(),
+                &HashMap::default(),
+                ShotRanking::KillsFirst
             )
             .is_none()
         );

@@ -7,7 +7,16 @@
 //!    行動済みの解除）から、両軍のAIで `BRANCH_TURNS` ラウンドだけ対局を進める。
 //! 3. 各ラウンドの終わりの盤面を、対局ログの `strategic_history` と同じ形で `BRANCH_OUT` に書く。
 //!
+//! `BRANCH_FROM=1` なら、ログの盤面は使わず、マップの初期盤面から対局の初めを進める
+//! （生産の固定と組み合わせ、生産を人間の購入に揃えて動かし方だけを比べる通し対局になる）。
+//!
 //! 弾薬・燃料はログに無いので満タンで置く。輸送中の部隊は輸送車に積んだ状態で置く。
+//!
+//! 生産の固定（任意）: `BRANCH_FORCED_PURCHASES` に購入の一覧（JSON の配列。各要素は
+//! `{"turn", "player", "unit_type"（英語名）, "x", "y"}`）、`BRANCH_FORCED_PLAYERS` に固定する側
+//! （例 `1,2`。既定は両方）を渡すと、その側は AI 自身の生産判断の代わりに、一覧の購入だけを
+//! 手番の終わりに出す（`engine::ai::production::forced`）。指定の施設が埋まっていれば、
+//! 同じ側の施設のうち近い所で作る。
 //!
 //! 使い方:
 //! BRANCH_LOG=.../seed1.json BRANCH_FROM=10 BRANCH_TURNS=8 BRANCH_OUT=/tmp/x.json \
@@ -15,6 +24,7 @@
 use bevy_ecs::prelude::*;
 use engine::ai::ai_version::{AiVersion, PlayerAiSettings};
 use engine::ai::execute_ai_turn;
+use engine::ai::production::forced::{ForcedProduction, ForcedPurchase};
 use engine::components::*;
 use engine::resources::master_data::MasterDataRegistry;
 use engine::resources::*;
@@ -252,6 +262,33 @@ fn snapshot_json(world: &mut World, md: &MasterDataRegistry, round: u32) -> serd
     serde_json::json!({"turn": round, "units": units, "properties": properties})
 }
 
+/// `BRANCH_FORCED_PURCHASES` の購入の一覧と、`BRANCH_FORCED_PLAYERS` の固定する側。
+fn forced_production() -> Option<ForcedProduction> {
+    let path = std::env::var("BRANCH_FORCED_PURCHASES").ok()?;
+    let list: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let purchases = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| ForcedPurchase {
+            turn: item["turn"].as_u64().unwrap() as u32,
+            player: PlayerId(item["player"].as_u64().unwrap() as u32),
+            unit_type: serde_json::from_value(item["unit_type"].clone()).unwrap(),
+            site: (
+                item["x"].as_u64().unwrap() as usize,
+                item["y"].as_u64().unwrap() as usize,
+            ),
+        })
+        .collect();
+    let players = std::env::var("BRANCH_FORCED_PLAYERS")
+        .unwrap_or_else(|_| "1,2".into())
+        .split(',')
+        .filter_map(|id| id.trim().parse().ok().map(PlayerId))
+        .collect();
+    Some(ForcedProduction { players, purchases })
+}
+
 #[test]
 #[ignore]
 fn branch_sim() {
@@ -325,18 +362,22 @@ fn branch_sim() {
     }
 
     // 2. ラウンド from-1 の終わりの盤面から、両軍で対局を進める。
-    let start = snapshot_at(from - 1).expect("出発点の盤面がログにない");
-    place_snapshot(&mut world, &md, start, &mut entities);
-    place_funds(&mut world, &metrics, from - 1);
-    {
-        let last = world.resource::<Players>().0.len() - 1;
-        let mut state = world.resource_mut::<MatchState>();
-        state.current_turn_number = TurnNumber(from - 1);
-        state.active_player_index = PlayerIndex(last);
-        state.current_phase = Phase::EndTurn;
-        state.game_over = None;
+    //    BRANCH_FROM=1 は対局の初めから: ログの盤面は置かず、マップの初期盤面
+    //    （初期化で手番 1 の開始処理まで済んでいる）のまま進める。
+    if from > 1 {
+        let start = snapshot_at(from - 1).expect("出発点の盤面がログにない");
+        place_snapshot(&mut world, &md, start, &mut entities);
+        place_funds(&mut world, &metrics, from - 1);
+        {
+            let last = world.resource::<Players>().0.len() - 1;
+            let mut state = world.resource_mut::<MatchState>();
+            state.current_turn_number = TurnNumber(from - 1);
+            state.active_player_index = PlayerIndex(last);
+            state.current_phase = Phase::EndTurn;
+            state.game_over = None;
+        }
+        engine::systems::turn_management::advance_next_phase(&mut world);
     }
-    engine::systems::turn_management::advance_next_phase(&mut world);
     schedule.run(&mut world);
 
     let mut rounds = vec![snapshot_json(&mut world, &md, from - 1)];
@@ -345,6 +386,10 @@ fn branch_sim() {
         .resource::<Events<engine::events::UnitAttackedEvent>>()
         .get_cursor();
     let mut attacks = Vec::new();
+    // 生産を固定する（分岐本番だけ。記憶を温めた手番の生産は盤面ごと上書きされるので関係しない）
+    if let Some(forced) = forced_production() {
+        world.insert_resource(forced);
+    }
     // ここから先が分岐本番（標準エラーの診断行を、記憶を温めた手番の分と分けて読めるように）
     eprintln!("BRANCH start round {from}");
     loop {
@@ -361,14 +406,33 @@ fn branch_sim() {
             break;
         }
         for _ in 0..400 {
-            // 撃破されたunitは消えるので、兵種は命令の前に控えておく
+            // 撃破されたunitは消えるので、兵種と位置は命令の前に控えておく
             let types = world
                 .query::<(Entity, &UnitStats)>()
                 .iter(&world)
                 .map(|(entity, stats)| (entity, stats.unit_type))
                 .collect::<HashMap<_, _>>();
+            let positions_before = world
+                .query::<(Entity, &GridPosition)>()
+                .iter(&world)
+                .map(|(entity, position)| (entity, (position.x, position.y)))
+                .collect::<HashMap<_, _>>();
             let action = execute_ai_turn(&mut world, active);
             schedule.run(&mut world);
+            // 攻撃した場所（命令の後の位置。撃破されていれば命令の前の位置）と、その地形
+            let positions_after = world
+                .query::<(Entity, &GridPosition)>()
+                .iter(&world)
+                .map(|(entity, position)| (entity, (position.x, position.y)))
+                .collect::<HashMap<_, _>>();
+            let place = |entity: Entity| {
+                let (x, y) = positions_after
+                    .get(&entity)
+                    .or_else(|| positions_before.get(&entity))
+                    .copied()?;
+                let terrain = world.resource::<Map>().get_terrain(x, y)?;
+                Some(serde_json::json!([x, y, format!("{terrain:?}")]))
+            };
             let events = world.resource::<Events<engine::events::UnitAttackedEvent>>();
             for event in attack_cursor.read(events) {
                 let type_of = |entity: Entity| {
@@ -388,6 +452,10 @@ fn branch_sim() {
                     "defender_hp_before": event.defender_hp_before,
                     "defender_hp_after": event.defender_hp_after,
                     "counter_damage_dealt": event.counter_damage_dealt,
+                    "attacker_hp_before": event.attacker_hp_before,
+                    "attacker_hp_after": event.attacker_hp_after,
+                    "attacker_at": place(event.attacker),
+                    "defender_at": place(event.defender),
                 }));
             }
             if action.is_none() {

@@ -42,7 +42,12 @@ pub(super) fn execute_turn(world: &mut World, player_id: PlayerId) -> Option<Str
         }
         return Some(text);
     }
-    if let Some(command) = super::production::decide_production(world, player_id) {
+    // 生産を固定した側（調査用）は、指定の購入だけを出す
+    let decided = match crate::ai::production::forced::next_command(world, player_id) {
+        Some(forced) => forced,
+        None => super::production::decide_production(world, player_id),
+    };
+    if let Some(command) = decided {
         let text = format!("{:?}", command);
         super::unit_record::reserve_production_record(world, &command);
         world

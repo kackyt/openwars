@@ -91,34 +91,39 @@ def gun_in_branch(start_units, gun, F):
     return cands[0]['unit_id']
 
 
-HUMAN = human_attacks()
-KEYS = ['shots', 'heavy', 'damage', 'value', 'kills', 'all_heavy']
-for tag in sys.argv[1:]:
-    tot_ai = collections.Counter(); tot_h = collections.Counter(); n_seeds = set()
-    print(f'== {tag}（AI は seed 平均、人間は実際の 1 局）')
-    print(f'   {"運搬":<14}{"窓":<9}' + ''.join(f'{k:>18}' for k in
-          ['射撃 AI/人間', '中重 AI/人間', 'ダメージ AI/人間', '価値(千) AI/人間', '撃破 AI/人間', '全砲台の中重 AI/人間']))
-    for gun, F, dr, hdrop in TRIPS:
-        hi = min(dr + EXTRA, 34)
-        ai = collections.Counter(); n = 0
-        for path in sorted(glob.glob(f'.tmp/art20/{tag}_s*/g{gun}_f{F}/seed0.json')):
-            res = json.load(open(path))['results'][0]
-            if 'attacks' not in res:
+def main():
+    human = human_attacks()
+    KEYS = ['shots', 'heavy', 'damage', 'value', 'kills', 'all_heavy']
+    for tag in sys.argv[1:]:
+        tot_ai = collections.Counter(); tot_h = collections.Counter(); n_seeds = set()
+        print(f'== {tag}（AI は seed 平均、人間は実際の 1 局）')
+        print(f'   {"運搬":<14}{"窓":<9}' + ''.join(f'{k:>18}' for k in
+              ['射撃 AI/人間', '中重 AI/人間', 'ダメージ AI/人間', '価値(千) AI/人間', '撃破 AI/人間', '全砲台の中重 AI/人間']))
+        for gun, F, dr, hdrop in TRIPS:
+            hi = min(dr + EXTRA, 34)
+            ai = collections.Counter(); n = 0
+            for path in sorted(glob.glob(f'.tmp/art20/{tag}_s*/g{gun}_f{F}/seed0.json')):
+                res = json.load(open(path))['results'][0]
+                if 'attacks' not in res:
+                    continue
+                g = gun_in_branch(res['strategic_history'][0]['units'], gun, F)
+                rows = [(a['round'], a['attacker'], a['attacker_type'], a['defender_type'], a['damage_dealt'],
+                         a['defender_hp_after'] == 0) for a in res['attacks'] if a['player'] == 2]
+                ai += stats(rows, g, F, hi); n += 1
+                n_seeds.add(path.split('/')[2])
+            if n == 0:
                 continue
-            g = gun_in_branch(res['strategic_history'][0]['units'], gun, F)
-            rows = [(a['round'], a['attacker'], a['attacker_type'], a['defender_type'], a['damage_dealt'],
-                     a['defender_hp_after'] == 0) for a in res['attacks'] if a['player'] == 2]
-            ai += stats(rows, g, F, hi); n += 1
-            n_seeds.add(path.split('/')[2])
-        if n == 0:
-            continue
-        h = stats(HUMAN, gun, F, hi)
-        tot_h += h
-        for k in KEYS:
-            tot_ai[k] += ai[k] / n
-        cells = ''.join(f'{ai[k] / n / (1000 if k == "value" else 1):>9.1f}/{h[k] / (1000 if k == "value" else 1):<8.1f}'
-                        for k in KEYS)
-        print(f'   gun{gun} R{F}〜{dr:<5}R{F}-{hi:<5}' + cells)
-    print(f'   {"合計":<23}' + ''.join(
-        f'{tot_ai[k] / (1000 if k == "value" else 1):>9.1f}/{tot_h[k] / (1000 if k == "value" else 1):<8.1f}' for k in KEYS))
-    print('   注: 窓が重なる運搬（同じラウンドに複数の砲台を運ぶ）があるので、全砲台の中重の合計は重複して数えている')
+            h = stats(human, gun, F, hi)
+            tot_h += h
+            for k in KEYS:
+                tot_ai[k] += ai[k] / n
+            cells = ''.join(f'{ai[k] / n / (1000 if k == "value" else 1):>9.1f}/{h[k] / (1000 if k == "value" else 1):<8.1f}'
+                            for k in KEYS)
+            print(f'   gun{gun} R{F}〜{dr:<5}R{F}-{hi:<5}' + cells)
+        print(f'   {"合計":<23}' + ''.join(
+            f'{tot_ai[k] / (1000 if k == "value" else 1):>9.1f}/{tot_h[k] / (1000 if k == "value" else 1):<8.1f}' for k in KEYS))
+        print('   注: 窓が重なる運搬（同じラウンドに複数の砲台を運ぶ）があるので、全砲台の中重の合計は重複して数えている')
+
+
+if __name__ == '__main__':
+    main()

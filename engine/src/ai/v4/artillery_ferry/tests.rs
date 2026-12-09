@@ -738,13 +738,18 @@ fn defending_gun_beyond_range_of_its_post_returns() {
 #[test]
 fn truck_does_not_drop_the_gun_on_an_own_factory() {
     let mut world = line_world();
-    // x=8 は自軍の工場。重自走砲(x=2)を射程の端から撃てる位置だが、工場の上に据わると
-    // その工場で生産できなくなるので降ろさない。
+    // x=8 は自軍の工場（x=9 の自軍の首都から生産範囲の内側）。重自走砲(x=2)を射程の端から撃てる
+    // 位置だが、工場の上に据わるとその工場で生産できなくなるので降ろさない。
     world
         .resource_mut::<Map>()
         .set_terrain(8, 0, Terrain::Factory)
         .unwrap();
     property(&mut world, 1, 8, 0);
+    world
+        .resource_mut::<Map>()
+        .set_terrain(9, 0, Terrain::Capital)
+        .unwrap();
+    property(&mut world, 1, 9, 0);
     let truck = spawn(&mut world, 1, UnitType::SupplyTruck, 12, 0);
     load(&mut world, truck, UnitType::Artillery, 1);
     spawn(&mut world, 2, UnitType::HeavySpGun, 2, 0);
@@ -757,6 +762,33 @@ fn truck_does_not_drop_the_gun_on_an_own_factory() {
             AiCommand::Drop { cargo_drop_pos, .. } if cargo_drop_pos == GridPosition { x: 8, y: 0 }
         ),
         "工場の上へ降ろしてはいけない: {command:?}"
+    );
+}
+
+#[test]
+fn truck_drops_the_gun_on_an_own_city_outside_the_production_range() {
+    let mut world = line_world();
+    // x=8 は自軍の都市だが、自軍の首都(x=15)から生産範囲（3 マス）の外なので生産はできない。
+    // 生産を塞がないので、射程の端から重自走砲(x=2)を撃てるこの都市へ降ろしてよい
+    // （都市の上なら手番の初めに修理・補給が効く）。
+    world
+        .resource_mut::<Map>()
+        .set_terrain(8, 0, Terrain::City)
+        .unwrap();
+    property(&mut world, 1, 8, 0);
+    let truck = spawn(&mut world, 1, UnitType::SupplyTruck, 12, 0);
+    let gun = load(&mut world, truck, UnitType::Artillery, 1);
+    spawn(&mut world, 2, UnitType::HeavySpGun, 2, 0);
+
+    let (entity, command) = decide(&mut world).unwrap();
+    assert_eq!(entity, truck);
+    assert!(
+        matches!(
+            command,
+            AiCommand::Drop { cargo_drop_pos, cargo_entity, .. }
+                if cargo_drop_pos == GridPosition { x: 8, y: 0 } && cargo_entity == gun
+        ),
+        "生産範囲の外の都市へ降ろすはず: {command:?}"
     );
 }
 
@@ -1762,4 +1794,178 @@ fn foot_plan_gun_left_behind_the_front_boards_to_move_up() {
         matches!(command, AiCommand::Load { transport_entity, .. } if transport_entity == truck),
         "{command:?}"
     );
+}
+
+/// 隣の補給輸送車が補給できる砲台は、補給が済むまで先撃ちの撃ち手にしない（補給は未行動の部隊にしか
+/// できないので、先に撃つと補給できなくなる）。弾が満タンなら止めない。
+#[test]
+fn gun_that_the_adjacent_truck_can_resupply_is_held_from_firing_first() {
+    let mut world = line_world();
+    spawn(&mut world, 1, UnitType::SupplyTruck, 9, 0);
+    let gun = spawn(&mut world, 1, UnitType::Artillery, 8, 0);
+    spawn(&mut world, 2, UnitType::HeavySpGun, 2, 0);
+    assert!(!indirect_fire_holds(&mut world, PlayerId(1), &HashSet::default()).contains(&gun));
+
+    world.get_mut::<crate::components::Ammo>(gun).unwrap().ammo1 = 1;
+    assert!(indirect_fire_holds(&mut world, PlayerId(1), &HashSet::default()).contains(&gun));
+}
+
+/// 補給の必要がある重自走砲は、この手番に隣へ来られる補給輸送車が居れば補給を待つ。
+/// 届かない補給輸送車しか居なければ止めない。
+#[test]
+fn heavy_gun_waits_for_a_truck_that_can_reach_it_this_turn() {
+    let reach_world = |truck_x: usize| {
+        let mut world = line_world();
+        let gun = spawn(&mut world, 1, UnitType::HeavySpGun, 4, 0);
+        world
+            .get_mut::<crate::components::Fuel>(gun)
+            .unwrap()
+            .current = 1;
+        spawn(&mut world, 1, UnitType::SupplyTruck, truck_x, 0);
+        (world, gun)
+    };
+    let (mut near, gun) = reach_world(7);
+    assert!(indirect_fire_holds(&mut near, PlayerId(1), &HashSet::default()).contains(&gun));
+
+    let (mut far, gun) = reach_world(15);
+    let truck_move = MasterDataRegistry::load()
+        .unwrap()
+        .create_unit_stats(&UnitName(UnitType::SupplyTruck.as_str().to_owned()))
+        .unwrap()
+        .max_movement as usize;
+    assert!(15 - 4 > truck_move + 1, "補給輸送車は隣まで届かない");
+    assert!(!indirect_fire_holds(&mut far, PlayerId(1), &HashSet::default()).contains(&gun));
+}
+
+/// 北と南の 2 本の道の盤面。左の (0,2) が敵首都、右の (14,2) が自軍首都で、間は海。
+/// 北の道 (6,0) と南の道 (4,4) に前衛（自軍の戦車）が居て、それぞれ 2 マス先に敵の戦車が居る。
+/// 砲台を積んだ輸送車は北の道の (12,0) に居て、北の前衛の方が近い。
+fn two_road_world() -> (World, Entity) {
+    let mut world = naval_world(&[
+        "...............",
+        "..~~~~~~~~~~~..",
+        "H.~~~~~~~~~~~.H",
+        "..~~~~~~~~~~~..",
+        "...............",
+    ]);
+    world.insert_resource(foot_plan::FerryFootPlanSwitch(true));
+    property(&mut world, 2, 0, 2);
+    property(&mut world, 1, 14, 2);
+    spawn(&mut world, 2, UnitType::Tank, 4, 0);
+    spawn(&mut world, 1, UnitType::Tank, 6, 0);
+    spawn(&mut world, 2, UnitType::Tank, 2, 4);
+    spawn(&mut world, 1, UnitType::Tank, 4, 4);
+    let truck = spawn(&mut world, 1, UnitType::SupplyTruck, 12, 0);
+    load(&mut world, truck, UnitType::Artillery, 1);
+    (world, truck)
+}
+
+/// 方面の起点（最初に選んだ迎え撃つ要衝）を入れる。
+fn preset_route_anchor(world: &mut World, cell: (usize, usize)) {
+    world
+        .get_resource_or_insert_with(FerryFootPlans::default)
+        .anchors
+        .insert(PlayerId(1), cell);
+}
+
+#[test]
+fn foot_plan_without_a_sector_heads_for_the_nearest_front() {
+    // 方面の起点が無ければ、従来どおり近い北の前線へ運ぶ（次のテストの対照）。
+    let (mut world, truck) = two_road_world();
+    let _ = decide(&mut world);
+    let plan = foot_plan_of(&world, truck).unwrap();
+    assert!(plan.1 <= 1, "{plan:?}");
+}
+
+#[test]
+fn foot_plan_does_not_carry_the_gun_to_a_front_off_its_sector() {
+    // 方面の起点が南の道 (8,4) なら、北の道の前線は帯の外（迂回 14）。近くても北へは運ばず、
+    // 南の道の前衛の所へ運ぶ。
+    let (mut world, truck) = two_road_world();
+    preset_route_anchor(&mut world, (8, 4));
+    let decision = decide(&mut world);
+    let plan = foot_plan_of(&world, truck).unwrap();
+    assert!(plan.1 >= 3, "{plan:?}");
+    if let Some((entity, AiCommand::Wait { target_pos })) = decision
+        && entity == truck
+    {
+        assert!(target_pos.y >= 1, "北の道を進まない: {target_pos:?}");
+    }
+}
+
+#[test]
+fn first_intercept_site_becomes_the_sector_anchor() {
+    // 前線ができる前（前衛が居ない）に選んだ迎え撃つ要衝を、方面の起点として持ち続ける。
+    let mut world = naval_world(&["...............", "H.............H", "..............."]);
+    world.insert_resource(foot_plan::FerryFootPlanSwitch(true));
+    property(&mut world, 2, 0, 1);
+    property(&mut world, 1, 14, 1);
+    spawn(&mut world, 2, UnitType::Tank, 2, 1);
+    spawn(&mut world, 1, UnitType::Infantry, 12, 0);
+    let truck = spawn(&mut world, 1, UnitType::SupplyTruck, 13, 2);
+    load(&mut world, truck, UnitType::Artillery, 1);
+    let _ = decide(&mut world);
+    let anchor = world
+        .resource::<FerryFootPlans>()
+        .anchors
+        .get(&PlayerId(1))
+        .copied();
+    assert!(anchor.is_some(), "迎え撃つ要衝を方面の起点にするはず");
+}
+
+#[test]
+fn foot_plan_sector_follows_the_main_attack_of_the_route_posture() {
+    // 配分案の主攻の集結点が南の道 (8,4) なら、部隊と同じく南の道の前衛の所へ運ぶ
+    // （北の前線の方が近くても運ばない）。
+    let (mut world, truck) = two_road_world();
+    set_route_posture(
+        &mut world,
+        GridPosition { x: 8, y: 4 },
+        GridPosition { x: 13, y: 0 },
+    );
+    let _ = decide(&mut world);
+    let plan = foot_plan_of(&world, truck).unwrap();
+    assert!(plan.1 >= 3, "{plan:?}");
+}
+
+/// 守りの砲台の盤面: 二本道の盤面の南の道に前線があり、自陣の (13,2) に砲台が据わっていて、
+/// 隣の (13,3) に空の輸送車が居る。配分案の守りの要衝は `defend`。
+fn defense_gun_world(defend: GridPosition) -> (World, Entity) {
+    let mut world = naval_world(&[
+        "...............",
+        "..~~~~~~~~~~~..",
+        "H.~~~~~~~~~~~.H",
+        "..~~~~~~~~~~~..",
+        "...............",
+    ]);
+    world.insert_resource(foot_plan::FerryFootPlanSwitch(true));
+    property(&mut world, 2, 0, 2);
+    property(&mut world, 1, 14, 2);
+    spawn(&mut world, 2, UnitType::Tank, 2, 4);
+    spawn(&mut world, 1, UnitType::Tank, 4, 4);
+    let gun = spawn(&mut world, 1, UnitType::Artillery, 13, 2);
+    spawn(&mut world, 1, UnitType::SupplyTruck, 13, 3);
+    set_route_posture(&mut world, GridPosition { x: 8, y: 4 }, defend);
+    (world, gun)
+}
+
+/// 砲台が輸送車に乗る命令か。
+fn boards(decision: &Option<(Entity, AiCommand)>, gun: Entity) -> bool {
+    matches!(decision, Some((entity, AiCommand::Load { .. })) if *entity == gun)
+}
+
+#[test]
+fn gun_covering_a_defended_key_point_stays_instead_of_going_to_the_front() {
+    // 守りの要衝 (13,0) は砲台から 2 マス（射程の中）。前線へ運ばず、その場で守る。
+    let (mut world, gun) = defense_gun_world(GridPosition { x: 13, y: 0 });
+    let decision = decide(&mut world);
+    assert!(!boards(&decision, gun), "{decision:?}");
+}
+
+#[test]
+fn gun_out_of_range_of_the_defended_key_point_is_carried_to_the_front() {
+    // 守りの要衝 (8,0) は砲台から 7 マス（射程の外）。守りに残さず、前線へ運ぶ（前のテストの対照）。
+    let (mut world, gun) = defense_gun_world(GridPosition { x: 8, y: 0 });
+    let decision = decide(&mut world);
+    assert!(boards(&decision, gun), "{decision:?}");
 }

@@ -4,6 +4,8 @@ pub mod allocation;
 pub mod commit;
 /// 生産要求の台帳（未充足Outcomeと理由）。
 pub mod demand;
+/// 生産の固定（調査用。対局ログの購入を AI の生産の代わりに出す）。
+pub mod forced;
 
 use super::strategy::GamePhase;
 use crate::ai::demand::{

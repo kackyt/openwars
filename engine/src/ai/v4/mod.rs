@@ -25,6 +25,8 @@ pub mod deployment;
 pub(crate) mod field_resupply;
 pub(crate) mod forming_capture;
 pub(crate) mod ground_lift;
+pub(crate) mod gun_guard;
+pub(crate) mod gun_turn_diag;
 pub(crate) mod hold_line;
 pub use hold_line::hold_line_diagnostics_for_player;
 pub mod logistics_plan;
@@ -95,7 +97,7 @@ use trace::{
 
 use candidate::*;
 use operation_builder::*;
-pub use production_entry::decide_production_v4;
+pub use production_entry::{decide_production_v4, refresh_route_posture_for_forced_production};
 use production_model::*;
 
 use slot_demand::*;

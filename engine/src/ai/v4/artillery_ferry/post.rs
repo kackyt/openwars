@@ -8,8 +8,11 @@
 //! - 前衛の足元の運搬（`foot_plan`）: 前線。降ろし先を前衛の位置で決めるので、受け持ちも前衛で決める。
 //!   - 範囲: 前衛から射程以内で、近くの前衛より敵の首都に近くないマス（前衛の盾の後ろを射程まで広げたもの）。
 //!   - 向かう先: 積んでいれば輸送車の行き先、据わっていれば砲台の入れる最寄りの前衛のマス。
-//!   - 前線ができる前（前衛が居ない）: 砲台を運ぶ輸送車から見た迎え撃つ要衝（`intercept_site`）から
-//!     射程＋余裕以内。
+//!   - 前線ができる前（方面の帯に前衛が居ない）: 砲台を運ぶ輸送車から見た迎え撃つ要衝（`sector_site`。
+//!     方面の帯の中の `intercept_site`、無ければ方面の起点）から射程＋余裕以内。
+//!   - 守り: 据わった所から進軍路の配分案の守りの要衝を射程に収める砲台は、その要衝を守る
+//!     （範囲は要衝から射程以内。前線へ運ばない）。
+//!   - 前衛は方面の帯（最初に選んだ迎え撃つ要衝から敵の首都への道）に居る部隊だけ（`vanguard`）。
 
 use super::{ArtilleryFerry, Cell, is_artillery_carrier, route_zone_radius};
 use crate::ai::context::board::BoardUnit;
@@ -84,6 +87,12 @@ impl ArtilleryFerry<'_> {
                     })
                 });
         }
+        if let Some(point) = self.defense_point(gun) {
+            return Some(GunPost {
+                kind: PostKind::Guard,
+                point,
+            });
+        }
         if !self.front_cells().is_empty() {
             return self.front_anchor(gun).map(|cell| GunPost {
                 kind: PostKind::Front,
@@ -109,11 +118,35 @@ impl ArtilleryFerry<'_> {
                 .get(&gun.entity)
                 .is_none_or(|point| self.distance(cell, *point) <= gun.stats.max_range);
         }
+        if let Some(point) = self.defense_point(gun) {
+            return self.distance(cell, point) <= gun.stats.max_range;
+        }
         if !self.front_cells().is_empty() {
             return self.behind_front_within(cell, gun.stats.max_range);
         }
         self.pre_front_site(gun)
             .is_none_or(|site| self.distance(cell, at(site)) <= route_zone_radius(&gun.stats))
+    }
+
+    /// 守りの砲台の受け持ち（前衛の足元の運搬）: 据わった所から進軍路の配分案の守りの要衝を
+    /// 射程に収めている砲台は、その要衝を守る（前線へ運ばない）。人間ログ（map_20 の P2）は、
+    /// 自軍首都の隣の工場 (21,15)・(20,15) で作った砲台 2 基を、東の守りとしてその場に据えたまま
+    /// 撃たせた（守りの要衝 (24,13) まで 5・6 マス）。西へ運んだ 5 基は (19,19) で作った（11 マス）。
+    fn defense_point(&self, gun: &BoardUnit) -> Option<GridPosition> {
+        if !self.defense_guns || !gun.is_deployed() {
+            return None;
+        }
+        self.defend_points
+            .iter()
+            .filter(|point| self.distance(Self::cell(gun.position), **point) <= gun.stats.max_range)
+            .min_by_key(|point| {
+                (
+                    self.distance(Self::cell(gun.position), **point),
+                    point.y,
+                    point.x,
+                )
+            })
+            .copied()
     }
 
     /// 前衛のマス（手番の判断ごとに 1 回だけ求める）。
@@ -190,7 +223,7 @@ impl ArtilleryFerry<'_> {
         if let Some(site) = self.intercept.borrow().get(&carrier.entity) {
             return *site;
         }
-        let site = self.intercept_site(carrier, gun);
+        let site = self.sector_site(carrier, gun);
         self.intercept.borrow_mut().insert(carrier.entity, site);
         site
     }

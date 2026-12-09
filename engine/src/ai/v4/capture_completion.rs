@@ -26,7 +26,7 @@ use std::collections::BTreeSet;
 
 pub(crate) mod air_corridor;
 pub(crate) mod clear_blockers;
-mod indirect_value;
+pub(crate) mod indirect_value;
 pub(crate) mod line_need;
 mod line_relief;
 pub(crate) mod safe_advance;
@@ -265,6 +265,72 @@ pub(crate) fn decide_holder_action(
     Some((entity, command))
 }
 
+/// 直接攻撃の部隊と、攻撃に使える到達マス。
+type DirectReach<'a> = (&'a UnitView, BTreeSet<(usize, usize)>);
+
+/// 自軍の直接攻撃の部隊ごとの、攻撃に使える到達マス。`entrants`（入線を後回しにした歩兵）は
+/// 入線先のマスからだけ攻撃に加わる。
+fn direct_reach<'a>(
+    world: &World,
+    player: PlayerId,
+    all: &'a [UnitView],
+    occupied: &HashMap<(usize, usize), OccupantInfo>,
+    entrants: &HashMap<Entity, GridPosition>,
+) -> Option<Vec<DirectReach<'a>>> {
+    let map = world.get_resource::<Map>()?;
+    let registry = world.get_resource::<MasterDataRegistry>()?;
+    Some(
+        all.iter()
+            .filter(|unit| {
+                unit.owner == player
+                    && unit.available
+                    && unit.stats.min_range <= 1
+                    && unit.stats.max_range >= 1
+            })
+            .map(|unit| match entrants.get(&unit.entity) {
+                Some(tile) => (unit, BTreeSet::from([(tile.x, tile.y)])),
+                None => (unit, reachable(map, registry, occupied, unit)),
+            })
+            .collect(),
+    )
+}
+
+/// 間接部隊（その場から撃てる砲台・重自走砲・ロケット砲など）の1発を、その射撃が生む価値
+/// （[`indirect_value`]: 与える損害と、後の直接攻撃で倒しやすくなる分・反撃が減る分）で選ぶ。
+/// 撃ち手が生産施設を塞いでいて撃つ価値が生産より小さければ、撃たずに施設を空ける移動を返す。
+/// `skip` の部隊は撃ち手にも直接攻撃の部隊にも数えない。`ranking` は撃ち手と標的の比べ方。
+/// 価値のある射撃がなければ None。
+pub(crate) fn decide_indirect_shot(
+    world: &World,
+    player: PlayerId,
+    skip: &HashSet<Entity>,
+    entrants: &HashMap<Entity, GridPosition>,
+    ranking: indirect_value::ShotRanking,
+) -> Option<(Entity, AiCommand)> {
+    let all = units(world, skip);
+    let occupied = occupancy(all.iter());
+    let directs = direct_reach(world, player, &all, &occupied, entrants)?;
+    let choice =
+        indirect_value::best_shot_detail(world, player, &all, &directs, &occupied, ranking)?;
+    if let Some(destination) =
+        indirect_value::vacate_for_production_if_needed(world, player, &choice, &all, &occupied)
+    {
+        return Some((
+            choice.shooter,
+            AiCommand::Wait {
+                target_pos: destination,
+            },
+        ));
+    }
+    Some((
+        choice.shooter,
+        AiCommand::Attack {
+            target_pos: choice.position,
+            target_entity: choice.target,
+        },
+    ))
+}
+
 /// 間接部隊の標的選び。1発が生む価値（与ダメージと、後の直接攻撃が受ける反撃の減り方）で
 /// 撃ち手と標的を選ぶ（[`indirect_value`]）。価値のある射撃がなければ、直接攻撃の部隊による削りへ進む。
 pub(crate) fn decide_softening_shot(
@@ -273,6 +339,16 @@ pub(crate) fn decide_softening_shot(
     skip: &HashSet<Entity>,
     plan: &LinePlan,
 ) -> Option<(Entity, AiCommand)> {
+    // 1発の価値が最大の射撃を撃つ。価値のある射撃がなければ直接攻撃の削りへ進む
+    if let Some(action) = decide_indirect_shot(
+        world,
+        player,
+        skip,
+        &plan.entrants,
+        indirect_value::ShotRanking::KillsFirst,
+    ) {
+        return Some(action);
+    }
     let map = world.get_resource::<Map>()?;
     let registry = world.get_resource::<MasterDataRegistry>()?;
     let chart = world.get_resource::<crate::resources::DamageChart>()?;
@@ -281,40 +357,7 @@ pub(crate) fn decide_softening_shot(
     // 入線を後回しにした歩兵は、入線先のマスからだけ攻撃に加わる
     let entrants = &plan.entrants;
     // 直接攻撃の部隊ごとの到達マス（この手番に 1 回だけ求める）
-    let directs = all
-        .iter()
-        .filter(|unit| {
-            unit.owner == player
-                && unit.available
-                && unit.stats.min_range <= 1
-                && unit.stats.max_range >= 1
-        })
-        .map(|unit| match entrants.get(&unit.entity) {
-            Some(tile) => (unit, BTreeSet::from([(tile.x, tile.y)])),
-            None => (unit, reachable(map, registry, &occupied, unit)),
-        })
-        .collect::<Vec<_>>();
-    // 1発の価値が最大の射撃を撃つ。価値のある射撃がなければ直接攻撃の削りへ進む
-    if let Some(choice) = indirect_value::best_shot_detail(world, player, &all, &directs, &occupied)
-    {
-        if let Some(destination) =
-            indirect_value::vacate_for_production_if_needed(world, player, &choice, &all, &occupied)
-        {
-            return Some((
-                choice.shooter,
-                AiCommand::Wait {
-                    target_pos: destination,
-                },
-            ));
-        }
-        return Some((
-            choice.shooter,
-            AiCommand::Attack {
-                target_pos: choice.position,
-                target_entity: choice.target,
-            },
-        ));
-    }
+    let directs = direct_reach(world, player, &all, &occupied, entrants)?;
     // 直接攻撃の部隊による削り: 陣地線の保持役が隣から仕上げられる敵を、倒しきれなくても削る。
     // 削りは有利な交換（与える損害 > 受ける反撃）に限る。弱った保持役は倒しきる攻撃だけに使う
     // （撃破する攻撃にも反撃は来るが、敵を残さないので次の敵手番の攻撃は減る）。

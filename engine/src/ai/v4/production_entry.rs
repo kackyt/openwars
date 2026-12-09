@@ -178,6 +178,62 @@ pub(in crate::ai::v4) fn commit_turn_production(
     issue_from_turn_plan(world, turn, turn_plan)
 }
 
+/// 遂行する進軍路の配分案を記録する（無ければ消す）。部隊の進軍路作戦と砲台の攻め・守りの
+/// 割り当てが、次の手番にこれを読む。
+fn remember_route_posture(
+    world: &mut World,
+    player_id: PlayerId,
+    turn: u32,
+    posture: Option<&crate::ai::v4::capital_route::force_demand::RoutePostureDecision>,
+) {
+    let memory = world.get_resource_or_insert_with(
+        crate::ai::v4::capital_route::force_demand::RoutePostureMemory::default,
+    );
+    match posture {
+        Some(decision) => {
+            if std::env::var_os("OPENWARS_CONCENTRATE_DEBUG").is_some() {
+                eprintln!(
+                    "ROUTE_ORDERS P{} T{} main={:?} orders={:?}",
+                    player_id.0, turn, decision.main, decision.orders
+                );
+            }
+            memory
+                .into_inner()
+                .by_player
+                .insert(player_id, decision.clone());
+        }
+        None => {
+            if memory.by_player.contains_key(&player_id) {
+                memory.into_inner().by_player.remove(&player_id);
+            }
+        }
+    }
+}
+
+/// 生産を固定した側（調査用）の手番の終わりに、進軍路の配分案だけを生産の判断と同じ走査で
+/// 求めて記録する。生産の判断を飛ばすと配分案が作られず、部隊（進軍路作戦・占領先）と砲台
+/// （攻め・守りの割り当て）が方面を持たなくなるため。購入は変えない。
+/// `OPENWARS_FORCED_ROUTE_POSTURE=0` で無効（固定した側は配分案を持たない、従来の評価条件）。
+pub fn refresh_route_posture_for_forced_production(world: &mut World, player_id: PlayerId) {
+    if std::env::var("OPENWARS_FORCED_ROUTE_POSTURE").is_ok_and(|value| value == "0") {
+        return;
+    }
+    if !crate::ai::resolve_player_ai_version(world, player_id).uses_operation_driven_production() {
+        return;
+    }
+    let policy = ProductionPolicy::for_current_path();
+    let turn = world
+        .get_resource::<crate::resources::MatchState>()
+        .map_or(0, |state| state.current_turn_number.0);
+    let prepared = strategy_pipeline::prepare_production_scan(world, player_id);
+    let queries = board_scan::BoardScanQueries::prepare(world);
+    let Some(scan) = BoardScan::collect(world, player_id, prepared.as_ref(), &queries, policy)
+    else {
+        return;
+    };
+    remember_route_posture(world, player_id, turn, scan.route_posture.as_ref());
+}
+
 /// V4 の生産意思決定エントリポイント。
 ///
 /// `decide_production` から `AiVersion::uses_operation_driven_production()` が
@@ -225,28 +281,7 @@ pub fn decide_production_v4(world: &mut World, player_id: PlayerId) -> Vec<Produ
     // 遂行する進軍路の配分案を、地域の状況が変わるまで持ち越す。比べる進軍路が無くなれば
     // 要衝の指示も消し、Squadへ古い要衝を渡さない。生産も攻めの進軍路の砲台を揃えるのに
     // 配分案を読むので、走査結果には残しておく。
-    let memory = world.get_resource_or_insert_with(
-        crate::ai::v4::capital_route::force_demand::RoutePostureMemory::default,
-    );
-    match &scan.route_posture {
-        Some(decision) => {
-            if std::env::var_os("OPENWARS_CONCENTRATE_DEBUG").is_some() {
-                eprintln!(
-                    "ROUTE_ORDERS P{} T{} main={:?} orders={:?}",
-                    player_id.0, turn, decision.main, decision.orders
-                );
-            }
-            memory
-                .into_inner()
-                .by_player
-                .insert(player_id, decision.clone());
-        }
-        None => {
-            if memory.by_player.contains_key(&player_id) {
-                memory.into_inner().by_player.remove(&player_id);
-            }
-        }
-    }
+    remember_route_posture(world, player_id, turn, scan.route_posture.as_ref());
     // 敵の初期配置は学習せず、前回走査後に現れた実Entityだけで次手番を予測する。
     let enemy_production_forecast = if policy.reports_property_control() {
         enemy_forecast::observe_enemy_production(world, player_id, turn, &scan)

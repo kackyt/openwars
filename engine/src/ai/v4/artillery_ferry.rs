@@ -280,6 +280,30 @@ pub(crate) fn decide_artillery_ferry(
     decision
 }
 
+/// 運搬より先に間接射撃を決める層が、今は撃たせない間接部隊。
+///
+/// - 受け持ちの範囲の外にあり、撃たずに範囲へ運び直す砲台（[`ArtilleryFerry::leaves_zone`]）。
+///   運搬の判断と食い違わないようにする。
+/// - この手番に補給を受けられる間接部隊（[`ArtilleryFerry::awaits_supply_before_firing`]）。補給は
+///   未行動の部隊にしかできない（`systems::supply`）ので、先に撃たせると補給できなくなる。補給が
+///   済むか、補給役がほかの行動をすれば、次の判断で撃たせる。
+pub(crate) fn indirect_fire_holds(
+    world: &mut World,
+    player_id: PlayerId,
+    skip: &HashSet<Entity>,
+) -> HashSet<Entity> {
+    with_ferry(world, player_id, skip, false, |ferry| {
+        ferry
+            .own()
+            .filter(|unit| {
+                (is_ferried_gun(&unit.stats) && ferry.leaves_zone(unit))
+                    || ferry.awaits_supply_before_firing(unit)
+            })
+            .map(|unit| unit.entity)
+            .collect()
+    })
+}
+
 /// 運搬の判断に必要な盤面と経路情報を構築して共有する。
 /// `persist` なら、決めた行き先と保留した輸送車を World に書き戻す（読むだけの呼び出しは false）。
 fn with_ferry<R>(
@@ -294,6 +318,28 @@ fn with_ferry<R>(
         .map_or(0, |state| state.current_turn_number.0);
     let routes = update_gun_routes(world, player_id, turn);
     let guards = guard_posts(world, player_id, &routes);
+    if persist && drop_diagnostics_enabled() {
+        // 診断: 砲台ごとの攻めの要衝・守り場所（手番ごとに 1 回）
+        thread_local! {
+            static SHOWN: RefCell<HashSet<(u32, u32)>> = RefCell::new(HashSet::default());
+        }
+        if SHOWN.with(|shown| shown.borrow_mut().insert((turn, player_id.0))) {
+            let mut attack = routes
+                .iter()
+                .map(|(gun, point)| (gun.to_bits(), point.x, point.y))
+                .collect::<Vec<_>>();
+            attack.sort_unstable();
+            let mut defend = guards
+                .iter()
+                .map(|(gun, point)| (gun.to_bits(), point.x, point.y))
+                .collect::<Vec<_>>();
+            defend.sort_unstable();
+            eprintln!(
+                "FERRY-ROUTES T{turn} P{} attack={attack:?} defend={defend:?}",
+                player_id.0
+            );
+        }
+    }
     let board = PlayerBoard::observe(world, player_id);
     let chart = world
         .get_resource::<DamageChart>()
@@ -332,6 +378,33 @@ fn with_ferry<R>(
         .get_resource::<FerryFootPlans>()
         .and_then(|plans| plans.plans.get(&player_id).cloned())
         .unwrap_or_default();
+    // 進軍路の配分案: 主攻の集結点（砲台の方面の起点）と、守りの要衝。
+    let posture = world
+        .get_resource::<crate::ai::v4::capital_route::force_demand::RoutePostureMemory>()
+        .and_then(|memory| memory.by_player.get(&player_id));
+    let attack_staging = posture.and_then(|decision| {
+        decision
+            .orders
+            .iter()
+            .find(|order| !order.defend && Some(order.key_point) == decision.main)
+            .map(|order| (order.staging.x, order.staging.y))
+    });
+    let defend_points = posture
+        .map(|decision| {
+            decision
+                .orders
+                .iter()
+                .filter(|order| order.defend)
+                .map(|order| order.key_point)
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    // 方面の起点は、配分案があれば主攻の集結点（部隊と同じ方面）、無ければ最初に選んだ迎え撃つ要衝。
+    let route_anchor = attack_staging.or_else(|| {
+        world
+            .get_resource::<FerryFootPlans>()
+            .and_then(|plans| plans.anchors.get(&player_id).copied())
+    });
     let final_pass = foot_plan::is_final_pass(world, player_id, turn);
     let ferry = ArtilleryFerry {
         board: &board,
@@ -346,6 +419,11 @@ fn with_ferry<R>(
         committed_resupply: &committed_resupply,
         capital_costs: &capital_costs,
         foot_plans: RefCell::new(foot_plans),
+        route_anchor: std::cell::Cell::new(route_anchor),
+        band_costs: OnceCell::new(),
+        route_band: foot_plan::route_band_enabled(),
+        defend_points,
+        defense_guns: foot_plan::defense_guns_enabled(),
         deferred: RefCell::new(HashSet::default()),
         reserved_sites: RefCell::new(HashSet::default()),
         final_pass,
@@ -357,14 +435,16 @@ fn with_ferry<R>(
     if persist && foot_plan {
         let ArtilleryFerry {
             foot_plans,
+            route_anchor,
             deferred,
             reserved_sites,
             ..
         } = ferry;
-        world
-            .get_resource_or_insert_with(FerryFootPlans::default)
-            .plans
-            .insert(player_id, foot_plans.into_inner());
+        let mut stored = world.get_resource_or_insert_with(FerryFootPlans::default);
+        stored.plans.insert(player_id, foot_plans.into_inner());
+        if let Some(anchor) = route_anchor.get() {
+            stored.anchors.insert(player_id, anchor);
+        }
         let mut state = world.get_resource_or_insert_with(FerryDeferred::default);
         if state.player_id != Some(player_id) || state.turn != turn {
             state.final_pass = false;
@@ -807,6 +887,17 @@ struct ArtilleryFerry<'a> {
     capital_costs: &'a HashMap<Cell, u32>,
     /// 輸送車ごとに決めた行き先（前衛の足元を行き先にする運搬）。
     foot_plans: RefCell<HashMap<Entity, Cell>>,
+    /// 方面の起点（最初に選んだ迎え撃つ要衝）。前線ができた後は、ここから敵の首都への道の帯
+    /// （迂回 `ROUTE_BAND_DETOUR` 以内）の前衛と行き先だけを使う。
+    route_anchor: std::cell::Cell<Option<Cell>>,
+    /// 方面の起点から各マスへの輸送車の移動コスト（部隊は無視。要るときに 1 回だけ求める）。
+    band_costs: OnceCell<HashMap<Cell, u32>>,
+    /// 方面の帯で前衛と行き先を絞るか（`OPENWARS_FERRY_ROUTE_BAND`、既定は有効）。
+    route_band: bool,
+    /// 進軍路の配分案の守りの要衝。
+    defend_points: Vec<GridPosition>,
+    /// 守りの要衝を射程に収めて据わった砲台を、守りに残すか（`OPENWARS_FERRY_DEFENSE_GUNS`、既定は有効）。
+    defense_guns: bool,
     /// この呼び出しで判断を保留した輸送車（前衛が行き先を空けるのを待つ）。
     deferred: RefCell<HashSet<Entity>>,
     /// この呼び出しで砲台の置き場として予約したマス（立っている味方を先にどかす）。
@@ -1188,14 +1279,35 @@ impl ArtilleryFerry<'_> {
     }
 
     /// 自軍の生産施設の上か（砲台が据わると、その施設で生産できなくなる）。
+    /// 都市・工場は自軍の首都から生産範囲（[`PRODUCTION_RANGE`]）の内側でだけ生産できるので、
+    /// 範囲の外の都市は生産施設に数えない（人間は範囲の外の都市へ砲台をよく据えていた。
+    /// 都市の上なら手番の初めに修理・補給が効く）。
+    ///
+    /// [`PRODUCTION_RANGE`]: crate::systems::production::PRODUCTION_RANGE
     fn on_own_facility(&self, cell: Cell) -> bool {
-        self.board.properties.iter().any(|property| {
+        let own = |property: &&crate::ai::context::board::BoardProperty| {
             property.owner == Some(self.board.player)
-                && Self::cell(property.position) == cell
+        };
+        let capitals = self
+            .board
+            .properties
+            .iter()
+            .filter(own)
+            .filter(|property| property.terrain == Terrain::Capital)
+            .map(|property| property.position)
+            .collect::<Vec<_>>();
+        self.board.properties.iter().filter(own).any(|property| {
+            Self::cell(property.position) == cell
                 && self
                     .board
                     .registry
                     .is_production_facility(property.terrain.as_str())
+                && crate::systems::production::is_within_production_range(
+                    &capitals,
+                    cell.0,
+                    cell.1,
+                    self.board.map.topology,
+                )
         })
     }
 
@@ -1563,6 +1675,47 @@ impl ArtilleryFerry<'_> {
             }
         }
         None
+    }
+
+    /// 撃つ前に補給を受けられる間接部隊か。運搬と前線補給が補給する条件に合わせる。
+    /// - 砲台: 弾か燃料が減っていて、隣に空きのある未行動の補給輸送車が居る（[`Self::supply`]）。
+    /// - ほかの間接部隊: 補給の必要（[`supply_need`]）があり、何も積んでいない未行動の補給輸送車が
+    ///   隣に居るか、この手番に隣のマスへ来られる（前線補給の派遣）。
+    fn awaits_supply_before_firing(&self, unit: &BoardUnit) -> bool {
+        if unit.stats.min_range <= 1 || !unit.is_deployed() || !self.can_act(unit) {
+            return false;
+        }
+        let at = Self::cell(unit.position);
+        if is_ferried_gun(&unit.stats) {
+            let needs = unit
+                .ammo
+                .is_some_and(|(primary, _)| primary < unit.stats.max_ammo1)
+                || unit.fuel.is_some_and(|fuel| fuel < unit.stats.max_fuel);
+            return needs
+                && self.own().any(|carrier| {
+                    is_artillery_carrier(&carrier.stats)
+                        && carrier.stats.can_supply
+                        && self.has_room(carrier)
+                        && self.can_act(carrier)
+                        && self.distance(Self::cell(carrier.position), unit.position) == 1
+                });
+        }
+        if supply_need(&unit.stats, unit.fuel, unit.ammo).is_none() {
+            return false;
+        }
+        self.own().any(|truck| {
+            is_artillery_carrier(&truck.stats)
+                && truck.stats.can_supply
+                && truck.is_deployed()
+                && self.can_act(truck)
+                && truck.fuel.is_some_and(|fuel| fuel > 0)
+                && truck.cargo.is_none_or(|cargo| cargo.loaded == 0)
+                && (self.distance(Self::cell(truck.position), unit.position) == 1
+                    || self
+                        .stops(truck)
+                        .into_iter()
+                        .any(|cell| self.distance(cell, unit.position) == 1 && cell != at))
+        })
     }
 
     /// 1. 射程に敵が居る砲台は、動かずに最も価値の高い敵を撃つ。
