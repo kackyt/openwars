@@ -520,6 +520,8 @@ fn set_route_posture(world: &mut World, attack: GridPosition, defend: GridPositi
         PlayerId(1),
         RoutePostureDecision {
             main: Some(attack),
+            main_route_key: None,
+            initial_route_targets: crate::ai::v4::HashMap::default(),
             regions: Vec::new(),
             orders: vec![order(attack, false), order(defend, true)],
         },

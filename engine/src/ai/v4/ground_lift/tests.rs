@@ -106,6 +106,8 @@ fn loaded_recon_heads_for_the_main_front_rather_than_the_nearest_gun() {
         PlayerId(1),
         RoutePostureDecision {
             main: Some(main),
+            main_route_key: None,
+            initial_route_targets: crate::ai::v4::HashMap::default(),
             regions: Vec::new(),
             orders: vec![RouteOrder {
                 key_point: main,

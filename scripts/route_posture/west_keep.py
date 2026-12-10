@@ -2,9 +2,10 @@
 # 西→中央は攻め込み、西→自陣/北東は引き揚げ・転用とみなす。正解の切替手番以降を集計。
 import json,sys,collections,os
 sys.path.insert(0,os.path.dirname(os.path.abspath(__file__)))
-from west_state import zone,cost,rows
+from west_state import zone,load_costs,rows
 def keep(path,start):
     H=sorted(json.load(open(path))['results'][0]['strategic_history'],key=lambda h:h['turn'])
+    cost=load_costs(H)
     prev={}; c=collections.Counter()
     for h in H:
         cur={u['unit_id']:u for u in h['units'] if u['player_id']==2}

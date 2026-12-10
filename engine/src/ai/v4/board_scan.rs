@@ -2,15 +2,16 @@
 
 use super::capital_route::force_demand::{
     PostureBudgets, PostureValues, ROUTE_CONTEST_WINDOW, RoutePostureDecision, RoutePostureMemory,
-    RouteRegion, concentrate_route_efforts, defend_outmatched_routes, region_holder,
+    RouteProgress, RouteRegion, concentrate_route_efforts, defend_outmatched_routes, region_holder,
     split_bridge_route_objectives, split_route_front_objectives,
 };
+use crate::ai::v4::capital_route::model::CAPITAL_ROUTE_REGION_RADIUS;
 use crate::ai::v4::capital_route::node_operation::{
     capital_route_assault_authorized_from_dag, capital_route_dag_all_properties,
     capital_route_front_properties,
 };
 use crate::ai::v4::capital_route::topology::{
-    armored_entry_bridge_gates, same_land_capital_front_reached,
+    armored_entry_bridge_gates, capital_route_topology_for, same_land_capital_front_reached,
 };
 use crate::resources::MovementType;
 
@@ -812,6 +813,7 @@ impl BoardScan {
                 let budgets = PostureBudgets {
                     own: funds.saturating_add(my_income.saturating_mul(window_income_turns)),
                     enemy: enemy_income.saturating_mul(window_income_turns),
+                    income: my_income,
                 };
                 let mut cache = crate::ai::turn_distance::ActionTurnDistanceCache::default();
                 let mut turns = |from: GridPosition, to: GridPosition| {
@@ -833,11 +835,11 @@ impl BoardScan {
                     .iter()
                     .map(|region| (region.anchor, region.holder))
                     .collect::<Vec<_>>();
-                // 地域の保持者が決めたときのままなら、決めた案を遂行する。
+                // 前手番の配分案を引き継ぐ。主戦場を切り替えるかどうかは concentrate_route_efforts 内で
+                // 進軍路の目標拠点の確保状況と残敵から判定する。
                 let decided = world
                     .get_resource::<RoutePostureMemory>()
                     .and_then(|memory| memory.by_player.get(&player_id))
-                    .filter(|decision| decision.regions == region_state)
                     .cloned();
                 let all_own_units = my_units
                     .iter()
@@ -861,6 +863,19 @@ impl BoardScan {
                             .unwrap_or_default()
                     })
                     .collect::<Vec<_>>();
+                let (route_progress, initial_route_targets) = compute_route_progress(
+                    world,
+                    queries,
+                    &map,
+                    &island_map,
+                    player_id,
+                    island,
+                    capital_pos,
+                    enemy_capital,
+                    &campaign_objectives,
+                    &route_members,
+                    decided.as_ref().map(|d| &d.initial_route_targets),
+                );
                 let efforts = concentrate_route_efforts(
                     &map,
                     campaign_objectives,
@@ -873,12 +888,15 @@ impl BoardScan {
                     values,
                     decided.as_ref(),
                     &route_members,
+                    &route_progress,
                     &mut turns,
                 );
                 campaign_objectives = efforts.objectives;
                 economy_anchors = efforts.economy_anchors;
                 route_posture = efforts.posture.map(|main| RoutePostureDecision {
                     main,
+                    main_route_key: efforts.main_route_key,
+                    initial_route_targets,
                     regions: region_state,
                     orders: efforts.orders,
                 });
@@ -1206,6 +1224,140 @@ fn unit_rows<'a>(
             transporting,
         },
     )
+}
+
+/// 各作戦目標に対応する進軍路の固定識別キーと、中間目標拠点（自首都圏・敵首都圏を除く未所有拠点）の確保状況を集計する。
+#[allow(clippy::too_many_arguments)]
+fn compute_route_progress(
+    world: &World,
+    queries: &BoardScanQueries,
+    map: &Map,
+    island_map: &IslandMap,
+    player_id: PlayerId,
+    island: IslandId,
+    own_capital: Option<GridPosition>,
+    enemy_capital: Option<GridPosition>,
+    objectives: &[CampaignPlanningObjective],
+    route_members: &[Vec<GridPosition>],
+    previous_initial_targets: Option<&HashMap<GridPosition, u32>>,
+) -> (Vec<RouteProgress>, HashMap<GridPosition, u32>) {
+    let mut initial_targets = previous_initial_targets.cloned().unwrap_or_default();
+    let topology = capital_route_topology_for(world, player_id, island);
+    let Some(topology) = topology else {
+        let progress = objectives
+            .iter()
+            .enumerate()
+            .map(|(index, objective)| {
+                let count =
+                    u32::try_from(route_members.get(index).map_or(0, Vec::len)).unwrap_or(u32::MAX);
+                let total = *initial_targets.entry(objective.anchor).or_insert(count);
+                RouteProgress {
+                    key: objective.anchor,
+                    total_targets: total,
+                    remaining_targets: count,
+                }
+            })
+            .collect();
+        return (progress, initial_targets);
+    };
+    let mut remaining = vec![0_u32; topology.routes.len()];
+    for row in property_rows(world, queries) {
+        if row.prop.terrain == Terrain::Capital
+            || row.prop.owner_id == Some(player_id)
+            || island_map
+                .get_island_at(row.pos)
+                .is_none_or(|found| found.id != island)
+        {
+            continue;
+        }
+        // 自首都圏および敵首都圏の拠点は、進軍路の中間目標から除外する。
+        let in_own_capital = own_capital.is_some_and(|cap| {
+            map.distance(row.pos.x, row.pos.y, cap.x, cap.y) <= CAPITAL_ROUTE_REGION_RADIUS
+        });
+        let in_enemy_capital =
+            enemy_capital.is_some_and(|cap| map.distance(row.pos.x, row.pos.y, cap.x, cap.y) <= 1);
+        if in_own_capital || in_enemy_capital {
+            continue;
+        }
+        let Some(route_id) = topology.property_routes.get(row.pos) else {
+            continue;
+        };
+        if let Some(rem) = remaining.get_mut(route_id.0) {
+            *rem = rem.saturating_add(1);
+        }
+    }
+    let mut used_routes = vec![false; topology.routes.len()];
+    let progress = objectives
+        .iter()
+        .enumerate()
+        .map(|(index, objective)| {
+            if objective.kind != OperationKind::Capture {
+                return RouteProgress {
+                    key: objective.anchor,
+                    total_targets: 0,
+                    remaining_targets: 0,
+                };
+            }
+            // 各進軍路に重複しないインデックスを割り当てる（敵首都到達時のキー衝突を防ぐ）。
+            let unused = |r: usize| r < topology.routes.len() && !used_routes[r];
+            let route_index = objective
+                .objective_properties
+                .iter()
+                .filter(|pos| Some(**pos) != enemy_capital)
+                .find_map(|pos| {
+                    topology
+                        .property_routes
+                        .get(pos)
+                        .map(|r| r.0)
+                        .filter(|&r| unused(r))
+                })
+                .or_else(|| {
+                    route_members.get(index).and_then(|members| {
+                        members
+                            .iter()
+                            .filter(|pos| Some(**pos) != enemy_capital)
+                            .find_map(|pos| {
+                                topology
+                                    .property_routes
+                                    .get(pos)
+                                    .map(|r| r.0)
+                                    .filter(|&r| unused(r))
+                            })
+                    })
+                })
+                .or_else(|| {
+                    (Some(objective.anchor) != enemy_capital)
+                        .then(|| {
+                            topology
+                                .property_routes
+                                .get(&objective.anchor)
+                                .map(|r| r.0)
+                                .filter(|&r| unused(r))
+                        })
+                        .flatten()
+                })
+                .or_else(|| (0..topology.routes.len()).find(|&r| unused(r) && remaining[r] == 0))
+                .or_else(|| (0..topology.routes.len()).find(|&r| unused(r)));
+            if let Some(r) = route_index {
+                used_routes[r] = true;
+                let key = topology.routes[r].front;
+                let rem = remaining[r];
+                let total = *initial_targets.entry(key).or_insert(rem);
+                RouteProgress {
+                    key,
+                    total_targets: total,
+                    remaining_targets: rem,
+                }
+            } else {
+                RouteProgress {
+                    key: objective.anchor,
+                    total_targets: 0,
+                    remaining_targets: 0,
+                }
+            }
+        })
+        .collect();
+    (progress, initial_targets)
 }
 
 /// 首都走査と施設走査が同じ順序の不変行を共有する。

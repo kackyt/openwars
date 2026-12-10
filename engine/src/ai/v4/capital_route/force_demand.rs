@@ -1557,14 +1557,15 @@ pub(crate) fn sweeping(world: &World, player: PlayerId) -> bool {
     overwhelming(own, enemy)
 }
 
-/// 一つの進軍路で両軍の戦力がぶつかったときの結果。ランチェスターの二次法則で、
-/// 勝つ側には戦力の二乗差の平方根だけ戦力が残る。自軍が勝てば正、負ければ負の残存価値。
-fn route_battle_outcome(own: f64, enemy: f64) -> f64 {
-    if own >= enemy {
-        (own * own - enemy * enemy).sqrt()
-    } else {
-        -(enemy * enemy - own * own).sqrt()
-    }
+/// 進軍路の攻略進捗（今見えている拠点の数）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::ai::v4) struct RouteProgress {
+    /// 進軍路を識別する固定座標（`topology.routes[r].front`。無ければ目標座標）。
+    pub(in crate::ai::v4) key: GridPosition,
+    /// この進軍路の中間目標拠点（自首都圏・敵首都圏を除く）の総数。
+    pub(in crate::ai::v4) total_targets: u32,
+    /// そのうち自軍がまだ所有していない拠点数。
+    pub(in crate::ai::v4) remaining_targets: u32,
 }
 
 /// 一つの進軍路の見通し。戦力は価格×HPの価値、ターン数は移動コストを加味した実ターン。
@@ -1599,6 +1600,10 @@ pub(crate) struct RoutePostureMemory {
 pub(crate) struct RoutePostureDecision {
     /// Noneは分散案、Some(目標)はその進軍路への集中案。
     pub(crate) main: Option<GridPosition>,
+    /// 主戦場の進軍路を識別する固定座標。目標拠点が前進しても同じ進軍路を識別するために使う。
+    pub(crate) main_route_key: Option<GridPosition>,
+    /// 各進軍路（固定キー）の初回観測時の未所有中間目標拠点数。
+    pub(crate) initial_route_targets: HashMap<GridPosition, u32>,
     /// 決めたときの首都ルートDAGの各地域の保持者（地域の代表点順）。
     pub(crate) regions: Vec<(GridPosition, RegionHolder)>,
     /// 各進軍路で押さえる要衝と、そこへ充てる戦力。
@@ -1676,6 +1681,8 @@ pub(in crate::ai::v4) struct RouteEffortPlan {
     /// 遂行する配分案。Some(None)は分散、Some(Some(目標))はその進軍路へ集中。
     /// 比べる対象が無ければNone。
     pub(in crate::ai::v4) posture: Option<Option<GridPosition>>,
+    /// 選択された主戦場の進軍路固定識別座標。
+    pub(in crate::ai::v4) main_route_key: Option<GridPosition>,
     /// 各進軍路で押さえる要衝。
     pub(in crate::ai::v4) orders: Vec<RouteOrder>,
 }
@@ -1691,6 +1698,8 @@ pub(in crate::ai::v4) struct PostureBudgets {
     pub(in crate::ai::v4) own: u32,
     /// 敵の期間中の収入（敵の所持金は見えない）。
     pub(in crate::ai::v4) enemy: u32,
+    /// 自軍の1手番あたりの収入（残敵が十分に小さいかを判定する尺度）。
+    pub(in crate::ai::v4) income: u32,
 }
 
 /// 進軍路の前線（見通しを測る地点の集合）。目標（最も手前の未確保拠点）に加え、その進軍路の
@@ -1747,28 +1756,32 @@ fn route_fronts_enabled() -> bool {
     std::env::var("OPENWARS_ROUTE_FRONTS").map_or(true, |value| value != "0")
 }
 
-/// 敵の期間中の増援を、今の敵の配置に比例して進軍路へ割り振った敵戦力。
-/// 敵は主力のいる進軍路へ増援も送るとみなす。
-fn reinforced_enemy(
-    prospects: &[RouteProspect],
-    contested: &[usize],
-    enemy_budget: u32,
-) -> Vec<u64> {
-    let deployed = contested
-        .iter()
-        .map(|&route| u64::from(prospects[route].enemy))
-        .sum::<u64>();
-    let mut enemy = prospects
-        .iter()
-        .map(|prospect| u64::from(prospect.enemy))
-        .collect::<Vec<_>>();
-    for &route in contested {
-        let share = (u64::from(enemy_budget) * u64::from(prospects[route].enemy))
-            .checked_div(deployed)
-            .unwrap_or_else(|| u64::from(enemy_budget) / contested.len().max(1) as u64);
-        enemy[route] = enemy[route].saturating_add(share);
-    }
-    enemy
+/// 進軍路の残敵が「十分に小さい」とみなすときの自軍戦力との倍率。
+const ROUTE_CLEAR_FORCE_RATIO: u64 = 4;
+
+/// 進軍路が「取り切った（次の進軍路へ生産を向けてよい）」状態かを、今見えている数だけで判定する。
+///
+/// 条件:
+/// 1. その進軍路の中間目標拠点（自首都圏・敵首都圏を除く）の80%以上（例: 6拠点中5拠点）を自軍が所有している。
+/// 2. 敵首都圏外の残敵戦力がゼロ、または自軍1手番収入以下かつ自軍の1/4以下である。
+fn is_route_cleared(
+    progress: RouteProgress,
+    own_force: u32,
+    field_enemy: u32,
+    own_income: u32,
+) -> bool {
+    let targets_cleared = progress.total_targets == 0
+        || progress.remaining_targets.saturating_mul(5) <= progress.total_targets;
+    let enemy_small = if field_enemy == 0 {
+        true
+    } else if own_income == 0 {
+        u64::from(own_force) >= u64::from(field_enemy).saturating_mul(ROUTE_CLEAR_FORCE_RATIO)
+    } else {
+        field_enemy.saturating_mul(2) <= own_income
+            && u64::from(own_force)
+                >= u64::from(field_enemy).saturating_mul(ROUTE_CLEAR_FORCE_RATIO)
+    };
+    targets_cleared && enemy_small
 }
 
 /// 配分案での各進軍路への生産の割り振り。分散案は等分する。集中案は、主戦場以外の
@@ -1778,7 +1791,7 @@ fn posture_allocation(
     posture: RoutePosture,
     prospects: &[RouteProspect],
     contested: &[usize],
-    enemy: &[u64],
+    enemy: &[u32],
     budget: u32,
 ) -> Vec<u64> {
     let mut added = vec![0_u64; prospects.len()];
@@ -1792,7 +1805,7 @@ fn posture_allocation(
         Some(main) => {
             let mut remaining = u64::from(budget);
             for &route in contested.iter().filter(|route| **route != main) {
-                let parity = enemy[route]
+                let parity = u64::from(enemy[route])
                     .min(u64::from(prospects[route].contact_cap))
                     .saturating_sub(u64::from(prospects[route].own));
                 added[route] = parity.min(remaining);
@@ -1804,92 +1817,45 @@ fn posture_allocation(
     added
 }
 
-/// 配分案の価値。各進軍路の戦闘の残存戦力に、勝てば押さえる地域・負ければ失う地域の価値を
-/// 足す。押さえられる地域は勝った側の残存戦力で頭打ちにし、占領役1体分の戦力ごとに拠点
-/// 1つまでとする。首都へのスピードは両方向で見て、勝った進軍路のうち最も早く敵首都へ
-/// 攻め込めるものの首都の価値を足し、負けた進軍路のうち敵が最も早く自軍首都へ届くものの
-/// 首都の価値を引く。首都の価値は到達までの実ターン+1で割り引く。
-fn posture_score(
-    posture: RoutePosture,
-    prospects: &[RouteProspect],
-    contested: &[usize],
-    budgets: PostureBudgets,
-    values: PostureValues,
-) -> f64 {
-    let enemy = reinforced_enemy(prospects, contested, budgets.enemy);
-    let added = posture_allocation(posture, prospects, contested, &enemy, budgets.own);
-    // 残存戦力で押さえられる拠点数の上限。
-    let capacity = |surviving: f64| surviving / f64::from(values.capturer.max(1));
-    let mut score = 0.0;
-    let mut fastest_capital: Option<u32> = None;
-    let mut fastest_exposure: Option<u32> = None;
-    for &route in contested {
-        let prospect = &prospects[route];
-        let own = u64::from(prospect.own).saturating_add(added[route]);
-        let is_defending = posture.is_some_and(|main| main != route);
-        // 集中案で守りに回す進軍路は、守りの地点の前面で同時に戦える敵とだけ戦う。
-        let engaged = if is_defending {
-            enemy[route].min(u64::from(prospect.contact_cap))
-        } else {
-            enemy[route]
-        };
-        let outcome = route_battle_outcome(own as f64, engaged as f64);
-        score += outcome;
-        if outcome > 0.0 {
-            // 守りに回す進軍路は自軍拠点に留まって防衛するため、敵陣の拠点獲得や敵首都攻略は見込まない。
-            if !is_defending {
-                score +=
-                    f64::from(prospect.gains).min(capacity(outcome)) * f64::from(values.property);
-                if let Some(turns) = prospect.capital_turns {
-                    fastest_capital = Some(fastest_capital.map_or(turns, |best| best.min(turns)));
-                }
-            }
-        } else if outcome < 0.0 {
-            score -=
-                f64::from(prospect.losses).min(capacity(-outcome)) * f64::from(values.property);
-            if let Some(turns) = prospect.exposed_capital_turns {
-                fastest_exposure = Some(fastest_exposure.map_or(turns, |best| best.min(turns)));
-            }
-        }
-    }
-    if let Some(turns) = fastest_capital {
-        score += f64::from(values.capital) / f64::from(turns.saturating_add(1));
-    }
-    if let Some(turns) = fastest_exposure {
-        score -= f64::from(values.own_capital) / f64::from(turns.saturating_add(1));
-    }
-    score
+/// 今見えている盤面の数だけから、主戦場に選ぶ進軍路の優先度を計算する。
+/// 削り合いの将来予測は使わず、取れる拠点の価値・敵首都への近さ・展開戦力の規模を合算する。
+fn route_priority_score(prospect: &RouteProspect, values: PostureValues) -> u64 {
+    let gains_value = u64::from(prospect.gains).saturating_mul(u64::from(values.property));
+    let capital_value = prospect.capital_turns.map_or(0, |turns| {
+        u64::from(values.capital) / u64::from(turns.saturating_add(1))
+    });
+    let force_value = u64::from(prospect.own).saturating_add(u64::from(prospect.enemy));
+    gains_value
+        .saturating_add(capital_value)
+        .saturating_add(force_value)
 }
 
-/// 配分案ごとに [`posture_score`] を見積もり、最も大きい案を選ぶ。
+/// 今見えている進捗と残敵から主戦場を決める。
 ///
-/// 集中すると主戦場では二乗則で大きく勝てるが、他の進軍路は最小限の守りで受け止め、
-/// 予算が足りなければそこで地域を失い得る。分散すれば各進軍路で互角に近づく。どちらが得かは敵の配置、
-/// 予算、拠点の配置、首都までの道のりで変わるので決め打ちせず、全ての案を同じ評価で
-/// 比べる。同点なら分散案を保つ。
+/// 既存の主戦場が未クリアならそのまま維持し、取り切った（拠点80%以上＋残敵微小）ときだけ
+/// 残りの未クリア進軍路のうち最も優先度の高いものへ切り替える。全進軍路がクリア済みなら分散案（`None`）。
 fn choose_route_posture(
     prospects: &[RouteProspect],
     contested: &[usize],
-    budgets: PostureBudgets,
+    cleared: &[bool],
+    decided_main: Option<usize>,
     values: PostureValues,
 ) -> RoutePosture {
-    let score = |posture| posture_score(posture, prospects, contested, budgets, values);
-    let mut best: RoutePosture = None;
-    let mut best_score = score(None);
-    for &route in contested {
-        let candidate = score(Some(route));
-        if candidate > best_score {
-            best = Some(route);
-            best_score = candidate;
-        }
+    if let Some(main) = decided_main
+        && !cleared[main]
+    {
+        return Some(main);
     }
-    if std::env::var_os("OPENWARS_CONCENTRATE_DEBUG").is_some() {
-        eprintln!(
-            "ROUTE_POSTURE prospects={prospects:?} budgets={budgets:?} values={values:?} spread={:.0} chosen={best:?} score={best_score:.0}",
-            score(None)
-        );
-    }
-    best
+    contested
+        .iter()
+        .copied()
+        .filter(|&route| !cleared[route])
+        .max_by_key(|&route| {
+            (
+                route_priority_score(&prospects[route], values),
+                std::cmp::Reverse(route),
+            )
+        })
 }
 
 /// 戦力を一つの進軍路へ集中する案と分散する案を比べ、集中する方が良ければ、主戦場以外の
@@ -1915,6 +1881,7 @@ pub(in crate::ai::v4) fn concentrate_route_efforts(
     values: PostureValues,
     decided: Option<&RoutePostureDecision>,
     route_members: &[Vec<GridPosition>],
+    route_progress: &[RouteProgress],
     turns: &mut dyn FnMut(GridPosition, GridPosition) -> Option<u32>,
 ) -> RouteEffortPlan {
     let (own_capital, enemy_capital) = capitals;
@@ -1975,6 +1942,8 @@ pub(in crate::ai::v4) fn concentrate_route_efforts(
     }
     let (mut enemy_values, enemy_reserve) =
         partition_route_and_reserve(map, enemy_units, &route_fronts, enemy_capital);
+    // 敵首都予備を除いた、この進軍路に展開中の敵戦力（進軍路の制圧判定用）。
+    let deployed_enemy = enemy_values.clone();
     let enemy_reserve_share = enemy_reserve / contested.len() as u32;
     for &route in &contested {
         enemy_values[route] = enemy_values[route].saturating_add(enemy_reserve_share);
@@ -1984,8 +1953,31 @@ pub(in crate::ai::v4) fn concentrate_route_efforts(
     let budgets = PostureBudgets {
         own: budgets.own.saturating_add(own_reserve),
         enemy: budgets.enemy,
+        income: budgets.income,
     };
     let enemy_counts = partitioned_route_counts(map, enemy_units, &anchor_sets);
+    let progress = objectives
+        .iter()
+        .enumerate()
+        .map(|(index, objective)| {
+            route_progress.get(index).copied().unwrap_or(RouteProgress {
+                key: objective.anchor,
+                total_targets: 1,
+                remaining_targets: 1,
+            })
+        })
+        .collect::<Vec<_>>();
+    let cleared = (0..objectives.len())
+        .map(|index| {
+            contested.contains(&index)
+                && is_route_cleared(
+                    progress[index],
+                    own_values[index],
+                    deployed_enemy[index],
+                    budgets.income,
+                )
+        })
+        .collect::<Vec<_>>();
     // 地域ごとの得失。自軍が押さえていない地域は、実ターンで最も近い進軍路の目標から
     // 見積もり期間内に届けば、その進軍路で勝ったときに押さえに行ける。自軍が押さえる地域は、
     // 進軍路の守りの地点（目標に最も近い自軍拠点）から見積もり期間内に届けば、その進軍路で
@@ -2036,53 +2028,88 @@ pub(in crate::ai::v4) fn concentrate_route_efforts(
             }
         })
         .collect::<Vec<_>>();
-    // 拠点の状況が変わらない間は、決めた配分案のまま攻略・防衛を続ける。主戦場の目標が
-    // 進軍路から消えていれば決め直す。
-    let decided_posture = decided.and_then(|decision| match decision.main {
-        None => Some(None),
-        Some(anchor) => contested
-            .iter()
-            .find(|&&route| objectives[route].anchor == anchor)
-            .map(|&route| Some(route)),
+    // 前手番の主戦場を識別する（固定キー優先、無ければ目標座標で照合）。
+    let decided_main = decided.and_then(|decision| {
+        decision
+            .main_route_key
+            .and_then(|key| {
+                contested
+                    .iter()
+                    .find(|&&route| progress[route].key == key)
+                    .copied()
+            })
+            .or_else(|| {
+                decision.main.and_then(|anchor| {
+                    contested
+                        .iter()
+                        .find(|&&route| objectives[route].anchor == anchor)
+                        .copied()
+                })
+            })
     });
-    // 決めた案を遂行する間は、各進軍路の要衝と攻守も決めたときのまま保つ（戦力の配分だけを
-    // 今の盤面で更新する）。見積もりの揺れで攻守が手番ごとに入れ替わると、部隊が要衝へ
-    // 着く前に行き先が変わる。
-    let decided_orders = decided_posture
+    let posture = choose_route_posture(&prospects, &contested, &cleared, decided_main, values);
+    if std::env::var_os("OPENWARS_CONCENTRATE_DEBUG").is_some() {
+        eprintln!(
+            "ROUTE_POSTURE cleared={cleared:?} progress={progress:?} deployed_enemy={deployed_enemy:?} income={} chosen={posture:?}",
+            budgets.income
+        );
+    }
+    // 決めた案を遂行する間は、各進軍路の要衝も維持できる範囲で保つ。
+    let decided_orders = decided_main
+        .filter(|&route| posture == Some(route))
         .and(decided)
         .map(|decision| decision.orders.as_slice())
         .filter(|orders| orders.len() == contested.len());
-    let posture = decided_posture
-        .unwrap_or_else(|| choose_route_posture(&prospects, &contested, budgets, values));
     // 掃討の局面（全軍の戦力が敵全軍の SWEEP_RATIO 倍以上）では、全ての進軍路を守りに回さず
     // 攻める。ただし主戦場がある（集中案）間は掃討に入らない（[`sweep_with_main_enabled`]）。
     let sweep = sweep_routes_enabled()
         && (posture.is_none() || sweep_with_main_enabled())
         && overwhelms(my_units, enemy_units);
-    // 配分案の戦力で各進軍路の要衝を決める。勝てる進軍路（分散案の全進軍路、集中案の
-    // 主戦場）は目標を攻め、勝てない進軍路と守りの進軍路は目標に最も近い自軍拠点を守る。
+    // 配分案の戦力で各進軍路の要衝を決める。
     let main_anchor = posture.map(|main| objectives[main].anchor);
-    let enemy = reinforced_enemy(&prospects, &contested, budgets.enemy);
-    let allocation = posture_allocation(posture, &prospects, &contested, &enemy, budgets.own);
+    let main_route_key = posture.map(|main| progress[main].key);
+    let allocation =
+        posture_allocation(posture, &prospects, &contested, &enemy_values, budgets.own);
     let mut economy_anchors = Vec::new();
     let mut orders = Vec::new();
-    // 各進軍路へ充てたい戦力。今いる位置ではなく、配分案の意図で決める。集中案では守りの
-    // 進軍路へ敵と互角の分だけを充て、残りを全て主戦場へ充てる。
+    // 各進軍路が攻め（true）か守り（false）かを先に確定する。
+    let local_stance_active = local_stance_enabled();
+    let route_attacks = (0..objectives.len())
+        .map(|index| {
+            if !contested.contains(&index) {
+                return false;
+            }
+            match posture {
+                None => true,
+                Some(main) if main == index => true,
+                Some(_) => {
+                    cleared[index]
+                        || sweep
+                        || (local_stance_active && own_values[index] > enemy_values[index])
+                }
+            }
+        })
+        .collect::<Vec<_>>();
+    // 各進軍路へ充てたい戦力。今いる位置ではなく、配分案の意図で決める。
     let committed = contested
         .iter()
         .map(|&index| u64::from(own_values[index]).saturating_add(allocation[index]))
         .collect::<Vec<_>>();
     let total = committed.iter().sum::<u64>();
-    // 主戦場以外の進軍路へ充てる戦力。守りなら前面で同時に戦える敵と互角の分、掃討なら
-    // そこの敵を押し切れる分。
+    // 主戦場以外の進軍路へ充てる戦力。
+    // - 攻勢を維持する進軍路（クリア済み等）は、既に展開している自軍戦力を引き揚げずにそのまま残す。
+    // - 掃討では、今そこにいる敵を押し切る分（または現有戦力）を充てる。
+    // - 守りに回る進軍路は、前面で同時に戦える敵と互角の分だけ充て、余剰を主戦場へ回す。
     let secondary = |route: usize| -> u64 {
         if sweep {
-            // 掃討では敵の見込みの増援を数えず、今そこにいる敵を押し切る分を充てる。
             u64::from(enemy_values[route])
                 .saturating_mul(SWEEP_MARGIN)
+                .max(u64::from(own_values[route]))
                 .min(total)
+        } else if route_attacks[route] {
+            u64::from(own_values[route]).min(total)
         } else {
-            enemy[route]
+            u64::from(enemy_values[route])
                 .min(u64::from(prospects[route].contact_cap))
                 .min(total)
         }
@@ -2129,32 +2156,21 @@ pub(in crate::ai::v4) fn concentrate_route_efforts(
             // （主戦場も同じにすると、map_20 の 8 局で T33 の敵の残りが 2.9→4.2 体に増えた。）
             let sweeping_route = sweep && posture.is_some_and(|main| main != index);
             let previous_key = decided_orders.map(|orders| orders[route].key_point);
-            // 攻めるか守るかは戦闘の見積もりで決める。
-            let committed_force = u64::from(own_values[index]).saturating_add(allocation[index]);
-            let wins = route_battle_outcome(committed_force as f64, enemy[index] as f64) > 0.0;
-            // 主戦場以外の進軍路は、今そこにいる両軍の部隊（今後の生産・増援を含めない）で
-            // 勝てるなら攻める。毎手番の戦力で決める。
-            let local_stance = local_stance_enabled() && posture.is_some_and(|main| main != index);
-            let wins_here =
-                route_battle_outcome(f64::from(own_values[index]), f64::from(enemy_values[index]))
-                    > 0.0;
+            let attacks = route_attacks[index];
             if let Some(order) = decided_orders
                 .map(|orders| orders[route])
-                .filter(|_| !sweeping_route)
-                .filter(|order| !local_stance || order.defend != wins_here)
+                .filter(|_| !sweeping_route && !attacks)
+                .filter(|order| order.defend)
             {
                 orders.push(RouteOrder { force, ..order });
-                if order.defend {
-                    let guarded = defense_objective(objective, order.key_point);
-                    if posture.is_some_and(|main| main != index) {
-                        economy_anchors.push((
-                            guarded.anchor,
-                            u32::try_from(allocation[index]).unwrap_or(u32::MAX),
-                        ));
-                    }
-                    return guarded;
+                let guarded = defense_objective(objective, order.key_point);
+                if posture.is_some_and(|main| main != index) {
+                    economy_anchors.push((
+                        guarded.anchor,
+                        u32::try_from(allocation[index]).unwrap_or(u32::MAX),
+                    ));
                 }
-                return objective;
+                return guarded;
             }
             // 敵より先に押さえられる最も前の地点は、守りの要衝、または攻めの集結点にする。
             let key_point = seizable_key_point(
@@ -2167,12 +2183,6 @@ pub(in crate::ai::v4) fn concentrate_route_efforts(
                 own_capital,
                 turns,
             );
-            let attacks = sweep
-                || if local_stance {
-                    wins_here
-                } else {
-                    wins && posture.is_none_or(|main| main == index)
-                };
             if attacks {
                 let staging = key_point
                     .or_else(|| nearest_own_property(map, own_properties, objective.anchor))
@@ -2222,6 +2232,7 @@ pub(in crate::ai::v4) fn concentrate_route_efforts(
         .collect::<Vec<_>>();
     RouteEffortPlan {
         posture: Some(main_anchor),
+        main_route_key,
         objectives,
         economy_anchors,
         orders,
@@ -2286,7 +2297,11 @@ mod posture_tests {
     };
 
     fn budgets(own: u32, enemy: u32) -> PostureBudgets {
-        PostureBudgets { own, enemy }
+        PostureBudgets {
+            own,
+            enemy,
+            income: 0,
+        }
     }
 
     fn route(own: u32, enemy: u32, gains: u32, losses: u32, capital: u32) -> RouteProspect {
@@ -2352,6 +2367,8 @@ mod posture_tests {
         ];
         let decided = RoutePostureDecision {
             main: Some(targets[0]),
+            main_route_key: None,
+            initial_route_targets: HashMap::default(),
             regions: vec![],
             orders: orders.clone(),
         };
@@ -2369,6 +2386,7 @@ mod posture_tests {
             budgets(0, 0),
             VALUES,
             Some(&decided),
+            &[],
             &[],
             &mut |a, b| Some(map.distance(a.x, a.y, b.x, b.y)),
         );
@@ -2417,6 +2435,8 @@ mod posture_tests {
         let targets = [point(2, 2), point(9, 9)];
         let decided = RoutePostureDecision {
             main: Some(targets[0]),
+            main_route_key: None,
+            initial_route_targets: HashMap::default(),
             regions: vec![],
             orders: vec![
                 RouteOrder {
@@ -2446,6 +2466,7 @@ mod posture_tests {
             VALUES,
             Some(&decided),
             &[],
+            &[],
             &mut |a, b| Some(map.distance(a.x, a.y, b.x, b.y)),
         );
         assert_eq!(plan.posture, Some(Some(targets[0])), "主戦場は保つ");
@@ -2457,59 +2478,211 @@ mod posture_tests {
     }
 
     #[test]
-    fn concentrates_against_the_enemy_main_body_when_the_budget_can_win_there() {
-        // 左の進軍路に敵主力、右に小勢。等分では左が互角で止まるので、右は互角の最小限で
-        // 守り、残りを左へ集中して主力を破る方が全体として得になる。
+    fn initial_route_selection_prefers_higher_visible_value() {
+        // 削り合いの将来予測を使わず、取れる拠点・敵首都への近さ・展開戦力が高い方を主戦場に選ぶ。
         let prospects = [route(0, 25_500, 3, 4, 8), route(0, 17_500, 1, 1, 8)];
         assert_eq!(
-            choose_route_posture(&prospects, &[0, 1], budgets(51_000, 0), VALUES),
+            choose_route_posture(&prospects, &[0, 1], &[false, false], None, VALUES),
             Some(0)
         );
     }
 
     #[test]
-    fn keeps_spreading_when_both_routes_are_already_held() {
-        // 両方の進軍路に敵を上回る部隊がいれば、少額の増援を等分して両方で勝つ方が良い。
+    fn a_faster_road_to_the_capital_makes_the_better_main_effort() {
+        // 戦力と地域が同じなら、敵首都へ早く攻め込める進軍路を主戦場に選ぶ。
+        let prospects = [route(0, 30_000, 2, 2, 12), route(0, 30_000, 2, 2, 4)];
+        assert_eq!(
+            choose_route_posture(&prospects, &[0, 1], &[false, false], None, VALUES),
+            Some(1)
+        );
+    }
+
+    #[test]
+    fn spreads_only_when_all_contested_routes_are_cleared() {
         let prospects = [
             route(20_000, 18_000, 1, 1, 8),
             route(20_000, 18_000, 1, 1, 8),
         ];
         assert_eq!(
-            choose_route_posture(&prospects, &[0, 1], budgets(4_000, 0), VALUES),
+            choose_route_posture(&prospects, &[0, 1], &[true, false], Some(0), VALUES),
+            Some(1)
+        );
+        assert_eq!(
+            choose_route_posture(&prospects, &[0, 1], &[true, true], Some(0), VALUES),
             None
         );
     }
 
     #[test]
-    fn enemy_reinforcements_follow_the_enemy_main_body() {
-        // 期間中の敵の増援は、今の敵の配置に比例して進軍路へ割り振る。
-        let prospects = [route(0, 24_500, 3, 6, 3), route(1_000, 1_000, 4, 14, 6)];
-        assert_eq!(
-            reinforced_enemy(&prospects, &[0, 1], 78_000),
-            vec![24_500 + 74_941, 1_000 + 3_058]
-        );
-        // 増援を見込んでも、右を互角の最小限で守り、敵主力のいる左へ集中する。
-        assert_eq!(
-            choose_route_posture(&prospects, &[0, 1], budgets(104_000, 78_000), VALUES),
-            Some(0)
-        );
+    fn route_cleared_requires_both_properties_and_small_enemy_force() {
+        let p_5_of_6 = RouteProgress {
+            key: GridPosition { x: 1, y: 1 },
+            total_targets: 6,
+            remaining_targets: 1,
+        };
+        let p_4_of_6 = RouteProgress {
+            key: GridPosition { x: 1, y: 1 },
+            total_targets: 6,
+            remaining_targets: 2,
+        };
+        // 拠点 5/6 かつ残敵 15k (<= 収入30kの半分) かつ自軍 80k >= 4*15k → クリア。
+        assert!(is_route_cleared(p_5_of_6, 80_000, 15_000, 30_000));
+        // 拠点 5/6 でも残敵が収入の半分を超えればクリアしない。
+        assert!(!is_route_cleared(p_5_of_6, 80_000, 20_000, 30_000));
+        assert!(!is_route_cleared(p_5_of_6, 40_000, 15_000, 30_000));
+        // 残敵が小さくても拠点 4/6 ならクリアしない。
+        assert!(!is_route_cleared(p_4_of_6, 80_000, 0, 30_000));
     }
 
     #[test]
-    fn a_small_winning_force_takes_only_as_many_properties_as_it_can_capture() {
-        // 自軍のいない進軍路でも、敵が占領役2体分しか残らなければ失う拠点は2つまで。
-        let prospects = [route(0, 2_000, 0, 10, 8)];
-        let score = posture_score(None, &prospects, &[0], budgets(0, 0), VALUES);
-        assert_eq!(score, -2_000.0 - 2.0 * 10_000.0);
-    }
+    fn main_route_stays_locked_across_anchor_advances_and_keeps_attacking_after_switch() {
+        let map = Map::new(
+            20,
+            20,
+            Terrain::Plains,
+            crate::resources::GridTopology::Square,
+        );
+        let point = |x, y| GridPosition { x, y };
+        let objective = |anchor| CampaignPlanningObjective {
+            island_id: crate::ai::islands::IslandId(0),
+            kind: OperationKind::Capture,
+            anchor,
+            objective_properties: vec![anchor],
+            capture_eta: None,
+            required_capture_survivors: 1,
+            logistics_rank: None,
+            forced_target_enemies: HashSet::default(),
+            protected_capture_entities: HashSet::default(),
+            capture_replacement_pending: false,
+            staging_anchor: anchor,
+            execution_authorized: true,
+        };
+        let snapshot = |pos, cost| UnitSnapshot {
+            entity: None,
+            pos,
+            stats: UnitStats {
+                unit_type: UnitType::MdTank,
+                cost,
+                max_movement: 6,
+                ..UnitStats::mock()
+            },
+            hp: 100,
+            free_cargo: 0,
+        };
+        let west_key = point(4, 10);
+        let north_key = point(16, 4);
+        let west_new_anchor = point(5, 8);
+        let north_anchor = point(16, 4);
+        let enemy_capital = point(10, 2);
 
-    #[test]
-    fn a_faster_road_to_the_capital_makes_the_better_main_effort() {
-        // 戦力と地域が同じなら、首都へ早く攻め込める進軍路への集中の方が価値が高い。
-        let prospects = [route(0, 30_000, 2, 2, 12), route(0, 30_000, 2, 2, 4)];
-        let score =
-            |posture| posture_score(posture, &prospects, &[0, 1], budgets(90_000, 0), VALUES);
-        assert!(score(Some(1)) > score(Some(0)));
+        // 1) 西の拠点がまだ 4/6 しか取れていないなら、目標座標が前進しても西を主戦場に保つ。
+        let prev = RoutePostureDecision {
+            main: Some(point(4, 12)),
+            main_route_key: Some(west_key),
+            initial_route_targets: HashMap::default(),
+            regions: vec![],
+            orders: vec![
+                RouteOrder {
+                    key_point: point(4, 12),
+                    staging: point(4, 12),
+                    defend: false,
+                    force: 0,
+                },
+                RouteOrder {
+                    key_point: point(16, 8),
+                    staging: point(16, 8),
+                    defend: true,
+                    force: 0,
+                },
+            ],
+        };
+        let progress_hold = vec![
+            RouteProgress {
+                key: west_key,
+                total_targets: 6,
+                remaining_targets: 2,
+            },
+            RouteProgress {
+                key: north_key,
+                total_targets: 6,
+                remaining_targets: 6,
+            },
+        ];
+        let own = vec![snapshot(point(5, 9), 100_000)];
+        let enemies_hold = vec![snapshot(point(16, 4), 30_000), snapshot(point(5, 7), 5_000)];
+        let plan_hold = concentrate_route_efforts(
+            &map,
+            vec![objective(west_new_anchor), objective(north_anchor)],
+            &own,
+            &enemies_hold,
+            &[point(6, 14), point(16, 12)],
+            &[],
+            (Some(point(10, 18)), Some(enemy_capital)),
+            PostureBudgets {
+                own: 50_000,
+                enemy: 0,
+                income: 20_000,
+            },
+            VALUES,
+            Some(&prev),
+            &[],
+            &progress_hold,
+            &mut |a, b| Some(map.distance(a.x, a.y, b.x, b.y) / 3),
+        );
+        assert_eq!(plan_hold.main_route_key, Some(west_key));
+        assert_eq!(plan_hold.posture, Some(Some(west_new_anchor)));
+        assert_eq!(plan_hold.orders[0].key_point, west_new_anchor);
+
+        // 2) 西が 5/6 になり、敵首都圏外(距離>3)の西の敵が 10k 以下、敵首都圏内の敵(距離<=3)は大きくても、
+        //    西を取り切ったと判定して主戦場を北へ切り替え、かつ西の攻勢は緩めない（defend=false）。
+        let progress_clear = vec![
+            RouteProgress {
+                key: west_key,
+                total_targets: 6,
+                remaining_targets: 1,
+            },
+            RouteProgress {
+                key: north_key,
+                total_targets: 6,
+                remaining_targets: 6,
+            },
+        ];
+        let enemies_clear = vec![
+            snapshot(point(16, 4), 30_000),
+            snapshot(point(5, 7), 10_000),
+            snapshot(point(8, 2), 60_000), // 敵首都 (10,2) から距離 2 (<= 3) の敵
+        ];
+        let plan_switch = concentrate_route_efforts(
+            &map,
+            vec![objective(west_new_anchor), objective(north_anchor)],
+            &own,
+            &enemies_clear,
+            &[point(6, 14), point(16, 12)],
+            &[],
+            (Some(point(10, 18)), Some(enemy_capital)),
+            PostureBudgets {
+                own: 50_000,
+                enemy: 0,
+                income: 20_000,
+            },
+            VALUES,
+            Some(&prev),
+            &[],
+            &progress_clear,
+            &mut |a, b| Some(map.distance(a.x, a.y, b.x, b.y) / 3),
+        );
+        assert_eq!(plan_switch.main_route_key, Some(north_key));
+        assert_eq!(plan_switch.posture, Some(Some(north_anchor)));
+        assert!(
+            !plan_switch.orders[0].defend,
+            "取り切った西の進軍路も攻めのまま保つ: {:?}",
+            plan_switch.orders
+        );
+        assert!(
+            plan_switch.orders[0].force >= 100_000,
+            "取り切った西の進軍路は現有戦力を引き揚げない: {:?}",
+            plan_switch.orders
+        );
     }
 
     #[test]
@@ -2518,50 +2691,6 @@ mod posture_tests {
         assert_eq!(region_holder(1, 1, 3), RegionHolder::Contested);
         assert_eq!(region_holder(0, 2, 3), RegionHolder::Enemy);
         assert_eq!(region_holder(0, 0, 0), RegionHolder::Contested);
-    }
-
-    #[test]
-    fn battle_outcome_follows_the_square_law() {
-        assert_eq!(route_battle_outcome(5.0, 3.0), 4.0);
-        assert_eq!(route_battle_outcome(3.0, 5.0), -4.0);
-        assert_eq!(route_battle_outcome(4.0, 4.0), 0.0);
-    }
-
-    #[test]
-    fn defending_route_does_not_credit_enemy_gains_or_capital_assault() {
-        // Route 1（西）が既に大戦力を展開し首都にも近い(capital_turns=3)のに、
-        // contact_cap により守り側でも outcome>0 になる場合、Route 0 集中案に Route 1 の gains/capital を
-        // 二重計上して主戦場がひっくり返ってはならない。
-        let prospects = [
-            RouteProspect {
-                own: 25_241,
-                enemy: 62_530,
-                gains: 8,
-                losses: 18,
-                capital_turns: Some(6),
-                exposed_capital_turns: Some(2),
-                contact_cap: 28_420,
-            },
-            RouteProspect {
-                own: 90_619,
-                enemy: 74_620,
-                gains: 15,
-                losses: 4,
-                capital_turns: Some(3),
-                exposed_capital_turns: Some(6),
-                contact_cap: 19_635,
-            },
-        ];
-        let values = PostureValues {
-            property: 11_300,
-            capital: 260_000,
-            own_capital: 260_000,
-            capturer: 1_000,
-        };
-        assert_eq!(
-            choose_route_posture(&prospects, &[0, 1], budgets(84_244, 78_000), values),
-            Some(1)
-        );
     }
 
     #[test]
@@ -2616,6 +2745,8 @@ mod posture_tests {
         ];
         let decided = RoutePostureDecision {
             main: Some(targets[0]),
+            main_route_key: None,
+            initial_route_targets: HashMap::default(),
             regions: vec![],
             orders,
         };
@@ -2633,6 +2764,7 @@ mod posture_tests {
             budgets(50_000, 0),
             VALUES,
             Some(&decided),
+            &[],
             &[],
             &mut |a, b| Some(map.distance(a.x, a.y, b.x, b.y)),
         );
@@ -2686,6 +2818,8 @@ mod posture_tests {
         let targets = [point(2, 2), point(9, 9)];
         let decided = RoutePostureDecision {
             main: Some(targets[0]),
+            main_route_key: None,
+            initial_route_targets: HashMap::default(),
             regions: vec![],
             orders: vec![
                 RouteOrder {
@@ -2715,6 +2849,7 @@ mod posture_tests {
             budgets(0, 0),
             VALUES,
             Some(&decided),
+            &[],
             &[],
             &mut |a, b| Some(map.distance(a.x, a.y, b.x, b.y)),
         )
@@ -2862,6 +2997,7 @@ mod posture_tests {
             VALUES,
             None,
             &[],
+            &[],
             &mut |a, b| Some(map.distance(a.x, a.y, b.x, b.y) / 3),
         );
         assert_eq!(
@@ -2937,7 +3073,7 @@ mod posture_tests {
         let pocket = point(0, 19);
         let west_city = point(5, 9);
         let enemy_units = vec![
-            snapshot(point(16, 4), 30_000),
+            snapshot(point(16, 4), 60_000),
             snapshot(point(1, 18), 40_000),
         ];
         let own_units = vec![snapshot(point(6, 14), 40_000)];
@@ -2971,16 +3107,17 @@ mod posture_tests {
                 VALUES,
                 None,
                 members,
+                &[],
                 &mut |a, b| Some(map.distance(a.x, a.y, b.x, b.y) / 3),
             )
             .posture
         };
-        // 目標一つで測ると、西は取れる拠点 1・敵首都まで 6 手番に見え、西を守りに回して北へ集中する。
+        // 目標一つで測ると、西は取れる拠点 1・敵首都まで 6 手番に見え、北へ集中する。
         assert_eq!(plan_with(&[]), Some(Some(north)));
-        // 拠点の並び全体で測ると、西は取れる拠点 9・敵首都まで 2 手番になり、西を守りに回さない。
+        // 拠点の並び全体で測ると、西は取れる拠点 9・敵首都まで 2 手番になり、西を主戦場に選ぶ。
         assert_eq!(
             plan_with(&[vec![north], vec![pocket, west_city]]),
-            Some(None),
+            Some(Some(pocket)),
             "西の進軍路を袋地の目標一つではなく、守りの地点から届く拠点の並び全体で測る"
         );
     }

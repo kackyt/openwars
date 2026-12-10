@@ -1,9 +1,11 @@
 # 西の戦況の推移: P2 が持つ西の拠点数(x<=11,y>=6 の P1 初期拠点 7,9/7,10/8,7/8,8/9,6/11,7)、西の両軍戦力、P1中央の戦力
 import json,sys,collections
-cost={}
-for h in json.load(open('.tmp/art20/rp2_def/s1/seed0.json'))['results'][0]['strategic_history']:
-    for u in h['units']: cost[u['unit_type']]=u['cost']
 WEST={(7,9),(7,10),(8,7),(8,8),(9,6),(11,7)}
+def load_costs(H):
+    c={}
+    for h in H:
+        for u in h['units']: c[u['unit_type']]=u['cost']
+    return c
 def zone(u):
     x,y=u['x'],u['y']
     if x>=9000: return '輸送'
@@ -13,6 +15,7 @@ def zone(u):
     return '自陣'
 def rows(path):
     H=sorted(json.load(open(path))['results'][0]['strategic_history'],key=lambda h:h['turn'])
+    cost=load_costs(H)
     out={}
     for h in H:
         own=sum(1 for p in h['properties'] if (p['x'],p['y']) in WEST and p['owner']==2)
