@@ -1503,6 +1503,15 @@ pub(crate) fn sweep_factories_enabled() -> bool {
     std::env::var("OPENWARS_SWEEP_FACTORIES").is_ok_and(|value| value == "1")
 }
 
+/// 主戦場がある間も掃討に入るか（従来の動作）。`OPENWARS_SWEEP_WITH_MAIN=1` で入る。
+///
+/// 人間の対局（map_20）は、全軍で敵を大きく上回った後も、西の拠点を取り切るまで生産を
+/// 西へ送り続け、北東は守りのままにした。全軍の戦力比だけで掃討に入ると、主戦場が西の
+/// まま北東を攻め、生産が北東へ流れていた（16局で 68 手番）。
+fn sweep_with_main_enabled() -> bool {
+    std::env::var("OPENWARS_SWEEP_WITH_MAIN").is_ok_and(|value| value == "1")
+}
+
 /// 自軍全体の戦力価値（価格×HP）が敵全体の [`SWEEP_RATIO`] 倍以上か。
 fn overwhelms(my_units: &[UnitSnapshot], enemy_units: &[UnitSnapshot]) -> bool {
     let value = |units: &[UnitSnapshot]| {
@@ -2045,9 +2054,11 @@ pub(in crate::ai::v4) fn concentrate_route_efforts(
         .filter(|orders| orders.len() == contested.len());
     let posture = decided_posture
         .unwrap_or_else(|| choose_route_posture(&prospects, &contested, budgets, values));
-    // 掃討の局面（全軍の戦力が敵全軍の SWEEP_RATIO 倍以上）では、主戦場以外の進軍路も
-    // 守りに回さず攻める。主戦場以外へ充てる戦力は、そこの敵の SWEEP_MARGIN 倍にする。
-    let sweep = sweep_routes_enabled() && overwhelms(my_units, enemy_units);
+    // 掃討の局面（全軍の戦力が敵全軍の SWEEP_RATIO 倍以上）では、全ての進軍路を守りに回さず
+    // 攻める。ただし主戦場がある（集中案）間は掃討に入らない（[`sweep_with_main_enabled`]）。
+    let sweep = sweep_routes_enabled()
+        && (posture.is_none() || sweep_with_main_enabled())
+        && overwhelms(my_units, enemy_units);
     // 配分案の戦力で各進軍路の要衝を決める。勝てる進軍路（分散案の全進軍路、集中案の
     // 主戦場）は目標を攻め、勝てない進軍路と守りの進軍路は目標に最も近い自軍拠点を守る。
     let main_anchor = posture.map(|main| objectives[main].anchor);
@@ -2717,23 +2728,6 @@ mod posture_tests {
         }
     }
 
-    /// 全軍で敵の3倍以上なら、守りと決めた進軍路も攻め、敵の集まる地域を要衝にする。
-    #[test]
-    fn overwhelming_force_attacks_the_defended_route_where_its_enemies_gather() {
-        let point = |x, y| GridPosition { x, y };
-        // (9,9) 側の地域は (10,10) と (8,10)。敵は (2,2)・(9,9) に1体ずつと (10,10) の周りに2体。
-        let enemies = [point(2, 2), point(9, 9), point(10, 11), point(11, 10)];
-        let regions = [enemy_region(10, 10), enemy_region(7, 10)];
-        let plan = sweep_case(12, &regions, &enemies);
-        assert!(!plan.orders[1].defend, "{:?}", plan.orders);
-        assert_eq!(plan.orders[1].key_point, point(10, 10));
-        assert!(
-            plan.economy_anchors.is_empty(),
-            "{:?}",
-            plan.economy_anchors
-        );
-    }
-
     /// 3倍に届かなければ、決めた守りのまま。
     #[test]
     fn without_overwhelming_force_the_defended_route_stays_defended() {
@@ -2743,6 +2737,19 @@ mod posture_tests {
         let plan = sweep_case(11, &regions, &enemies);
         assert!(plan.orders[1].defend, "{:?}", plan.orders);
         assert_eq!(plan.orders[1].key_point, point(8, 8));
+    }
+
+    /// 全軍で敵の3倍以上でも、主戦場がある間は、守りと決めた進軍路は守りのまま
+    /// （人間の対局は西の拠点を取り切るまで北東を守りのままにした）。
+    #[test]
+    fn overwhelming_force_keeps_the_defended_route_while_a_main_effort_is_set() {
+        let point = |x, y| GridPosition { x, y };
+        let enemies = [point(2, 2), point(9, 9), point(10, 11), point(11, 10)];
+        let regions = [enemy_region(10, 10), enemy_region(7, 10)];
+        let plan = sweep_case(12, &regions, &enemies);
+        assert!(plan.orders[1].defend, "{:?}", plan.orders);
+        assert_eq!(plan.orders[1].key_point, point(8, 8));
+        assert!(!plan.orders[0].defend, "{:?}", plan.orders);
     }
 
     /// 掃討する地域は、前の要衝に最大の半分以上の敵が残る間は変えない。

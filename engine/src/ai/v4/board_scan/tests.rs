@@ -271,3 +271,65 @@ fn capital_assault_authorization_pure_logic_verifies_geography_and_logistics() {
         true,
     ));
 }
+
+/// 途中の拠点を取り切った進軍路は、敵首都を目標にして残す。拠点が残る進軍路はそのまま。
+#[test]
+fn a_route_with_no_properties_left_keeps_the_enemy_capital_as_its_target() {
+    let point = |x, y| GridPosition { x, y };
+    let capital = point(11, 4);
+    let fronts = vec![vec![point(26, 4), point(21, 5)], vec![capital]];
+    assert_eq!(
+        route_targets(fronts.clone(), Some(capital), true),
+        vec![vec![point(26, 4), point(21, 5)], vec![capital]]
+    );
+    // 従来の動作では、取り切った進軍路は空になる。
+    assert_eq!(
+        route_targets(fronts, Some(capital), false),
+        vec![vec![point(26, 4), point(21, 5)], vec![]]
+    );
+    // 敵首都の他に拠点が残るなら、敵首都は目標に入れない。
+    assert_eq!(
+        route_targets(vec![vec![capital, point(10, 5)]], Some(capital), true),
+        vec![vec![point(10, 5)]]
+    );
+}
+
+/// 敵首都を目標に残した進軍路も、進軍路ごとの作戦として分かれる（主戦場の比較が消えない）。
+#[test]
+fn the_route_kept_for_the_enemy_capital_still_gets_its_own_objective() {
+    let point = |x, y| GridPosition { x, y };
+    let map = Map::new(28, 20, Terrain::Plains, GridTopology::Square);
+    let capital = point(11, 4);
+    let island_objective = CampaignPlanningObjective {
+        island_id: crate::ai::islands::IslandId(0),
+        kind: OperationKind::Capture,
+        anchor: point(21, 5),
+        objective_properties: vec![point(21, 5), point(26, 4)],
+        capture_eta: None,
+        required_capture_survivors: 2,
+        logistics_rank: None,
+        forced_target_enemies: HashSet::default(),
+        protected_capture_entities: HashSet::default(),
+        capture_replacement_pending: false,
+        staging_anchor: point(21, 5),
+        execution_authorized: true,
+    };
+    let targets = route_targets(
+        vec![vec![point(26, 4), point(21, 5)], vec![capital]],
+        Some(capital),
+        true,
+    );
+    let split = split_route_front_objectives(
+        &map,
+        vec![island_objective],
+        &targets,
+        &[],
+        &HashMap::default(),
+    );
+    let anchors = split
+        .iter()
+        .filter(|objective| objective.kind == OperationKind::Capture)
+        .map(|objective| objective.anchor)
+        .collect::<Vec<_>>();
+    assert_eq!(anchors, vec![point(21, 5), capital]);
+}
