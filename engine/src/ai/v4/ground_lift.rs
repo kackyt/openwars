@@ -1,4 +1,8 @@
-//! 陸上輸送: 装甲車に重歩兵を載せ、前線の奥の敵を突ける位置まで運んで降ろす（V4・標準経路）。
+//! 陸上輸送: 装甲車に歩兵類（重歩兵・軽歩兵）を載せ、前線の奥の敵を突ける位置まで運んで
+//! 降ろす（V4・標準経路）。
+//!
+//! 軽歩兵（移動力3）も、歩けば前線まで8手番ほどかかり、狭い通路を長く塞ぐ。人間は
+//! 装甲車に載せて運ぶので、同じ判断で運ぶ。
 //!
 //! 重歩兵は移動力2で前線まで遠い。装甲車（移動力6、歩兵類1体）で運べば、反撃しない
 //! 重自走砲などの間接砲や、数で削れる中戦車・軽戦車を、高価な重戦車を買わずに突ける。
@@ -27,6 +31,7 @@ use crate::systems::movement::{
 };
 use bevy_ecs::prelude::*;
 use std::cmp::Reverse;
+use std::collections::BinaryHeap;
 
 /// 盤面のセル座標。
 type Cell = (usize, usize);
@@ -40,7 +45,7 @@ pub(crate) fn ground_lift_enabled() -> bool {
     std::env::var("OPENWARS_GROUND_LIFT").is_ok()
 }
 
-/// 自軍の装甲車・重歩兵の、陸上輸送としての次の1手。担当外ならNone。
+/// 自軍の装甲車・歩兵類の、陸上輸送としての次の1手。担当外ならNone。
 pub(crate) fn decide_ground_lift(
     world: &mut World,
     player_id: PlayerId,
@@ -84,6 +89,21 @@ pub(crate) fn decide_ground_lift(
         .collect::<HashMap<_, _>>();
     let occupancy = board.occupancy();
     let threat = ThreatMap::new(&board, &chart, &occupancy, player_id);
+    let delivered = world
+        .get_resource::<GroundLiftDelivered>()
+        .map(|record| record.carriers.clone())
+        .unwrap_or_default();
+    // 進軍路の配分案で主攻と決めた方面の要衝。運ぶ先はこの方面の前線に限る。
+    let main_front = world
+        .get_resource::<crate::ai::v4::capital_route::force_demand::RoutePostureMemory>()
+        .and_then(|memory| memory.by_player.get(&player_id))
+        .and_then(|decision| {
+            decision
+                .orders
+                .iter()
+                .find(|order| !order.defend && Some(order.key_point) == decision.main)
+                .map(|order| order.key_point)
+        });
     let lift = GroundLift {
         board: &board,
         chart: &chart,
@@ -93,19 +113,29 @@ pub(crate) fn decide_ground_lift(
         moved: &moved,
         cargo_of: &cargo_of,
         skip,
+        delivered: &delivered,
+        main_front,
     };
     let decision = lift
         .deliver()
         .or_else(|| lift.rendezvous())
         .or_else(|| lift.board());
-    if decision.is_none() {
-        world.insert_resource(GroundLiftIdle { player_id, turn });
+    match &decision {
+        None => world.insert_resource(GroundLiftIdle { player_id, turn }),
+        // 歩兵を降ろした装甲車は、以後は迎えに戻らず通常の戦術で戦う。
+        Some((carrier, AiCommand::Drop { .. })) => {
+            world
+                .get_resource_or_insert_with(GroundLiftDelivered::default)
+                .carriers
+                .insert(*carrier);
+        }
+        Some(_) => {}
     }
     decision
 }
 
 /// 判断の対象が居るか。盤面の観測は重いので先に調べる。自軍の装甲車が居て、
-/// 装甲車か重歩兵のどちらかがまだ行動できる場合に限る。
+/// 装甲車か歩兵類のどちらかがまだ行動できる場合に限る。
 fn has_idle_carrier(world: &mut World, player_id: PlayerId, skip: &HashSet<Entity>) -> bool {
     let mut query = world.query::<(
         Entity,
@@ -121,10 +151,26 @@ fn has_idle_carrier(world: &mut World, player_id: PlayerId, skip: &HashSet<Entit
         }
         let carrier = is_carrier_stats(stats);
         has_carrier |= carrier;
-        has_idle |=
-            !done.0 && !skip.contains(&entity) && (carrier || stats.unit_type == UnitType::Mech);
+        has_idle |= !done.0 && !skip.contains(&entity) && (carrier || is_rider(stats.unit_type));
     }
     has_carrier && has_idle
+}
+
+/// 運ぶ先とする前線の、主攻の要衝からの範囲（格子距離）。装甲車（移動力6）の2手番分。
+///
+/// 運ぶ先を「生産拠点から最も近い、歩兵が突いて得をする敵か未所有の拠点」で選ぶと、
+/// map_20 では主攻の西（P2の工場から装甲車で移動コスト36〜42）ではなく、東北の
+/// 重自走砲（同18〜25）へ運んでしまう。人間は西と中央の北へ運んで占領させている。
+const MAIN_FRONT_RADIUS: u32 = 12;
+
+/// 歩兵を一度降ろし終えた装甲車。
+///
+/// 人間は装甲車を生産した次の手番に歩兵を1体積み、前線で降ろした後は戦闘に使う
+/// （map_20 の対局で26両中24両が1往復だけ）。装甲車を送迎に使い続けると、装甲車の
+/// 攻撃が減って戦果が落ちるので、送迎は1両につき1往復に限る。
+#[derive(Resource, Debug, Clone, Default)]
+struct GroundLiftDelivered {
+    carriers: HashSet<Entity>,
 }
 
 /// その手番に陸上輸送の判断が尽きたことの記録。
@@ -132,6 +178,11 @@ fn has_idle_carrier(world: &mut World, player_id: PlayerId, skip: &HashSet<Entit
 struct GroundLiftIdle {
     player_id: PlayerId,
     turn: u32,
+}
+
+/// 装甲車で運ぶ歩兵類（重歩兵・軽歩兵）か。
+fn is_rider(unit_type: UnitType) -> bool {
+    matches!(unit_type, UnitType::Mech | UnitType::Infantry)
 }
 
 /// 歩兵類を載せて陸上を走る輸送部隊（装甲車）の能力か。
@@ -169,6 +220,10 @@ struct GroundLift<'a> {
     /// 輸送部隊から、載せている部隊へ。
     cargo_of: &'a HashMap<Entity, Entity>,
     skip: &'a HashSet<Entity>,
+    /// 歩兵を一度降ろし終え、戦闘に回った装甲車。
+    delivered: &'a HashSet<Entity>,
+    /// 主攻の方面の要衝（配分案が無ければNone）。
+    main_front: Option<GridPosition>,
 }
 
 impl GroundLift<'_> {
@@ -249,16 +304,33 @@ impl GroundLift<'_> {
             .collect()
     }
 
-    /// 自軍の生産施設（装甲車が止まると生産を塞ぐ）。
+    /// 自軍の生産口（装甲車が止まると生産を塞ぐ）。首都の生産圏内の生産施設で、手番の
+    /// 初めに部隊をどかす判断（`tactics::relief`）と同じ範囲。ここで手番を終えると、
+    /// 次の手番の初めに通常の戦術がどかしてしまい、運ぶ判断と交互に行き来する。
     fn own_production_sites(&self) -> HashSet<Cell> {
+        let capitals = self
+            .board
+            .properties
+            .iter()
+            .filter(|property| {
+                property.owner == Some(self.board.player) && property.terrain == Terrain::Capital
+            })
+            .map(|property| property.position)
+            .collect::<Vec<_>>();
         self.board
             .properties
             .iter()
             .filter(|property| {
                 property.owner == Some(self.board.player)
-                    && matches!(
-                        property.terrain,
-                        Terrain::Factory | Terrain::Airport | Terrain::Port
+                    && self
+                        .board
+                        .registry
+                        .is_production_facility(property.terrain.as_str())
+                    && crate::systems::production::is_within_production_range(
+                        &capitals,
+                        property.position.x,
+                        property.position.y,
+                        self.board.map.topology,
                     )
             })
             .map(|property| (property.position.x, property.position.y))
@@ -358,6 +430,28 @@ impl GroundLift<'_> {
         }
     }
 
+    /// 運ぶ先とする前線: 主攻の要衝から [`MAIN_FRONT_RADIUS`] 以内の、突ける敵と未所有の拠点。
+    /// その範囲に何も無ければ要衝そのものへ運ぶ。配分案が無ければ盤面全体を前線とする。
+    fn fronts(
+        &self,
+        rider: &crate::components::UnitStats,
+    ) -> (Vec<(GridPosition, i64)>, Vec<GridPosition>) {
+        let mut targets = self.strike_targets(rider);
+        let mut properties = self.open_properties();
+        let Some(main) = self.main_front else {
+            return (targets, properties);
+        };
+        let near_main = |position: GridPosition| {
+            self.distance((position.x, position.y), main) <= MAIN_FRONT_RADIUS
+        };
+        targets.retain(|(position, _)| near_main(*position));
+        properties.retain(|position| near_main(*position));
+        if targets.is_empty() && properties.is_empty() {
+            properties.push(main);
+        }
+        (targets, properties)
+    }
+
     /// 前線までの距離（突ける敵、なければ未所有拠点への最短距離）。
     fn front_distance(
         &self,
@@ -372,6 +466,64 @@ impl GroundLift<'_> {
             .map(|position| self.distance(cell, position))
             .min()
             .unwrap_or(u32::MAX)
+    }
+
+    /// 輸送部隊が各セルから前線（突ける敵、なければ未所有拠点）まで走る地形の移動コスト。
+    ///
+    /// 直線距離で近づくと、装甲車は山や川（1マスに移動力6）へ入り、1手番に1マスしか
+    /// 進めない。道なりに速く着くセルを選ぶため、前線のセルを起点に地形の進入コストを
+    /// 逆向きに積み上げる。占有は手番ごとに変わるので数えない。
+    fn front_travel_costs(
+        &self,
+        carrier: &BoardUnit,
+        targets: &[(GridPosition, i64)],
+        properties: &[GridPosition],
+    ) -> HashMap<Cell, u32> {
+        let mut costs = HashMap::default();
+        let mut queue = BinaryHeap::new();
+        for position in targets
+            .iter()
+            .map(|(position, _)| *position)
+            .chain(properties.iter().copied())
+        {
+            let cell = (position.x, position.y);
+            if costs.insert(cell, 0).is_none() {
+                queue.push(Reverse((0u32, cell)));
+            }
+        }
+        while let Some(Reverse((cost, cell))) = queue.pop() {
+            if costs.get(&cell).is_some_and(|best| *best < cost) {
+                continue;
+            }
+            // 隣のセルから `cell` へ入るコスト（前線の敵のセル自体には入らないので0）。
+            let enter = if cost == 0 {
+                0
+            } else {
+                let Some(step) = self
+                    .board
+                    .map
+                    .get_terrain(cell.0, cell.1)
+                    .and_then(|terrain| {
+                        get_valid_movement_cost(
+                            &self.board.registry,
+                            carrier.stats.movement_type,
+                            terrain,
+                        )
+                    })
+                else {
+                    continue;
+                };
+                step
+            };
+            for next in self.board.map.get_adjacent(cell.0, cell.1) {
+                let candidate = cost.saturating_add(enter.max(1));
+                if costs.get(&next).is_none_or(|best| candidate < *best) {
+                    costs.insert(next, candidate);
+                    queue.push(Reverse((candidate, next)));
+                }
+            }
+        }
+        costs
     }
 
     /// 1. 重歩兵を載せた装甲車を、突ける敵の近くまで運んで降ろす。
@@ -396,8 +548,7 @@ impl GroundLift<'_> {
     }
 
     fn deliver_one(&self, carrier: &BoardUnit, rider: &BoardUnit) -> Option<AiCommand> {
-        let targets = self.strike_targets(&rider.stats);
-        let properties = self.open_properties();
+        let (targets, properties) = self.fronts(&rider.stats);
         let current = (carrier.position.x, carrier.position.y);
         let fresh = !self.moved.contains(&carrier.entity);
         let stops = if fresh {
@@ -406,16 +557,23 @@ impl GroundLift<'_> {
             vec![current]
         };
         let hp = carrier.health.unwrap_or(100).max(1);
+        let travel = self.front_travel_costs(carrier, &targets, &properties);
+        let production_sites = self.own_production_sites();
         // (撃破されない, 降車の価値, 前線に近い, 被弾が少ない, 座標) が最大の降車。
         type DropKey = (bool, i64, Reverse<u32>, Reverse<u32>, Reverse<(Cell, Cell)>);
         let mut best_drop: Option<DropKey> = None;
         // (撃破されない, 前線に近い, 被弾が少ない, 座標) が最大の移動先。
         type MoveKey = (bool, Reverse<u32>, Reverse<u32>, Reverse<Cell>);
         let mut best_move: Option<MoveKey> = None;
-        for stop in stops {
+        // 生産口の上では手番を終えない（次の手番の初めにどかされる）。
+        for stop in stops
+            .into_iter()
+            .filter(|stop| !production_sites.contains(stop))
+        {
             let threat_hp = self.threat.damage_hp(carrier, stop);
             let survives = threat_hp < hp;
-            let front = self.front_distance(stop, &targets, &properties);
+            // 降ろせないときの移動先は、前線まで道なりに近いセル（直線距離ではない）。
+            let front = travel.get(&stop).copied().unwrap_or(u32::MAX);
             let move_key = (survives, Reverse(front), Reverse(threat_hp), Reverse(stop));
             if best_move.is_none_or(|best| move_key > best) {
                 best_move = Some(move_key);
@@ -469,7 +627,7 @@ impl GroundLift<'_> {
         })
     }
 
-    /// 前線から遠く、装甲車で運ぶ価値のある自軍の重歩兵（未行動・未移動）。
+    /// 前線から遠く、装甲車で運ぶ価値のある自軍の歩兵類（未行動・未移動）。
     fn waiting_riders(&self) -> Vec<&BoardUnit> {
         let own_open = self
             .board
@@ -484,7 +642,7 @@ impl GroundLift<'_> {
             .filter(|unit| {
                 unit.owner == self.board.player
                     && unit.is_deployed()
-                    && unit.stats.unit_type == UnitType::Mech
+                    && is_rider(unit.stats.unit_type)
                     && self.can_act(unit)
                     && !self.moved.contains(&unit.entity)
                     && self.on_island(unit.position)
@@ -492,21 +650,28 @@ impl GroundLift<'_> {
                     && !own_open.contains(&(unit.position.x, unit.position.y))
             })
             .filter(|unit| {
-                let targets = self.strike_targets(&unit.stats);
-                let properties = self.open_properties();
-                let front =
-                    self.front_distance((unit.position.x, unit.position.y), &targets, &properties);
-                // 歩いて2手番以内に前線へ着くなら運ばない。
-                front != u32::MAX && front > unit.stats.max_movement.saturating_mul(2) + 1
+                let cell = (unit.position.x, unit.position.y);
+                let walk = unit.stats.max_movement.saturating_mul(2) + 1;
+                // 歩いて2手番以内に主攻の前線へ着くなら運ばない。
+                let (targets, properties) = self.fronts(&unit.stats);
+                let front = self.front_distance(cell, &targets, &properties);
+                // 主攻の外でも、すぐ近くで戦える歩兵（守りの方面の前線に居る歩兵）は連れ出さない。
+                let nearby = self.front_distance(
+                    cell,
+                    &self.strike_targets(&unit.stats),
+                    &self.open_properties(),
+                );
+                front != u32::MAX && front > walk && nearby > walk
             })
             .collect()
     }
 
-    /// 空き枠のある装甲車か。
+    /// 空き枠があり、送迎に使える装甲車か（降ろし終えた装甲車は戦闘に回す）。
     fn has_room(&self, carrier: &BoardUnit) -> bool {
-        carrier
-            .cargo
-            .is_some_and(|cargo| cargo.loaded < cargo.max && cargo.max > 0)
+        !self.delivered.contains(&carrier.entity)
+            && carrier
+                .cargo
+                .is_some_and(|cargo| cargo.loaded < cargo.max && cargo.max > 0)
             && !self.cargo_of.contains_key(&carrier.entity)
     }
 
@@ -538,15 +703,21 @@ impl GroundLift<'_> {
             .map(|(entity, _)| *entity)
             .collect::<HashSet<_>>();
         let production_sites = self.own_production_sites();
-        let targets = self.strike_targets(&riders[0].stats);
-        let properties = self.open_properties();
+        // 生産口に居る（生産したばかりの）歩兵類。人間は装甲車と同じ手番に生産した歩兵を
+        // 次の手番に積む。既に歩き出した歩兵を迎えに行くと、新しい歩兵が歩き出して運べない。
+        let fresh = riders
+            .iter()
+            .map(|rider| production_sites.contains(&(rider.position.x, rider.position.y)))
+            .collect::<Vec<_>>();
+        let (targets, properties) = self.fronts(&riders[0].stats);
         for carrier in self.carriers().filter(|carrier| {
             self.can_act(carrier) && self.has_room(carrier) && !self.moved.contains(&carrier.entity)
         }) {
             let hp = carrier.health.unwrap_or(100).max(1);
             let stops = self.stops(carrier);
-            // (撃破されない, 重歩兵が届く, 前線に近い, 被弾が少ない, 座標) が最大の待ち合わせ先。
-            type MeetKey = (bool, bool, Reverse<u32>, Reverse<u32>, Reverse<Cell>);
+            // (撃破されない, 生産したばかりの歩兵類が届く, 歩兵類が届く, 前線に近い, 被弾が少ない,
+            // 座標) が最大の待ち合わせ先。
+            type MeetKey = (bool, bool, bool, Reverse<u32>, Reverse<u32>, Reverse<Cell>);
             let mut best: Option<MeetKey> = None;
             for stop in stops {
                 if production_sites.contains(&stop) {
@@ -554,13 +725,17 @@ impl GroundLift<'_> {
                 }
                 let threat_hp = self.threat.damage_hp(carrier, stop);
                 let mut reached = false;
+                let mut fresh_reached = false;
                 let mut nearest = u32::MAX;
-                for (rider, (entity, reach)) in riders.iter().zip(&rider_reach) {
+                for ((rider, (entity, reach)), is_fresh) in
+                    riders.iter().zip(&rider_reach).zip(&fresh)
+                {
                     if served.contains(entity) {
                         continue;
                     }
                     if reach.contains(&stop) {
                         reached = true;
+                        fresh_reached |= *is_fresh;
                     }
                     nearest = nearest.min(self.distance(stop, rider.position));
                 }
@@ -574,6 +749,7 @@ impl GroundLift<'_> {
                 };
                 let key = (
                     threat_hp < hp,
+                    fresh_reached,
                     reached,
                     Reverse(front),
                     Reverse(threat_hp),
@@ -604,7 +780,12 @@ impl GroundLift<'_> {
 
     /// 3. 後方の重歩兵が、移動して届く空の装甲車へ乗る。迎えを待つ装甲車は既に行動済み。
     fn board(&self) -> Option<(Entity, AiCommand)> {
-        for rider in self.waiting_riders() {
+        // 生産口に居る（生産したばかりの）歩兵類から乗せる。
+        let production_sites = self.own_production_sites();
+        let mut riders = self.waiting_riders();
+        riders
+            .sort_by_key(|rider| !production_sites.contains(&(rider.position.x, rider.position.y)));
+        for rider in riders {
             let reach = self.reachable(rider).into_iter().collect::<HashSet<_>>();
             let carrier = self
                 .carriers()

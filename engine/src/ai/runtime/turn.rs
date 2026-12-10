@@ -107,6 +107,18 @@ pub(crate) fn execute_turn_step(world: &mut World, player_id: PlayerId) -> Optio
         return issue_production_command(world, command);
     }
     prepare_squads(world, &step);
+    // 両首都が同じ陸塊の盤面では、装甲車が後方の歩兵類を主攻の前線まで運ぶ（V4）。
+    // 生産口から部隊をどかす判断より先に決める。後だと、生産したばかりの歩兵がどかされて
+    // 歩き出し（移動済みの歩兵は乗れない）、積むのが2手番以上遅れる。人間は生産の次の
+    // 手番に積んでいる。迎えの装甲車は生産口の外で待ち、乗った歩兵も生産口を空ける。
+    if step.is_v4
+        && step.tactics == TurnTactics::Standard
+        && crate::ai::v4::ground_lift::ground_lift_enabled()
+        && let Some((entity, command)) =
+            crate::ai::v4::ground_lift::decide_ground_lift(world, player_id, &step.acted)
+    {
+        return Some(issue_transport_command(world, entity, command));
+    }
     crate::ai::wait_probe::stage(world, "early_production_relief");
     // 未完成の島嶼輸送パッケージが生産施設上でFormingすると、不足している次の
     // 輸送役を自分で生産不能にする。任務所属は維持したまま隣接待機地へ一歩だけ退避する。
@@ -216,15 +228,6 @@ pub(crate) fn execute_turn_step(world: &mut World, player_id: PlayerId) -> Optio
             crate::ai::v4::field_resupply::decide_field_resupply(world, player_id, &step.acted)
     {
         crate::ai::v4::field_resupply::trace::command(world, "field", entity, &command);
-        return Some(issue_transport_command(world, entity, command));
-    }
-    // 両首都が同じ陸塊の盤面では、装甲車が後方の重歩兵を前線の奥の敵の近くまで運ぶ（V4）。
-    if step.is_v4
-        && step.tactics == TurnTactics::Standard
-        && crate::ai::v4::ground_lift::ground_lift_enabled()
-        && let Some((entity, command)) =
-            crate::ai::v4::ground_lift::decide_ground_lift(world, player_id, &step.acted)
-    {
         return Some(issue_transport_command(world, entity, command));
     }
     // 揚陸した装甲車は、載せてきた歩兵を拠点の近くへ運んで降ろす（V4）。

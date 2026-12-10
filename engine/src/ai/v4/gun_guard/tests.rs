@@ -146,11 +146,51 @@ fn guard_attacks_from_the_blocking_tile_when_an_enemy_is_next_to_it() {
 }
 
 #[test]
-fn guard_gives_up_a_cheap_attack_elsewhere_to_save_the_gun() {
+fn unit_that_can_attack_elsewhere_fights_instead_of_guarding() {
+    let (mut world, _) = field_world();
+    world.resource_mut::<DamageChart>().insert_damage(
+        UnitType::Infantry,
+        UnitType::SupplyTruck,
+        14,
+    );
+    spawn(&mut world, 2, UnitType::MdTank, 11, 2);
+    // (3,0) から敵の補給輸送車（反撃しない）を撃てる。守りのマス (6,2) からは撃てないので、
+    // 守りより攻撃を選ぶ。
+    spawn(&mut world, 2, UnitType::SupplyTruck, 2, 0);
+    spawn(&mut world, 1, UnitType::Infantry, 5, 0);
+    assert_eq!(decide(&world), None);
+}
+
+#[test]
+fn guard_shoots_from_the_blocking_tile_even_when_the_exchange_looks_even() {
+    let (mut world, _) = field_world();
+    // 軽歩兵同士は与える損害と受ける反撃の価値が同じ（得にならない）が、守りのマスの隣の
+    // 敵には撃つ。待機するより損害を与える。
+    world
+        .resource_mut::<DamageChart>()
+        .insert_damage(UnitType::Infantry, UnitType::Infantry, 55);
+    spawn(&mut world, 2, UnitType::MdTank, 11, 2);
+    let foe = spawn(&mut world, 2, UnitType::Infantry, 6, 3);
+    let infantry = spawn(&mut world, 1, UnitType::Infantry, 5, 0);
+    let (entity, command) = decide_gun_guard(&world, PlayerId(1), &HashSet::default()).unwrap();
+    assert_eq!(entity, infantry);
+    let AiCommand::Attack {
+        target_pos,
+        target_entity,
+    } = command
+    else {
+        panic!("守りのマスから撃つはず: {command:?}");
+    };
+    assert_eq!((target_pos.x, target_pos.y), (6, 2));
+    assert_eq!(target_entity, foe);
+}
+
+#[test]
+fn unit_with_nothing_to_attack_still_guards_the_gun() {
     let (mut world, _) = field_world();
     spawn(&mut world, 2, UnitType::MdTank, 11, 2);
-    // (3,0) から敵の軽歩兵を撃てるが、その価値は砲台が中戦車から受ける損失よりずっと小さい
-    spawn(&mut world, 2, UnitType::Infantry, 2, 0);
+    // 敵の軽歩兵は居るが、この手番に届くマスの隣には居ない。撃てないので守りに使う。
+    spawn(&mut world, 2, UnitType::Infantry, 0, 4);
     let infantry = spawn(&mut world, 1, UnitType::Infantry, 5, 0);
     assert_eq!(decide(&world), Some((infantry, (6, 2))));
 }

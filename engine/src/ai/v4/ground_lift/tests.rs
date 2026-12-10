@@ -43,6 +43,92 @@ fn loaded_recon_drops_its_mech_within_striking_range_of_a_heavy_gun() {
 }
 
 #[test]
+fn loaded_recon_takes_the_open_road_instead_of_crawling_into_the_mountains() {
+    // 敵の重自走砲へ直線で近づくと山（装甲車は1マスに移動力6）へ入る。道は一度後ろへ
+    // 戻ってから南の平地を回る。道なりの方が早く着くので、山へは入らない。
+    let mut world = naval_world(&["H..^^^^^^^^^^.H", ".~~~~~~~~~~~~~.", "..............."]);
+    property(&mut world, 1, 0, 0);
+    property(&mut world, 2, 14, 0);
+    let mut chart = DamageChart::new();
+    chart.insert_damage(UnitType::Mech, UnitType::HeavySpGun, 25);
+    world.insert_resource(chart);
+    let recon = spawn(&mut world, 1, UnitType::Recon, 2, 0);
+    load(&mut world, recon, UnitType::Mech, 1);
+    spawn(&mut world, 2, UnitType::HeavySpGun, 13, 0);
+
+    let (entity, command) = decide(&mut world).unwrap();
+    assert_eq!(entity, recon);
+    let AiCommand::Wait { target_pos } = command else {
+        panic!("降ろせないので前線へ近づくはず: {command:?}");
+    };
+    assert_ne!(target_pos, GridPosition { x: 3, y: 0 }, "山へ入った");
+    assert_eq!(target_pos.y, 2, "南の平地を回るはず: {target_pos:?}");
+}
+
+#[test]
+fn loaded_recon_does_not_end_its_move_on_an_own_factory() {
+    // 前線へ最も近い止まり先は自軍の工場だが、そこで手番を終えると次の手番の初めに
+    // 通常の戦術がどかしてしまう。工場の上には止まらない。
+    let mut world = naval_world(&["H.F^^^^^^^^^^^^^^^^H"]);
+    property(&mut world, 1, 0, 0);
+    property(&mut world, 1, 2, 0);
+    property(&mut world, 2, 19, 0);
+    let mut chart = DamageChart::new();
+    chart.insert_damage(UnitType::Mech, UnitType::HeavySpGun, 25);
+    world.insert_resource(chart);
+    let recon = spawn(&mut world, 1, UnitType::Recon, 1, 0);
+    load(&mut world, recon, UnitType::Mech, 1);
+    spawn(&mut world, 2, UnitType::HeavySpGun, 18, 0);
+
+    let decision = decide(&mut world);
+    assert!(
+        !matches!(
+            decision,
+            Some((_, AiCommand::Wait { target_pos })) if target_pos == GridPosition { x: 2, y: 0 }
+        ),
+        "工場の上で手番を終えた: {decision:?}"
+    );
+}
+
+#[test]
+fn loaded_recon_heads_for_the_main_front_rather_than_the_nearest_gun() {
+    use crate::ai::v4::capital_route::force_demand::{
+        RouteOrder, RoutePostureDecision, RoutePostureMemory,
+    };
+    let mut world = land_world("H........................H");
+    let recon = spawn(&mut world, 1, UnitType::Recon, 8, 0);
+    load(&mut world, recon, UnitType::Mech, 1);
+    // 近くの重自走砲は主攻の方面の外にある。主攻は敵の首都寄りの (20,0)。
+    spawn(&mut world, 2, UnitType::HeavySpGun, 3, 0);
+    let main = GridPosition { x: 20, y: 0 };
+    let mut memory = RoutePostureMemory::default();
+    memory.by_player.insert(
+        PlayerId(1),
+        RoutePostureDecision {
+            main: Some(main),
+            regions: Vec::new(),
+            orders: vec![RouteOrder {
+                key_point: main,
+                defend: false,
+                staging: main,
+                force: 0,
+            }],
+        },
+    );
+    world.insert_resource(memory);
+
+    let (entity, command) = decide(&mut world).unwrap();
+    assert_eq!(entity, recon);
+    let AiCommand::Wait { target_pos } = command else {
+        panic!("主攻の方面へ運ぶはず: {command:?}");
+    };
+    assert!(
+        target_pos.x > 8,
+        "主攻と逆の重自走砲へ向かった: {target_pos:?}"
+    );
+}
+
+#[test]
 fn empty_recon_meets_a_rear_mech_on_the_front_side_of_its_reach() {
     let mut world = land_world("H..................H");
     let recon = spawn(&mut world, 1, UnitType::Recon, 8, 0);
@@ -56,6 +142,60 @@ fn empty_recon_meets_a_rear_mech_on_the_front_side_of_its_reach() {
     };
     // 重歩兵（移動力2）が届くセルのうち、最も前線寄り。
     assert_eq!(target_pos, GridPosition { x: 3, y: 0 });
+}
+
+#[test]
+fn recon_that_already_dropped_its_rider_fights_instead_of_fetching_another() {
+    let mut world = land_world("H..................H");
+    let recon = spawn(&mut world, 1, UnitType::Recon, 8, 0);
+    spawn(&mut world, 1, UnitType::Mech, 1, 0);
+    spawn(&mut world, 2, UnitType::HeavySpGun, 15, 0);
+    // 一度歩兵を降ろした装甲車は、送迎に戻らない。
+    world.insert_resource(GroundLiftDelivered {
+        carriers: [recon].into_iter().collect(),
+    });
+
+    assert!(decide(&mut world).is_none());
+}
+
+#[test]
+fn dropping_a_rider_releases_the_recon_to_combat() {
+    let mut world = land_world("H..................H");
+    let recon = spawn(&mut world, 1, UnitType::Recon, 3, 0);
+    load(&mut world, recon, UnitType::Mech, 1);
+    spawn(&mut world, 2, UnitType::HeavySpGun, 12, 0);
+
+    let (entity, command) = decide(&mut world).unwrap();
+    assert_eq!(entity, recon);
+    assert!(matches!(command, AiCommand::Drop { .. }), "{command:?}");
+    assert!(
+        world
+            .resource::<GroundLiftDelivered>()
+            .carriers
+            .contains(&recon)
+    );
+}
+
+#[test]
+fn empty_recon_meets_the_rider_just_produced_rather_than_one_already_walking() {
+    // 自軍の工場 (1,0) に生産したばかりの重歩兵、その先に歩き出した重歩兵が居る。
+    let mut world = land_world("HF.................H");
+    property(&mut world, 1, 1, 0);
+    let recon = spawn(&mut world, 1, UnitType::Recon, 8, 0);
+    spawn(&mut world, 1, UnitType::Mech, 1, 0);
+    spawn(&mut world, 1, UnitType::Mech, 6, 0);
+    spawn(&mut world, 2, UnitType::HeavySpGun, 18, 0);
+
+    let (entity, command) = decide(&mut world).unwrap();
+    assert_eq!(entity, recon);
+    let AiCommand::Wait { target_pos } = command else {
+        panic!("生産したばかりの重歩兵を迎えに行くはず: {command:?}");
+    };
+    // 工場の重歩兵（移動力2）が届き、工場の外のセル。
+    assert!(
+        (2..=3).contains(&target_pos.x),
+        "歩き出した重歩兵を迎えに行った: {target_pos:?}"
+    );
 }
 
 #[test]
@@ -77,6 +217,29 @@ fn rear_mech_boards_the_recon_that_came_to_meet_it() {
     };
     assert_eq!(transport_entity, recon);
     assert_eq!(target_pos, GridPosition { x: 3, y: 0 });
+}
+
+#[test]
+fn rear_infantry_boards_the_recon_that_came_to_meet_it() {
+    let mut world = land_world("H..................H");
+    world
+        .resource_mut::<DamageChart>()
+        .insert_damage(UnitType::Infantry, UnitType::HeavySpGun, 15);
+    let recon = spawn(&mut world, 1, UnitType::Recon, 3, 0);
+    world.get_mut::<ActionCompleted>(recon).unwrap().0 = true;
+    // 軽歩兵（移動力3）も、前線まで歩いて3手番以上かかるなら装甲車へ乗る。
+    let infantry = spawn(&mut world, 1, UnitType::Infantry, 1, 0);
+    spawn(&mut world, 2, UnitType::HeavySpGun, 15, 0);
+
+    let (entity, command) = decide(&mut world).unwrap();
+    assert_eq!(entity, infantry);
+    let AiCommand::Load {
+        transport_entity, ..
+    } = command
+    else {
+        panic!("迎えの装甲車へ乗るはず: {command:?}");
+    };
+    assert_eq!(transport_entity, recon);
 }
 
 #[test]

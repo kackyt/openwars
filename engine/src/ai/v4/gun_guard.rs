@@ -35,6 +35,18 @@ fn basic_rules() -> bool {
     std::env::var("OPENWARS_GUN_GUARD_BASIC").is_ok_and(|v| v == "1")
 }
 
+/// 守り役も戦わせるか（既定で使う。`OPENWARS_GUN_GUARD_FIGHT=0` で切る）。
+///
+/// 損害の価値で攻撃を選ぶと、中戦車が軽歩兵を撃つ攻撃は、反撃（乱数の平均 +5 を含む）で
+/// 失う中戦車の価値が軽歩兵に与える価値を上回り、得にならない。そのため守り役は、隣に
+/// 撃てる敵が居ても待機していた（map_20 で中戦車の守りの待機は1局に約13回。うち約4回は
+/// 守りのマスから、約7回はほかのマスから撃てた）。人間は守り役の半分ほどがそのマスから
+/// 攻撃している。守りのマスから損害を与えられる敵が居れば撃ち、ほかのマスからしか撃てない
+/// 部隊は守り役にせず通常の戦術で戦わせる。
+fn fight_first() -> bool {
+    std::env::var("OPENWARS_GUN_GUARD_FIGHT").map_or(true, |value| value != "0")
+}
+
 /// 守り役の層を使うか（既定で使う。`OPENWARS_GUN_GUARD=0` で切る）。
 pub(crate) fn gun_guard_enabled() -> bool {
     std::env::var("OPENWARS_GUN_GUARD").map_or(true, |value| value != "0")
@@ -449,6 +461,8 @@ struct Candidate {
     captures: bool,
     /// この手番の最良の攻撃の価値（攻撃しないなら 0）。守ると、これを手放すことがある。
     best_attack: i64,
+    /// この手番に、届くマスのどこかから損害を与えられる敵が居る（価値の損得は問わない）。
+    can_strike: bool,
 }
 
 /// 守り役を 1 部隊、塞ぐマスへ動かす案。
@@ -526,18 +540,18 @@ impl GuardView {
                     .collect::<BTreeSet<_>>();
                 let captures =
                     piece.stats.can_capture && tiles.iter().any(|tile| capturable.contains(tile));
-                let best_attack = tiles
+                let attacks = tiles
                     .iter()
                     .filter_map(|&tile| best_attack_from(piece, tile, &all, map, registry, chart))
                     .map(|(value, _)| value)
-                    .max()
-                    .unwrap_or(0)
-                    .max(0);
+                    .collect::<Vec<_>>();
+                let best_attack = attacks.iter().copied().max().unwrap_or(0).max(0);
                 Candidate {
                     index,
                     tiles,
                     captures,
                     best_attack,
+                    can_strike: !attacks.is_empty(),
                 }
             })
             .collect();
@@ -660,8 +674,16 @@ impl GuardView {
                         chart,
                     )
             })
-            .map(|candidate| {
+            .filter_map(|candidate| {
                 let piece = &all[candidate.index];
+                let fights = fight_first();
+                // 守り役も戦う: 守りのマスから損害を与えられる敵が居れば、価値の損得によらず撃つ。
+                let from_tile = best_attack_from(piece, threat.tile, all, map, registry, chart)
+                    .filter(|(value, _)| fights || *value > 0);
+                // ほかのマスからしか撃てない部隊は守り役にせず、通常の戦術で戦わせる。
+                if fights && candidate.can_strike && from_tile.is_none() {
+                    return None;
+                }
                 let exposure = threat
                     .attackers
                     .iter()
@@ -680,8 +702,6 @@ impl GuardView {
                     })
                     .max()
                     .unwrap_or(0);
-                let from_tile = best_attack_from(piece, threat.tile, all, map, registry, chart)
-                    .filter(|(value, _)| *value > 0);
                 let gain = threat.loss - exposure + from_tile.map_or(0, |(value, _)| value)
                     - candidate.best_attack;
                 let target_pos = GridPosition {
@@ -695,11 +715,11 @@ impl GuardView {
                     },
                     None => AiCommand::Wait { target_pos },
                 };
-                GuardOption {
+                Some(GuardOption {
                     gain,
                     piece,
                     command,
-                }
+                })
             })
             .collect()
     }
