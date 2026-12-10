@@ -43,9 +43,12 @@
 //! 降ろせる位置も同じ値（手番数0）で比べ、割り引いた陣地の方が大きければ降ろさずに向かう。
 //! 陣地は盾の後ろに限るので、前衛の出ていない序盤は遠くの陣地が候補に入らない。敵に最も近い自軍の都市
 //! （盤面全体で一つ）へ向かうと、掃討した戦線から別の戦線へ運ばれてしまうので、今居る戦線を
-//! 前へ押し上げる向きの陣地を先に探す。撃てる敵が居る砲台は動かさない。陣地の評価は今の
+//! 前へ押し上げる向きの陣地を先に探す。撃てる敵が居る砲台は、原則として動かさない。陣地の評価は今の
 //! 敵の位置で決まるので、撃てる砲台を「より良い陣地」へ移すと、着く頃には敵が動いていて
 //! また移すことになり、撃てない手番ばかり増える（分岐シミュレーションで射撃が半減した）。
+//! ただし、運べる陣地の評価を着くまでの手番（積む手番を含む）で割り引いても今の位置より
+//! 大きければ積む（[`ArtilleryFerry::ferry_outweighs_fire`]）。射程の端の歩兵を撃ち続けて後方に
+//! 釘付けになるのを防ぐ。
 
 use crate::ai::command::AiCommand;
 use crate::ai::context::board::{BoardUnit, PlayerBoard};
@@ -284,6 +287,7 @@ pub(crate) fn decide_artillery_ferry(
 ///
 /// - 受け持ちの範囲の外にあり、撃たずに範囲へ運び直す砲台（[`ArtilleryFerry::leaves_zone`]）。
 ///   運搬の判断と食い違わないようにする。
+/// - 撃つより今積んで運ぶ方が得な砲台（[`ArtilleryFerry::ferry_outweighs_fire`]）。
 /// - この手番に補給を受けられる間接部隊（[`ArtilleryFerry::awaits_supply_before_firing`]）。補給は
 ///   未行動の部隊にしかできない（`systems::supply`）ので、先に撃たせると補給できなくなる。補給が
 ///   済むか、補給役がほかの行動をすれば、次の判断で撃たせる。
@@ -296,7 +300,8 @@ pub(crate) fn indirect_fire_holds(
         ferry
             .own()
             .filter(|unit| {
-                (is_ferried_gun(&unit.stats) && ferry.leaves_zone(unit))
+                (is_ferried_gun(&unit.stats)
+                    && (ferry.leaves_zone(unit) || ferry.ferry_outweighs_fire(unit)))
                     || ferry.awaits_supply_before_firing(unit)
             })
             .map(|unit| unit.entity)
@@ -977,14 +982,11 @@ impl ArtilleryFerry<'_> {
         })
     }
 
-    /// 降ろす位置の評価: 射程内の最良の敵と追加の敵の価値から、その位置で受ける損害の価値を引く。
-    /// 自軍都市の上ならターン開始時に修復（最大20HP）が効くため、受ける損害の実効リスクが相殺される。
-    /// 味方スクリーンに守られている場合は全敵集中砲火の上限見積もりを割り引く。
-    fn emplacement_value(&self, gun: &BoardUnit, cell: Cell) -> i64 {
+    /// `cell` から撃てる敵の射撃価値: 射程内の最良の敵の価値に、ほかの敵の価値を一定割合で足す
+    /// （より多くの敵を射程に含む位置を優遇する）。撃てる敵が居なければ0。
+    fn fire_value(&self, gun: &BoardUnit, cell: Cell) -> i64 {
         let mut max_shot = 0_i64;
         let mut total_sum = 0_i64;
-        let mut has_any = false;
-
         // 射程内の敵に対する射撃価値の最大値と合計値を計算（ヒープ割当を避けるため単一ループで処理）
         for enemy in self.enemies().filter(|enemy| {
             (gun.stats.min_range..=gun.stats.max_range)
@@ -992,12 +994,20 @@ impl ArtilleryFerry<'_> {
         }) {
             let value = self.shot_value(gun, enemy);
             if value > 0 {
-                has_any = true;
                 max_shot = max_shot.max(value);
                 total_sum = total_sum.saturating_add(value);
             }
         }
-        if !has_any {
+        let extra_sum = total_sum.saturating_sub(max_shot);
+        max_shot.saturating_add(extra_sum * EXTRA_TARGET_WEIGHT_PERCENT / 100)
+    }
+
+    /// 降ろす位置の評価: 射程内の最良の敵と追加の敵の価値から、その位置で受ける損害の価値を引く。
+    /// 自軍都市の上ならターン開始時に修復（最大20HP）が効くため、受ける損害の実効リスクが相殺される。
+    /// 味方スクリーンに守られている場合は全敵集中砲火の上限見積もりを割り引く。
+    fn emplacement_value(&self, gun: &BoardUnit, cell: Cell) -> i64 {
+        let fire_value = self.fire_value(gun, cell);
+        if fire_value <= 0 {
             return 0;
         }
 
@@ -1008,9 +1018,6 @@ impl ArtilleryFerry<'_> {
             return -1;
         }
 
-        // 最良の標的以外の敵の価値も一定割合で加算し、より多くの敵を射程に含む位置を優遇する
-        let extra_sum = total_sum.saturating_sub(max_shot);
-        let fire_value = max_shot.saturating_add(extra_sum * EXTRA_TARGET_WEIGHT_PERCENT / 100);
         let net_damage_hp = if self.on_own_property(cell) {
             damage_hp.saturating_sub(20)
         } else {
@@ -1207,12 +1214,14 @@ impl ArtilleryFerry<'_> {
     /// `turns` 手番以内に運べる陣地のうち、着くまでの手番で割り引いた評価が最も大きいマスと
     /// その割り引いた評価。陣地は [`Self::sites`] と同じく盾の後ろに限るので、前衛がまだ前に
     /// 出ていない序盤は遠くの陣地が候補に入らず、前線が押し上がると前の陣地が候補に入る。
+    /// `lead` は、輸送車が動き出す前に掛かる手番数（積んだばかりなら、動けるのは次の手番からなので1）。
     fn best_site_by_time(
         &self,
         carrier: &BoardUnit,
         gun: &BoardUnit,
         origin: Cell,
         turns: u32,
+        lead: u32,
     ) -> Option<(Cell, i64)> {
         self.sites(gun, origin, turns)
             .into_iter()
@@ -1220,8 +1229,8 @@ impl ArtilleryFerry<'_> {
                 let turns = Self::turns_to_drop(carrier, cost);
                 // 次の手番以降に着く陣地は、自軍の盾の後ろにあるときだけ目指す。盾の無いまま
                 // 遠くへ運ぶと、着く前後に敵に詰められて砲台と輸送車を失う（序盤に多い）。
-                (turns == 0 || self.screened(cell))
-                    .then(|| (cell, Self::discounted_value(value, turns), cost))
+                (turns + lead == 0 || self.screened(cell))
+                    .then(|| (cell, Self::discounted_value(value, turns + lead), cost))
             })
             .max_by_key(|(cell, score, cost)| (*score, Reverse(*cost), Reverse(*cell)))
             .map(|(cell, score, _)| (cell, score))
@@ -1373,9 +1382,13 @@ impl ArtilleryFerry<'_> {
     /// 交戦中の砲台（射程のすぐ外までに敵が居る）の付き添い（補給役）の補給輸送車。砲台の隣に
     /// 居る空の補給輸送車のうち、砲台が乗り込めるマスに居るもの（無ければEntityの小さいもの）を
     /// 1両だけ選ぶ。補給は1両で足り、2両目は他の砲台を迎えに行ける。
+    /// 付き添うのは弾の尽きた砲台だけ（補給は弾が尽きてから。[`Self::supply`]）。弾の残る砲台の
+    /// 隣の輸送車は、後方の砲台を迎えに行ける。弾が尽きた砲台は、隣の輸送車から補給を受けるか、
+    /// 迎えを呼んで積まれ、前へ運ばれる。
     fn tender_of(&self, gun: &BoardUnit) -> Option<Entity> {
         if !is_ferried_gun(&gun.stats)
             || !gun.is_deployed()
+            || Self::has_ammo(gun)
             || !self.enemy_near(gun)
             || self.leaves_zone(gun)
         {
@@ -1416,8 +1429,10 @@ impl ArtilleryFerry<'_> {
                 .is_some_and(|gun| is_ferried_gun(&gun.stats))
     }
 
-    /// 0. 補給輸送車は、隣の弾か燃料が減った砲台へ、砲台が撃つ・乗る前に補給する。補給は
+    /// 0. 補給輸送車は、隣の弾が尽きたか燃料が減った砲台へ、砲台が撃つ・乗る前に補給する。補給は
     ///    対象が未行動のときだけ効き、補給された砲台はその手番にまだ撃てる・乗れる。
+    ///    弾は尽きるまで補給しない。1発ごとに補給すると輸送車が砲台の隣に張り付き、後方の砲台を
+    ///    迎えに行けず、回廊を塞ぎ続ける（map_20 seed 12 の T21〜T27。人間は 122 発に補給 12 回）。
     ///    燃料1の砲台は1歩動くと燃料が尽き、輸送車へ乗り込む1歩も踏めなくなるので、
     ///    燃料を戻してから乗せる。
     fn supply(&self) -> Option<(Entity, AiCommand)> {
@@ -1435,9 +1450,7 @@ impl ArtilleryFerry<'_> {
                         is_ferried_gun(&gun.stats)
                             && self.can_act(gun)
                             && self.distance(Self::cell(carrier.position), gun.position) == 1
-                            && (gun
-                                .ammo
-                                .is_some_and(|(primary, _)| primary < gun.stats.max_ammo1)
+                            && (!Self::has_ammo(gun)
                                 || gun.fuel.is_some_and(|fuel| fuel < gun.stats.max_fuel))
                     })
                     .min_by_key(|gun| {
@@ -1678,7 +1691,7 @@ impl ArtilleryFerry<'_> {
     }
 
     /// 撃つ前に補給を受けられる間接部隊か。運搬と前線補給が補給する条件に合わせる。
-    /// - 砲台: 弾か燃料が減っていて、隣に空きのある未行動の補給輸送車が居る（[`Self::supply`]）。
+    /// - 砲台: 弾が尽きたか燃料が減っていて、隣に空きのある未行動の補給輸送車が居る（[`Self::supply`]）。
     /// - ほかの間接部隊: 補給の必要（[`supply_need`]）があり、何も積んでいない未行動の補給輸送車が
     ///   隣に居るか、この手番に隣のマスへ来られる（前線補給の派遣）。
     fn awaits_supply_before_firing(&self, unit: &BoardUnit) -> bool {
@@ -1687,10 +1700,8 @@ impl ArtilleryFerry<'_> {
         }
         let at = Self::cell(unit.position);
         if is_ferried_gun(&unit.stats) {
-            let needs = unit
-                .ammo
-                .is_some_and(|(primary, _)| primary < unit.stats.max_ammo1)
-                || unit.fuel.is_some_and(|fuel| fuel < unit.stats.max_fuel);
+            let needs =
+                !Self::has_ammo(unit) || unit.fuel.is_some_and(|fuel| fuel < unit.stats.max_fuel);
             return needs
                 && self.own().any(|carrier| {
                     is_artillery_carrier(&carrier.stats)
@@ -1729,6 +1740,7 @@ impl ArtilleryFerry<'_> {
                         .ammo
                         .is_none_or(|(primary, _)| primary > 0 || gun.stats.max_ammo1 == 0)
                     && !self.leaves_zone(gun)
+                    && !self.ferry_outweighs_fire(gun)
             })
             .find_map(|gun| {
                 let (enemy, _) = self.best_shot(gun, Self::cell(gun.position))?;
@@ -1857,7 +1869,7 @@ impl ArtilleryFerry<'_> {
         let has_screen = self.has_friendly_direct_screen() && self.enemies().next().is_some();
         // 向かう先: 着くまでの手番で割り引いた評価が最も大きい陣地。進軍路に割り当てた砲台は、
         // 陣地が無ければその要衝へ向かう。どれも無ければ前線の都市、都市も無ければ敵へ近づく。
-        let site = self.best_site_by_time(carrier, gun, current, FAR_SITE_SEARCH_TURNS);
+        let site = self.best_site_by_time(carrier, gun, current, FAR_SITE_SEARCH_TURNS, 0);
         let destination = site
             .map(|(cell, _)| cell)
             // 範囲の入口は、まだ範囲の外に居るときだけの行き先。既に範囲の中なら入口は
@@ -2154,7 +2166,8 @@ impl ArtilleryFerry<'_> {
                         // 輸送車を呼ぶ（呼ばないと、交戦中と見なされたまま据わり続ける）。
                         || !Self::has_ammo(gun)
                         || (self.best_shot(gun, Self::cell(gun.position)).is_none()
-                            && self.has_better_place(gun)))
+                            && self.has_better_place(gun))
+                        || self.ferry_outweighs_fire(gun))
             })
             .collect()
     }
@@ -2211,6 +2224,56 @@ impl ArtilleryFerry<'_> {
             return true;
         }
         false
+    }
+
+    /// 撃てる敵が居る砲台でも、隣の輸送車へ今積んで運ぶ方が得か（撃たずに積む）。
+    ///
+    /// - 残る価値: 今の位置から撃てる射撃価値（[`Self::fire_value`]）。毎手番この価値で撃てる。
+    /// - 運ぶ価値: 隣の輸送車で運べる陣地の評価を、着いて撃ち始めるまでの手番で割り引いた値
+    ///   （[`Self::best_site_by_time`]。積んだ手番は輸送車が動けないので1手番多く割り引く）。
+    ///
+    /// 射程の端へ次々に入ってくる歩兵を撃ち続けて、前線の中戦車・重自走砲を撃てる陣地へ
+    /// 運ばれないまま後方に釘付けになるのを防ぐ（map_20 seed 5 の T14〜T18）。人間は手番ごとに
+    /// 「運ぶ価値 − 残る価値」の大きい砲台から積んでいた。運ぶ価値は割り引くので、今の位置の
+    /// 2倍以上の価値の陣地が無ければ撃ち続ける（近くへ移すだけの運搬で撃てない手番を増やさない）。
+    fn ferry_outweighs_fire(&self, gun: &BoardUnit) -> bool {
+        if !is_ferried_gun(&gun.stats) || !gun.is_deployed() || !Self::has_ammo(gun) {
+            return false;
+        }
+        let current = Self::cell(gun.position);
+        if self.best_shot(gun, current).is_none() {
+            return false;
+        }
+        let Some(carrier) = self
+            .own()
+            .filter(|carrier| {
+                is_artillery_carrier(&carrier.stats)
+                    && self.has_room(carrier)
+                    && self.boardable_from(gun, Self::cell(carrier.position))
+            })
+            .min_by_key(|carrier| (carrier.position.y, carrier.position.x))
+        else {
+            return false;
+        };
+        // 残る価値は被弾の見込みを引かない。引くと、敵が寄ってきただけで価値が負になり、
+        // 撃てる砲台を脅威から逃がす運搬（前進にならない）になる（map_20 seed 7）。
+        let stay = self.fire_value(gun, current);
+        let go = self
+            .best_site_by_time(
+                carrier,
+                gun,
+                Self::cell(carrier.position),
+                FAR_SITE_SEARCH_TURNS,
+                1,
+            )
+            .map_or(0, |(_, score)| score);
+        if drop_diagnostics_enabled() {
+            eprintln!(
+                "FERRY-WEIGH gun={} at={current:?} stay={stay} go={go}",
+                gun.entity.to_bits()
+            );
+        }
+        go > stay
     }
 
     /// 砲台がそのセルへ1歩で乗り込めるか。
@@ -2595,9 +2658,8 @@ impl ArtilleryFerry<'_> {
             let Some((.., Reverse(stop))) = best else {
                 continue;
             };
-            if stop == Self::cell(carrier.position) {
-                continue;
-            }
+            // これ以上近づけなければ、その場で砲台を待つ（命令を出さないと通常の戦術に落ち、
+            // 攻撃の部隊として前へ出されて撃たれる）。
             return Some((
                 carrier.entity,
                 AiCommand::Wait {

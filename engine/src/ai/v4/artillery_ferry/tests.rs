@@ -151,7 +151,7 @@ fn truck_resupplies_the_adjacent_gun_before_it_fires() {
     let mut world = line_world();
     let truck = spawn(&mut world, 1, UnitType::SupplyTruck, 9, 0);
     let gun = spawn(&mut world, 1, UnitType::Artillery, 8, 0);
-    world.get_mut::<crate::components::Ammo>(gun).unwrap().ammo1 = 1;
+    world.get_mut::<crate::components::Ammo>(gun).unwrap().ammo1 = 0;
     spawn(&mut world, 2, UnitType::HeavySpGun, 2, 0);
 
     let (entity, command) = decide(&mut world).unwrap();
@@ -163,12 +163,33 @@ fn truck_resupplies_the_adjacent_gun_before_it_fires() {
     ));
 }
 
+/// 弾の残る砲台には、1発撃つごとに補給しない。補給は弾が尽きてから（人間は 122 発に補給 12 回）。
+#[test]
+fn truck_does_not_top_up_a_gun_that_still_has_ammo() {
+    let mut world = line_world();
+    let truck = spawn(&mut world, 1, UnitType::SupplyTruck, 9, 0);
+    let gun = spawn(&mut world, 1, UnitType::Artillery, 8, 0);
+    world.get_mut::<crate::components::Ammo>(gun).unwrap().ammo1 = 1;
+    spawn(&mut world, 2, UnitType::HeavySpGun, 2, 0);
+
+    let decision = decide(&mut world);
+    assert!(
+        !matches!(
+            decision,
+            Some((entity, AiCommand::Supply { .. })) if entity == truck
+        ),
+        "弾の残る砲台には補給しないはず: {decision:?}"
+    );
+}
+
 #[test]
 fn truck_next_to_an_engaged_gun_stays_instead_of_fetching_another() {
     let mut world = line_world();
     let truck = spawn(&mut world, 1, UnitType::SupplyTruck, 9, 0);
     let gun = spawn(&mut world, 1, UnitType::Artillery, 8, 0);
     world.get_mut::<ActionCompleted>(gun).unwrap().0 = true;
+    // 付き添い（補給役）が付くのは弾の尽きた砲台だけ
+    world.get_mut::<crate::components::Ammo>(gun).unwrap().ammo1 = 0;
     // 後方に運ぶべき砲台が居ても、交戦中の砲台の補給役は動かない。
     spawn(&mut world, 1, UnitType::Artillery, 14, 0);
     spawn(&mut world, 2, UnitType::HeavySpGun, 2, 0);
@@ -187,6 +208,8 @@ fn tender_ranks_targets_by_health_fraction() {
     let truck = spawn(&mut world, 1, UnitType::SupplyTruck, 9, 0);
     let gun = spawn(&mut world, 1, UnitType::Artillery, 8, 0);
     world.get_mut::<ActionCompleted>(gun).unwrap().0 = true;
+    // 付き添い（補給役）が付くのは弾の尽きた砲台だけ
+    world.get_mut::<crate::components::Ammo>(gun).unwrap().ammo1 = 0;
     let weaker = spawn(&mut world, 1, UnitType::Tank, 10, 0);
     world
         .get_mut::<crate::components::Fuel>(weaker)
@@ -221,6 +244,8 @@ fn tender_resupplies_adjacent_stranded_tank_without_moving() {
     let truck = spawn(&mut world, 1, UnitType::SupplyTruck, 9, 0);
     let gun = spawn(&mut world, 1, UnitType::Artillery, 8, 0);
     world.get_mut::<ActionCompleted>(gun).unwrap().0 = true;
+    // 付き添い（補給役）が付くのは弾の尽きた砲台だけ
+    world.get_mut::<crate::components::Ammo>(gun).unwrap().ammo1 = 0;
     let tank = spawn(&mut world, 1, UnitType::Tank, 10, 0);
     world
         .get_mut::<crate::components::Fuel>(tank)
@@ -327,7 +352,7 @@ fn truck_does_not_drop_the_gun_where_it_could_never_board_again() {
 #[test]
 fn truck_tending_an_engaged_gun_from_a_forest_moves_where_the_gun_can_board() {
     let mut world = line_world();
-    // 砲台(x=8)は重自走砲(x=2)を撃ち終えた。付き添いの輸送車は森(x=7)に居て、砲台はそこへ
+    // 砲台(x=8)は重自走砲(x=2)を撃ち終えて弾が尽きた。付き添いの輸送車は森(x=7)に居て、砲台はそこへ
     // 乗り込めない。撃つ敵が居なくなったらすぐ積めるよう、平地(x=9)へ移る。
     world
         .resource_mut::<Map>()
@@ -336,6 +361,8 @@ fn truck_tending_an_engaged_gun_from_a_forest_moves_where_the_gun_can_board() {
     let truck = spawn(&mut world, 1, UnitType::SupplyTruck, 7, 0);
     let gun = spawn(&mut world, 1, UnitType::Artillery, 8, 0);
     world.get_mut::<ActionCompleted>(gun).unwrap().0 = true;
+    // 付き添い（補給役）が付くのは弾の尽きた砲台だけ
+    world.get_mut::<crate::components::Ammo>(gun).unwrap().ammo1 = 0;
     spawn(&mut world, 2, UnitType::HeavySpGun, 2, 0);
 
     let (entity, command) = decide(&mut world).unwrap();
@@ -349,26 +376,53 @@ fn truck_tending_an_engaged_gun_from_a_forest_moves_where_the_gun_can_board() {
     );
 }
 
+/// 射程の端の歩兵しか撃てない砲台は、隣の輸送車で運べば重自走砲を撃てる陣地があり、積む手番と
+/// 運ぶ手番で割り引いてもその価値が今撃てる価値を上回るなら、撃たずに積む（歩兵を撃ち続けて
+/// 後方に釘付けになるのを防ぐ。map_20 seed 5 の T14〜T18）。
 #[test]
-fn gun_with_a_target_keeps_firing_instead_of_moving_to_a_better_site() {
+fn gun_boards_when_a_better_site_outweighs_firing_at_the_edge() {
     let mut world = line_world();
     world
         .resource_mut::<DamageChart>()
         .insert_damage(UnitType::Artillery, UnitType::Infantry, 95);
-    // 砲台(x=12)は射程の端の歩兵(x=6)しか撃てず、中戦車(x=7)の後ろ(x=8)からなら重自走砲(x=2)を
-    // 撃てる。それでも撃てる敵が居る間は動かさない（着く頃には敵が動いていて、また移すことになる）。
+    // 砲台(x=12)は射程の端の歩兵(x=6)しか撃てず、中戦車(x=7)の後ろ(x=8)からなら重自走砲(x=2)を撃てる。
+    let gun = spawn(&mut world, 1, UnitType::Artillery, 12, 0);
+    let truck = spawn(&mut world, 1, UnitType::SupplyTruck, 13, 0);
+    spawn(&mut world, 1, UnitType::MdTank, 7, 0);
+    spawn(&mut world, 2, UnitType::Infantry, 6, 0);
+    spawn(&mut world, 2, UnitType::HeavySpGun, 2, 0);
+
+    assert!(indirect_fire_holds(&mut world, PlayerId(1), &HashSet::default()).contains(&gun));
+    // 運ぶ砲台として扱われ、輸送車が積む前に前側の隣(x=11)へ寄る（積んだ後は動けないため）。
+    let (entity, command) = decide(&mut world).unwrap();
+    assert_eq!(entity, truck);
+    assert!(
+        matches!(
+            command,
+            AiCommand::Wait { target_pos } if target_pos == GridPosition { x: 11, y: 0 }
+        ),
+        "輸送車が砲台の前側へ寄るはず: {command:?}"
+    );
+}
+
+/// 運べる陣地の価値が、積む手番と運ぶ手番で割り引くと今撃てる価値に届かないなら、その場で撃ち続ける
+/// （近くへ移すだけの運搬で撃てない手番を増やさない）。
+#[test]
+fn gun_with_a_target_keeps_firing_when_moving_does_not_pay() {
+    let mut world = line_world();
+    // 砲台(x=12)は今の位置から重自走砲(x=6)を撃てる。前へ運んでも撃てるのは同じ重自走砲だけ。
     let gun = spawn(&mut world, 1, UnitType::Artillery, 12, 0);
     spawn(&mut world, 1, UnitType::SupplyTruck, 13, 0);
     spawn(&mut world, 1, UnitType::MdTank, 7, 0);
-    let infantry = spawn(&mut world, 2, UnitType::Infantry, 6, 0);
-    spawn(&mut world, 2, UnitType::HeavySpGun, 2, 0);
+    let heavy = spawn(&mut world, 2, UnitType::HeavySpGun, 6, 0);
 
+    assert!(!indirect_fire_holds(&mut world, PlayerId(1), &HashSet::default()).contains(&gun));
     let (entity, command) = decide(&mut world).unwrap();
     assert_eq!(entity, gun);
     assert!(
         matches!(
             command,
-            AiCommand::Attack { target_entity, .. } if target_entity == infantry
+            AiCommand::Attack { target_entity, .. } if target_entity == heavy
         ),
         "その場で撃ち続けるはず: {command:?}"
     );
@@ -1798,8 +1852,9 @@ fn foot_plan_gun_left_behind_the_front_boards_to_move_up() {
     );
 }
 
-/// 隣の補給輸送車が補給できる砲台は、補給が済むまで先撃ちの撃ち手にしない（補給は未行動の部隊にしか
-/// できないので、先に撃つと補給できなくなる）。弾が満タンなら止めない。
+/// 弾の尽きた砲台は、隣の補給輸送車の補給が済むまで先撃ちの撃ち手にしない（補給は未行動の部隊に
+/// しかできないので、先に撃つと補給できなくなる）。弾が残っていれば補給を待たずに撃つ
+/// （補給は弾が尽きてから）。
 #[test]
 fn gun_that_the_adjacent_truck_can_resupply_is_held_from_firing_first() {
     let mut world = line_world();
@@ -1809,6 +1864,9 @@ fn gun_that_the_adjacent_truck_can_resupply_is_held_from_firing_first() {
     assert!(!indirect_fire_holds(&mut world, PlayerId(1), &HashSet::default()).contains(&gun));
 
     world.get_mut::<crate::components::Ammo>(gun).unwrap().ammo1 = 1;
+    assert!(!indirect_fire_holds(&mut world, PlayerId(1), &HashSet::default()).contains(&gun));
+
+    world.get_mut::<crate::components::Ammo>(gun).unwrap().ammo1 = 0;
     assert!(indirect_fire_holds(&mut world, PlayerId(1), &HashSet::default()).contains(&gun));
 }
 

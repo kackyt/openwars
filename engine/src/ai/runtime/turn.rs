@@ -230,6 +230,16 @@ pub(crate) fn execute_turn_step(world: &mut World, player_id: PlayerId) -> Optio
         crate::ai::v4::field_resupply::trace::command(world, "field", entity, &command);
         return Some(issue_transport_command(world, entity, command));
     }
+    // 砲台の運搬にも野戦補給にも就いていない補給輸送車は、通常の戦術（攻撃・占領の部隊）に渡さず、
+    // 敵の攻撃が届かない所から味方へ補給するか、補給の要る味方の近くで控える（V4）。
+    if step.is_v4
+        && step.tactics == TurnTactics::Standard
+        && let Some((entity, command)) =
+            crate::ai::v4::field_resupply::decide_supply_standby(world, player_id, &step.acted)
+    {
+        super::action_log::note_layer(entity, "supply_standby");
+        return Some(issue_unit_command(world, entity, command));
+    }
     // 揚陸した装甲車は、載せてきた歩兵を拠点の近くへ運んで降ろす（V4）。
     if step.is_v4
         && let Some((entity, command)) =

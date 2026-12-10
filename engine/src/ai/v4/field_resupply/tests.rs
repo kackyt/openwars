@@ -227,8 +227,9 @@ fn distant_truck_does_not_chase_moving_low_fuel_target() {
 fn artillery_roles_take_priority_over_field_resupply() {
     let mut world = naval_world(&["................"]);
     let tender = spawn(&mut world, 1, UnitType::SupplyTruck, 7, 0);
-    spawn(&mut world, 1, UnitType::Artillery, 8, 0);
-    // 砲台の近くに敵がいるため、隣の輸送車は交戦中の砲台の付き添い（Tender）になる。
+    let gun = spawn(&mut world, 1, UnitType::Artillery, 8, 0);
+    world.get_mut::<crate::components::Ammo>(gun).unwrap().ammo1 = 0;
+    // 砲台の近くに敵がいて弾が尽きているため、隣の輸送車は交戦中の砲台の付き添い（Tender）になる。
     spawn(&mut world, 2, UnitType::Tank, 10, 0);
     let tank = spawn(&mut world, 1, UnitType::Tank, 6, 0);
     world.get_mut::<Fuel>(tank).unwrap().current = 0;
@@ -400,4 +401,135 @@ fn closer_stranded_tank_is_resupplied_before_fetching_distant_gun() {
     let roles =
         crate::ai::v4::artillery_ferry::carrier_roles(&mut world, PlayerId(1), &HashSet::default());
     assert_eq!(roles.get(&truck), Some(&ArtilleryCarrierRole::Meet));
+}
+
+/// 運搬にも野戦補給にも就いていない輸送車は、敵の攻撃が届かないマスから、弾の減った未行動の
+/// 味方へ補給する（攻撃の部隊として前へ出さない）。
+#[test]
+fn idle_truck_supplies_a_depleted_ally_from_a_safe_cell() {
+    let mut world = naval_world(&["................"]);
+    let mut chart = DamageChart::new();
+    chart.insert_damage(UnitType::Infantry, UnitType::SupplyTruck, 30);
+    world.insert_resource(chart);
+    // 敵の歩兵(x=0)の攻撃は x=4 まで届く。弾の減った味方の戦車(x=5)の隣は x=4（届く）と x=6（届かない）。
+    spawn(&mut world, 2, UnitType::Infantry, 0, 0);
+    let tank = spawn(&mut world, 1, UnitType::Tank, 5, 0);
+    world
+        .get_mut::<crate::components::Ammo>(tank)
+        .unwrap()
+        .ammo1 = 1;
+    let truck = spawn(&mut world, 1, UnitType::SupplyTruck, 10, 0);
+
+    let decision = decide_supply_standby(&mut world, PlayerId(1), &HashSet::default());
+    assert!(
+        matches!(
+            decision,
+            Some((entity, AiCommand::Supply { target_pos, target_entity }))
+                if entity == truck
+                    && target_entity == tank
+                    && target_pos == GridPosition { x: 6, y: 0 }
+        ),
+        "攻撃の届かない x=6 から補給するはず: {decision:?}"
+    );
+}
+
+/// 補給の要る味方が居なければ、敵の攻撃が届かない所で味方の近くに控える（敵の隣へ出ない）。
+#[test]
+fn idle_truck_without_a_supply_target_waits_out_of_enemy_reach() {
+    let mut world = naval_world(&["................"]);
+    let mut chart = DamageChart::new();
+    chart.insert_damage(UnitType::Infantry, UnitType::SupplyTruck, 30);
+    world.insert_resource(chart);
+    spawn(&mut world, 2, UnitType::Infantry, 0, 0);
+    spawn(&mut world, 1, UnitType::Tank, 5, 0);
+    let truck = spawn(&mut world, 1, UnitType::SupplyTruck, 10, 0);
+
+    let decision = decide_supply_standby(&mut world, PlayerId(1), &HashSet::default());
+    assert!(
+        matches!(
+            decision,
+            Some((entity, AiCommand::Wait { target_pos }))
+                if entity == truck && target_pos == GridPosition { x: 6, y: 0 }
+        ),
+        "味方の隣で攻撃の届かない x=6 に控えるはず: {decision:?}"
+    );
+}
+
+/// 砲台の運搬の役（付き添い）に就いている輸送車は、控えの対象にしない。
+#[test]
+fn truck_with_an_artillery_role_is_not_put_on_standby() {
+    let mut world = naval_world(&["................"]);
+    let tender = spawn(&mut world, 1, UnitType::SupplyTruck, 7, 0);
+    let gun = spawn(&mut world, 1, UnitType::Artillery, 8, 0);
+    world.get_mut::<crate::components::Ammo>(gun).unwrap().ammo1 = 0;
+    spawn(&mut world, 2, UnitType::Tank, 10, 0);
+    let ally = spawn(&mut world, 1, UnitType::Tank, 6, 0);
+    world
+        .get_mut::<crate::components::Ammo>(ally)
+        .unwrap()
+        .ammo1 = 1;
+
+    let decision = decide_supply_standby(&mut world, PlayerId(1), &HashSet::default());
+    assert!(
+        !matches!(decision, Some((entity, _)) if entity == tender),
+        "付き添いの輸送車は動かさないはず: {decision:?}"
+    );
+}
+
+/// 補給の相手が遠くても、次の手番に砲台の乗り込めるマスへ着ける範囲を離れて追いかけない。
+/// 近さは直線距離ではなく、輸送車の移動手番で測る（山を回り込む道は直線距離より遠い）。
+#[test]
+fn idle_truck_stays_within_one_turn_of_the_guns() {
+    // 1列の平地。砲台(x=20)と輸送車(x=18)、補給の要る戦車は遠く(x=2)。
+    let mut world = naval_world(&["..............................."]);
+    // 砲台は行動済みで、今は迎えが要らない（輸送車は運搬の役に就かない）。
+    let gun = spawn(&mut world, 1, UnitType::Artillery, 20, 0);
+    world.get_mut::<ActionCompleted>(gun).unwrap().0 = true;
+    let truck = spawn(&mut world, 1, UnitType::SupplyTruck, 18, 0);
+    let tank = spawn(&mut world, 1, UnitType::Tank, 2, 0);
+    world
+        .get_mut::<crate::components::Ammo>(tank)
+        .unwrap()
+        .ammo1 = 1;
+    let movement = world.get::<UnitStats>(truck).unwrap().max_movement as usize;
+
+    let decision = decide_supply_standby(&mut world, PlayerId(1), &HashSet::default());
+    let Some((entity, AiCommand::Wait { target_pos })) = decision else {
+        panic!("控えて待つはず: {decision:?}");
+    };
+    assert_eq!(entity, truck);
+    // 平地 1 マスの移動コストは 1 なので、砲台の乗り込めるマス(x=19)まで 1 手番で着ける所に留まる。
+    assert_eq!(
+        target_pos.x,
+        19 - movement,
+        "1手番で砲台の隣へ戻れる範囲のうち、補給の要る味方に最も近い所で待つはず: {target_pos:?}"
+    );
+}
+
+/// 直線距離が近くても、海を回り込んで何手番もかかる砲台は「すぐ向かえる」に数えない。
+/// その砲台に縛られず、補給の要る味方へ向かう。
+#[test]
+fn gun_across_the_sea_does_not_hold_the_truck_back() {
+    // 中の段は海で、x=10 だけが渡れる。砲台(2,0)と輸送車(2,2)は直線で 2 マスだが、道のりは
+    // x=10 を回って 17（移動力 5 で 4 手番）。
+    let mut world = naval_world(&["................", "~~~~~~~~~~.~~~~~", "................"]);
+    let gun = spawn(&mut world, 1, UnitType::Artillery, 2, 0);
+    world.get_mut::<ActionCompleted>(gun).unwrap().0 = true;
+    let truck = spawn(&mut world, 1, UnitType::SupplyTruck, 2, 2);
+    let tank = spawn(&mut world, 1, UnitType::Tank, 14, 2);
+    world
+        .get_mut::<crate::components::Ammo>(tank)
+        .unwrap()
+        .ammo1 = 1;
+    let movement = world.get::<UnitStats>(truck).unwrap().max_movement as usize;
+
+    let decision = decide_supply_standby(&mut world, PlayerId(1), &HashSet::default());
+    assert!(
+        matches!(
+            decision,
+            Some((entity, AiCommand::Wait { target_pos }))
+                if entity == truck && target_pos == GridPosition { x: 2 + movement, y: 2 }
+        ),
+        "補給の要る戦車へ向かうはず: {decision:?}"
+    );
 }
