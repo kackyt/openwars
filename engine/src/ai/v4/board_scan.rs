@@ -6,7 +6,8 @@ use super::capital_route::force_demand::{
     split_bridge_route_objectives, split_route_front_objectives,
 };
 use crate::ai::v4::capital_route::node_operation::{
-    capital_route_assault_authorized_from_dag, capital_route_front_properties,
+    capital_route_assault_authorized_from_dag, capital_route_dag_all_properties,
+    capital_route_front_properties,
 };
 use crate::ai::v4::capital_route::topology::{
     armored_entry_bridge_gates, same_land_capital_front_reached,
@@ -850,6 +851,23 @@ impl BoardScan {
                     .chain(&ferried_units)
                     .cloned()
                     .collect::<Vec<_>>();
+                // 各進軍路の未確保拠点（DAG上の並び全体）。進軍路の見通しを、最も手前の
+                // 目標一つではなく前線の拠点の集合で測るのに使う。
+                let all_route_properties =
+                    capital_route_dag_all_properties(world, player_id, island).unwrap_or_default();
+                let route_members = campaign_objectives
+                    .iter()
+                    .map(|objective| {
+                        all_route_properties
+                            .iter()
+                            .find(|properties| {
+                                objective.kind == OperationKind::Capture
+                                    && properties.contains(&objective.anchor)
+                            })
+                            .cloned()
+                            .unwrap_or_default()
+                    })
+                    .collect::<Vec<_>>();
                 let efforts = concentrate_route_efforts(
                     &map,
                     campaign_objectives,
@@ -861,6 +879,7 @@ impl BoardScan {
                     budgets,
                     values,
                     decided.as_ref(),
+                    &route_members,
                     &mut turns,
                 );
                 campaign_objectives = efforts.objectives;
