@@ -1429,6 +1429,126 @@ fn seizable_key_point(
     })
 }
 
+/// 掃討に入る戦力の比。人間の対局（map_20）では T24 前後にこの比へ達し、北東の部隊を
+/// 北上させて敵を駆逐し始めた。V4 の 8 局でもこの比に達するのは T19〜T25。
+const SWEEP_RATIO: u64 = 3;
+
+/// 掃討で主戦場以外の進軍路へ充てる戦力（そこの敵の何倍か）。互角では押し切れないので、
+/// 二乗則で敵の戦力を大きく上回って勝つ分を充てる。
+const SWEEP_MARGIN: u64 = 2;
+
+/// 掃討（全ての進軍路を攻める）を使うか。`OPENWARS_SWEEP_ROUTES=0` で使わない。
+fn sweep_routes_enabled() -> bool {
+    std::env::var("OPENWARS_SWEEP_ROUTES").map_or(true, |value| value != "0")
+}
+
+/// 掃討する進軍路で攻める地域。この進軍路の目標に最も近い（他の進軍路の目標より近い）
+/// 自軍が押さえていない地域のうち、周り（地域の半径）にいる敵の戦力価値が最も大きいもの。
+/// 前の手番の要衝にまだ最大の半分以上の敵がいれば、それを保つ（敵が動くたびに行き先を
+/// 変えない）。敵のいる地域が無ければNone。
+fn sweep_target(
+    map: &Map,
+    route: usize,
+    route_anchors: &[GridPosition],
+    regions: &[RouteRegion],
+    enemy_units: &[UnitSnapshot],
+    previous: Option<GridPosition>,
+) -> Option<GridPosition> {
+    let radius = crate::ai::v4::capital_route::model::CAPITAL_ROUTE_REGION_RADIUS;
+    let nearest_route = |position: GridPosition| {
+        route_anchors
+            .iter()
+            .enumerate()
+            .min_by_key(|(index, anchor)| {
+                (
+                    map.distance(position.x, position.y, anchor.x, anchor.y),
+                    *index,
+                )
+            })
+            .map(|(index, _)| index)
+    };
+    let enemy_near = |point: GridPosition| {
+        enemy_units
+            .iter()
+            .filter(|unit| map.distance(unit.pos.x, unit.pos.y, point.x, point.y) <= radius)
+            .map(|unit| u64::from(unit.stats.cost.saturating_mul(unit.hp) / 100))
+            .sum::<u64>()
+    };
+    let (best, best_value) = regions
+        .iter()
+        .filter(|region| region.holder != RegionHolder::Own)
+        .filter(|region| nearest_route(region.anchor) == Some(route))
+        .map(|region| (region.anchor, enemy_near(region.anchor)))
+        .filter(|(_, value)| *value > 0)
+        .max_by_key(|(anchor, value)| (*value, std::cmp::Reverse((anchor.y, anchor.x))))?;
+    let kept = previous.filter(|previous| {
+        regions.iter().any(|region| {
+            region.anchor == *previous
+                && region.holder != RegionHolder::Own
+                && nearest_route(region.anchor) == Some(route)
+        }) && enemy_near(*previous).saturating_mul(2) >= best_value
+    });
+    Some(kept.unwrap_or(best))
+}
+
+/// 掃討の局面で、攻めの任務の部隊が敵の砲の射程へ踏み込むか。
+/// `OPENWARS_SWEEP_EXPOSURE=0` で踏み込まない。
+fn sweep_exposure_enabled() -> bool {
+    std::env::var("OPENWARS_SWEEP_EXPOSURE").map_or(true, |value| value != "0")
+}
+
+/// 掃討の局面で、敵の工場に部隊を立たせて補充を止めるか（実験中。`OPENWARS_SWEEP_FACTORIES=1`
+/// で立たせる）。map_20 の 8 局では工場の上の部隊も敵の生産も変わらなかった。工場の周りに
+/// 着く部隊が少なく（4 マス以内に平均 8 体）、塞ぐ部隊を出せていない。
+pub(crate) fn sweep_factories_enabled() -> bool {
+    std::env::var("OPENWARS_SWEEP_FACTORIES").is_ok_and(|value| value == "1")
+}
+
+/// 自軍全体の戦力価値（価格×HP）が敵全体の [`SWEEP_RATIO`] 倍以上か。
+fn overwhelms(my_units: &[UnitSnapshot], enemy_units: &[UnitSnapshot]) -> bool {
+    let value = |units: &[UnitSnapshot]| {
+        units
+            .iter()
+            .map(|unit| u64::from(unit.stats.cost.saturating_mul(unit.hp) / 100))
+            .sum::<u64>()
+    };
+    overwhelming(value(my_units), value(enemy_units))
+}
+
+/// 戦力価値の比が掃討に入る比に達しているか。
+fn overwhelming(own: u64, enemy: u64) -> bool {
+    enemy > 0 && own >= enemy.saturating_mul(SWEEP_RATIO)
+}
+
+/// 盤面の全部隊で見て、`player` が掃討の局面にいるか（[`overwhelms`] と同じ基準）。
+/// 行動の選択（攻めの任務の部隊が敵の間接攻撃の射程へ踏み込むか）で使う。
+pub(crate) fn sweeping(world: &World, player: PlayerId) -> bool {
+    if !sweep_exposure_enabled() {
+        return false;
+    }
+    let (mut own, mut enemy) = (0_u64, 0_u64);
+    for entity in world.iter_entities() {
+        let (Some(faction), Some(stats)) = (
+            entity.get::<crate::components::Faction>(),
+            entity.get::<UnitStats>(),
+        ) else {
+            continue;
+        };
+        let hp = entity
+            .get::<crate::components::Health>()
+            .map_or(100, |health| {
+                health.current.saturating_mul(100) / health.max.max(1)
+            });
+        let value = u64::from(stats.cost.saturating_mul(hp) / 100);
+        if faction.0 == player {
+            own += value;
+        } else {
+            enemy += value;
+        }
+    }
+    overwhelming(own, enemy)
+}
+
 /// 一つの進軍路で両軍の戦力がぶつかったときの結果。ランチェスターの二次法則で、
 /// 勝つ側には戦力の二乗差の平方根だけ戦力が残る。自軍が勝てば正、負ければ負の残存価値。
 fn route_battle_outcome(own: f64, enemy: f64) -> f64 {
@@ -1847,6 +1967,9 @@ pub(in crate::ai::v4) fn concentrate_route_efforts(
         .filter(|orders| orders.len() == contested.len());
     let posture = decided_posture
         .unwrap_or_else(|| choose_route_posture(&prospects, &contested, budgets, values));
+    // 掃討の局面（全軍の戦力が敵全軍の SWEEP_RATIO 倍以上）では、主戦場以外の進軍路も
+    // 守りに回さず攻める。主戦場以外へ充てる戦力は、そこの敵の SWEEP_MARGIN 倍にする。
+    let sweep = sweep_routes_enabled() && overwhelms(my_units, enemy_units);
     // 配分案の戦力で各進軍路の要衝を決める。勝てる進軍路（分散案の全進軍路、集中案の
     // 主戦場）は目標を攻め、勝てない進軍路と守りの進軍路は目標に最も近い自軍拠点を守る。
     let main_anchor = posture.map(|main| objectives[main].anchor);
@@ -1861,6 +1984,20 @@ pub(in crate::ai::v4) fn concentrate_route_efforts(
         .map(|&index| u64::from(own_values[index]).saturating_add(allocation[index]))
         .collect::<Vec<_>>();
     let total = committed.iter().sum::<u64>();
+    // 主戦場以外の進軍路へ充てる戦力。守りなら前面で同時に戦える敵と互角の分、掃討なら
+    // そこの敵を押し切れる分。
+    let secondary = |route: usize| -> u64 {
+        if sweep {
+            // 掃討では敵の見込みの増援を数えず、今そこにいる敵を押し切る分を充てる。
+            u64::from(enemy_values[route])
+                .saturating_mul(SWEEP_MARGIN)
+                .min(total)
+        } else {
+            enemy[route]
+                .min(u64::from(prospects[route].contact_cap))
+                .min(total)
+        }
+    };
     let intended = |index: usize| -> u64 {
         match posture {
             None => {
@@ -1873,16 +2010,10 @@ pub(in crate::ai::v4) fn concentrate_route_efforts(
                 contested
                     .iter()
                     .filter(|&&route| route != main)
-                    .map(|&route| {
-                        enemy[route]
-                            .min(u64::from(prospects[route].contact_cap))
-                            .min(total)
-                    })
+                    .map(|&route| secondary(route))
                     .sum::<u64>(),
             ),
-            Some(_) => enemy[index]
-                .min(u64::from(prospects[index].contact_cap))
-                .min(total),
+            Some(_) => secondary(index),
         }
     };
     // 要衝の候補（自軍拠点とDAG地域の代表点）と、敵味方の到着を比べる進軍路の目標。
@@ -1905,7 +2036,14 @@ pub(in crate::ai::v4) fn concentrate_route_efforts(
             let force = u32::try_from(intended(index)).unwrap_or(u32::MAX);
             // 決めた案を遂行中なら、要衝と攻守を決めたときのまま保つ。
             // 守りの進軍路に割り当てた戦力節約予算（economy_anchors）も継続して引き継ぐ。
-            if let Some(order) = decided_orders.map(|orders| orders[route]) {
+            // 掃討では、主戦場以外の進軍路は毎手番、敵の集まる地域を要衝に決め直す。
+            // （主戦場も同じにすると、map_20 の 8 局で T33 の敵の残りが 2.9→4.2 体に増えた。）
+            let sweeping_route = sweep && posture.is_some_and(|main| main != index);
+            let previous_key = decided_orders.map(|orders| orders[route].key_point);
+            if let Some(order) = decided_orders
+                .map(|orders| orders[route])
+                .filter(|_| !sweeping_route)
+            {
                 orders.push(RouteOrder { force, ..order });
                 if order.defend {
                     let guarded = defense_objective(objective, order.key_point);
@@ -1933,13 +2071,27 @@ pub(in crate::ai::v4) fn concentrate_route_efforts(
                 own_capital,
                 turns,
             );
-            let attacks = wins && posture.is_none_or(|main| main == index);
+            let attacks = sweep || wins && posture.is_none_or(|main| main == index);
             if attacks {
                 let staging = key_point
                     .or_else(|| nearest_own_property(map, own_properties, objective.anchor))
                     .unwrap_or(objective.anchor);
+                // 掃討する進軍路の要衝は、進軍路の目標ではなく敵の部隊が集まる地域にする。
+                let target = if sweeping_route {
+                    sweep_target(
+                        map,
+                        route,
+                        &contested_anchors,
+                        regions,
+                        enemy_units,
+                        previous_key,
+                    )
+                    .unwrap_or(objective.anchor)
+                } else {
+                    objective.anchor
+                };
                 orders.push(RouteOrder {
-                    key_point: objective.anchor,
+                    key_point: target,
                     defend: false,
                     staging,
                     force,
@@ -2308,6 +2460,157 @@ mod posture_tests {
                 .any(|(anchor, _)| *anchor == defense_key),
             "継続した決定済み姿勢でも守り側進軍路の economy_anchors を保持する: {:?}",
             plan.economy_anchors
+        );
+    }
+
+    /// 掃討の試験用: 進軍路の目標 (2,2) と (9,9)、守りと決めた (9,9) 側の要衝 (8,8)。
+    fn sweep_case(
+        own_count: usize,
+        regions: &[RouteRegion],
+        enemies: &[GridPosition],
+    ) -> RouteEffortPlan {
+        let map = Map::new(
+            12,
+            12,
+            Terrain::Plains,
+            crate::resources::GridTopology::Square,
+        );
+        let point = |x, y| GridPosition { x, y };
+        let objective = |anchor| CampaignPlanningObjective {
+            island_id: crate::ai::islands::IslandId(0),
+            kind: OperationKind::Capture,
+            anchor,
+            objective_properties: vec![anchor],
+            capture_eta: None,
+            required_capture_survivors: 1,
+            logistics_rank: None,
+            forced_target_enemies: HashSet::default(),
+            protected_capture_entities: HashSet::default(),
+            capture_replacement_pending: false,
+            staging_anchor: anchor,
+            execution_authorized: true,
+        };
+        let snapshot = |pos| UnitSnapshot {
+            entity: None,
+            pos,
+            stats: UnitStats {
+                unit_type: UnitType::Infantry,
+                cost: 1_000,
+                ..UnitStats::mock()
+            },
+            hp: 100,
+            free_cargo: 0,
+        };
+        let targets = [point(2, 2), point(9, 9)];
+        let decided = RoutePostureDecision {
+            main: Some(targets[0]),
+            regions: vec![],
+            orders: vec![
+                RouteOrder {
+                    key_point: targets[0],
+                    staging: targets[0],
+                    defend: false,
+                    force: 0,
+                },
+                RouteOrder {
+                    key_point: point(8, 8),
+                    staging: point(8, 8),
+                    defend: true,
+                    force: 0,
+                },
+            ],
+        };
+        let own = vec![snapshot(point(5, 5)); own_count];
+        let enemy_units = enemies.iter().map(|pos| snapshot(*pos)).collect::<Vec<_>>();
+        concentrate_route_efforts(
+            &map,
+            targets.into_iter().map(objective).collect(),
+            &own,
+            &enemy_units,
+            &[point(7, 7)],
+            regions,
+            (None, None),
+            budgets(0, 0),
+            VALUES,
+            Some(&decided),
+            &mut |a, b| Some(map.distance(a.x, a.y, b.x, b.y)),
+        )
+    }
+
+    fn enemy_region(x: usize, y: usize) -> RouteRegion {
+        RouteRegion {
+            anchor: GridPosition { x, y },
+            properties: 1,
+            holder: RegionHolder::Enemy,
+        }
+    }
+
+    /// 全軍で敵の3倍以上なら、守りと決めた進軍路も攻め、敵の集まる地域を要衝にする。
+    #[test]
+    fn overwhelming_force_attacks_the_defended_route_where_its_enemies_gather() {
+        let point = |x, y| GridPosition { x, y };
+        // (9,9) 側の地域は (10,10) と (8,10)。敵は (2,2)・(9,9) に1体ずつと (10,10) の周りに2体。
+        let enemies = [point(2, 2), point(9, 9), point(10, 11), point(11, 10)];
+        let regions = [enemy_region(10, 10), enemy_region(7, 10)];
+        let plan = sweep_case(12, &regions, &enemies);
+        assert!(!plan.orders[1].defend, "{:?}", plan.orders);
+        assert_eq!(plan.orders[1].key_point, point(10, 10));
+        assert!(
+            plan.economy_anchors.is_empty(),
+            "{:?}",
+            plan.economy_anchors
+        );
+    }
+
+    /// 3倍に届かなければ、決めた守りのまま。
+    #[test]
+    fn without_overwhelming_force_the_defended_route_stays_defended() {
+        let point = |x, y| GridPosition { x, y };
+        let enemies = [point(2, 2), point(9, 9), point(10, 11), point(11, 10)];
+        let regions = [enemy_region(10, 10), enemy_region(7, 10)];
+        let plan = sweep_case(11, &regions, &enemies);
+        assert!(plan.orders[1].defend, "{:?}", plan.orders);
+        assert_eq!(plan.orders[1].key_point, point(8, 8));
+    }
+
+    /// 掃討する地域は、前の要衝に最大の半分以上の敵が残る間は変えない。
+    #[test]
+    fn sweep_target_keeps_the_previous_region_while_enough_enemies_remain() {
+        let map = Map::new(
+            12,
+            12,
+            Terrain::Plains,
+            crate::resources::GridTopology::Square,
+        );
+        let point = |x, y| GridPosition { x, y };
+        let snapshot = |pos| UnitSnapshot {
+            entity: None,
+            pos,
+            stats: UnitStats {
+                cost: 1_000,
+                ..UnitStats::mock()
+            },
+            hp: 100,
+            free_cargo: 0,
+        };
+        let anchors = [point(1, 1), point(10, 10)];
+        let regions = [enemy_region(10, 6), enemy_region(6, 10)];
+        // (10,6) の周りに2体、(6,10) の周りに1体。
+        let enemies = [point(10, 5), point(11, 6), point(6, 11)].map(snapshot);
+        let target = |previous| sweep_target(&map, 1, &anchors, &regions, &enemies, previous);
+        assert_eq!(target(None), Some(point(10, 6)));
+        assert_eq!(target(Some(point(6, 10))), Some(point(6, 10)));
+        // 自軍の地域は攻めない。
+        let own = [
+            enemy_region(10, 6),
+            RouteRegion {
+                holder: RegionHolder::Own,
+                ..enemy_region(6, 10)
+            },
+        ];
+        assert_eq!(
+            sweep_target(&map, 1, &anchors, &own, &enemies, Some(point(6, 10))),
+            Some(point(10, 6))
         );
     }
 

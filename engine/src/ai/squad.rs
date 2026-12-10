@@ -2704,14 +2704,15 @@ fn prepare_campaign_local_assignment_scoped(
                     .collect::<Vec<_>>();
                 let units = combat.iter().chain(&released).copied().collect::<Vec<_>>();
                 let plan = route_operations::carry_over(world, manager, orders, &units);
-                let (route_responsibilities, route_members) = route_operations::responsibilities(
-                    world,
-                    player_id,
-                    assignment.island_id,
-                    orders,
-                    plan,
-                    connectivity,
-                );
+                let (mut route_responsibilities, route_members) =
+                    route_operations::responsibilities(
+                        world,
+                        player_id,
+                        assignment.island_id,
+                        orders,
+                        plan,
+                        connectivity,
+                    );
                 // 占領へ回った占領役も所属から外すため、島の占領役も候補に含める。
                 let candidates = units.iter().chain(&capture).copied().collect::<Vec<_>>();
                 route_operations::record_membership(
@@ -2720,6 +2721,12 @@ fn prepare_campaign_local_assignment_scoped(
                     orders,
                     &candidates,
                     &route_members,
+                );
+                // 掃討の局面では、敵の工場を全て塞いで補充を止める。
+                objective_allocation::claim_enemy_factories(
+                    world,
+                    player_id,
+                    &mut route_responsibilities,
                 );
                 scope.assign(
                     world,
@@ -2798,7 +2805,7 @@ fn prepare_campaign_local_assignment_scoped(
             let responsibilities = if crate::ai::resolve_player_ai_version(world, player_id)
                 == crate::ai::ai_version::AiVersion::V4
             {
-                objective_allocation::objective_combat_responsibilities(
+                let mut responsibilities = objective_allocation::objective_combat_responsibilities(
                     world,
                     player_id,
                     assignment.island_id,
@@ -2806,7 +2813,14 @@ fn prepare_campaign_local_assignment_scoped(
                     &capture,
                     &advance_targets,
                     connectivity,
-                )
+                );
+                // 掃討の局面では、敵の工場を全て塞いで補充を止める。
+                objective_allocation::claim_enemy_factories(
+                    world,
+                    player_id,
+                    &mut responsibilities,
+                );
+                responsibilities
             } else {
                 campaign_combat_responsibilities(
                     world,

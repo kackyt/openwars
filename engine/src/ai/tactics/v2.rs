@@ -47,6 +47,8 @@ mod probe_tests;
 #[cfg(test)]
 mod reference_point_tests;
 #[cfg(test)]
+mod sweep_tests;
+#[cfg(test)]
 mod terrain_tests;
 
 /// 行動可能な全unitから最良の1手を選び、評価内訳をEventで通知する。
@@ -82,6 +84,9 @@ pub(crate) fn decide_action(
     // 前衛と間接火力で同じ突破対象を共有する。命令を適用するたびに選び直す。
     let assault_target = assault_objective
         .and_then(|objective| assault_support::select_target(world, &board, objective));
+    // 掃討の局面か（V4）。
+    let sweeping =
+        executes_capture && crate::ai::v4::capital_route::force_demand::sweeping(world, player_id);
     let mut probe_call = ProbeCall::start(world, player_id);
     let best = with_turn_distances(world, &board, |world, distances| {
         let mut best = BestUnitAction::default();
@@ -118,6 +123,10 @@ pub(crate) fn decide_action(
                 distances,
             );
             unit.assault_target = assault_target.map(|(target, _)| target);
+            // 掃討の局面では、攻めの任務の部隊は敵の砲の射程の手前で止まらない。
+            if sweeping && board.squads.mission(entity) == Some(&MissionType::Attack) {
+                unit.accepts_exposure = true;
+            }
             if unit.assault_objective.is_some()
                 && unit.state.stats.min_range > 1
                 && let Some((_, position)) = assault_target
@@ -248,6 +257,8 @@ struct UnitTactics {
     assault_objective: Option<GridPosition>,
     /// 前衛と間接火力が共有する突破対象。
     assault_target: Option<Entity>,
+    /// 敵の間接攻撃の射程へ踏み込むことを許すか（攻勢（GO）中、または掃討の局面で攻めの任務）。
+    accepts_exposure: bool,
 }
 
 impl UnitTactics {
@@ -292,6 +303,7 @@ impl UnitTactics {
             is_solo,
             assault_objective,
             assault_target: None,
+            accepts_exposure: assault_objective.is_some(),
         })
     }
 
@@ -555,7 +567,7 @@ fn tile_score(
     }
     let positioning = if board.uses_v3_tactics {
         // 攻勢中の直接攻撃unitは、敵の脅威圏への露出を理由に前進を止めない。
-        let positioning = if unit.assault_objective.is_some() && state.stats.min_range <= 1 {
+        let positioning = if unit.accepts_exposure && state.stats.min_range <= 1 {
             v3_positioning_score_accepting_exposure(board, state, position, defense_bonus)
         } else {
             v3_positioning_score(board, state, position, defense_bonus)

@@ -1064,3 +1064,154 @@ fn combat_responsibilities_for_objectives(
 
 #[cfg(test)]
 mod tests;
+
+/// 敵の生産を止めるために立つ敵工場へ、何手番以内に着ける部隊を回すか。
+const FACTORY_CLAIM_TURNS: u32 = 2;
+
+/// 掃討の局面（[`crate::ai::v4::capital_route::force_demand::sweeping`]）で、敵首都の生産圏に
+/// ある敵の生産施設それぞれへ、近くにいる直接攻撃の地上部隊を1体ずつ立たせる。
+///
+/// 敵は埋まった施設の代わりに空いている施設で作るので、一部を塞いでも補充は減らない。
+/// 全ての施設を同時に塞いだときだけ生産が止まる。そこで、敵の部隊が施設数の2倍以下まで
+/// 減ったら、施設ごとに最も近い部隊を
+/// （既に立っている部隊を先に）選び、元の責務から外して、その施設を目標にした攻撃任務
+/// （掃討では射程への踏み込みを許す）にする。移動 [`FACTORY_CLAIM_TURNS`] 手番分より遠い
+/// 部隊は回さない（遠くの戦線から引き抜かない）。
+pub(crate) fn claim_enemy_factories(
+    world: &World,
+    player: PlayerId,
+    responsibilities: &mut Vec<CampaignResponsibility>,
+) {
+    if !crate::ai::v4::capital_route::force_demand::sweeping(world, player)
+        || !crate::ai::v4::capital_route::force_demand::sweep_factories_enabled()
+    {
+        return;
+    }
+    let (Some(map), Some(registry)) = (
+        world.get_resource::<Map>(),
+        world.get_resource::<MasterDataRegistry>(),
+    ) else {
+        return;
+    };
+    let sites = enemy_production_sites(world, map, registry, player);
+    // 敵の補充が敵の戦力の3分の1以上を占める（敵の部隊が施設数の2倍以下）まで減ってから
+    // 塞ぐ。敵が施設の周りに多く残るうちに立たせても、囲まれて失うだけになる
+    // （塞いでも敵の生産は減らず、攻撃に回せる部隊が減った）。
+    let fielded = world
+        .iter_entities()
+        .filter(|entity| {
+            entity
+                .get::<Faction>()
+                .is_some_and(|faction| faction.0 != player)
+                && entity.get::<UnitStats>().is_some()
+        })
+        .count();
+    if sites.is_empty() || fielded > sites.len().saturating_mul(2) {
+        return;
+    }
+    // 候補: 攻撃・防衛の責務に就いている、直接攻撃の地上部隊（積まれていない）。
+    let mut candidates = Vec::new();
+    for responsibility in responsibilities.iter() {
+        if !matches!(
+            responsibility.mission_type,
+            MissionType::Attack | MissionType::Defense
+        ) {
+            continue;
+        }
+        for &member in &responsibility.members {
+            let (Some(stats), Some(position)) = (
+                world.get::<UnitStats>(member),
+                world.get::<GridPosition>(member),
+            ) else {
+                continue;
+            };
+            if stats.min_range > 1
+                || stats.movement_type == crate::resources::MovementType::Air
+                || world.get::<Transporting>(member).is_some()
+            {
+                continue;
+            }
+            candidates.push((member, *position, stats.max_movement.max(1)));
+        }
+    }
+    // 施設と部隊の組を近い順に選び、施設1つに1体を割り当てる。
+    let mut pairs = Vec::new();
+    for site in &sites {
+        for (member, position, movement) in &candidates {
+            let distance = map.distance(position.x, position.y, site.x, site.y);
+            if distance <= movement.saturating_mul(FACTORY_CLAIM_TURNS) {
+                pairs.push((distance, *site, *member));
+            }
+        }
+    }
+    pairs.sort_by_key(|(distance, site, member)| (*distance, site.y, site.x, member.to_bits()));
+    let mut claimed_sites = HashSet::default();
+    let mut claimed_units = HashSet::default();
+    let mut claims = Vec::new();
+    for (_, site, member) in pairs {
+        if claimed_sites.contains(&site) || claimed_units.contains(&member) {
+            continue;
+        }
+        claimed_sites.insert(site);
+        claimed_units.insert(member);
+        claims.push((site, member));
+    }
+    if claims.is_empty() {
+        return;
+    }
+    for responsibility in responsibilities.iter_mut() {
+        responsibility
+            .members
+            .retain(|member| !claimed_units.contains(member));
+    }
+    responsibilities.retain(|responsibility| !responsibility.members.is_empty());
+    for (site, member) in claims {
+        responsibilities.push(CampaignResponsibility {
+            mission_type: MissionType::Attack,
+            target: site,
+            members: vec![member],
+        });
+    }
+}
+
+/// 敵首都の生産圏にある、敵が持つ生産施設。
+fn enemy_production_sites(
+    world: &World,
+    map: &Map,
+    registry: &MasterDataRegistry,
+    player: PlayerId,
+) -> Vec<GridPosition> {
+    let mut capitals: HashMap<PlayerId, Vec<GridPosition>> = HashMap::default();
+    let mut facilities = Vec::new();
+    for entity in world.iter_entities() {
+        let (Some(position), Some(property)) =
+            (entity.get::<GridPosition>(), entity.get::<Property>())
+        else {
+            continue;
+        };
+        let Some(owner) = property.owner_id.filter(|owner| *owner != player) else {
+            continue;
+        };
+        if property.terrain == crate::resources::Terrain::Capital {
+            capitals.entry(owner).or_default().push(*position);
+        } else if registry.is_production_facility(property.terrain.as_str()) {
+            facilities.push((owner, *position));
+        }
+    }
+    let mut sites = facilities
+        .into_iter()
+        .filter(|(owner, position)| {
+            capitals.get(owner).is_some_and(|capitals| {
+                crate::systems::production::is_within_production_range(
+                    capitals,
+                    position.x,
+                    position.y,
+                    map.topology,
+                )
+            })
+        })
+        .map(|(_, position)| position)
+        .collect::<Vec<_>>();
+    sites.sort_by_key(|position| (position.y, position.x));
+    sites
+}
