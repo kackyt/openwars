@@ -1,0 +1,619 @@
+//! 前線の編成で買う生産（試験、`OPENWARS_V4_FRONT_FORCE=1`、既定オフ）。
+//!
+//! 作戦ごとの部隊計画（rolling plan）は、作戦ごとに今見えている敵を倒す組み合わせを選ぶ。
+//! そのため、1 手番の資金を 1 つの作戦がすべて使い、作戦が手番ごとに入れ替わって兵種が散らばる。
+//! ここでは主戦場を軸に、占領の需要（既存の段）を確保した後、毎手番、次の順で買う。
+//!
+//! 1. 中心の部隊（どちらか 1 つ）
+//!    - 自軍の砲台がどれも働いていれば（輸送車に積まれて運ばれているか、射程内に敵がいる）、
+//!      砲台を 1 基買う。遊んでいる砲台があるうちは、足しても撃つ数が増えないので買わない。
+//!      資金が輸送車の分と合わせて足りず、次の手番の収入で足りるなら、何も買わずに貯める。
+//!    - 砲台を買わない手番は、主戦場へ最も早く着く兵種のうち、今いる敵から受ける打撃が
+//!      最も小さい直接戦闘部隊（前で受け止める役）を 1 両買う。
+//! 2. 残りの資金で、最も安い占領できる部隊と、直接戦闘の車両を交互に買う。車両は、空き施設
+//!    1 つあたりの資金で買えるなら中心の部隊と同じ選び方の兵種、買えなければ最も安い車両。
+//!    資金が先に尽きる盤面（map_20）では最も安い車両のまま、施設が先に尽きる盤面（map_47 の
+//!    V4 先手）では強い車両になる。
+//!
+//! 砲台の輸送車は既存の段（`artillery_carriers`）が付けるので、砲台を買う手番は輸送車の分の
+//! 資金と施設を残す。生産する施設は、主戦場の地点へ着くまでの手番が最も少ない施設を選ぶ。
+//!
+//! map_20（P2、P1 の購入は人間ログに固定、seed 1〜16、T34）で確かめた形。
+//! - 残りの資金を安い部隊で使い切らずに貯めると、T34 の P1 残存が悪くなった（2.75 → 7.50）。
+//!   P1 は安い歩兵を攻めに出てきて砲台の射程へ入るので、歩兵の数が砲台の戦果を支えている。
+//! - 砲台の手番にも中心の部隊を買うと、補充の数が減って悪くなった（0.88 → 2.88）。
+
+use super::*;
+use crate::ai::v4::artillery_ferry::{is_artillery_carrier, is_ferried_gun};
+use crate::ai::v4::rolling_plan::is_non_combat_transport;
+
+/// 試験スイッチ。
+pub(in crate::ai::v4) fn front_force_enabled() -> bool {
+    std::env::var_os("OPENWARS_V4_FRONT_FORCE").is_some()
+}
+
+/// 診断出力のスイッチ。
+fn diagnostics_enabled() -> bool {
+    std::env::var_os("OPENWARS_FRONT_FORCE_DIAG").is_some()
+}
+
+/// 地上を動く部隊か（航空・艦船でない）。
+fn is_ground(stats: &UnitStats) -> bool {
+    !matches!(stats.movement_type, MovementType::Air | MovementType::Ship)
+}
+
+/// 前で受け止める役になれる直接戦闘の地上部隊か。
+fn is_direct_ground_combat(stats: &UnitStats) -> bool {
+    is_ground(stats) && stats.min_range <= 1 && !is_non_combat_transport(stats)
+}
+
+/// この盤面が前線の編成の前提を満たすか。満たさない盤面は作戦ごとの部隊計画で買う。
+///
+/// 前線の編成は地上部隊だけを買い、主戦場へ地上で送る。次の 2 つが成り立つ盤面に限る。
+/// どちらも対局中に変わらないので、手番ごとに生産の方式が入れ替わることはない。
+/// 1. 盤面のどの拠点でも地上部隊しか作れない（両軍とも航空・艦船を持てない）。
+/// 2. 自軍の首都から敵の首都まで、占領できる最も安い部隊が地上で着ける。
+pub(super) fn front_force_applies(
+    input: &ProductionInputs<'_>,
+    state: &mut ProductionState,
+) -> bool {
+    let scan = input.scan;
+    if !only_ground_units_producible(&scan.map, &scan.master_data) {
+        return false;
+    }
+    let (Some(capital), Some(reference)) = (scan.capital_position, scan.reference_capture_unit())
+    else {
+        return false;
+    };
+    enemy_capitals_reachable_by_ground(
+        &scan.map,
+        &scan.master_data,
+        capital,
+        reference,
+        input.player_id,
+        &mut state.ctx.action_turns,
+    )
+}
+
+/// 盤面のどの地形でも、航空・艦船の部隊を作れないか。
+pub(super) fn only_ground_units_producible(map: &Map, master_data: &MasterDataRegistry) -> bool {
+    let non_ground_types = master_data
+        .units
+        .values()
+        .filter(|record| matches!(record.movement_type, MovementType::Air | MovementType::Ship))
+        .filter_map(|record| master_data.unit_type_for_name(&record.name.0).ok())
+        .collect::<Vec<_>>();
+    // 地形の種類は少ないので、同じ地形を何度も調べないよう名前でまとめる。
+    let terrain_names = map
+        .tiles
+        .iter()
+        .map(|terrain| terrain.as_str())
+        .collect::<HashSet<_>>();
+    !terrain_names.iter().any(|terrain| {
+        non_ground_types
+            .iter()
+            .any(|unit_type| master_data.can_produce_unit(terrain, *unit_type))
+    })
+}
+
+/// 自軍の首都から、盤面にある他の首都すべてへ、基準の部隊が地上で着けるか。
+///
+/// 燃料は補給できるので数えず、地形で通れるかだけを見る。他の首都が無ければ着けないとみなす。
+pub(super) fn enemy_capitals_reachable_by_ground(
+    map: &Map,
+    master_data: &MasterDataRegistry,
+    capital: GridPosition,
+    reference: &UnitStats,
+    player_id: PlayerId,
+    cache: &mut ActionTurnDistanceCache,
+) -> bool {
+    let enemy_capitals = (0..map.height)
+        .flat_map(|y| (0..map.width).map(move |x| GridPosition { x, y }))
+        .filter(|position| {
+            *position != capital
+                && map.get_terrain(position.x, position.y) == Some(Terrain::Capital)
+        })
+        .collect::<Vec<_>>();
+    !enemy_capitals.is_empty()
+        && enemy_capitals.iter().all(|enemy_capital| {
+            property_control::capture_arrival_turns(
+                map,
+                master_data,
+                (capital.x, capital.y),
+                (enemy_capital.x, enemy_capital.y),
+                reference.movement_type,
+                reference.max_movement,
+                0,
+                player_id,
+                cache,
+            )
+            .is_some()
+        })
+}
+
+/// 盤面に立っている砲台（積まれていないもの）のうち、遊んでいる砲台の数。
+///
+/// 射程内に、打撃を与えられる敵がいない砲台を「遊んでいる」とみなす。
+/// 輸送車に積まれている砲台は `my_units` に含まれない（運ばれている途中なので働いている）。
+pub(super) fn idle_gun_count(
+    map: &Map,
+    chart: &DamageChart,
+    my_units: &[UnitSnapshot],
+    enemy_units: &[UnitSnapshot],
+) -> usize {
+    my_units
+        .iter()
+        .filter(|gun| is_ferried_gun(&gun.stats))
+        .filter(|gun| {
+            !enemy_units.iter().any(|enemy| {
+                let distance = map.distance(gun.pos.x, gun.pos.y, enemy.pos.x, enemy.pos.y);
+                distance >= gun.stats.min_range
+                    && distance <= gun.stats.max_range
+                    && best_damage(chart, gun.stats.unit_type, enemy.stats.unit_type) > 0
+            })
+        })
+        .count()
+}
+
+/// 敵の地上部隊それぞれへの打撃の平均（敵の数で重み付け）。敵がいなければ 0。
+fn mean_damage_to(chart: &DamageChart, attacker: UnitType, enemies: &[UnitSnapshot]) -> u32 {
+    let targets = enemies
+        .iter()
+        .filter(|enemy| is_ground(&enemy.stats))
+        .collect::<Vec<_>>();
+    if targets.is_empty() {
+        return 0;
+    }
+    let total = targets
+        .iter()
+        .map(|enemy| best_damage(chart, attacker, enemy.stats.unit_type))
+        .sum::<u32>();
+    total / u32::try_from(targets.len()).unwrap_or(u32::MAX)
+}
+
+/// 敵それぞれから受ける打撃の平均（攻撃できる敵の数で重み付け）。敵がいなければ 0。
+fn mean_damage_from(chart: &DamageChart, defender: UnitType, enemies: &[UnitSnapshot]) -> u32 {
+    let attackers = enemies
+        .iter()
+        .filter(|enemy| enemy.stats.max_range > 0)
+        .collect::<Vec<_>>();
+    if attackers.is_empty() {
+        return 0;
+    }
+    let total = attackers
+        .iter()
+        .map(|enemy| best_damage(chart, enemy.stats.unit_type, defender))
+        .sum::<u32>();
+    total / u32::try_from(attackers.len()).unwrap_or(u32::MAX)
+}
+
+/// 買う砲台の兵種。今いる敵への打撃の平均が費用あたりで最も大きい、輸送車で運ぶ砲。
+pub(super) fn pick_gun(
+    available: &[(UnitType, UnitStats)],
+    chart: &DamageChart,
+    enemies: &[UnitSnapshot],
+) -> Option<(UnitType, UnitStats)> {
+    available
+        .iter()
+        .filter(|(_, stats)| is_ferried_gun(stats) && stats.cost > 0)
+        .filter_map(|(unit_type, stats)| {
+            let damage = mean_damage_to(chart, *unit_type, enemies);
+            (damage > 0).then_some((damage, unit_type, stats))
+        })
+        // 打撃÷費用の比較は、割り算を避けて掛け算で比べる。
+        .max_by(
+            |(left_damage, left_type, left), (right_damage, right_type, right)| {
+                (u64::from(*left_damage) * u64::from(right.cost))
+                    .cmp(&(u64::from(*right_damage) * u64::from(left.cost)))
+                    .then_with(|| right.cost.cmp(&left.cost))
+                    .then_with(|| right_type.as_str().cmp(left_type.as_str()))
+            },
+        )
+        .map(|(_, unit_type, stats)| (*unit_type, stats.clone()))
+}
+
+/// 前で受け止める中心の部隊。`budget` 以内で買える直接戦闘の地上部隊のうち、主戦場へ最も早く
+/// 着く兵種に絞り、今いる敵から受ける打撃の平均が最も小さいもの（同じなら与える打撃が大きいもの、
+/// 次に安いもの）。`arrival_turns` は兵種ごとの、空き施設から主戦場へ着くまでの最も少ない手番。
+pub(super) fn pick_core_direct(
+    available: &[(UnitType, UnitStats)],
+    chart: &DamageChart,
+    enemies: &[UnitSnapshot],
+    budget: u32,
+    arrival_turns: &HashMap<UnitType, u32>,
+) -> Option<(UnitType, UnitStats)> {
+    let candidates = available
+        .iter()
+        .filter(|(unit_type, stats)| {
+            is_direct_ground_combat(stats)
+                && !stats.can_capture
+                && stats.cost > 0
+                && stats.cost <= budget
+                && mean_damage_to(chart, *unit_type, enemies) > 0
+        })
+        .collect::<Vec<_>>();
+    // 主戦場へ最も早く着く兵種だけに絞る（遅れて着く部隊は前で受け止められない）。
+    // 着けない兵種は最も遅いとみなす。
+    let arrival_of =
+        |unit_type: &UnitType| arrival_turns.get(unit_type).copied().unwrap_or(u32::MAX);
+    let earliest = candidates
+        .iter()
+        .map(|(unit_type, _)| arrival_of(unit_type))
+        .min()?;
+    candidates
+        .into_iter()
+        .filter(|(unit_type, _)| arrival_of(unit_type) == earliest)
+        .min_by_key(|(unit_type, stats)| {
+            (
+                mean_damage_from(chart, *unit_type, enemies),
+                std::cmp::Reverse(mean_damage_to(chart, *unit_type, enemies)),
+                stats.cost,
+                unit_type.as_str(),
+            )
+        })
+        .map(|(unit_type, stats)| (*unit_type, stats.clone()))
+}
+
+/// 残りの資金で交互に買う 2 兵種: 最も安い占領できる部隊と、最も安い直接戦闘の車両。
+pub(super) fn pick_fillers(
+    available: &[(UnitType, UnitStats)],
+    chart: &DamageChart,
+    enemies: &[UnitSnapshot],
+) -> Vec<(UnitType, UnitStats)> {
+    let cheapest = |capture: bool| {
+        available
+            .iter()
+            .filter(|(unit_type, stats)| {
+                is_direct_ground_combat(stats)
+                    && stats.can_capture == capture
+                    && stats.cost > 0
+                    && mean_damage_to(chart, *unit_type, enemies) > 0
+            })
+            .min_by_key(|(unit_type, stats)| (stats.cost, unit_type.as_str()))
+            .map(|(unit_type, stats)| (*unit_type, stats.clone()))
+    };
+    [cheapest(true), cheapest(false)]
+        .into_iter()
+        .flatten()
+        .collect()
+}
+
+/// 主戦場の地点。進軍路の判断の主戦場、無ければ攻める進軍路の要衝、無ければ最優先の作戦の地点。
+fn main_front_anchor(scan: &BoardScan, operations: &[Operation]) -> Option<GridPosition> {
+    scan.route_posture
+        .as_ref()
+        .and_then(|posture| {
+            posture.main.or_else(|| {
+                posture
+                    .orders
+                    .iter()
+                    .find(|order| !order.defend)
+                    .map(|order| order.key_point)
+            })
+        })
+        .or_else(|| operations.first().map(|operation| operation.anchor))
+}
+
+/// 前線の編成で、この手番の購入を確保する。
+pub(super) fn allocate_front_force(input: &ProductionInputs<'_>, state: &mut ProductionState) {
+    let ProductionInputs {
+        scan, player_id, ..
+    } = *input;
+    let Some(anchor) = main_front_anchor(scan, &state.operations) else {
+        return;
+    };
+    let operation_kind = state
+        .operations
+        .iter()
+        .find(|operation| operation.anchor == anchor)
+        .or(state.operations.first())
+        .map_or(OperationKind::Capture, |operation| operation.kind);
+    let enemies = scan
+        .enemy_units
+        .iter()
+        .filter(|enemy| is_ground(&enemy.stats))
+        .cloned()
+        .collect::<Vec<_>>();
+    // 敵が見えなければ兵種の良し悪しを敵から測れないので、この段では買わない。
+    if enemies.is_empty() {
+        return;
+    }
+    let chart = &scan.damage_chart;
+    let income = if scan.my_income > 0 {
+        scan.my_income
+    } else {
+        scan.funds
+    };
+    let carrier = scan
+        .available_types
+        .iter()
+        .find(|(_, stats)| is_artillery_carrier(stats))
+        .map(|(_, stats)| stats.clone());
+
+    // 1. 中心の部隊。
+    let idle_guns = idle_gun_count(&scan.map, chart, &scan.my_units, &enemies);
+    let gun = carrier
+        .as_ref()
+        .and_then(|_| pick_gun(&scan.available_types, chart, &enemies));
+    // 輸送車が砲台の数に足りないときは、輸送車の分を残す（既存の段が後で買う）。
+    let carriers = scan
+        .my_units
+        .iter()
+        .filter(|unit| is_artillery_carrier(&unit.stats))
+        .count();
+    let guns_owned = scan
+        .my_units
+        .iter()
+        .filter(|unit| is_ferried_gun(&unit.stats))
+        .count()
+        + scan.ferried_units.len();
+    let carrier_reserve = match (&gun, &carrier) {
+        (Some(_), Some(carrier)) if carriers < guns_owned + 1 => carrier.cost,
+        _ => 0,
+    };
+    // 遊んでいる砲台が無ければ、砲台を足すほど撃つ数が増えるので砲台を買う。資金が輸送車の分と
+    // 合わせて足りなければ、次の手番の収入で買える場合に限り、この段では何も買わずに貯める。
+    // 何手番も貯めると、その間に前線へ何も送れない。
+    // また、部隊を 1 つも持たずに手番を終えると全滅で負ける（T2 以降）ので、その手番は貯めない。
+    let wanted_gun = gun.as_ref().filter(|_| idle_guns == 0);
+    let has_units_after_turn =
+        !scan.my_units.is_empty() || !scan.ferried_units.is_empty() || !state.commands.is_empty();
+    let remaining = state.allocation.remaining_funds();
+    let saving_for_gun = has_units_after_turn
+        && wanted_gun.is_some_and(|(_, gun_stats)| {
+            let needed = gun_stats.cost + carrier_reserve;
+            remaining < needed && remaining + income >= needed
+        });
+    let mut reserved = 0_u32;
+    let mut core_choice = "none";
+    let mut bought_fillers = Vec::new();
+    if !saving_for_gun {
+        if let Some((gun_type, gun_stats)) = wanted_gun
+            && buy(input, state, (*gun_type, gun_stats), anchor, operation_kind)
+        {
+            reserved = carrier_reserve;
+            core_choice = "gun";
+        } else {
+            // 砲台を買わない手番は、主戦場へ最も早く着く兵種のうち、毎手番の収入と手元の資金で
+            // 買える最も打たれ強い直接戦闘部隊を 1 両買う。
+            let arrival = core_arrival_turns(input, state, anchor);
+            let spendable = state.allocation.remaining_funds();
+            if let Some((core_type, core_stats)) = pick_core_direct(
+                &scan.available_types,
+                chart,
+                &enemies,
+                income.min(spendable),
+                &arrival,
+            ) && buy(
+                input,
+                state,
+                (core_type, &core_stats),
+                anchor,
+                operation_kind,
+            ) {
+                core_choice = core_type.as_str();
+            }
+        }
+
+        // 2. 残りの資金で、占領部隊と車両を交互に買う。輸送車の分の資金と施設は残す。
+        let fillers = pick_fillers(&scan.available_types, chart, &enemies);
+        'fill: loop {
+            let mut progressed = false;
+            for (filler_type, filler_stats) in &fillers {
+                let spendable = state.allocation.remaining_funds().saturating_sub(reserved);
+                if spendable < filler_stats.cost || !has_spare_facility(input, state, reserved) {
+                    continue;
+                }
+                // 車両は、空き施設 1 つあたりの資金で買える中心の部隊と同じ選び方の兵種に上げる。
+                // 資金が先に尽きる盤面では 1 つあたりの資金が最も安い車両に届かず、安い車両のまま。
+                // 施設が先に尽きる盤面では、安い車両で施設を埋めると資金が余るので、強い車両を買う。
+                // 占領部隊は占領の速さが値打ちなので、高い兵種に上げない。
+                let upgraded = (!filler_stats.can_capture)
+                    .then(|| {
+                        let share = spendable / fill_facility_count(input, state, reserved);
+                        let arrival = core_arrival_turns(input, state, anchor);
+                        pick_core_direct(&scan.available_types, chart, &enemies, share, &arrival)
+                    })
+                    .flatten();
+                let (filler_type, filler_stats) = match &upgraded {
+                    Some((unit_type, stats)) => (unit_type, stats),
+                    None => (filler_type, filler_stats),
+                };
+                if !buy(
+                    input,
+                    state,
+                    (*filler_type, filler_stats),
+                    anchor,
+                    operation_kind,
+                ) {
+                    break 'fill;
+                }
+                bought_fillers.push(filler_type.as_str());
+                progressed = true;
+            }
+            if !progressed {
+                break;
+            }
+        }
+    }
+    if diagnostics_enabled() {
+        eprintln!(
+            "FRONT-FORCE {}",
+            serde_json::json!({
+                "turn": input.turn, "player": player_id.0, "anchor": [anchor.x, anchor.y],
+                "funds": scan.funds, "income": income, "idle_guns": idle_guns,
+                "guns": guns_owned, "carriers": carriers, "core": core_choice, "saving": saving_for_gun,
+                "fillers": bought_fillers, "left": state.allocation.remaining_funds(),
+            })
+        );
+    }
+}
+
+/// 補充に使える空き施設の数（1 以上）。輸送車の分の資金を残す手番は、輸送車の施設を 1 つ除く。
+fn fill_facility_count(
+    input: &ProductionInputs<'_>,
+    state: &ProductionState,
+    reserved: u32,
+) -> u32 {
+    let free = input
+        .scan
+        .free_facilities
+        .iter()
+        .filter(|(position, _)| !state.allocation.is_facility_used(position))
+        .count()
+        .saturating_sub(usize::from(reserved > 0))
+        .max(1);
+    u32::try_from(free).unwrap_or(u32::MAX)
+}
+
+/// 部隊をもう 1 つ買っても、輸送車の分の施設が残るか。
+///
+/// 輸送車の分の資金を残す手番（`reserved > 0`）は、輸送車を作れる空き施設も 1 つ残す。
+/// 残さないと、資金はあっても施設が無くて、この手番の砲台に輸送車が付かない。
+fn has_spare_facility(
+    input: &ProductionInputs<'_>,
+    state: &ProductionState,
+    reserved: u32,
+) -> bool {
+    if reserved == 0 {
+        return true;
+    }
+    let scan = input.scan;
+    let Some((carrier_type, _)) = scan
+        .available_types
+        .iter()
+        .find(|(_, stats)| is_artillery_carrier(stats))
+    else {
+        return true;
+    };
+    let free_for_carrier = scan
+        .free_facilities
+        .iter()
+        .filter(|(position, terrain)| {
+            !state.allocation.is_facility_used(position)
+                && scan.can_produce(*terrain, *carrier_type)
+        })
+        .count();
+    free_for_carrier > 1
+}
+
+/// 中心の部隊の候補それぞれが、空いている施設から主戦場の地点へ着くまでの最も少ない手番。
+fn core_arrival_turns(
+    input: &ProductionInputs<'_>,
+    state: &mut ProductionState,
+    anchor: GridPosition,
+) -> HashMap<UnitType, u32> {
+    let scan = input.scan;
+    let mut turns_by_type = HashMap::default();
+    for (unit_type, stats) in scan
+        .available_types
+        .iter()
+        .filter(|(_, stats)| is_direct_ground_combat(stats) && !stats.can_capture)
+    {
+        let turns = scan
+            .free_facilities
+            .iter()
+            .filter(|(position, terrain)| {
+                !state.allocation.is_facility_used(position)
+                    && scan.can_produce(*terrain, *unit_type)
+            })
+            .filter_map(|(position, _)| {
+                property_control::capture_arrival_turns(
+                    &scan.map,
+                    &scan.master_data,
+                    (position.x, position.y),
+                    (anchor.x, anchor.y),
+                    stats.movement_type,
+                    stats.max_movement,
+                    stats.max_fuel,
+                    input.player_id,
+                    &mut state.ctx.action_turns,
+                )
+            })
+            .min();
+        if let Some(turns) = turns {
+            turns_by_type.insert(*unit_type, turns);
+        }
+    }
+    turns_by_type
+}
+
+/// 1 部隊を、主戦場の地点へ着く手番が最も少ない空き施設で確保し、購入と trace を積む。
+fn buy(
+    input: &ProductionInputs<'_>,
+    state: &mut ProductionState,
+    (unit_type, stats): (UnitType, &UnitStats),
+    anchor: GridPosition,
+    operation_kind: OperationKind,
+) -> bool {
+    let scan = input.scan;
+    let allocation = &state.allocation;
+    let action_turns = &mut state.ctx.action_turns;
+    let facility = scan
+        .free_facilities
+        .iter()
+        .filter(|(position, terrain)| {
+            !allocation.is_facility_used(position) && scan.can_produce(*terrain, unit_type)
+        })
+        .map(|(position, _)| {
+            // 着けない施設は最後に回す。
+            let turns = property_control::capture_arrival_turns(
+                &scan.map,
+                &scan.master_data,
+                (position.x, position.y),
+                (anchor.x, anchor.y),
+                stats.movement_type,
+                stats.max_movement,
+                stats.max_fuel,
+                input.player_id,
+                action_turns,
+            )
+            .unwrap_or(u32::MAX);
+            ((turns, position.y, position.x), *position)
+        })
+        .min_by_key(|(key, _)| *key)
+        .map(|(_, position)| position);
+    let Some(facility) = facility else {
+        return false;
+    };
+    let remaining_funds_before = state.allocation.remaining_funds();
+    if state.allocation.try_claim(facility, stats.cost, 0).is_err() {
+        return false;
+    }
+    let slot_kind = if stats.can_capture {
+        SlotKind::Capture
+    } else {
+        SlotKind::Combat
+    };
+    // 購入と trace は 1 対 1 で積む（砲台の施設の付け替えが trace の地点を読む）。
+    state.plan_trace.steps.push(ProductionStepTrace {
+        operation_kind,
+        operation_anchor: anchor,
+        slot_kind,
+        deficit_before: 0.0,
+        deficit_after: 0.0,
+        remaining_funds_before,
+        decision: ProductionDecision::ProducedImmediateReinforcement {
+            unit_type,
+            cost: stats.cost,
+            facility,
+        },
+    });
+    state.commands.push(PlannedProduction {
+        command: ProduceUnitCommand {
+            player_id: input.player_id,
+            target_x: facility.x,
+            target_y: facility.y,
+            unit_type,
+        },
+        role: slot_kind,
+        cost: stats.cost,
+        purpose: PurchasePurpose::Mobilization,
+        deployment: None,
+        capture_intent: None,
+    });
+    true
+}
+
+#[cfg(test)]
+mod tests;

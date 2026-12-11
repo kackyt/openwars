@@ -1,0 +1,245 @@
+use super::*;
+use crate::ai::v4::test_support::{flat_map, pos, stats};
+
+/// 盤面のユニット 1 体分。
+fn unit(unit_type: UnitType, cost: u32, x: usize) -> UnitSnapshot {
+    UnitSnapshot {
+        entity: None,
+        pos: pos(x, 0),
+        stats: stats(unit_type, cost),
+        hp: 100,
+        free_cargo: 0,
+    }
+}
+
+/// 移動力を持たせた諸元（移動力 0 の諸元は輸送車で運ぶ砲とみなされるため）。
+fn mobile(unit_type: UnitType, cost: u32, max_movement: u32) -> (UnitType, UnitStats) {
+    (
+        unit_type,
+        UnitStats {
+            max_movement,
+            ..stats(unit_type, cost)
+        },
+    )
+}
+
+#[test]
+fn a_gun_with_an_enemy_in_range_is_working_and_one_without_is_idle() {
+    let map = flat_map(12, 1);
+    let mut chart = DamageChart::new();
+    chart.insert_damage(UnitType::Artillery, UnitType::Tank, 70);
+    let gun = unit(UnitType::Artillery, 20_000, 0);
+    let (min_range, max_range) = (gun.stats.min_range, gun.stats.max_range);
+    assert!(
+        min_range > 1 && max_range < 11,
+        "砲台の射程: {min_range}..{max_range}"
+    );
+
+    let in_range = unit(UnitType::Tank, 6_000, max_range as usize);
+    assert_eq!(
+        idle_gun_count(&map, &chart, std::slice::from_ref(&gun), &[in_range]),
+        0
+    );
+    // 射程の外の敵しかいない砲台は遊んでいる。
+    let out_of_range = unit(UnitType::Tank, 6_000, max_range as usize + 1);
+    assert_eq!(
+        idle_gun_count(&map, &chart, std::slice::from_ref(&gun), &[out_of_range]),
+        1
+    );
+    // 射程内でも、打撃を与えられない敵しかいなければ遊んでいる。
+    let untouchable = unit(UnitType::Infantry, 1_000, max_range as usize);
+    assert_eq!(idle_gun_count(&map, &chart, &[gun], &[untouchable]), 1);
+}
+
+#[test]
+fn the_gun_is_a_ferried_gun_that_hurts_the_enemies_on_the_board() {
+    let mut chart = DamageChart::new();
+    chart.insert_damage(UnitType::Artillery, UnitType::Tank, 90);
+    chart.insert_damage(UnitType::HeavySpGun, UnitType::Tank, 90);
+    let enemies = [unit(UnitType::Tank, 6_000, 0)];
+    let available = [
+        (UnitType::Artillery, stats(UnitType::Artillery, 20_000)),
+        // 自分で動ける砲は輸送車で運ぶ砲ではない。
+        mobile(UnitType::HeavySpGun, 16_500, 4),
+    ];
+
+    let (gun, _) = pick_gun(&available, &chart, &enemies).unwrap();
+    assert_eq!(gun, UnitType::Artillery);
+    // 今いる敵へ打撃を与えられなければ買わない。
+    let infantry_only = [unit(UnitType::Infantry, 1_000, 0)];
+    assert!(pick_gun(&available, &chart, &infantry_only).is_none());
+}
+
+#[test]
+fn the_core_unit_takes_the_least_damage_among_units_the_income_can_buy() {
+    let mut chart = DamageChart::new();
+    for attacker in [UnitType::Tank, UnitType::MdTank, UnitType::TankZ] {
+        chart.insert_damage(attacker, UnitType::Artillery, 60);
+    }
+    chart.insert_damage(UnitType::Artillery, UnitType::Tank, 90);
+    chart.insert_damage(UnitType::Artillery, UnitType::MdTank, 60);
+    chart.insert_damage(UnitType::Artillery, UnitType::TankZ, 30);
+    let enemies = [unit(UnitType::Artillery, 20_000, 0)];
+    let available = [
+        mobile(UnitType::Tank, 6_000, 6),
+        mobile(UnitType::MdTank, 18_000, 6),
+        mobile(UnitType::TankZ, 28_000, 4),
+    ];
+
+    let same_arrival = HashMap::from_iter(available.iter().map(|(unit_type, _)| (*unit_type, 3)));
+
+    // 重戦車は最も打たれ強いが、毎手番の収入では買えない。
+    let (core, _) = pick_core_direct(&available, &chart, &enemies, 26_000, &same_arrival).unwrap();
+    assert_eq!(core, UnitType::MdTank);
+    let (core, _) = pick_core_direct(&available, &chart, &enemies, 30_000, &same_arrival).unwrap();
+    assert_eq!(core, UnitType::TankZ);
+}
+
+#[test]
+fn the_core_unit_is_chosen_among_the_types_that_reach_the_front_first() {
+    let mut chart = DamageChart::new();
+    for attacker in [UnitType::Tank, UnitType::MdTank, UnitType::TankZ] {
+        chart.insert_damage(attacker, UnitType::Artillery, 60);
+    }
+    chart.insert_damage(UnitType::Artillery, UnitType::Tank, 90);
+    chart.insert_damage(UnitType::Artillery, UnitType::MdTank, 60);
+    chart.insert_damage(UnitType::Artillery, UnitType::TankZ, 30);
+    let enemies = [unit(UnitType::Artillery, 20_000, 0)];
+    let available = [
+        mobile(UnitType::Tank, 6_000, 6),
+        mobile(UnitType::MdTank, 18_000, 6),
+        mobile(UnitType::TankZ, 28_000, 4),
+    ];
+    // 重戦車は足が遅く、主戦場へ 1 手番遅れて着く。
+    let arrival = HashMap::from_iter([
+        (UnitType::Tank, 3),
+        (UnitType::MdTank, 3),
+        (UnitType::TankZ, 4),
+    ]);
+
+    let (core, _) = pick_core_direct(&available, &chart, &enemies, 30_000, &arrival).unwrap();
+    assert_eq!(core, UnitType::MdTank);
+}
+
+#[test]
+fn a_filler_vehicle_is_upgraded_only_when_the_share_per_facility_buys_one() {
+    let mut chart = DamageChart::new();
+    for attacker in [UnitType::Tank, UnitType::MdTank] {
+        chart.insert_damage(attacker, UnitType::Artillery, 60);
+    }
+    chart.insert_damage(UnitType::Artillery, UnitType::Tank, 90);
+    chart.insert_damage(UnitType::Artillery, UnitType::MdTank, 60);
+    let enemies = [unit(UnitType::Artillery, 20_000, 0)];
+    let available = [
+        mobile(UnitType::Tank, 6_000, 6),
+        mobile(UnitType::MdTank, 18_000, 6),
+    ];
+    let same_arrival = HashMap::from_iter(available.iter().map(|(unit_type, _)| (*unit_type, 3)));
+
+    // 資金が先に尽きる盤面: 施設 1 つあたりの資金では車両を買えないので、上げずに最も安い車両のまま。
+    assert!(pick_core_direct(&available, &chart, &enemies, 26_000 / 10, &same_arrival).is_none());
+    // 施設が先に尽きる盤面: 施設 1 つあたりの資金で買える最も打たれ強い車両に上げる。
+    let (vehicle, _) =
+        pick_core_direct(&available, &chart, &enemies, 99_000 / 5, &same_arrival).unwrap();
+    assert_eq!(vehicle, UnitType::MdTank);
+}
+
+#[test]
+fn fillers_are_the_cheapest_capturer_and_the_cheapest_direct_vehicle() {
+    let mut chart = DamageChart::new();
+    for attacker in [
+        UnitType::Infantry,
+        UnitType::Mech,
+        UnitType::Recon,
+        UnitType::Tank,
+    ] {
+        chart.insert_damage(attacker, UnitType::Infantry, 50);
+    }
+    let enemies = [unit(UnitType::Infantry, 1_000, 0)];
+    let capturer = |unit_type, cost| {
+        (
+            unit_type,
+            UnitStats {
+                can_capture: true,
+                max_movement: 3,
+                ..stats(unit_type, cost)
+            },
+        )
+    };
+    let available = [
+        capturer(UnitType::Mech, 2_000),
+        capturer(UnitType::Infantry, 1_000),
+        mobile(UnitType::Tank, 6_000, 6),
+        mobile(UnitType::Recon, 4_200, 6),
+    ];
+
+    let fillers = pick_fillers(&available, &chart, &enemies)
+        .into_iter()
+        .map(|(unit_type, _)| unit_type)
+        .collect::<Vec<_>>();
+    assert_eq!(fillers, vec![UnitType::Infantry, UnitType::Recon]);
+}
+
+/// 横 1 列の盤面。`row` の各文字が 1 マスの地形（C 首都、F 工場、A 空港、P 港、~ 海、. 平地）。
+fn row_map(row: &str) -> Map {
+    let tiles = row
+        .chars()
+        .map(|tile| match tile {
+            'C' => Terrain::Capital,
+            'F' => Terrain::Factory,
+            'A' => Terrain::Airport,
+            'P' => Terrain::Port,
+            '~' => Terrain::Sea,
+            _ => Terrain::Plains,
+        })
+        .collect::<Vec<_>>();
+    Map {
+        width: tiles.len(),
+        height: 1,
+        tiles,
+        topology: crate::resources::GridTopology::Square,
+    }
+}
+
+#[test]
+fn a_board_with_an_airport_or_a_port_is_not_a_ground_only_board() {
+    let master_data = MasterDataRegistry::load().unwrap();
+    assert!(only_ground_units_producible(
+        &row_map("CF....FC"),
+        &master_data
+    ));
+    // 空港があれば航空部隊、港があれば艦船を作れる。
+    assert!(!only_ground_units_producible(
+        &row_map("CF..A.FC"),
+        &master_data
+    ));
+    assert!(!only_ground_units_producible(
+        &row_map("CF..P.FC"),
+        &master_data
+    ));
+}
+
+#[test]
+fn enemy_capitals_across_the_sea_are_not_reachable_by_ground() {
+    let master_data = MasterDataRegistry::load().unwrap();
+    let infantry = UnitStats {
+        max_movement: 3,
+        can_capture: true,
+        ..stats(UnitType::Infantry, 1_000)
+    };
+    let reachable = |row: &str| {
+        enemy_capitals_reachable_by_ground(
+            &row_map(row),
+            &master_data,
+            pos(0, 0),
+            &infantry,
+            PlayerId(1),
+            &mut ActionTurnDistanceCache::default(),
+        )
+    };
+
+    assert!(reachable("C......C"));
+    assert!(!reachable("C...~~.C"));
+    // 他の首都が無い盤面では、主戦場へ着けるとはみなさない。
+    assert!(!reachable("C......."));
+}

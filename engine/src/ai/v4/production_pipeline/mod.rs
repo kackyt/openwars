@@ -42,6 +42,33 @@ pub(in crate::ai::v4) fn plan_production_with_registry(
     contract_registry: &mut plan_contract::PlanContractRegistry,
 ) -> (Vec<PlannedProduction>, ProductionPlanTrace) {
     let mut state = prepare_operations(input, plan_registry, contract_registry);
+    if input.policy == ProductionPolicy::Standard
+        && front_force::front_force_enabled()
+        && front_force::front_force_applies(input, &mut state)
+    {
+        // 試験: 地上部隊だけで戦う盤面では、作戦ごとの部隊計画に代えて、主戦場を軸にした
+        // 前線の編成で買う。運ぶ手段の無い既存の砲台へ輸送車を付け、占領の需要（作戦の占領枠と
+        // 統合生産の占領役）を確保してから、中心の部隊と残りの資金の補充を買い、この手番の砲台へ
+        // 輸送車を付ける。部隊計画を使わないので、計画の予約や予備資金は差し引かない。
+        allocate_artillery_carriers(input, &mut state);
+        // 占領の需要を先に確保するが、主戦場へ毎手番 1 両は送れるよう、空き施設を 1 つ残す。
+        // 施設の少ない盤面で占領役が施設を使い切ると、資金が余ったまま前線へ何も送れない。
+        let kept_for_front = 1;
+        allocate_capture_slots(
+            input,
+            &mut state,
+            plan_registry,
+            contract_registry,
+            kept_for_front,
+        );
+        if input.policy.reserves_unified_capture() {
+            let budget = state.allocation.remaining_funds();
+            allocate_unified_captures_within(input, &mut state, budget, kept_for_front);
+        }
+        front_force::allocate_front_force(input, &mut state);
+        allocate_artillery_carriers(input, &mut state);
+        return finalize_turn_production(input, state, plan_registry, None);
+    }
     if state.operations.is_empty() {
         allocate_unified_captures(input, &mut state, plan_registry);
         return (state.commands, state.plan_trace);
@@ -353,6 +380,8 @@ use ground_lift_carriers::*;
 mod artillery_carriers;
 use artillery_carriers::*;
 
+mod front_force;
+
 /// 大マップの標準経路で、作戦生産の必須枠（砲台・輸送車・主力）の後に残った工場と資金を使い、
 /// 統合生産の占領役・空輸機を動的に確保する。
 fn allocate_unified_captures(
@@ -363,9 +392,6 @@ fn allocate_unified_captures(
     if !input.policy.reserves_unified_capture() {
         return;
     }
-    let Some(extras) = input.unified_capture_extras else {
-        return;
-    };
     // 予備資金や未発行計画の予約コストを差し引いた残余予算を計算する
     let contingency_reserve = state
         .operations
@@ -375,9 +401,25 @@ fn allocate_unified_captures(
     let unissued_plan_reserve = plan_registry
         .reserved_purchase_cost(input.player_id)
         .saturating_sub(state.issued_plan_purchase_cost);
-    let mut remaining_budget = state
+    let budget = state
         .allocation
         .spendable_after(unissued_plan_reserve.saturating_add(contingency_reserve));
+    allocate_unified_captures_within(input, state, budget, 0);
+}
+
+/// 統合生産の占領役・空輸機を、`budget` 以内で、空き施設を `kept_facilities` 個残して確保する。
+///
+/// 前線の編成は作戦ごとの部隊計画を使わないので、計画の予約や予備資金を差し引かずに呼ぶ。
+fn allocate_unified_captures_within(
+    input: &ProductionInputs<'_>,
+    state: &mut ProductionState,
+    budget: u32,
+    kept_facilities: usize,
+) {
+    let Some(extras) = input.unified_capture_extras else {
+        return;
+    };
+    let mut remaining_budget = budget;
     if remaining_budget == 0 {
         return;
     }
@@ -390,9 +432,10 @@ fn allocate_unified_captures(
         .filter(|(pos, _)| !state.allocation.is_facility_used(pos))
         .copied()
         .collect::<Vec<_>>();
-    if remaining_facilities.is_empty() {
+    if remaining_facilities.len() <= kept_facilities {
         return;
     }
+    let mut claimable_facilities = remaining_facilities.len() - kept_facilities;
 
     // 残余予算と空き工場を反映した一時的な盤面走査情報を作成して統合生産を計画する
     let mut capture_scan = input.scan.clone();
@@ -409,6 +452,9 @@ fn allocate_unified_captures(
 
     // 戦闘枠以外の占領役・空輸機のみを予算内で確保し、施設予約とトレースを記録する
     for purchase in select_unified_capture_purchases(unified, remaining_budget) {
+        if claimable_facilities == 0 {
+            break;
+        }
         let facility = GridPosition {
             x: purchase.command.target_x,
             y: purchase.command.target_y,
@@ -422,6 +468,7 @@ fn allocate_unified_captures(
             continue;
         }
         remaining_budget = remaining_budget.saturating_sub(purchase.cost);
+        claimable_facilities -= 1;
         let operation_anchor = purchase
             .deployment
             .as_ref()
