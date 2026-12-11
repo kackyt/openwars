@@ -281,3 +281,85 @@ fn enemy_capitals_across_the_sea_are_not_reachable_by_ground() {
     // 他の首都が無い盤面では、主戦場へ着けるとはみなさない。
     assert!(!reachable("C......."));
 }
+
+#[test]
+fn a_gun_is_saved_for_only_when_the_main_front_is_fixed_by_the_route_posture() {
+    // 砲台の組 23,500。手元 15,000、次の手番の収入 19,000 なら、次の手番に買える。
+    let needed = 23_500;
+    assert!(saves_for_gun(true, true, 15_000, 19_000, needed));
+    // 主戦場が守る拠点ごとに入れ替わる盤面では貯めず、この手番は前で受け止める部隊を買う。
+    assert!(!saves_for_gun(false, true, 15_000, 19_000, needed));
+}
+
+#[test]
+fn a_gun_is_not_saved_for_when_it_is_affordable_now_or_out_of_reach_next_turn() {
+    let needed = 23_500;
+    // 今買える手番は貯めない（そのまま買う）。
+    assert!(!saves_for_gun(true, true, 23_500, 19_000, needed));
+    // 次の手番の収入でも届かないなら、何手番も前線へ送れなくなるので貯めない。
+    assert!(!saves_for_gun(true, true, 4_000, 19_000, needed));
+    // 部隊を 1 つも持たずに手番を終えると全滅で負けるので貯めない。
+    assert!(!saves_for_gun(true, false, 15_000, 19_000, needed));
+}
+
+#[test]
+fn the_main_front_is_fixed_only_when_the_route_posture_decides_it() {
+    use crate::ai::v4::capital_route::force_demand::{RouteOrder, RoutePostureDecision};
+    use crate::ai::v4::operation::OperationSlots;
+    use crate::ai::v4::test_support::{multi_factory_scan, operation};
+
+    let mut defense = operation(
+        OperationKind::Defense,
+        OperationSlots::default(),
+        OperationSlots::default(),
+    );
+    defense.anchor = pos(3, 3);
+    let operations = [defense];
+
+    // 進軍路の判断が無い盤面では、最優先の作戦の地点（守る拠点）を主戦場にし、決まっていない扱い。
+    let mut scan = multi_factory_scan();
+    scan.route_posture = None;
+    assert_eq!(
+        main_front_anchor(&scan, &operations),
+        Some(MainFront {
+            anchor: pos(3, 3),
+            fixed: false
+        })
+    );
+
+    // 進軍路の判断が主戦場を決めていれば、その地点で決まった扱い。
+    let posture = |main, orders| RoutePostureDecision {
+        main,
+        main_route_key: None,
+        initial_route_targets: Default::default(),
+        regions: Vec::new(),
+        orders,
+    };
+    scan.route_posture = Some(posture(Some(pos(7, 1)), Vec::new()));
+    assert_eq!(
+        main_front_anchor(&scan, &operations),
+        Some(MainFront {
+            anchor: pos(7, 1),
+            fixed: true
+        })
+    );
+
+    // 主戦場が無くても、攻める進軍路の要衝があれば、その地点で決まった扱い。守る要衝は使わない。
+    let order = |key_point, defend| RouteOrder {
+        key_point,
+        defend,
+        staging: key_point,
+        force: 0,
+    };
+    scan.route_posture = Some(posture(
+        None,
+        vec![order(pos(2, 5), true), order(pos(6, 4), false)],
+    ));
+    assert_eq!(
+        main_front_anchor(&scan, &operations),
+        Some(MainFront {
+            anchor: pos(6, 4),
+            fixed: true
+        })
+    );
+}

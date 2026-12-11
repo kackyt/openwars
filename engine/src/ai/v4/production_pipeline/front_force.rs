@@ -7,7 +7,8 @@
 //! 1. 中心の部隊（どちらか 1 つ）
 //!    - 自軍の砲台がどれも働いていれば（輸送車に積まれて運ばれているか、射程内に敵がいる）、
 //!      砲台を 1 基買う。遊んでいる砲台があるうちは、足しても撃つ数が増えないので買わない。
-//!      資金が輸送車の分と合わせて足りず、次の手番の収入で足りるなら、何も買わずに貯める。
+//!      資金が輸送車の分と合わせて足りず、次の手番の収入で足りるなら、主戦場が進軍路の判断で
+//!      決まっている盤面に限って、何も買わずに貯める（`saves_for_gun`）。
 //!    - 砲台を買わない手番は、主戦場へ最も早く着く兵種のうち、今いる敵から受ける打撃が
 //!      最も小さい直接戦闘部隊（前で受け止める役）を 1 両買う。
 //! 2. 残りの資金で、最も安い占領できる部隊と、直接戦闘の車両を交互に買う。車両は、空き施設
@@ -284,8 +285,17 @@ pub(super) fn pick_fillers(
         .collect()
 }
 
+/// 主戦場の地点と、それを進軍路の判断が決めたか。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct MainFront {
+    pub(super) anchor: GridPosition,
+    /// 進軍路の判断（主戦場か攻める進軍路の要衝）で決まった地点か。そうでなければ最優先の作戦の
+    /// 地点で、守る拠点が脅かされるたびに手番ごとに入れ替わる。
+    pub(super) fixed: bool,
+}
+
 /// 主戦場の地点。進軍路の判断の主戦場、無ければ攻める進軍路の要衝、無ければ最優先の作戦の地点。
-fn main_front_anchor(scan: &BoardScan, operations: &[Operation]) -> Option<GridPosition> {
+pub(super) fn main_front_anchor(scan: &BoardScan, operations: &[Operation]) -> Option<MainFront> {
     scan.route_posture
         .as_ref()
         .and_then(|posture| {
@@ -297,7 +307,37 @@ fn main_front_anchor(scan: &BoardScan, operations: &[Operation]) -> Option<GridP
                     .map(|order| order.key_point)
             })
         })
-        .or_else(|| operations.first().map(|operation| operation.anchor))
+        .map(|anchor| MainFront {
+            anchor,
+            fixed: true,
+        })
+        .or_else(|| {
+            operations.first().map(|operation| MainFront {
+                anchor: operation.anchor,
+                fixed: false,
+            })
+        })
+}
+
+/// 砲台の組（砲台と、要るなら輸送車）のために、この手番は何も買わずに貯めるか。
+///
+/// 次の手番の収入と合わせれば買えるが今は足りないとき、主戦場が進軍路の判断で決まっている
+/// 盤面に限って貯める。貯めた手番は前線へ何も送らない。主戦場が動かなければ、その手番の遅れは
+/// 移動 1 の砲台が着いてから取り返せる。主戦場が守る拠点ごとに入れ替わる盤面（map_22 の V4 後手）
+/// では、砲台を買う手番と貯める手番が交互に続いて直接戦闘の部隊が出ず、占領に来た敵を押し返せない。
+/// そこで貯めずに中心の部隊を買い、砲台は資金が足りる手番に買う。
+/// また、部隊を 1 つも持たずに手番を終えると全滅で負ける（T2 以降）ので、その手番は貯めない。
+pub(super) fn saves_for_gun(
+    front_fixed: bool,
+    has_units_after_turn: bool,
+    remaining: u32,
+    income: u32,
+    needed: u32,
+) -> bool {
+    front_fixed
+        && has_units_after_turn
+        && remaining < needed
+        && remaining.saturating_add(income) >= needed
 }
 
 /// 前線の編成で、この手番の購入を確保する。
@@ -305,7 +345,11 @@ pub(super) fn allocate_front_force(input: &ProductionInputs<'_>, state: &mut Pro
     let ProductionInputs {
         scan, player_id, ..
     } = *input;
-    let Some(anchor) = main_front_anchor(scan, &state.operations) else {
+    let Some(MainFront {
+        anchor,
+        fixed: front_fixed,
+    }) = main_front_anchor(scan, &state.operations)
+    else {
         return;
     };
     let operation_kind = state
@@ -358,18 +402,21 @@ pub(super) fn allocate_front_force(input: &ProductionInputs<'_>, state: &mut Pro
         _ => 0,
     };
     // 遊んでいる砲台が無ければ、砲台を足すほど撃つ数が増えるので砲台を買う。資金が輸送車の分と
-    // 合わせて足りなければ、次の手番の収入で買える場合に限り、この段では何も買わずに貯める。
-    // 何手番も貯めると、その間に前線へ何も送れない。
-    // また、部隊を 1 つも持たずに手番を終えると全滅で負ける（T2 以降）ので、その手番は貯めない。
+    // 合わせて足りないときに貯めるかは `saves_for_gun` が決める。何手番も貯めると、その間に
+    // 前線へ何も送れないので、貯めるのは次の手番の収入で買える場合に限る。
     let wanted_gun = gun.as_ref().filter(|_| idle_guns == 0);
     let has_units_after_turn =
         !scan.my_units.is_empty() || !scan.ferried_units.is_empty() || !state.commands.is_empty();
     let remaining = state.allocation.remaining_funds();
-    let saving_for_gun = has_units_after_turn
-        && wanted_gun.is_some_and(|(_, gun_stats)| {
-            let needed = gun_stats.cost + carrier_reserve;
-            remaining < needed && remaining + income >= needed
-        });
+    let saving_for_gun = wanted_gun.is_some_and(|(_, gun_stats)| {
+        saves_for_gun(
+            front_fixed,
+            has_units_after_turn,
+            remaining,
+            income,
+            gun_stats.cost + carrier_reserve,
+        )
+    });
     let mut reserved = 0_u32;
     let mut core_choice = "none";
     let mut bought_fillers = Vec::new();
@@ -455,7 +502,7 @@ pub(super) fn allocate_front_force(input: &ProductionInputs<'_>, state: &mut Pro
             serde_json::json!({
                 "turn": input.turn, "player": player_id.0, "anchor": [anchor.x, anchor.y],
                 "funds": scan.funds, "income": income, "idle_guns": idle_guns,
-                "guns": guns_owned, "carriers": carriers, "core": core_choice, "saving": saving_for_gun,
+                "guns": guns_owned, "carriers": carriers, "core": core_choice, "saving": saving_for_gun, "front_fixed": front_fixed,
                 "fillers": bought_fillers, "left": state.allocation.remaining_funds(),
             })
         );
