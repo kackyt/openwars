@@ -214,7 +214,8 @@ pub(super) fn pick_gun(
 
 /// 前で受け止める中心の部隊。`budget` 以内で買える直接戦闘の地上部隊のうち、主戦場へ最も早く
 /// 着く兵種に絞り、今いる敵から受ける打撃の平均が最も小さいもの（同じなら与える打撃が大きいもの、
-/// 次に安いもの）。`arrival_turns` は兵種ごとの、空き施設から主戦場へ着くまでの最も少ない手番。
+/// 次に安いもの）。`arrival_turns` は兵種ごとの、空き施設から主戦場へ着くまでの最も少ない手番で、
+/// どの空き施設からも主戦場へ着けない兵種は含まない（候補にしない）。
 pub(super) fn pick_core_direct(
     available: &[(UnitType, UnitStats)],
     chart: &DamageChart,
@@ -231,18 +232,19 @@ pub(super) fn pick_core_direct(
                 && stats.cost <= budget
                 && mean_damage_to(chart, *unit_type, enemies) > 0
         })
+        .filter_map(|(unit_type, stats)| {
+            // 主戦場へ着けない兵種は、前で受け止められないので候補にしない。
+            arrival_turns
+                .get(unit_type)
+                .map(|turns| (*turns, unit_type, stats))
+        })
         .collect::<Vec<_>>();
     // 主戦場へ最も早く着く兵種だけに絞る（遅れて着く部隊は前で受け止められない）。
-    // 着けない兵種は最も遅いとみなす。
-    let arrival_of =
-        |unit_type: &UnitType| arrival_turns.get(unit_type).copied().unwrap_or(u32::MAX);
-    let earliest = candidates
-        .iter()
-        .map(|(unit_type, _)| arrival_of(unit_type))
-        .min()?;
+    let earliest = candidates.iter().map(|(turns, _, _)| *turns).min()?;
     candidates
         .into_iter()
-        .filter(|(unit_type, _)| arrival_of(unit_type) == earliest)
+        .filter(|(turns, _, _)| *turns == earliest)
+        .map(|(_, unit_type, stats)| (*unit_type, stats))
         .min_by_key(|(unit_type, stats)| {
             (
                 mean_damage_from(chart, *unit_type, enemies),
@@ -251,14 +253,17 @@ pub(super) fn pick_core_direct(
                 unit_type.as_str(),
             )
         })
-        .map(|(unit_type, stats)| (*unit_type, stats.clone()))
+        .map(|(unit_type, stats)| (unit_type, stats.clone()))
 }
 
-/// 残りの資金で交互に買う 2 兵種: 最も安い占領できる部隊と、最も安い直接戦闘の車両。
+/// 残りの資金で交互に買う 2 兵種: 最も安い占領できる部隊と、主戦場へ着ける最も安い直接戦闘の
+/// 車両。`arrival_turns` は `pick_core_direct` と同じ、主戦場へ着ける車両の兵種ごとの手番。
+/// 占領部隊は途中の拠点も取るので、主戦場へ着けるかでは絞らない。
 pub(super) fn pick_fillers(
     available: &[(UnitType, UnitStats)],
     chart: &DamageChart,
     enemies: &[UnitSnapshot],
+    arrival_turns: &HashMap<UnitType, u32>,
 ) -> Vec<(UnitType, UnitStats)> {
     let cheapest = |capture: bool| {
         available
@@ -268,6 +273,7 @@ pub(super) fn pick_fillers(
                     && stats.can_capture == capture
                     && stats.cost > 0
                     && mean_damage_to(chart, *unit_type, enemies) > 0
+                    && (capture || arrival_turns.contains_key(unit_type))
             })
             .min_by_key(|(unit_type, stats)| (stats.cost, unit_type.as_str()))
             .map(|(unit_type, stats)| (*unit_type, stats.clone()))
@@ -396,12 +402,18 @@ pub(super) fn allocate_front_force(input: &ProductionInputs<'_>, state: &mut Pro
         }
 
         // 2. 残りの資金で、占領部隊と車両を交互に買う。輸送車の分の資金と施設は残す。
-        let fillers = pick_fillers(&scan.available_types, chart, &enemies);
-        'fill: loop {
+        let arrival = core_arrival_turns(input, state, anchor);
+        let fillers = pick_fillers(&scan.available_types, chart, &enemies, &arrival);
+        // 買えなかった兵種は、この手番はもう買わない（他の兵種の補充は続ける）。
+        let mut exhausted = vec![false; fillers.len()];
+        loop {
             let mut progressed = false;
-            for (filler_type, filler_stats) in &fillers {
+            for (index, (filler_type, filler_stats)) in fillers.iter().enumerate() {
                 let spendable = state.allocation.remaining_funds().saturating_sub(reserved);
-                if spendable < filler_stats.cost || !has_spare_facility(input, state, reserved) {
+                if exhausted[index]
+                    || spendable < filler_stats.cost
+                    || !has_spare_facility(input, state, reserved)
+                {
                     continue;
                 }
                 // 車両は、空き施設 1 つあたりの資金で買える中心の部隊と同じ選び方の兵種に上げる。
@@ -426,7 +438,8 @@ pub(super) fn allocate_front_force(input: &ProductionInputs<'_>, state: &mut Pro
                     anchor,
                     operation_kind,
                 ) {
-                    break 'fill;
+                    exhausted[index] = true;
+                    continue;
                 }
                 bought_fillers.push(filler_type.as_str());
                 progressed = true;
@@ -539,6 +552,7 @@ fn core_arrival_turns(
 }
 
 /// 1 部隊を、主戦場の地点へ着く手番が最も少ない空き施設で確保し、購入と trace を積む。
+/// 主戦場へ着ける空き施設が無ければ買わない（砲台を除く）。
 fn buy(
     input: &ProductionInputs<'_>,
     state: &mut ProductionState,
@@ -555,8 +569,7 @@ fn buy(
         .filter(|(position, terrain)| {
             !allocation.is_facility_used(position) && scan.can_produce(*terrain, unit_type)
         })
-        .map(|(position, _)| {
-            // 着けない施設は最後に回す。
+        .filter_map(|(position, _)| {
             let turns = property_control::capture_arrival_turns(
                 &scan.map,
                 &scan.master_data,
@@ -567,9 +580,15 @@ fn buy(
                 stats.max_fuel,
                 input.player_id,
                 action_turns,
-            )
-            .unwrap_or(u32::MAX);
-            ((turns, position.y, position.x), *position)
+            );
+            // 主戦場へ着けない施設では、前線へ送る部隊を買わない。砲台は自力では着けず、
+            // 輸送車の足で運ぶ施設へ後の段（`artillery_carriers`）が移すので、最後に回して買う。
+            let turns = match turns {
+                Some(turns) => turns,
+                None if is_ferried_gun(stats) => u32::MAX,
+                None => return None,
+            };
+            Some(((turns, position.y, position.x), *position))
         })
         .min_by_key(|(key, _)| *key)
         .map(|(_, position)| position);

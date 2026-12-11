@@ -173,11 +173,49 @@ fn fillers_are_the_cheapest_capturer_and_the_cheapest_direct_vehicle() {
         mobile(UnitType::Recon, 4_200, 6),
     ];
 
-    let fillers = pick_fillers(&available, &chart, &enemies)
+    let all_reach = HashMap::from_iter([(UnitType::Tank, 2), (UnitType::Recon, 2)]);
+
+    let fillers = pick_fillers(&available, &chart, &enemies, &all_reach)
         .into_iter()
         .map(|(unit_type, _)| unit_type)
         .collect::<Vec<_>>();
     assert_eq!(fillers, vec![UnitType::Infantry, UnitType::Recon]);
+
+    // 最も安い車両が主戦場へ着けなければ、着ける車両のうち最も安いものにする。
+    let tank_only = HashMap::from_iter([(UnitType::Tank, 2)]);
+    let fillers = pick_fillers(&available, &chart, &enemies, &tank_only)
+        .into_iter()
+        .map(|(unit_type, _)| unit_type)
+        .collect::<Vec<_>>();
+    assert_eq!(fillers, vec![UnitType::Infantry, UnitType::Tank]);
+    // どの車両も着けなければ、車両は補充しない（占領部隊は着けるかで絞らない）。
+    let fillers = pick_fillers(&available, &chart, &enemies, &HashMap::default())
+        .into_iter()
+        .map(|(unit_type, _)| unit_type)
+        .collect::<Vec<_>>();
+    assert_eq!(fillers, vec![UnitType::Infantry]);
+}
+
+#[test]
+fn a_core_unit_that_cannot_reach_the_front_is_not_a_candidate() {
+    let mut chart = DamageChart::new();
+    for attacker in [UnitType::Tank, UnitType::MdTank] {
+        chart.insert_damage(attacker, UnitType::Artillery, 60);
+    }
+    chart.insert_damage(UnitType::Artillery, UnitType::Tank, 90);
+    chart.insert_damage(UnitType::Artillery, UnitType::MdTank, 60);
+    let enemies = [unit(UnitType::Artillery, 20_000, 0)];
+    let available = [
+        mobile(UnitType::Tank, 6_000, 6),
+        mobile(UnitType::MdTank, 18_000, 6),
+    ];
+
+    // 中戦車は打たれ強いが主戦場へ着けない（歩兵しか通れない地形の先）ので、軽戦車にする。
+    let tank_only = HashMap::from_iter([(UnitType::Tank, 3)]);
+    let (core, _) = pick_core_direct(&available, &chart, &enemies, 30_000, &tank_only).unwrap();
+    assert_eq!(core, UnitType::Tank);
+    // どの車両も着けなければ、中心の部隊は買わない。
+    assert!(pick_core_direct(&available, &chart, &enemies, 30_000, &HashMap::default()).is_none());
 }
 
 /// 横 1 列の盤面。`row` の各文字が 1 マスの地形（C 首都、F 工場、A 空港、P 港、~ 海、. 平地）。
