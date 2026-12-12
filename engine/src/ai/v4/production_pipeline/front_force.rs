@@ -4,14 +4,14 @@
 //! そのため、1 手番の資金を 1 つの作戦がすべて使い、作戦が手番ごとに入れ替わって兵種が散らばる。
 //! ここでは主戦場を軸に、占領の需要（既存の段）を確保した後、毎手番、次の順で買う。
 //!
-//! 主戦場が固定されず、敵の占領役が過半数で、収入不足または中立拠点の需要がある場合は
-//! ロケット・軽歩兵・装甲車を順に買う。それ以外では次の順で買う。
+//! 主戦場が固定されない場合はロケット・軽歩兵・装甲車・軽歩兵を繰り返し買う。
+//! 主戦場が固定されている場合は次の順で買う。
 //!
 //! 1. 中心の部隊（どちらか 1 つ）
 //!    - 自軍の砲台がどれも働いていれば（輸送車に積まれて運ばれているか、射程内に敵がいる）、
 //!      砲台を 1 基買う。遊んでいる砲台があるうちは、足しても撃つ数が増えないので買わない。
-//!      資金が輸送車の分と合わせて足りず、次の手番の収入で足りるなら、主戦場が進軍路の判断で
-//!      決まっている盤面に限って、何も買わずに貯める（`saves_for_gun`）。
+//!      次の収入で輸送車と合わせて買える場合、進軍路で主戦場が決まっているときや、
+//!      収入で劣り車両が追随できない都市を初砲台で支援できるときに貯める。
 //!    - 砲台を買わない手番は、主戦場へ最も早く着く兵種のうち、今いる敵から受ける打撃が
 //!      最も小さい直接戦闘部隊（前で受け止める役）を 1 両買う。
 //! 2. 残りの資金で、最も安い占領できる部隊と、直接戦闘の車両を交互に買う。車両は、空き施設
@@ -324,20 +324,20 @@ pub(super) fn main_front_anchor(scan: &BoardScan, operations: &[Operation]) -> O
 
 /// 砲台の組（砲台と、要るなら輸送車）のために、この手番は何も買わずに貯めるか。
 ///
-/// 次の手番の収入と合わせれば買えるが今は足りないとき、主戦場が進軍路の判断で決まっている
-/// 盤面に限って貯める。貯めた手番は前線へ何も送らない。主戦場が動かなければ、その手番の遅れは
+/// 次の手番の収入と合わせれば買えるが今は足りないとき、前線への増援を遅らせてでも
+/// 射撃支援を優先する理由があれば貯める。主戦場が動かなければ、その手番の遅れは
 /// 移動 1 の砲台が着いてから取り返せる。主戦場が守る拠点ごとに入れ替わる盤面（map_22 の V4 後手）
 /// では、砲台を買う手番と貯める手番が交互に続いて直接戦闘の部隊が出ず、占領に来た敵を押し返せない。
-/// そこで貯めずに中心の部隊を買い、砲台は資金が足りる手番に買う。
+/// そのため主戦場が動くときの貯蓄は、地形による支援不足を補う最初の砲台に限る。
 /// また、部隊を 1 つも持たずに手番を終えると全滅で負ける（T2 以降）ので、その手番は貯めない。
 pub(super) fn saves_for_gun(
-    front_fixed: bool,
+    prioritize_gun: bool,
     has_units_after_turn: bool,
     remaining: u32,
     income: u32,
     needed: u32,
 ) -> bool {
-    front_fixed
+    prioritize_gun
         && has_units_after_turn
         && remaining < needed
         && remaining.saturating_add(income) >= needed
@@ -408,14 +408,28 @@ fn use_mobile_force(
         && (shortfall || has_neutral_objective(input))
 }
 
+/// 通常の編成と、占領役を厚くして機動部隊を量産する編成。
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FrontForceMode {
+    Standard,
+    Mobile,
+}
+
 /// 購入できない兵種を飛ばし、資金か到達可能な施設が尽きるまで繰り返す。
 fn allocate_mobile_force(
     input: &ProductionInputs<'_>,
     state: &mut ProductionState,
     anchor: GridPosition,
     operation_kind: OperationKind,
+    mode: FrontForceMode,
 ) {
-    let order = [UnitType::Rockets, UnitType::Infantry, UnitType::Recon];
+    // ロケットと装甲車のそれぞれに占領役を組み合わせ、前線での占領を続けられるようにする。
+    use UnitType::{Infantry, Recon, Rockets};
+    let order = [Rockets, Infantry, Recon, Infantry];
+    let count = match mode {
+        FrontForceMode::Standard => order.len() - 1,
+        FrontForceMode::Mobile => order.len(),
+    };
     let candidates = order.map(|kind| {
         input
             .scan
@@ -425,13 +439,58 @@ fn allocate_mobile_force(
     });
     loop {
         let before = state.commands.len();
-        for (kind, stats) in candidates.iter().flatten().copied() {
-            buy(input, state, (*kind, stats), anchor, operation_kind);
+        for (kind, stats) in candidates[..count].iter().flatten().copied() {
+            if state.allocation.remaining_funds() >= stats.cost {
+                buy(input, state, (*kind, stats), anchor, operation_kind, mode);
+            }
         }
         if state.commands.len() == before {
             break;
         }
     }
+}
+
+/// 占領役は入れるが、手持ちの直接戦闘車両に地形で追随できないものがあり、
+/// 生産施設から間接射撃で支援できる都市を探す。首都を共通の出発点とし、燃料と一時的な占有は除く。
+fn needs_fire_support(
+    scan: &BoardScan,
+    player: PlayerId,
+    gun: &UnitStats,
+    cache: &mut ActionTurnDistanceCache,
+) -> bool {
+    let (Some(capital), Some(infantry)) = (scan.capital_position, scan.reference_capture_unit())
+    else {
+        return false;
+    };
+    let can_enter =
+        |target: GridPosition, stats: &UnitStats, cache: &mut ActionTurnDistanceCache| {
+            property_control::capture_arrival_turns(
+                &scan.map,
+                &scan.master_data,
+                (capital.x, capital.y),
+                (target.x, target.y),
+                stats.movement_type,
+                stats.max_movement,
+                0,
+                player,
+                cache,
+            )
+            .is_some()
+        };
+    scan.open_properties.iter().copied().any(|target| {
+        scan.map.get_terrain(target.x, target.y) == Some(Terrain::City)
+            && scan.production_facilities.iter().any(|(site, terrain)| {
+                let range = scan.map.distance(site.x, site.y, target.x, target.y);
+                (gun.min_range..=gun.max_range).contains(&range)
+                    && scan.can_produce(*terrain, gun.unit_type)
+            })
+            && can_enter(target, infantry, cache)
+            && scan.my_units.iter().any(|unit| {
+                !unit.stats.can_capture
+                    && is_direct_ground_combat(&unit.stats)
+                    && !can_enter(target, &unit.stats, cache)
+            })
+    })
 }
 
 /// 前線の編成で、この手番の購入を確保する。
@@ -466,8 +525,13 @@ pub(super) fn allocate_front_force(
     if enemies.is_empty() {
         return;
     }
-    if use_mobile_force(input, registry, front_fixed, &enemies) {
-        allocate_mobile_force(input, state, anchor, operation_kind);
+    let mode = if !front_fixed {
+        FrontForceMode::Mobile
+    } else {
+        FrontForceMode::Standard
+    };
+    if mode == FrontForceMode::Mobile || use_mobile_force(input, registry, front_fixed, &enemies) {
+        allocate_mobile_force(input, state, anchor, operation_kind, mode);
         return;
     }
     let chart = &scan.damage_chart;
@@ -512,7 +576,10 @@ pub(super) fn allocate_front_force(
     let remaining = state.allocation.remaining_funds();
     let saving_for_gun = wanted_gun.is_some_and(|(_, gun_stats)| {
         saves_for_gun(
-            front_fixed,
+            front_fixed
+                || (guns_owned == 0
+                    && scan.enemy_income > income
+                    && needs_fire_support(scan, player_id, gun_stats, &mut state.ctx.action_turns)),
             has_units_after_turn,
             remaining,
             income,
@@ -524,7 +591,14 @@ pub(super) fn allocate_front_force(
     let mut bought_fillers = Vec::new();
     if !saving_for_gun {
         if let Some((gun_type, gun_stats)) = wanted_gun
-            && buy(input, state, (*gun_type, gun_stats), anchor, operation_kind)
+            && buy(
+                input,
+                state,
+                (*gun_type, gun_stats),
+                anchor,
+                operation_kind,
+                mode,
+            )
         {
             reserved = carrier_reserve;
             core_choice = "gun";
@@ -545,6 +619,7 @@ pub(super) fn allocate_front_force(
                 (core_type, &core_stats),
                 anchor,
                 operation_kind,
+                mode,
             ) {
                 core_choice = core_type.as_str();
             }
@@ -586,6 +661,7 @@ pub(super) fn allocate_front_force(
                     (*filler_type, filler_stats),
                     anchor,
                     operation_kind,
+                    mode,
                 ) {
                     exhausted[index] = true;
                     continue;
@@ -701,13 +777,14 @@ fn core_arrival_turns(
 }
 
 /// 1 部隊を、主戦場の地点へ着く手番が最も少ない空き施設で確保し、購入と trace を積む。
-/// 主戦場へ着ける空き施設が無ければ買わない（砲台を除く）。
+/// 機動部隊を量産する場合は、間接部隊が主戦場を射程に収められる施設も候補にする。
 fn buy(
     input: &ProductionInputs<'_>,
     state: &mut ProductionState,
     (unit_type, stats): (UnitType, &UnitStats),
     anchor: GridPosition,
     operation_kind: OperationKind,
+    mode: FrontForceMode,
 ) -> bool {
     let scan = input.scan;
     let allocation = &state.allocation;
@@ -730,8 +807,29 @@ fn buy(
                 input.player_id,
                 action_turns,
             );
-            // 主戦場へ着けない施設では、前線へ送る部隊を買わない。砲台は自力では着けず、
-            // 輸送車の足で運ぶ施設へ後の段（`artillery_carriers`）が移すので、最後に回して買う。
+            // 自走する間接部隊は主戦場の地形に進入できなくても、射程内まで到達できれば支援できる。
+            // 地形で到達できる施設を調べるため、通常の到着判定と同様に一時的な占有は無視する。
+            let turns = turns.or_else(|| {
+                if mode != FrontForceMode::Mobile || stats.min_range <= 1 || is_ferried_gun(stats) {
+                    return None;
+                }
+                crate::ai::turn_distance::calculate_action_distance_to_range(
+                    &scan.map,
+                    &scan.master_data,
+                    &HashMap::default(),
+                    (position.x, position.y),
+                    (anchor.x, anchor.y),
+                    stats.movement_type,
+                    stats.max_movement,
+                    stats.max_fuel,
+                    stats.min_range,
+                    stats.max_range,
+                    input.player_id,
+                    action_turns,
+                )
+                .map(|d| d.turns)
+            });
+            // 砲台は後の段で輸送車を手配するため、自力で着けない施設も最後に候補にする。
             let turns = match turns {
                 Some(turns) => turns,
                 None if is_ferried_gun(stats) => u32::MAX,

@@ -283,11 +283,11 @@ fn enemy_capitals_across_the_sea_are_not_reachable_by_ground() {
 }
 
 #[test]
-fn a_gun_is_saved_for_only_when_the_main_front_is_fixed_by_the_route_posture() {
+fn saving_requires_a_reason_to_prioritize_fire_support() {
     // 砲台の組 23,500。手元 15,000、次の手番の収入 19,000 なら、次の手番に買える。
     let needed = 23_500;
     assert!(saves_for_gun(true, true, 15_000, 19_000, needed));
-    // 主戦場が守る拠点ごとに入れ替わる盤面では貯めず、この手番は前で受け止める部隊を買う。
+    // 支援を急ぐ理由がなければ、この手番は前で受け止める部隊を買う。
     assert!(!saves_for_gun(false, true, 15_000, 19_000, needed));
 }
 
@@ -449,4 +449,114 @@ fn mobile_force_checks_ownership_majority_and_each_players_income() {
         &enemies[..1]
     ));
     assert!(!use_mobile_force(&neutral, &mut registry, false, &enemies));
+}
+
+/// 同じ都市でも、歩兵だけが渡れる川と車両も通る橋では支援の必要性が異なる。
+#[test]
+fn fire_support_requires_an_accessible_city_beyond_vehicle_terrain() {
+    let mut scan = crate::ai::v4::test_support::multi_factory_scan();
+    scan.capital_position = Some(pos(0, 0));
+    scan.production_facilities = vec![(pos(0, 0), Terrain::Factory)];
+    let mut tank = unit(UnitType::Tank, 6_000, 1);
+    tank.stats.movement_type = MovementType::Tank;
+    tank.stats.max_movement = 4;
+    tank.stats.can_capture = false;
+    scan.my_units = vec![tank];
+    scan.available_types[0].1.movement_type = MovementType::Infantry;
+    let gun = stats(UnitType::Artillery, 20_000);
+    let mut needs = |crossing, distance| {
+        let mut map = flat_map(9, 1);
+        map.set_terrain(0, 0, Terrain::Factory).unwrap();
+        map.set_terrain(2, 0, crossing).unwrap();
+        map.set_terrain(distance, 0, Terrain::City).unwrap();
+        scan.map = map.into();
+        scan.open_properties = vec![pos(distance, 0)];
+        needs_fire_support(
+            &scan,
+            PlayerId(1),
+            &gun,
+            &mut ActionTurnDistanceCache::default(),
+        )
+    };
+    assert!(needs(Terrain::River, 5));
+    assert!(!needs(Terrain::Bridge, 5));
+    assert!(!needs(Terrain::Sea, 5));
+    assert!(!needs(Terrain::River, 8));
+}
+
+/// 占領枠を処理した後の、主戦場向けの購入だけを調べる。
+fn mobile_purchases(scan: &BoardScan, anchor: GridPosition, mode: FrontForceMode) -> Vec<UnitType> {
+    let input = ProductionInputs {
+        policy: ProductionPolicy::Standard,
+        scan,
+        player_id: PlayerId(1),
+        allow_structural_slots: true,
+        committed_combat_assignments: &HashMap::default(),
+        advancing_route_entities: &AdvancingCapitalRouteEntities::default(),
+        turn: 1,
+        unified_capture_extras: None,
+    };
+    let mut state = prepare_operations(
+        &input,
+        &V4RollingPlanRegistry::default(),
+        &mut plan_contract::PlanContractRegistry::default(),
+    );
+    allocate_mobile_force(&input, &mut state, anchor, OperationKind::Capture, mode);
+    state
+        .commands
+        .into_iter()
+        .map(|p| p.command.unit_type)
+        .collect()
+}
+
+#[test]
+fn mobile_force_alternates_capture_units_and_spends_the_remainder() {
+    use UnitType::{Infantry, Recon, Rockets};
+    let mut scan = crate::ai::v4::test_support::multi_factory_scan();
+    scan.available_types
+        .extend([mobile(Rockets, 4_000, 4), mobile(Recon, 3_000, 5)]);
+    scan.free_facilities
+        .extend([(pos(2, 1), Terrain::Factory), (pos(2, 2), Terrain::Factory)]);
+    scan.production_facilities.clone_from(&scan.free_facilities);
+    scan.funds = 13_000;
+    assert_eq!(
+        mobile_purchases(&scan, pos(6, 2), FrontForceMode::Standard),
+        [Rockets, Infantry, Recon, Rockets, Infantry]
+    );
+    assert_eq!(
+        mobile_purchases(&scan, pos(6, 2), FrontForceMode::Mobile),
+        [Rockets, Infantry, Recon, Infantry, Rockets]
+    );
+    // 最後のロケットを買えない場合も、残額で買える占領役を補う。
+    scan.funds = 10_000;
+    assert_eq!(
+        mobile_purchases(&scan, pos(6, 2), FrontForceMode::Mobile),
+        [Rockets, Infantry, Recon, Infantry, Infantry]
+    );
+}
+
+#[test]
+fn rockets_can_cover_an_unreachable_city_only_within_range() {
+    let mut scan = crate::ai::v4::test_support::multi_factory_scan();
+    let mut rockets = mobile(UnitType::Rockets, 4_000, 4);
+    rockets.1.movement_type = MovementType::Tank;
+    let range = rockets.1.max_range as usize;
+    scan.available_types = vec![rockets];
+    scan.free_facilities = vec![(pos(0, 0), Terrain::Factory)];
+    scan.production_facilities.clone_from(&scan.free_facilities);
+    let mut map = flat_map(range + 3, 1);
+    map.set_terrain(0, 0, Terrain::Factory).unwrap();
+    map.set_terrain(1, 0, Terrain::Sea).unwrap();
+    map.set_terrain(range, 0, Terrain::City).unwrap();
+    map.set_terrain(range + 1, 0, Terrain::City).unwrap();
+    scan.map = map.into();
+    scan.campaign_objectives.clear();
+    scan.open_properties.clear();
+    scan.neutral_properties.clear();
+    assert!(mobile_purchases(&scan, pos(range, 0), FrontForceMode::Standard).is_empty());
+    assert_eq!(
+        mobile_purchases(&scan, pos(range, 0), FrontForceMode::Mobile),
+        [UnitType::Rockets]
+    );
+    assert!(mobile_purchases(&scan, pos(range + 1, 0), FrontForceMode::Mobile).is_empty());
 }
