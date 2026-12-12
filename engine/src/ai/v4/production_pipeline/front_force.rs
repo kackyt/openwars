@@ -4,6 +4,9 @@
 //! そのため、1 手番の資金を 1 つの作戦がすべて使い、作戦が手番ごとに入れ替わって兵種が散らばる。
 //! ここでは主戦場を軸に、占領の需要（既存の段）を確保した後、毎手番、次の順で買う。
 //!
+//! 主戦場が固定されず、敵の占領役が過半数で、収入不足または中立拠点の需要がある場合は
+//! ロケット・軽歩兵・装甲車を順に買う。それ以外では次の順で買う。
+//!
 //! 1. 中心の部隊（どちらか 1 つ）
 //!    - 自軍の砲台がどれも働いていれば（輸送車に積まれて運ばれているか、射程内に敵がいる）、
 //!      砲台を 1 基買う。遊んでいる砲台があるうちは、足しても撃つ数が増えないので買わない。
@@ -340,8 +343,103 @@ pub(super) fn saves_for_gun(
         && remaining.saturating_add(income) >= needed
 }
 
+/// 都市一つの増減で判定が反転し続けないよう、境界付近では直前の状態を保つ。
+fn income_shortfall(previous: Option<bool>, income: u32, cost: u32, city_income: u32) -> bool {
+    let threshold = match previous {
+        None => cost,
+        Some(true) => cost.saturating_add(city_income),
+        Some(false) => cost.saturating_sub(city_income),
+    };
+    income < threshold
+}
+
+/// 標準の盤面走査では中立と敵所有が open_properties にまとまっている。
+/// 作戦の対象に残っている中立拠点だけを数える。
+fn has_neutral_objective(input: &ProductionInputs<'_>) -> bool {
+    let scan = input.scan;
+    scan.campaign_objectives
+        .iter()
+        .flat_map(|objective| &objective.objective_properties)
+        .any(|pos| {
+            scan.neutral_properties.contains(pos)
+                || (scan.open_properties.contains(pos)
+                    && input.unified_capture_extras.is_some_and(|extras| {
+                        !extras
+                            .enemy_properties
+                            .iter()
+                            .any(|(enemy, _)| enemy == pos)
+                    }))
+        })
+}
+
+/// 収入だけに履歴を使い、作戦目標と敵編成の変化は即座に反映する。
+fn use_mobile_force(
+    input: &ProductionInputs<'_>,
+    registry: &mut V4RollingPlanRegistry,
+    front_fixed: bool,
+    enemies: &[UnitSnapshot],
+) -> bool {
+    let scan = input.scan;
+    let price = |kind| {
+        scan.available_types
+            .iter()
+            .find(|(unit, _)| *unit == kind)
+            .map(|(_, stats)| stats.cost)
+    };
+    let shortfall = price(UnitType::Artillery)
+        .zip(price(UnitType::SupplyTruck))
+        .is_some_and(|(gun, truck)| {
+            let history = &mut registry.front_income_shortfall;
+            let current = income_shortfall(
+                history.get(&input.player_id).copied(),
+                scan.my_income,
+                gun.saturating_add(truck),
+                scan.master_data.landscape_income(Terrain::City.as_str()),
+            );
+            history.insert(input.player_id, current);
+            current
+        });
+    !front_fixed
+        && enemies
+            .iter()
+            .filter(|enemy| enemy.stats.can_capture)
+            .count()
+            > enemies.len() / 2
+        && (shortfall || has_neutral_objective(input))
+}
+
+/// 購入できない兵種を飛ばし、資金か到達可能な施設が尽きるまで繰り返す。
+fn allocate_mobile_force(
+    input: &ProductionInputs<'_>,
+    state: &mut ProductionState,
+    anchor: GridPosition,
+    operation_kind: OperationKind,
+) {
+    let order = [UnitType::Rockets, UnitType::Infantry, UnitType::Recon];
+    let candidates = order.map(|kind| {
+        input
+            .scan
+            .available_types
+            .iter()
+            .find(|(unit, _)| *unit == kind)
+    });
+    loop {
+        let before = state.commands.len();
+        for (kind, stats) in candidates.iter().flatten().copied() {
+            buy(input, state, (*kind, stats), anchor, operation_kind);
+        }
+        if state.commands.len() == before {
+            break;
+        }
+    }
+}
+
 /// 前線の編成で、この手番の購入を確保する。
-pub(super) fn allocate_front_force(input: &ProductionInputs<'_>, state: &mut ProductionState) {
+pub(super) fn allocate_front_force(
+    input: &ProductionInputs<'_>,
+    state: &mut ProductionState,
+    registry: &mut V4RollingPlanRegistry,
+) {
     let ProductionInputs {
         scan, player_id, ..
     } = *input;
@@ -366,6 +464,10 @@ pub(super) fn allocate_front_force(input: &ProductionInputs<'_>, state: &mut Pro
         .collect::<Vec<_>>();
     // 敵が見えなければ兵種の良し悪しを敵から測れないので、この段では買わない。
     if enemies.is_empty() {
+        return;
+    }
+    if use_mobile_force(input, registry, front_fixed, &enemies) {
+        allocate_mobile_force(input, state, anchor, operation_kind);
         return;
     }
     let chart = &scan.damage_chart;

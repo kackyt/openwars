@@ -770,6 +770,8 @@ pub(crate) struct SelectedPlan {
 /// プレイヤーごとの有効計画とrevision履歴を保持するResource。
 #[derive(Resource, Debug, Default)]
 pub struct V4RollingPlanRegistry {
+    /// 前線の編成で、砲台と輸送車の組に収入が足りないかをプレイヤー別に保持する。
+    pub(super) front_income_shortfall: HashMap<PlayerId, bool>,
     next_plan_id: u64,
     active: Vec<StoredPlan>,
     audits: Vec<PlanRevisionAudit>,

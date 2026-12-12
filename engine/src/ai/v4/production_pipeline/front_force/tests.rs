@@ -363,3 +363,90 @@ fn the_main_front_is_fixed_only_when_the_route_posture_decides_it() {
         })
     );
 }
+
+#[test]
+fn income_changes_within_one_city_keep_the_previous_decision() {
+    let mut previous = None;
+    for (income, expected) in [
+        (23_000, true),
+        (24_000, true),
+        (23_000, true),
+        (25_000, false),
+        (23_000, false),
+        (24_000, false),
+        (22_000, true),
+    ] {
+        let shortfall = income_shortfall(previous, income, 23_500, 1_000);
+        assert_eq!(shortfall, expected, "income={income}");
+        previous = Some(shortfall);
+    }
+    assert!(!income_shortfall(None, 23_500, 23_500, 1_000));
+    assert!(!income_shortfall(Some(true), 24_500, 23_500, 1_000));
+    assert!(!income_shortfall(Some(false), 22_500, 23_500, 1_000));
+}
+
+#[test]
+fn mobile_force_checks_ownership_majority_and_each_players_income() {
+    use crate::ai::v4::test_support::multi_factory_scan;
+    let mut scan = multi_factory_scan();
+    scan.available_types.extend([
+        mobile(UnitType::Artillery, 20_000, 1),
+        mobile(UnitType::SupplyTruck, 3_500, 5),
+    ]);
+    scan.my_income = 24_000;
+    // 標準の盤面走査では敵所有と中立の両方が open_properties に残る。
+    scan.neutral_properties.clear();
+    let mut occupied = unified_production::UnifiedBoardExtras::default();
+    occupied.enemy_properties.push((pos(6, 2), Terrain::City));
+    let input = ProductionInputs {
+        policy: ProductionPolicy::Standard,
+        scan: &scan,
+        player_id: PlayerId(1),
+        allow_structural_slots: true,
+        committed_combat_assignments: &HashMap::default(),
+        advancing_route_entities: &AdvancingCapitalRouteEntities::default(),
+        turn: 1,
+        unified_capture_extras: Some(&occupied),
+    };
+    let mut registry = V4RollingPlanRegistry::default();
+    registry.front_income_shortfall.insert(PlayerId(2), true);
+    let mut enemies = [
+        unit(UnitType::Infantry, 1_000, 2),
+        unit(UnitType::Tank, 6_000, 3),
+    ];
+    enemies[0].stats.can_capture = true;
+    enemies[1].stats.can_capture = false;
+    assert!(!use_mobile_force(
+        &input,
+        &mut registry,
+        false,
+        &enemies[..1]
+    ));
+    let second = ProductionInputs {
+        player_id: PlayerId(2),
+        ..input
+    };
+    assert!(use_mobile_force(
+        &second,
+        &mut registry,
+        false,
+        &enemies[..1]
+    ));
+    let neutral = ProductionInputs {
+        unified_capture_extras: Some(&unified_production::UnifiedBoardExtras::default()),
+        ..input
+    };
+    assert!(use_mobile_force(
+        &neutral,
+        &mut registry,
+        false,
+        &enemies[..1]
+    ));
+    assert!(!use_mobile_force(
+        &neutral,
+        &mut registry,
+        true,
+        &enemies[..1]
+    ));
+    assert!(!use_mobile_force(&neutral, &mut registry, false, &enemies));
+}

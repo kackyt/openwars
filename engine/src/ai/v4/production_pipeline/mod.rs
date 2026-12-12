@@ -65,7 +65,7 @@ pub(in crate::ai::v4) fn plan_production_with_registry(
             let budget = state.allocation.remaining_funds();
             allocate_unified_captures_within(input, &mut state, budget, kept_for_front);
         }
-        front_force::allocate_front_force(input, &mut state);
+        front_force::allocate_front_force(input, &mut state, plan_registry);
         allocate_artillery_carriers(input, &mut state);
         return finalize_turn_production(input, state, plan_registry, None);
     }
