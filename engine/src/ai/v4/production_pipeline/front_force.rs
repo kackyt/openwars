@@ -4,8 +4,10 @@
 //! そのため、1 手番の資金を 1 つの作戦がすべて使い、作戦が手番ごとに入れ替わって兵種が散らばる。
 //! ここでは主戦場を軸に、占領の需要（既存の段）を確保した後、毎手番、次の順で買う。
 //!
-//! 主戦場が固定されない場合はロケット・軽歩兵・装甲車・軽歩兵を繰り返し買う。
-//! 主戦場が固定されている場合は次の順で買う。
+//! 主戦場が固定されず、歩兵だけが進入できる都市をロケットで支援できる場合は、
+//! ロケット・軽歩兵・装甲車・軽歩兵を繰り返し買う。それ以外で主戦場が固定されず、
+//! 敵の占領役が過半数で収入不足か中立拠点の需要があれば、ロケット・軽歩兵・装甲車を
+//! 順に買う。残りの場合は次の順で買う。
 //!
 //! 1. 中心の部隊（どちらか 1 つ）
 //!    - 自軍の砲台がどれも働いていれば（輸送車に積まれて運ばれているか、射程内に敵がいる）、
@@ -415,6 +417,67 @@ enum FrontForceMode {
     Mobile,
 }
 
+/// 占領役が進入でき、ロケットは外から支援する必要がある都市を探す。
+/// 奪い合う都市は防衛にも増援が要るので、所有者にかかわらず地形で判断する。
+fn needs_mobile_support(
+    scan: &BoardScan,
+    player: PlayerId,
+    cache: &mut ActionTurnDistanceCache,
+) -> bool {
+    let (Some(capital), Some(infantry), Some((_, rockets))) = (
+        scan.capital_position,
+        scan.reference_capture_unit(),
+        scan.available_types
+            .iter()
+            .find(|(kind, _)| *kind == UnitType::Rockets),
+    ) else {
+        return false;
+    };
+    let origin = (capital.x, capital.y);
+    let empty = HashMap::default();
+    scan.open_properties
+        .iter()
+        .chain(&scan.owned_cities)
+        .any(|city| {
+            if scan.map.get_terrain(city.x, city.y) != Some(Terrain::City) {
+                return false;
+            }
+            let target = (city.x, city.y);
+            // 補給と一時的な占有を除き、地形と移動力による進入可否を比較する。
+            let mut can_enter = |stats: &UnitStats| {
+                property_control::capture_arrival_turns(
+                    &scan.map,
+                    &scan.master_data,
+                    origin,
+                    target,
+                    stats.movement_type,
+                    stats.max_movement,
+                    0,
+                    player,
+                    cache,
+                )
+                .is_some()
+            };
+            !can_enter(rockets)
+                && can_enter(infantry)
+                && crate::ai::turn_distance::calculate_action_distance_to_range(
+                    &scan.map,
+                    &scan.master_data,
+                    &empty,
+                    origin,
+                    target,
+                    rockets.movement_type,
+                    rockets.max_movement,
+                    u32::MAX,
+                    rockets.min_range,
+                    rockets.max_range,
+                    player,
+                    cache,
+                )
+                .is_some()
+        })
+}
+
 /// 購入できない兵種を飛ばし、資金か到達可能な施設が尽きるまで繰り返す。
 fn allocate_mobile_force(
     input: &ProductionInputs<'_>,
@@ -525,7 +588,8 @@ pub(super) fn allocate_front_force(
     if enemies.is_empty() {
         return;
     }
-    let mode = if !front_fixed {
+    let mode = if !front_fixed && needs_mobile_support(scan, player_id, &mut state.ctx.action_turns)
+    {
         FrontForceMode::Mobile
     } else {
         FrontForceMode::Standard

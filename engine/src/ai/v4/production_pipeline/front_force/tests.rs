@@ -536,6 +536,40 @@ fn mobile_force_alternates_capture_units_and_spends_the_remainder() {
 }
 
 #[test]
+fn mobile_support_requires_a_capturable_city_within_range_across_the_barrier() {
+    let mut scan = crate::ai::v4::test_support::multi_factory_scan();
+    scan.capital_position = Some(pos(0, 0));
+    scan.available_types[0].1.movement_type = MovementType::Infantry;
+    let mut rockets = mobile(UnitType::Rockets, 6_200, 4);
+    rockets.1.movement_type = MovementType::Tank;
+    let range = rockets.1.max_range as usize;
+    scan.available_types.push(rockets);
+    let mut needs = |terrain, distance, owned| {
+        let mut map = flat_map(distance + 1, 1);
+        map.set_terrain(0, 0, Terrain::Capital).unwrap();
+        for x in 1..distance {
+            map.set_terrain(x, 0, terrain).unwrap();
+        }
+        map.set_terrain(distance, 0, Terrain::City).unwrap();
+        scan.map = map.into();
+        scan.open_properties.clear();
+        scan.owned_cities.clear();
+        if owned {
+            scan.owned_cities.push(pos(distance, 0));
+        } else {
+            scan.open_properties.push(pos(distance, 0));
+        }
+        needs_mobile_support(&scan, PlayerId(1), &mut ActionTurnDistanceCache::default())
+    };
+    // 占領後も支援を続ける。橋で進入できる場合と、歩兵も渡れない場合を除く。
+    assert!(needs(Terrain::River, range, false));
+    assert!(needs(Terrain::River, range, true));
+    assert!(!needs(Terrain::River, range + 1, false));
+    assert!(!needs(Terrain::Bridge, range, false));
+    assert!(!needs(Terrain::Sea, range, false));
+}
+
+#[test]
 fn rockets_can_cover_an_unreachable_city_only_within_range() {
     let mut scan = crate::ai::v4::test_support::multi_factory_scan();
     let mut rockets = mobile(UnitType::Rockets, 4_000, 4);
