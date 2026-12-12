@@ -21,6 +21,85 @@ fn decide(world: &mut World) -> Option<(Entity, AiCommand)> {
 }
 
 #[test]
+fn a_screen_moves_ahead_of_the_planned_gun_before_it_arrives() {
+    let mut world = line_world();
+    let infantry = spawn(&mut world, 1, UnitType::Infantry, 10, 0);
+    spawn(&mut world, 2, UnitType::Infantry, 3, 0);
+    let mut plan = screen::GunTeams {
+        staging: Some(GridPosition { x: 8, y: 0 }),
+        ..Default::default()
+    };
+    let skip = HashSet::default();
+    let order = with_ferry(&mut world, PlayerId(1), &skip, false, |ferry| {
+        ferry.screen_order(&mut plan)
+    });
+    assert!(
+        matches!(order, Some((id, AiCommand::Wait { target_pos: GridPosition { x: 7, y: 0 } })) if id == infantry)
+    );
+    // 次の砲座に対しては、すでに行動した部隊を再び派遣しない。
+    plan.staging = Some(GridPosition { x: 9, y: 0 });
+    let skip = HashSet::from_iter([infantry]);
+    assert!(
+        with_ferry(&mut world, PlayerId(1), &skip, false, |ferry| ferry
+            .screen_order(&mut plan))
+        .is_none()
+    );
+}
+
+#[test]
+fn screen_dispatch_waits_for_the_turn_after_purchase() {
+    use crate::ai::v4::plan_revision::V4RollingPlanRegistry;
+    use crate::resources::{MatchState, TurnNumber};
+    let mut world = line_world();
+    let player = PlayerId(1);
+    spawn(&mut world, 2, UnitType::Infantry, 3, 0);
+    let site = GridPosition { x: 8, y: 0 };
+    let mut registry = V4RollingPlanRegistry::default();
+    registry.gun_teams.insert(
+        player,
+        screen::GunTeams {
+            execute_turn: 2,
+            staging: Some(site),
+            ..Default::default()
+        },
+    );
+    world.insert_resource(registry);
+    world
+        .get_resource_or_insert_with(MatchState::default)
+        .current_turn_number = TurnNumber(1);
+    let skip = HashSet::default();
+    assert!(decide_screen(&mut world, player, &skip).is_none());
+    assert!(!world.resource::<V4RollingPlanRegistry>().gun_teams[&player].done);
+    world.resource_mut::<MatchState>().current_turn_number = TurnNumber(2);
+    assert!(decide_screen(&mut world, player, &skip).is_none());
+    assert_eq!(
+        world.resource::<V4RollingPlanRegistry>().gun_teams[&player].missing,
+        Some(site)
+    );
+}
+
+#[test]
+fn the_last_screen_holds_the_front_of_the_incoming_gun() {
+    let mut world = line_world();
+    let recon = spawn(&mut world, 1, UnitType::Recon, 7, 0);
+    spawn(&mut world, 2, UnitType::Infantry, 3, 0);
+    let mut plan = screen::GunTeams {
+        staging: Some(GridPosition { x: 8, y: 0 }),
+        ..Default::default()
+    };
+    let order = with_ferry(
+        &mut world,
+        PlayerId(1),
+        &HashSet::default(),
+        false,
+        |ferry| ferry.screen_order(&mut plan),
+    );
+    assert!(
+        matches!(order, Some((id, AiCommand::Wait { target_pos: GridPosition { x: 7, y: 0 } })) if id == recon)
+    );
+}
+
+#[test]
 fn truck_drops_the_gun_where_it_outranges_the_enemy_gun() {
     let mut world = line_world();
     let truck = spawn(&mut world, 1, UnitType::SupplyTruck, 12, 0);

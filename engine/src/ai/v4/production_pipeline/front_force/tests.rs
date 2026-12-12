@@ -484,6 +484,133 @@ fn fire_support_requires_an_accessible_city_beyond_vehicle_terrain() {
     assert!(!needs(Terrain::River, 8));
 }
 
+/// 砲台がまだ無い段階で、配置予定地までに間に合う前衛を一緒に確保する。
+#[test]
+fn gun_and_screen_are_planned_together_before_transport() {
+    use crate::ai::v4::capital_route::force_demand::RoutePostureDecision;
+    use UnitType::{Artillery, SupplyTruck, Tank};
+    let mut scan = crate::ai::v4::test_support::multi_factory_scan();
+    scan.funds = 26_000;
+    scan.my_income = 26_000;
+    scan.route_posture = Some(RoutePostureDecision {
+        main: Some(pos(5, 1)),
+        main_route_key: None,
+        initial_route_targets: Default::default(),
+        regions: vec![],
+        orders: vec![],
+    });
+    let mut chart = DamageChart::new();
+    chart.insert_damage(Artillery, Tank, 70);
+    chart.insert_damage(Tank, Tank, 60);
+    chart.insert_damage(Tank, Artillery, 70);
+    scan.damage_chart = chart.into();
+    let gun = unit(Artillery, 20_000, 4);
+    let carrier = scan
+        .master_data
+        .create_unit_stats(&crate::resources::master_data::UnitName(
+            SupplyTruck.as_str().to_owned(),
+        ))
+        .unwrap();
+    scan.available_types
+        .extend([(Artillery, gun.stats.clone()), (SupplyTruck, carrier)]);
+    scan.enemy_units = vec![unit(Tank, 7_000, 7)];
+    scan.enemy_units[0].stats = scan
+        .master_data
+        .create_unit_stats(&crate::resources::master_data::UnitName(
+            Tank.as_str().to_owned(),
+        ))
+        .unwrap();
+    scan.my_units.clear();
+    let guard_id = Entity::from_raw(42);
+    let assigned_purchase = |scan: &BoardScan, objective: Option<GridPosition>| {
+        let mut assignments = HashMap::default();
+        if objective.is_some() {
+            assignments.insert(
+                guard_id,
+                deployment::ActiveTargetAssignment {
+                    plan_id: None,
+                    slot_kind: SlotKind::Combat,
+                    objective,
+                    targets: HashSet::default(),
+                },
+            );
+        }
+        let input = ProductionInputs {
+            policy: ProductionPolicy::Standard,
+            scan,
+            player_id: PlayerId(1),
+            allow_structural_slots: true,
+            committed_combat_assignments: &assignments,
+            advancing_route_entities: &AdvancingCapitalRouteEntities::default(),
+            turn: 1,
+            unified_capture_extras: None,
+        };
+        let mut registry = V4RollingPlanRegistry::default();
+        let mut state = prepare_operations(
+            &input,
+            &registry,
+            &mut plan_contract::PlanContractRegistry::default(),
+        );
+        allocate_front_force(&input, &mut state, &mut registry);
+        state
+            .commands
+            .iter()
+            .map(|p| p.command.unit_type)
+            .collect::<Vec<_>>()
+    };
+    let purchase = |scan: &BoardScan| assigned_purchase(scan, None);
+    // 砲台と輸送車の費用しかなければ、先に歩兵を出す。
+    scan.funds = 23_500;
+    assert_eq!(purchase(&scan).first(), Some(&UnitType::Infantry));
+    assert!(!purchase(&scan).contains(&Artillery));
+    // 既存の前衛がいるなら同じ予算で砲台を作れる。
+    let mut guard = unit(UnitType::Infantry, 1_000, 6);
+    guard.pos = pos(6, 1);
+    guard.stats.max_movement = 3;
+    guard.entity = Some(guard_id);
+    scan.my_units.push(guard);
+    assert_eq!(purchase(&scan).first(), Some(&Artillery));
+    // 同じ集結点の守備は前衛を兼ねられるが、別方面の担当を見込んではならない。
+    assert_eq!(
+        assigned_purchase(&scan, Some(pos(5, 1))).first(),
+        Some(&Artillery)
+    );
+    assert_eq!(
+        assigned_purchase(&scan, Some(pos(0, 4))).first(),
+        Some(&UnitType::Infantry)
+    );
+    // 作戦の所属は目標地点で記録されるため、集結点と目標が違っても同じ方面なら兼任できる。
+    let posture = scan.route_posture.as_mut().unwrap();
+    posture.main = Some(pos(8, 1));
+    posture
+        .orders
+        .push(crate::ai::v4::capital_route::force_demand::RouteOrder {
+            key_point: pos(8, 1),
+            staging: pos(5, 1),
+            defend: false,
+            force: 0,
+        });
+    assert_eq!(
+        assigned_purchase(&scan, Some(pos(8, 1))).first(),
+        Some(&Artillery)
+    );
+    // 集結点の既設砲台を支える担当を、次の砲台の余剰戦力には数えない。
+    scan.my_units.push(gun);
+    assert_eq!(
+        assigned_purchase(&scan, Some(pos(8, 1))).first(),
+        Some(&UnitType::Infantry)
+    );
+    // 前進して集結点と砲座が離れても、射撃中の砲台を残して兼任させない。
+    scan.my_units[1].pos = pos(2, 0);
+    assert_eq!(
+        assigned_purchase(&scan, Some(pos(8, 1))).first(),
+        Some(&UnitType::Infantry)
+    );
+    scan.my_units.clear();
+    scan.funds = 26_000;
+    assert!(purchase(&scan).starts_with(&[UnitType::Infantry, Artillery]));
+}
+
 /// 占領枠を処理した後の、主戦場向けの購入だけを調べる。
 fn mobile_purchases(scan: &BoardScan, anchor: GridPosition, mode: FrontForceMode) -> Vec<UnitType> {
     let input = ProductionInputs {

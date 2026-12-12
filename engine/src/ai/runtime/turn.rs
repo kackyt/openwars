@@ -221,6 +221,18 @@ pub(crate) fn execute_turn_step(world: &mut World, player_id: PlayerId) -> Optio
             return Some(issue_unit_command(world, entity, command));
         }
     }
+    // 直近の防衛を優先した上で、通常の進軍より先に砲台の予定地へ前衛を送る。
+    if step.is_v4
+        && step.tactics == TurnTactics::Standard
+        && let Some((entity, command)) = crate::ai::v4::artillery_ferry::decide_screen(
+            world,
+            player_id,
+            &decision_skip_entities(world, &step),
+        )
+    {
+        super::action_log::note_layer(entity, "gun_screen");
+        return Some(issue_unit_command(world, entity, command));
+    }
     // 砲台運搬の担当外の補給輸送車を、消耗した味方へ派遣する（V4）。
     if step.is_v4
         && step.tactics == TurnTactics::Standard

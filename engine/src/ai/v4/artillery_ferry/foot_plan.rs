@@ -55,7 +55,7 @@ use bevy_ecs::prelude::*;
 use std::cmp::Reverse;
 
 /// 降ろす所と、計画上の前衛との距離の上限（マス）。人間の降ろし先は前衛から 1〜2 マス。
-const FRONT_SCREEN_DISTANCE: u32 = 2;
+pub(super) const FRONT_SCREEN_DISTANCE: u32 = 2;
 /// 前衛とみなす、前線の敵との距離の上限（マス）。
 const VANGUARD_CONTACT_DISTANCE: u32 = 2;
 /// 行き先を選び直すとき、前の行き先からの距離をこのマス数＋1 刻みの段に分け、近い段から選ぶ。前線が少し動いただけで

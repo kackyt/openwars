@@ -772,6 +772,8 @@ pub(crate) struct SelectedPlan {
 pub struct V4RollingPlanRegistry {
     /// 前線の編成で、砲台と輸送車の組に収入が足りないかをプレイヤー別に保持する。
     pub(super) front_income_shortfall: HashMap<PlayerId, bool>,
+    /// 砲台と一緒に計画した前衛の派遣先。運搬側で更新し次の生産で不足を補う。
+    pub(super) gun_teams: HashMap<PlayerId, super::artillery_ferry::screen::GunTeams>,
     next_plan_id: u64,
     active: Vec<StoredPlan>,
     audits: Vec<PlanRevisionAudit>,
