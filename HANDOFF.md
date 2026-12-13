@@ -16,7 +16,12 @@
 - Gate A2: map_47 後攻20T `fff56bc4` 一致、map_20 seed1 両順 `2ead1592`/`e8e1db94` 一致（先攻 1971→915ms、後攻 2041→960ms）。
 - map_47 先攻30T `cd1539df`、ただし平均思考は 2774ms（最大 6382ms）と未解消。
 
-### Pass 2（実装済み・**同値性と速度は未検証**）
+### Pass 2 検証結果（2026-12-13、`934ac9c` を固定 `.tmp/perf-pass2/opt2.exe`）
+- 8マップ×seed1–4×先後の64局（50T、`--jobs 8`、両フラグ有効）で、最適化前 `branch.exe`（`.tmp/main-comparison-20261212/sweep/games/branch`）と**全行動履歴が64/64完全一致**。
+- V4平均思考: main 849 / 最適化前 1437 / Pass2 451ms。全マップ・先後で main 以下。map_47先攻は 8093→1251ms（main 1472、最大 3818ms）。基準側の並列数は不明で、今回は jobs 8 のため候補側は不利な条件。
+- 集計: `.tmp/perf-pass2/full8/check.md`（比較スクリプト `.tmp/perf-pass2/check.py`）。
+
+### Pass 2（実装済み・上記で検証済み）
 - `MasterDataRegistry`/`DamageChart`/`IslandMap` を `Arc` 化（`load()` は `OnceLock` キャッシュ）。clone が支配的だったため。
 - `turn_distance.rs`: `NormalizedOccupancy`（事前ハッシュ）、`calculate_action_distance_to_range_prepared`。`objective_allocation.rs` に `OccupiedBoard{raw,norm}`。
 - `tactical.rs`: `WeaponFast` ビットマスク、射程1近傍・敵リストの高速経路（`probe.is_none()` のみ）。
@@ -26,9 +31,8 @@
 - **注意**: `calculate_action_distance_with_policy` の `firing_positions` は `HashSet`。反復順が同点解消に効くので `Vec` に変えない。
 
 ### 残作業
-1. `cargo build --release -p mcp-server` → Gate A を再実行（上記ハッシュと一致必須。map_47先攻30Tの平均思考が 2774ms から大きく下がること）。
-2. 不一致なら疑う順: `tactical.rs` 高速経路 → `action_for_with_occupancy` の距離枝刈り → `eval.rs` 枝刈り。
-3. main と 128局スイープ（map_17/20/22/25/35/39/44/47、seed1–4、先後、`--jobs 2`）で結果同値と思考時間を比較。
+- 思考時間の最適化は完了（上記検証）。次は下記「成績改善案」へ。
+- 再検証の手順: 新バイナリで同条件スイープ → `python -X utf8 .tmp/perf-pass2/check.py .tmp/main-comparison-20261212/sweep/games <out>/games/<変種>`。`--map` はカンマ区切り（複数回指定すると後勝ち）。
 ```
 python scripts/run_matchup_sweep.py --variant main=BIN --variant branch=BIN --env branch:OPENWARS_V4_FRONT_FORCE=1 --env branch:OPENWARS_FERRY_FOOT_PLAN=1 --map … --seeds 1,2,3,4 --p1 V4 --p2 V200 --player-order both --max-turns 50 --grid-type hex --jobs 2 --out-dir …
 ```
