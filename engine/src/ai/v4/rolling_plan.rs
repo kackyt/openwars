@@ -2787,26 +2787,27 @@ fn front_min_cut(
 }
 
 /// 前線の幅の計算に使う、隣接リスト表現の最大流（Edmonds-Karp）。
-struct FlowGraph {
+/// 前線編成の進軍路の幅（`front_force::need`）でも共用する。
+pub(in crate::ai::v4) struct FlowGraph {
     /// (行き先, 残容量, 逆辺の添字)
     edges: Vec<Vec<(usize, u32, usize)>>,
 }
 
 impl FlowGraph {
-    fn new(node_count: usize) -> Self {
+    pub(in crate::ai::v4) fn new(node_count: usize) -> Self {
         Self {
             edges: vec![Vec::new(); node_count],
         }
     }
 
-    fn add_edge(&mut self, from: usize, to: usize, capacity: u32) {
+    pub(in crate::ai::v4) fn add_edge(&mut self, from: usize, to: usize, capacity: u32) {
         let reverse_from = self.edges[to].len();
         let reverse_to = self.edges[from].len();
         self.edges[from].push((to, capacity, reverse_from));
         self.edges[to].push((from, 0, reverse_to));
     }
 
-    fn max_flow(&mut self, source: usize, sink: usize) -> u32 {
+    pub(in crate::ai::v4) fn max_flow(&mut self, source: usize, sink: usize) -> u32 {
         let mut total = 0_u32;
         loop {
             // 幅優先で増加路を探し、各ノードへ来た辺を記録する。

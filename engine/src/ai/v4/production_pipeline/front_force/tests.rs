@@ -730,25 +730,43 @@ fn screen_target_is_route_width_plus_one_at_least_three() {
     assert_eq!(need::screen_target(6), 7);
 }
 
-#[test]
-fn a_one_tile_corridor_has_route_width_one() {
+/// 複数行の盤面（各行は `row_map` と同じ記号）。
+fn rows_map(rows: &[&str]) -> Map {
+    let maps = rows.iter().map(|row| row_map(row)).collect::<Vec<_>>();
+    Map {
+        width: maps[0].width,
+        height: rows.len(),
+        tiles: maps.into_iter().flat_map(|map| map.tiles).collect(),
+        topology: crate::resources::GridTopology::Square,
+    }
+}
+
+/// 主戦場 `anchor` の通路の幅（自軍首都は `own`）。敵の位置は使わない。
+fn width_at(map: &Map, own: GridPosition, anchor: GridPosition) -> u32 {
     let master_data = MasterDataRegistry::load().unwrap();
     let infantry = UnitStats {
         max_movement: 3,
         can_capture: true,
         ..stats(UnitType::Infantry, 1_000)
     };
+    need::route_width(map, &master_data, &infantry, anchor, own)
+}
+
+#[test]
+fn a_one_tile_corridor_has_route_width_one() {
     // 1 列の盤面は、どこも幅 1 の通路になる。
-    let map = row_map("C..........C");
-    let enemy = unit(UnitType::Tank, 6_000, 9);
-    let width = need::route_width(
-        &map,
-        &master_data,
-        &infantry,
-        pos(5, 0),
-        &[enemy],
-        PlayerId(1),
-        &mut ActionTurnDistanceCache::default(),
-    );
-    assert_eq!(width, 1);
+    assert_eq!(width_at(&row_map("C..........C"), pos(0, 0), pos(5, 0)), 1);
+}
+
+#[test]
+fn an_open_three_row_board_has_route_width_three() {
+    let map = rows_map(&["............", "C..........C", "............"]);
+    assert_eq!(width_at(&map, pos(0, 1), pos(5, 1)), 3);
+}
+
+#[test]
+fn a_sea_gap_narrows_the_route_to_its_opening() {
+    // 主戦場の手前で、3 行のうち 2 行が海で塞がれ、1 マスだけ通れる。
+    let map = rows_map(&["......~.....", "C..........C", "......~....."]);
+    assert_eq!(width_at(&map, pos(0, 1), pos(5, 1)), 1);
 }

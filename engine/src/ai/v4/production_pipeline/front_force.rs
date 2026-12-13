@@ -896,17 +896,18 @@ pub(super) fn allocate_front_force(
     }
     if diagnostics_enabled() {
         // 前衛の必要数の根拠（進軍路の幅）。診断時だけ計算する。
-        let route_width = scan.reference_capture_unit().map(|capture_unit| {
-            need::route_width(
-                &scan.map,
-                &scan.master_data,
-                capture_unit,
-                anchor,
-                &enemies,
-                player_id,
-                &mut state.ctx.action_turns,
-            )
-        });
+        let route_width = scan
+            .reference_capture_unit()
+            .zip(scan.capital_position)
+            .map(|(capture_unit, own_capital)| {
+                need::route_width(
+                    &scan.map,
+                    &scan.master_data,
+                    capture_unit,
+                    anchor,
+                    own_capital,
+                )
+            });
         eprintln!(
             "FRONT-FORCE {}",
             serde_json::json!({
