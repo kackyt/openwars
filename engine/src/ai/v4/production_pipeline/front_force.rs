@@ -35,6 +35,8 @@ use crate::ai::v4::artillery_ferry::{is_artillery_carrier, is_ferried_gun};
 use crate::ai::v4::rolling_plan::is_non_combat_transport;
 
 /// 資金より先に決める必要数と砲台の判断。
+// 一時的: 購入の流れへ組み込む（計画 Task 4）までは未使用の項目がある。Task 4 で外す。
+#[allow(dead_code)]
 mod need;
 
 /// 試験スイッチ。

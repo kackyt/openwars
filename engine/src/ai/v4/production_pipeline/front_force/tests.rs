@@ -770,3 +770,89 @@ fn a_sea_gap_narrows_the_route_to_its_opening() {
     let map = rows_map(&["......~.....", "C..........C", "......~....."]);
     assert_eq!(width_at(&map, pos(0, 1), pos(5, 1)), 1);
 }
+
+/// 置き場所 1 つ分（マス, 最良の 1 射の価値）。
+fn site(x: usize, value: i64) -> (GridPosition, i64) {
+    (pos(x, 0), value)
+}
+
+#[test]
+fn a_thin_screen_waits_whatever_else_holds() {
+    use need::{GunDecision, GunWait};
+    let sites = [site(1, 50_000), site(2, 50_000)];
+    assert_eq!(
+        need::gun_decision(&sites, 0, 20_000, 3_500, false),
+        GunDecision::Wait(GunWait::ThinScreen)
+    );
+}
+
+#[test]
+fn a_gun_is_given_up_when_every_site_is_taken() {
+    use need::GunDecision;
+    let sites = [site(1, 50_000), site(2, 50_000)];
+    assert_eq!(
+        need::gun_decision(&sites, 2, 20_000, 3_500, true),
+        GunDecision::GiveUp
+    );
+}
+
+#[test]
+fn a_gun_waits_when_four_shots_do_not_repay_gun_and_carrier() {
+    use need::{GunDecision, GunWait};
+    // 5_000 × 4 = 20_000 < 23_500
+    assert_eq!(
+        need::gun_decision(&[site(1, 5_000)], 0, 20_000, 3_500, true),
+        GunDecision::Wait(GunWait::NoPayback)
+    );
+    // 6_000 × 4 = 24_000 ≥ 23_500
+    assert_eq!(
+        need::gun_decision(&[site(1, 6_000)], 0, 20_000, 3_500, true),
+        GunDecision::Buy
+    );
+}
+
+#[test]
+fn gun_sites_need_a_hurtable_enemy_in_range_near_the_front() {
+    let master_data = MasterDataRegistry::load().unwrap();
+    let map = flat_map(30, 1);
+    let mut chart = DamageChart::new();
+    chart.insert_damage(UnitType::Artillery, UnitType::Tank, 90);
+    let gun = stats(UnitType::Artillery, 20_000);
+    let (min_range, max_range) = (gun.min_range as usize, gun.max_range as usize);
+    let anchor = pos(10, 0);
+    let enemy_x = 10 + max_range;
+    let enemies = [unit(UnitType::Tank, 6_000, enemy_x)];
+    let sites = need::gun_sites(
+        &map,
+        &master_data,
+        anchor,
+        &gun,
+        &enemies,
+        &HashSet::default(),
+        &chart,
+    );
+    let cells = sites.iter().map(|(cell, _)| cell.x).collect::<Vec<_>>();
+    // 敵を射程に収め、主戦場から 3 マス以内のマスだけ。
+    for x in &cells {
+        let range = enemy_x.abs_diff(*x);
+        assert!((min_range..=max_range).contains(&range), "射程外のマス {x}");
+        assert!(x.abs_diff(10) <= 3, "主戦場から遠いマス {x}");
+    }
+    assert!(cells.contains(&10));
+    // 1 射の価値は 基本ダメージ×敵の価格×敵HP÷10000（= 90×6000×100÷10000）。
+    assert!(sites.iter().all(|(_, value)| *value == 5_400));
+    // 損害を与えられない敵しかいなければ、置き場所は無い。
+    let untouchable = [unit(UnitType::Infantry, 1_000, enemy_x)];
+    assert!(
+        need::gun_sites(
+            &map,
+            &master_data,
+            anchor,
+            &gun,
+            &untouchable,
+            &HashSet::default(),
+            &chart
+        )
+        .is_empty()
+    );
+}

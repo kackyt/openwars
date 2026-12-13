@@ -108,3 +108,120 @@ pub(super) fn route_width(
     }
     graph.max_flow(source, sink).clamp(1, INFINITE)
 }
+
+/// 据えてから価格を回収するまでに見込む手番（ユーザーの目安。運ぶ手番は数えない）。
+const GUN_PAYBACK_TURNS: i64 = 4;
+
+/// この手番に砲台を買うかの判断。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum GunDecision {
+    /// 砲台と輸送車を買う（資金が足りなければ、その分を貯める）。
+    Buy,
+    /// この手番は買わない。
+    Wait(GunWait),
+    /// 置き場所が埋まっていて、足しても攻撃に貢献できない。
+    GiveUp,
+}
+
+/// 砲台を見送る理由。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum GunWait {
+    /// 守り（前に立つ部隊）が足りない。
+    ThinScreen,
+    /// 最良の置き場所でも、4 手番の射撃で価格を回収できない。
+    NoPayback,
+}
+
+/// 砲台 1 射の価値（基本ダメージ×敵の価格×敵の残り HP ÷ 10000）。損害のおおよその金額。
+/// 運搬側（`artillery_ferry` の `shot_value`）と同じ式。
+fn shot_value(chart: &DamageChart, gun: &UnitStats, enemy: &UnitSnapshot) -> i64 {
+    i64::from(best_damage(chart, gun.unit_type, enemy.stats.unit_type))
+        * i64::from(enemy.stats.cost)
+        * i64::from(enemy.hp)
+        / 10_000
+}
+
+/// 砲台の置き場所の候補と、各マスから撃てる最良の 1 射の価値。
+///
+/// 盾の有無は条件にしない（盾は据える陣地へ後から派遣する）。次をすべて満たすマス:
+/// - 主戦場の地点から `CAPITAL_ROUTE_REGION_RADIUS` 以内で、空いている。
+/// - 砲台が入れる地形。
+/// - 射程内に、損害を与えられる敵がいる。
+/// - 1 手番で撃破されない。そのマスへ届く敵（移動力＋射程以内）の基本ダメージの和が 100 未満。
+pub(super) fn gun_sites(
+    map: &Map,
+    master_data: &MasterDataRegistry,
+    anchor: GridPosition,
+    gun: &UnitStats,
+    enemies: &[UnitSnapshot],
+    occupied: &HashSet<GridPosition>,
+    chart: &DamageChart,
+) -> Vec<(GridPosition, i64)> {
+    let radius = CAPITAL_ROUTE_REGION_RADIUS as usize;
+    let distance = |a: GridPosition, b: GridPosition| map.distance(a.x, a.y, b.x, b.y);
+    (anchor.y.saturating_sub(radius)..=anchor.y + radius)
+        .flat_map(|y| {
+            (anchor.x.saturating_sub(radius)..=anchor.x + radius)
+                .map(move |x| GridPosition { x, y })
+        })
+        .filter(|cell| {
+            cell.x < map.width
+                && cell.y < map.height
+                && distance(*cell, anchor) <= CAPITAL_ROUTE_REGION_RADIUS
+                && !occupied.contains(cell)
+                && map.get_terrain(cell.x, cell.y).is_some_and(|terrain| {
+                    crate::systems::movement::get_valid_movement_cost(
+                        master_data,
+                        gun.movement_type,
+                        terrain,
+                    )
+                    .is_some()
+                })
+        })
+        .filter_map(|cell| {
+            let best = enemies
+                .iter()
+                .filter(|enemy| {
+                    (gun.min_range..=gun.max_range).contains(&distance(cell, enemy.pos))
+                })
+                .map(|enemy| shot_value(chart, gun, enemy))
+                .max()
+                .filter(|value| *value > 0)?;
+            let threat = enemies
+                .iter()
+                .filter(|enemy| {
+                    enemy.stats.max_range > 0
+                        && distance(cell, enemy.pos)
+                            <= enemy.stats.max_movement + enemy.stats.max_range
+                })
+                .map(|enemy| best_damage(chart, enemy.stats.unit_type, gun.unit_type))
+                .sum::<u32>();
+            (threat < 100).then_some((cell, best))
+        })
+        .collect()
+}
+
+/// 砲台を買うかの判断（判定順は設計書 5.1・6.5）。資金は入力にしない。
+/// 1. 守りが薄ければ見送る（序盤は軽歩兵も守りに数えるのは呼び出し側）。
+/// 2. 置き場所の候補が、既存の砲台（盤上＋積載中）の数以下なら諦める。
+/// 3. 最良の 1 射の価値 × 4 が、砲台と輸送車の価格に届かなければ見送る。
+pub(super) fn gun_decision(
+    sites: &[(GridPosition, i64)],
+    guns_owned: usize,
+    gun_cost: u32,
+    carrier_cost: u32,
+    screen_ready: bool,
+) -> GunDecision {
+    if !screen_ready {
+        return GunDecision::Wait(GunWait::ThinScreen);
+    }
+    if sites.len() <= guns_owned {
+        return GunDecision::GiveUp;
+    }
+    let best = sites.iter().map(|(_, value)| *value).max().unwrap_or(0);
+    let price = i64::from(gun_cost) + i64::from(carrier_cost);
+    if best.saturating_mul(GUN_PAYBACK_TURNS) < price {
+        return GunDecision::Wait(GunWait::NoPayback);
+    }
+    GunDecision::Buy
+}
