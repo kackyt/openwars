@@ -230,3 +230,44 @@ fn weak_acted_friendly_does_not_count_as_a_wall() {
     world.get_mut::<Health>(screen).unwrap().current = 10;
     assert_eq!(decide(&world), Some((infantry, (6, 2))));
 }
+
+#[test]
+fn distant_enemies_beyond_reach_plus_one_yield_no_guard() {
+    let mut world = naval_world(&[".........................", "........................."]);
+    let mut chart = DamageChart::new();
+    chart.insert_damage(UnitType::MdTank, UnitType::Artillery, 82);
+    world.insert_resource(chart);
+    // 砲台 (5,0) に対して中戦車 (14,0) は距離 9 > max_movement(5) + 1 なので脅威にならない。
+    spawn(&mut world, 1, UnitType::Artillery, 5, 0);
+    spawn(&mut world, 2, UnitType::MdTank, 14, 0);
+    spawn(&mut world, 1, UnitType::Infantry, 5, 1);
+    assert_eq!(decide(&world), None);
+}
+
+#[test]
+fn scoped_walls_and_distant_candidates_preserve_guard_selection() {
+    let mut world = naval_world(&[
+        ".........................",
+        ".........................",
+        ".........................",
+        ".........................",
+        ".........................",
+    ]);
+    let mut chart = DamageChart::new();
+    chart.insert_damage(UnitType::MdTank, UnitType::Artillery, 82);
+    chart.insert_damage(UnitType::MdTank, UnitType::Recon, 90);
+    world.insert_resource(chart);
+    // 砲台 (5,2) の隣の空きマス (6,2) を狙う中戦車 (11,2)。
+    spawn(&mut world, 1, UnitType::Artillery, 5, 2);
+    spawn(&mut world, 2, UnitType::MdTank, 11, 2);
+    // 砲台からも敵からも遠く離れた行動済み味方（壁判定のスコープ外）と、届かない候補歩兵。
+    let far_acted = spawn(&mut world, 1, UnitType::Infantry, 24, 4);
+    mark_acted(&mut world, far_acted);
+    spawn(&mut world, 1, UnitType::Infantry, 22, 4);
+    // 脅威マス (6,2) の隣を通れる弱った行動済み装甲車は壁に数えず、届く歩兵が (6,2) を塞ぐ。
+    let weak_screen = spawn(&mut world, 1, UnitType::Recon, 9, 1);
+    mark_acted(&mut world, weak_screen);
+    world.get_mut::<Health>(weak_screen).unwrap().current = 10;
+    let guard = spawn(&mut world, 1, UnitType::Infantry, 5, 0);
+    assert_eq!(decide(&world), Some((guard, (6, 2))));
+}

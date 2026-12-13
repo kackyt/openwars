@@ -105,7 +105,7 @@ pub(super) fn calculate_action_distance_to_range_with_origin_policy(
         interaction_min_range,
         interaction_max_range,
         player_id,
-        super::normalize_occupancy(unit_positions),
+        super::prepare_action_occupancy(unit_positions),
         super::ActionDistancePolicy {
             respect_enemy_zoc: true,
             coordinate_tiebreaker: true,

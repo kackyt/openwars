@@ -176,9 +176,65 @@ pub struct ActionTurnDistance {
     pub firing_position: GridPosition,
 }
 
+/// `ActionRangeCacheKey` / `ActionSourceCacheKey` 用に事前計算された正規化済み盤面占有情報。
+///
+/// 同じ占有マップで多数回探索する際、毎回の全件ソート・全要素ハッシュ計算・全要素比較
+/// （`Arc::ptr_eq` ヒット時はポインタ比較のみ）を省く。
+#[derive(Debug, Clone)]
+pub(crate) struct NormalizedOccupancy {
+    hash: u64,
+    entries: Arc<[(usize, usize, PlayerId)]>,
+}
+
+impl NormalizedOccupancy {
+    /// 空の盤面占有を表すプロセス内共有インスタンスを返す。
+    pub(crate) fn empty() -> Self {
+        static EMPTY: std::sync::OnceLock<NormalizedOccupancy> = std::sync::OnceLock::new();
+        EMPTY
+            .get_or_init(|| {
+                let entries: Arc<[(usize, usize, PlayerId)]> = Vec::new().into();
+                Self::from_entries(entries)
+            })
+            .clone()
+    }
+
+    /// `unit_positions` からソート・ハッシュ計算済みの `NormalizedOccupancy` を構築する。
+    pub(crate) fn from_positions(unit_positions: &HashMap<(usize, usize), OccupantInfo>) -> Self {
+        if unit_positions.is_empty() {
+            return Self::empty();
+        }
+        Self::from_entries(normalize_occupancy(unit_positions))
+    }
+
+    fn from_entries(entries: Arc<[(usize, usize, PlayerId)]>) -> Self {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        entries.hash(&mut hasher);
+        Self {
+            hash: hasher.finish(),
+            entries,
+        }
+    }
+}
+
+impl PartialEq for NormalizedOccupancy {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.entries, &other.entries)
+            || (self.hash == other.hash && *self.entries == *other.entries)
+    }
+}
+
+impl Eq for NormalizedOccupancy {}
+
+impl std::hash::Hash for NormalizedOccupancy {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.hash.hash(state);
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct ActionRangeCacheKey {
-    occupancy: Arc<[(usize, usize, PlayerId)]>,
+    occupancy: NormalizedOccupancy,
     start: (usize, usize),
     target: (usize, usize),
     movement_type: MovementType,
@@ -194,7 +250,7 @@ struct ActionRangeCacheKey {
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct ActionSourceCacheKey {
-    occupancy: Arc<[(usize, usize, PlayerId)]>,
+    occupancy: NormalizedOccupancy,
     start: (usize, usize),
     movement_type: MovementType,
     max_mp: u32,
@@ -547,6 +603,13 @@ pub(super) struct ActionDistancePolicy {
     pub(super) must_leave_start: bool,
 }
 
+/// 占有マップをキャッシュキー用に一度だけ正規化・ハッシュ化する。
+pub(crate) fn prepare_action_occupancy(
+    unit_positions: &HashMap<(usize, usize), OccupantInfo>,
+) -> NormalizedOccupancy {
+    NormalizedOccupancy::from_positions(unit_positions)
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn calculate_action_distance_with_policy(
     map: &Map,
@@ -560,12 +623,12 @@ pub(super) fn calculate_action_distance_with_policy(
     interaction_min_range: u32,
     interaction_max_range: u32,
     player_id: PlayerId,
-    occupancy: Arc<[(usize, usize, PlayerId)]>,
+    occupancy: NormalizedOccupancy,
     policy: ActionDistancePolicy,
     cache: &mut ActionTurnDistanceCache,
 ) -> Option<ActionTurnDistance> {
     let cache_key = ActionRangeCacheKey {
-        occupancy: Arc::clone(&occupancy),
+        occupancy: occupancy.clone(),
         start,
         target,
         movement_type,
@@ -839,12 +902,61 @@ pub fn calculate_action_distance_to_range(
         interaction_min_range,
         interaction_max_range,
         player_id,
-        normalize_occupancy(unit_positions),
+        prepare_action_occupancy(unit_positions),
         ActionDistancePolicy {
             respect_enemy_zoc: false,
             coordinate_tiebreaker: false,
             must_leave_start: false,
         },
+        cache,
+    )
+}
+
+/// 事前に正規化した `NormalizedOccupancy` を使って射程帯への行動ターン距離を計算する。
+/// 同じ占有状態で大量のクエリを投げる箇所から `normalize_occupancy` の再ソートを防ぐ。
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn calculate_action_distance_to_range_prepared(
+    map: &Map,
+    registry: &MasterDataRegistry,
+    unit_positions: &HashMap<(usize, usize), OccupantInfo>,
+    occupancy: &NormalizedOccupancy,
+    start: (usize, usize),
+    target: (usize, usize),
+    movement_type: MovementType,
+    max_mp: u32,
+    max_fuel: u32,
+    interaction_min_range: u32,
+    interaction_max_range: u32,
+    player_id: PlayerId,
+    cache: &mut ActionTurnDistanceCache,
+) -> Option<ActionTurnDistance> {
+    let policy = if crate::ai::code_path::is_extended() {
+        ActionDistancePolicy {
+            respect_enemy_zoc: true,
+            coordinate_tiebreaker: true,
+            must_leave_start: false,
+        }
+    } else {
+        ActionDistancePolicy {
+            respect_enemy_zoc: false,
+            coordinate_tiebreaker: false,
+            must_leave_start: false,
+        }
+    };
+    calculate_action_distance_with_policy(
+        map,
+        registry,
+        unit_positions,
+        start,
+        target,
+        movement_type,
+        max_mp,
+        max_fuel,
+        interaction_min_range,
+        interaction_max_range,
+        player_id,
+        occupancy.clone(),
+        policy,
         cache,
     )
 }

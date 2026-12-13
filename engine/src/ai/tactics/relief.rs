@@ -80,9 +80,11 @@ fn site_relief(
     // 退避対象の収集・候補順・通常の退避先選択は両経路で共通。
     let is_extended_path = crate::ai::code_path::is_extended();
 
-    let map = world.get_resource::<Map>()?.clone();
-    let registry = world.get_resource::<MasterDataRegistry>()?.clone();
-    let production_positions = owned_production_positions(world, player_id, &map, &registry);
+    let production_positions = {
+        let map = world.get_resource::<Map>()?;
+        let registry = world.get_resource::<MasterDataRegistry>()?;
+        owned_production_positions(world, player_id, map, registry)
+    };
     if production_positions.is_empty() {
         return None;
     }
@@ -94,6 +96,31 @@ fn site_relief(
         include_active_missions,
         is_extended_path,
     )?;
+    // 生産施設上に退避可能な自軍部隊が1体も居なければ、全ユニット占有マップ構築や検索を行わずに終了する。
+    let has_candidate_on_facility = forming_groups.iter().any(|(group, _)| {
+        group.iter().any(|&entity| {
+            !skip_entities.contains(&entity)
+                && world
+                    .get::<Faction>(entity)
+                    .is_some_and(|faction| faction.0 == player_id)
+                && world.get::<HasMoved>(entity).is_some_and(|moved| !moved.0)
+                && world
+                    .get::<ActionCompleted>(entity)
+                    .is_some_and(|action| !action.0)
+                && world
+                    .get::<crate::components::Transporting>(entity)
+                    .is_none()
+                && world
+                    .get::<GridPosition>(entity)
+                    .is_some_and(|pos| production_positions.contains(&(pos.x, pos.y)))
+        })
+    });
+    if !has_candidate_on_facility {
+        return None;
+    }
+
+    let map = world.get_resource::<Map>()?;
+    let registry = world.get_resource::<MasterDataRegistry>()?;
     let (occupied, unit_positions) = collect_unit_occupancy(world);
 
     for (group, mission_target) in forming_groups {
@@ -113,8 +140,8 @@ fn site_relief(
                 &production_positions,
                 &occupied,
                 &unit_positions,
-                &map,
-                &registry,
+                map,
+                registry,
                 is_extended_path,
                 capture_on_arrival,
             ) {
@@ -127,23 +154,25 @@ fn site_relief(
 
 /// 自軍首都の生産圏内にある自軍生産施設の座標一覧を返す。
 fn owned_production_positions(
-    world: &mut World,
+    world: &World,
     player_id: PlayerId,
     map: &Map,
     registry: &MasterDataRegistry,
 ) -> HashSet<(usize, usize)> {
     let capital_positions: Vec<_> = world
-        .query::<(&GridPosition, &Property)>()
-        .iter(world)
-        .filter_map(|(position, property)| {
+        .iter_entities()
+        .filter_map(|entity| {
+            let position = entity.get::<GridPosition>()?;
+            let property = entity.get::<Property>()?;
             (property.owner_id == Some(player_id) && property.terrain == Terrain::Capital)
                 .then_some(*position)
         })
         .collect();
     world
-        .query::<(&GridPosition, &Property)>()
-        .iter(world)
-        .filter_map(|(position, property)| {
+        .iter_entities()
+        .filter_map(|entity| {
+            let position = entity.get::<GridPosition>()?;
+            let property = entity.get::<Property>()?;
             (property.owner_id == Some(player_id)
                 && registry.is_production_facility(property.terrain.as_str())
                 && crate::systems::production::is_within_production_range(

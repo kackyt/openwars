@@ -434,18 +434,16 @@ mod tests {
         let mut island2_tiles = HashSet::default();
         island2_tiles.insert(GridPosition { x: 10, y: 10 });
 
-        let island_map = IslandMap {
-            islands: vec![
-                Island {
-                    id: IslandId(0),
-                    tiles: island1_tiles,
-                },
-                Island {
-                    id: IslandId(1),
-                    tiles: island2_tiles,
-                },
-            ],
-        };
+        let island_map = IslandMap::from_islands(vec![
+            Island {
+                id: IslandId(0),
+                tiles: island1_tiles,
+            },
+            Island {
+                id: IslandId(1),
+                tiles: island2_tiles,
+            },
+        ]);
         world.insert_resource(island_map);
         world.insert_resource(crate::resources::MasterDataRegistry::load().unwrap());
 
@@ -518,18 +516,16 @@ mod tests {
         target_island_tiles.insert(GridPosition { x: 6, y: 5 });
         target_island_tiles.insert(GridPosition { x: 7, y: 5 }); // Target has 3 properties
 
-        let island_map = IslandMap {
-            islands: vec![
-                Island {
-                    id: IslandId(0),
-                    tiles: base_island_tiles,
-                },
-                Island {
-                    id: IslandId(1),
-                    tiles: target_island_tiles,
-                },
-            ],
-        };
+        let island_map = IslandMap::from_islands(vec![
+            Island {
+                id: IslandId(0),
+                tiles: base_island_tiles,
+            },
+            Island {
+                id: IslandId(1),
+                tiles: target_island_tiles,
+            },
+        ]);
         world.insert_resource(island_map);
         world.insert_resource(crate::resources::MasterDataRegistry::load().unwrap());
 
@@ -615,22 +611,20 @@ mod tests {
         let mut neutral_island_tiles = HashSet::default();
         neutral_island_tiles.insert(GridPosition { x: 5, y: 5 });
 
-        let island_map = IslandMap {
-            islands: vec![
-                Island {
-                    id: IslandId(0),
-                    tiles: base_island_tiles,
-                },
-                Island {
-                    id: IslandId(1),
-                    tiles: dangerous_island_tiles,
-                },
-                Island {
-                    id: IslandId(2),
-                    tiles: neutral_island_tiles,
-                },
-            ],
-        };
+        let island_map = IslandMap::from_islands(vec![
+            Island {
+                id: IslandId(0),
+                tiles: base_island_tiles,
+            },
+            Island {
+                id: IslandId(1),
+                tiles: dangerous_island_tiles,
+            },
+            Island {
+                id: IslandId(2),
+                tiles: neutral_island_tiles,
+            },
+        ]);
         world.insert_resource(island_map);
         world.insert_resource(crate::resources::MasterDataRegistry::load().unwrap());
 
@@ -714,18 +708,16 @@ mod tests {
         let mut dangerous_island_tiles = HashSet::default();
         dangerous_island_tiles.insert(GridPosition { x: 2, y: 2 });
 
-        let island_map = IslandMap {
-            islands: vec![
-                Island {
-                    id: IslandId(0),
-                    tiles: base_island_tiles,
-                },
-                Island {
-                    id: IslandId(1),
-                    tiles: dangerous_island_tiles,
-                },
-            ],
-        };
+        let island_map = IslandMap::from_islands(vec![
+            Island {
+                id: IslandId(0),
+                tiles: base_island_tiles,
+            },
+            Island {
+                id: IslandId(1),
+                tiles: dangerous_island_tiles,
+            },
+        ]);
         world.insert_resource(island_map);
         world.insert_resource(crate::resources::MasterDataRegistry::load().unwrap());
 
@@ -854,18 +846,16 @@ mod tests {
             .map(|y| GridPosition { x: 10, y })
             .collect::<HashSet<_>>();
 
-        world.insert_resource(IslandMap {
-            islands: vec![
-                Island {
-                    id: IslandId(0),
-                    tiles: base_island_tiles,
-                },
-                Island {
-                    id: IslandId(1),
-                    tiles: enemy_island_tiles,
-                },
-            ],
-        });
+        world.insert_resource(IslandMap::from_islands(vec![
+            Island {
+                id: IslandId(0),
+                tiles: base_island_tiles,
+            },
+            Island {
+                id: IslandId(1),
+                tiles: enemy_island_tiles,
+            },
+        ]));
         world.insert_resource(crate::resources::MasterDataRegistry::load().unwrap());
 
         // 自軍の生産拠点（島0）と、敵の生産拠点（島1）

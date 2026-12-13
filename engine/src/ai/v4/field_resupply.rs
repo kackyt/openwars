@@ -330,9 +330,32 @@ pub(crate) fn action_for(
     target: &BoardUnit,
 ) -> Option<(u32, AiCommand)> {
     let occupancy = board.occupancy();
+    action_for_with_occupancy(board, &occupancy, threat, truck, target)
+}
+
+/// 呼び出し側で構築済みの `occupancy` を使って補給経路と候補手を求める。
+pub(crate) fn action_for_with_occupancy(
+    board: &PlayerBoard,
+    occupancy: &HashMap<(usize, usize), OccupantInfo>,
+    threat: &ThreatMap<'_>,
+    truck: &BoardUnit,
+    target: &BoardUnit,
+) -> Option<(u32, AiCommand)> {
+    // 自力で動ける対象は今手番に隣接補給できるときのみ候補とする。
+    // どの passable 地形も移動コスト 1 以上のため、距離 max_movement + 1 超なら届かない。
+    if target.fuel != Some(0)
+        && board.map.distance(
+            truck.position.x,
+            truck.position.y,
+            target.position.x,
+            target.position.y,
+        ) > truck.stats.max_movement.saturating_add(1)
+    {
+        return None;
+    }
     let current = (truck.position.x, truck.position.y);
     let hp = truck.health.unwrap_or(0);
-    let safe = stop_costs(board, &occupancy, truck)
+    let safe = stop_costs(board, occupancy, truck)
         .into_iter()
         .filter_map(|(cell, _, step_fuel)| {
             let damage = threat.damage_hp(truck, cell);
@@ -365,7 +388,7 @@ pub(crate) fn action_for(
         return None;
     }
     let truck_fuel = truck.fuel.unwrap_or(truck.stats.max_fuel);
-    let costs = resupply_route_costs(board, &occupancy, truck, target);
+    let costs = resupply_route_costs(board, occupancy, truck, target);
     let (previous_cost, _) = costs.get(&current).copied()?;
     let (cell, remaining, _) = safe
         .into_iter()
@@ -480,7 +503,7 @@ pub(crate) fn decide_field_resupply(
             }) else {
                 continue;
             };
-            if action_for(&board, &threat, truck, target).is_some()
+            if action_for_with_occupancy(&board, &occupancy, &threat, truck, target).is_some()
                 && !targets.contains_key(&truck.entity)
                 && assigned_targets.insert(target.entity)
             {
@@ -506,7 +529,9 @@ pub(crate) fn decide_field_resupply(
                     && unit.entity != target.entity
                     && !targets.contains_key(&unit.entity)
             }) {
-                if let Some((arrival, _)) = action_for(&board, &threat, truck, target) {
+                if let Some((arrival, _)) =
+                    action_for_with_occupancy(&board, &occupancy, &threat, truck, target)
+                {
                     pairs.push((priority, arrival, target.entity, truck.entity));
                 }
             }
@@ -563,7 +588,7 @@ pub(crate) fn decide_field_resupply(
     pairs.into_iter().find_map(|(truck, target)| {
         let truck = board.units.iter().find(|unit| unit.entity == truck)?;
         let target = board.units.iter().find(|unit| unit.entity == target)?;
-        action_for(&board, &threat, truck, target).map(|(_, command)| {
+        action_for_with_occupancy(&board, &occupancy, &threat, truck, target).map(|(_, command)| {
             (
                 truck.entity,
                 ride_along_supply(&board, skip, truck.entity, command),
@@ -589,11 +614,49 @@ pub(crate) fn decide_field_resupply(
 ///
 /// 砲台は運搬が補給を決める（弾が尽きてから）ので、ここでは補給しない。自軍の生産施設の上には
 /// 止まらない（後続の生産を塞ぐ）。
+/// 燃料・HP があり未行動で配置済みの自軍補給輸送車（砲台運搬・補給兼用）が1両でも居るか。
+/// 全車が行動済みのステップで重い `carrier_roles` / `PlayerBoard::observe` を避けるために先に調べる。
+fn has_unacted_supply_carrier(world: &mut World, player: PlayerId, skip: &HashSet<Entity>) -> bool {
+    let mut query = world.query::<(
+        Entity,
+        &Faction,
+        &GridPosition,
+        &UnitStats,
+        Option<&Transporting>,
+        Option<&crate::components::CargoCapacity>,
+        &Health,
+        &Fuel,
+        &ActionCompleted,
+    )>();
+    query.iter(world).any(
+        |(entity, faction, position, stats, transporting, cargo, health, fuel, done)| {
+            faction.0 == player
+                && position.x < 9999
+                && transporting.is_none()
+                // 積載中は `carrier_roles` で必ず Loaded に入り、`decide_supply_standby` が除外する。
+                && cargo.is_none_or(|capacity| capacity.loaded.is_empty())
+                && is_artillery_carrier(stats)
+                && stats.can_supply
+                && !done.0
+                && fuel.current > 0
+                && health.current > 0
+                && !skip.contains(&entity)
+        },
+    )
+}
+
 pub(crate) fn decide_supply_standby(
     world: &mut World,
     player: PlayerId,
     skip: &HashSet<Entity>,
 ) -> Option<(Entity, AiCommand)> {
+    if !has_unacted_supply_carrier(world, player, skip) {
+        let turn = world
+            .get_resource::<MatchState>()
+            .map_or(0, |state| state.current_turn_number.0);
+        crate::ai::v4::artillery_ferry::ensure_gun_routes(world, player, turn);
+        return None;
+    }
     let artillery_roles = carrier_roles(world, player, skip);
     let board = PlayerBoard::observe(world, player);
     let idle_trucks = {
@@ -699,21 +762,33 @@ pub(crate) fn decide_supply_standby(
         let near_gun_stops = stops
             .iter()
             .filter(|(stop, _)| {
-                guns.is_empty()
-                    || boarding_cells.contains(stop)
-                    || calculate_reachable_tile_costs_and_fuel(
-                        map,
-                        &occupancy,
-                        *stop,
-                        truck.stats.movement_type,
-                        truck.stats.max_movement,
-                        truck.fuel.unwrap_or(truck.stats.max_fuel),
-                        player,
-                        truck.stats.unit_type,
-                        &board.registry,
-                    )
-                    .keys()
-                    .any(|cell| boarding_cells.contains(cell))
+                if guns.is_empty() {
+                    return true;
+                }
+                if boarding_cells.is_empty() {
+                    return false;
+                }
+                if boarding_cells.contains(stop) {
+                    return true;
+                }
+                if boarding_cells.iter().all(|&(bx, by)| {
+                    map.distance(stop.0, stop.1, bx, by) > truck.stats.max_movement
+                }) {
+                    return false;
+                }
+                calculate_reachable_tile_costs_and_fuel(
+                    map,
+                    &occupancy,
+                    *stop,
+                    truck.stats.movement_type,
+                    truck.stats.max_movement,
+                    truck.fuel.unwrap_or(truck.stats.max_fuel),
+                    player,
+                    truck.stats.unit_type,
+                    &board.registry,
+                )
+                .keys()
+                .any(|cell| boarding_cells.contains(cell))
             })
             .map(|(stop, _)| *stop)
             .collect::<HashSet<_>>();

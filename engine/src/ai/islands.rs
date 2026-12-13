@@ -11,12 +11,35 @@ pub struct Island {
     pub tiles: HashSet<GridPosition>,
 }
 
-#[derive(Debug, Clone, bevy_ecs::prelude::Resource)]
-pub struct IslandMap {
+/// マップ上の島一覧の実体。`IslandMap` が `Arc` で共有保持する。
+#[derive(Debug, Clone, Default)]
+pub struct IslandMapInner {
     pub islands: Vec<Island>,
 }
 
+/// マップ上の陸地クラスター一覧。`Arc` 共有により探索中の `clone()` を O(1) に抑える。
+#[derive(Debug, Clone, Default, bevy_ecs::prelude::Resource)]
+pub struct IslandMap(std::sync::Arc<IslandMapInner>);
+
+impl std::ops::Deref for IslandMap {
+    type Target = IslandMapInner;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for IslandMap {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        std::sync::Arc::make_mut(&mut self.0)
+    }
+}
+
 impl IslandMap {
+    /// 島リストから `IslandMap` を構築する。
+    pub fn from_islands(islands: Vec<Island>) -> Self {
+        Self(std::sync::Arc::new(IslandMapInner { islands }))
+    }
     /// マップ全体を走査し、海（Sea）以外の連続するマスを1つの「島」として認識する
     pub fn analyze(map: &Map) -> Self {
         let mut visited = vec![false; map.width * map.height];
@@ -65,7 +88,7 @@ impl IslandMap {
             }
         }
 
-        Self { islands }
+        Self::from_islands(islands)
     }
 
     /// 指定した座標が属する島を返す

@@ -315,6 +315,15 @@ fn indirect_first_enabled() -> bool {
 /// 通常経路のV4で、その場から撃てる間接部隊の1発を選ぶ。運搬が撃たせない砲台と、この手番に
 /// 補給を受けられる間接部隊（補給は未行動の部隊にしかできない）は撃ち手から外す。
 fn decide_indirect_first(world: &mut World, step: &TurnStep) -> Option<(Entity, AiCommand)> {
+    // 撃てる間接部隊が無い場合でも、手番の最初の砲台進軍路割当（GunRouteAssignment）の確定時刻を保つ。
+    crate::ai::v4::artillery_ferry::ensure_gun_routes(world, step.player_id, step.turn);
+    if !crate::ai::v4::capture_completion::has_available_indirect_shot_candidate(
+        world,
+        step.player_id,
+        &step.acted,
+    ) {
+        return None;
+    }
     let mut skip = step.acted.clone();
     skip.extend(crate::ai::v4::artillery_ferry::indirect_fire_holds(
         world,

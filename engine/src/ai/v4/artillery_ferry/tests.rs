@@ -2108,3 +2108,148 @@ fn gun_out_of_range_of_the_defended_key_point_is_carried_to_the_front() {
     let decision = decide(&mut world);
     assert!(boards(&decision, gun), "{decision:?}");
 }
+
+#[test]
+fn multi_source_own_costs_matches_per_unit_dijkstra_across_zoc_and_profiles() {
+    let world = naval_world(&[
+        "..........",
+        "..^^~..=..",
+        "..........",
+        "..=..^^...",
+        "..........",
+    ]);
+    let map = world.resource::<Map>().clone();
+    let registry = world.resource::<MasterDataRegistry>().clone();
+    let mut enemy_cells = HashMap::default();
+    // 敵ユニットと敵 ZOC（(3,0) に敵戦車 → 自軍部隊 (2,0) は ZOC 内スタートになる）
+    enemy_cells.insert(
+        (3, 0),
+        OccupantInfo {
+            player_id: PlayerId(2),
+            is_transport: false,
+            unit_type: UnitType::Tank,
+            loadable_types: Vec::new(),
+            free_slots: 0,
+        },
+    );
+    enemy_cells.insert(
+        (7, 2),
+        OccupantInfo {
+            player_id: PlayerId(2),
+            is_transport: false,
+            unit_type: UnitType::Infantry,
+            loadable_types: Vec::new(),
+            free_slots: 0,
+        },
+    );
+    let starts = vec![(2, 0), (0, 4), (5, 2)];
+    for movement_type in [MovementType::Infantry, MovementType::Tank] {
+        let multi = foot_plan::multi_source_own_costs(
+            &map,
+            &enemy_cells,
+            &starts,
+            movement_type,
+            PlayerId(1),
+            &registry,
+        );
+        let mut expected: HashMap<(usize, usize), u32> = HashMap::default();
+        for &start in &starts {
+            let single = calculate_reachable_tile_costs(
+                &map,
+                &enemy_cells,
+                start,
+                movement_type,
+                u32::MAX / 2,
+                u32::MAX,
+                PlayerId(1),
+                UnitType::Tank,
+                &registry,
+            );
+            for (cell, cost) in single {
+                let entry = expected.entry(cell).or_insert(u32::MAX);
+                *entry = (*entry).min(cost);
+            }
+        }
+        assert_eq!(multi, expected, "movement_type={movement_type:?}");
+    }
+}
+
+#[test]
+fn terrain_cost_cache_shares_results_and_invalidates_on_map_change() {
+    let mut world = naval_world(&["........", "........"]);
+    let registry = world.resource::<MasterDataRegistry>().clone();
+    let mut cache = foot_plan::FerryTerrainCostCache::default();
+    let first = {
+        let map = world.resource::<Map>();
+        cache.get_or_compute(
+            map,
+            &registry,
+            PlayerId(1),
+            (0, 0),
+            MovementType::ArmoredCar,
+            UnitType::SupplyTruck,
+        )
+    };
+    let cached = {
+        let map = world.resource::<Map>();
+        cache.get_or_compute(
+            map,
+            &registry,
+            PlayerId(1),
+            (0, 0),
+            MovementType::ArmoredCar,
+            UnitType::SupplyTruck,
+        )
+    };
+    assert!(std::sync::Arc::ptr_eq(&first, &cached));
+    // マップの地形が変化したらキャッシュを破棄して再計算する。
+    world
+        .resource_mut::<Map>()
+        .set_terrain(3, 0, Terrain::Mountain)
+        .unwrap();
+    let updated = {
+        let map = world.resource::<Map>();
+        cache.get_or_compute(
+            map,
+            &registry,
+            PlayerId(1),
+            (0, 0),
+            MovementType::ArmoredCar,
+            UnitType::SupplyTruck,
+        )
+    };
+    assert!(!std::sync::Arc::ptr_eq(&first, &updated));
+    assert!(updated[&(3, 0)] > first[&(3, 0)]);
+}
+
+#[test]
+fn indirect_first_fast_guard_preserves_gun_route_assignment_and_detects_shots() {
+    let mut world = line_world();
+    spawn(&mut world, 1, UnitType::SupplyTruck, 13, 0);
+    let gun = spawn(&mut world, 1, UnitType::Artillery, 12, 0);
+    // 最初は射程外（距離 10）なので候補無し、かつ GunRouteAssignment はその手番で初期化される。
+    let foe = spawn(&mut world, 2, UnitType::HeavySpGun, 2, 0);
+    ensure_gun_routes(&mut world, PlayerId(1), 1);
+    assert!(
+        world
+            .get_resource::<GunRouteAssignment>()
+            .and_then(|m| m.by_player.get(&PlayerId(1)))
+            .is_some_and(|r| r.seen.contains(&gun) && r.turn == 1)
+    );
+    assert!(
+        !crate::ai::v4::capture_completion::has_available_indirect_shot_candidate(
+            &world,
+            PlayerId(1),
+            &HashSet::default(),
+        )
+    );
+    // 敵を射程内（距離 4）へ移すと候補ありと判定される。
+    *world.get_mut::<GridPosition>(foe).unwrap() = GridPosition { x: 8, y: 0 };
+    assert!(
+        crate::ai::v4::capture_completion::has_available_indirect_shot_candidate(
+            &world,
+            PlayerId(1),
+            &HashSet::default(),
+        )
+    );
+}

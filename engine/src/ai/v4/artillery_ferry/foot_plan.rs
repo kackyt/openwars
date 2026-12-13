@@ -49,10 +49,78 @@ use crate::ai::command::AiCommand;
 use crate::ai::context::board::BoardUnit;
 use crate::collections::{HashMap, HashSet};
 use crate::components::{GridPosition, PlayerId};
-use crate::resources::{Terrain, UnitType};
-use crate::systems::movement::calculate_reachable_tile_costs;
+use crate::resources::{Map, MovementType, Terrain, UnitType, master_data::MasterDataRegistry};
+use crate::systems::movement::{
+    OccupantInfo, calculate_reachable_tile_costs, get_valid_movement_cost, is_enemy_zoc,
+};
 use bevy_ecs::prelude::*;
 use std::cmp::Reverse;
+use std::collections::BinaryHeap;
+use std::hash::{Hash, Hasher};
+use std::sync::Arc;
+
+/// 地形のみ（部隊占有なし）で求めた移動コスト表のキャッシュキー。
+type TerrainCostKey = (PlayerId, Cell, MovementType, UnitType);
+
+/// 地形とマップ寸法は対局中に不変なため、部隊占有なしの全マップ移動コスト表（首都コスト・方面帯コスト・
+/// 迎撃要衝計算用の到達コスト）をキャッシュして手番内・手番間の重複 Dijkstra 計算を省く。
+#[derive(Resource, Default)]
+pub(crate) struct FerryTerrainCostCache {
+    map_signature: (usize, usize, u8, u64),
+    by_origin: HashMap<TerrainCostKey, Arc<HashMap<Cell, u32>>>,
+}
+
+impl FerryTerrainCostCache {
+    /// マップの寸法・トポロジ・地形配列の指紋を計算し、変更があればキャッシュを破棄する。
+    fn sync_map(&mut self, map: &Map) {
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        for terrain in &map.tiles {
+            (*terrain as u8).hash(&mut hasher);
+        }
+        let topology_id = match map.topology {
+            crate::resources::grid::GridTopology::Square => 0_u8,
+            crate::resources::grid::GridTopology::Hex => 1_u8,
+        };
+        let sig = (map.width, map.height, topology_id, hasher.finish());
+        if self.map_signature != sig {
+            self.map_signature = sig;
+            self.by_origin.clear();
+        }
+    }
+
+    /// 占有なしの全マップ移動コスト表をキャッシュから取得（未登録なら計算して登録）する。
+    pub(super) fn get_or_compute(
+        &mut self,
+        map: &Map,
+        registry: &MasterDataRegistry,
+        player: PlayerId,
+        origin: Cell,
+        movement_type: MovementType,
+        unit_type: UnitType,
+    ) -> Arc<HashMap<Cell, u32>> {
+        self.sync_map(map);
+        let key = (player, origin, movement_type, unit_type);
+        if let Some(cached) = self.by_origin.get(&key) {
+            return Arc::clone(cached);
+        }
+        let computed: HashMap<Cell, u32> = calculate_reachable_tile_costs(
+            map,
+            &HashMap::default(),
+            origin,
+            movement_type,
+            u32::MAX / 2,
+            u32::MAX,
+            player,
+            unit_type,
+            registry,
+        )
+        .into_iter()
+        .collect();
+        let arc = Arc::new(computed);
+        self.by_origin.insert(key, Arc::clone(&arc));
+        arc
+    }
+}
 
 /// 降ろす所と、計画上の前衛との距離の上限（マス）。人間の降ろし先は前衛から 1〜2 マス。
 pub(super) const FRONT_SCREEN_DISTANCE: u32 = 2;
@@ -209,34 +277,33 @@ pub(super) fn is_final_pass(world: &World, player_id: PlayerId, turn: u32) -> bo
 }
 
 /// 敵の首都から各マスへの、補給輸送車の移動コスト（部隊は無視）。「前」の物差し。
-pub(super) fn capital_costs(board: &crate::ai::context::board::PlayerBoard) -> HashMap<Cell, u32> {
+/// 地形キャッシュを使って対局中に同じマップ・同じ輸送車型では 1 回だけ求める。
+pub(super) fn capital_costs_cached(
+    cache: &mut FerryTerrainCostCache,
+    board: &crate::ai::context::board::PlayerBoard,
+) -> Arc<HashMap<Cell, u32>> {
     let Some(carrier) = board
         .units
         .iter()
         .find(|unit| unit.owner == board.player && is_artillery_carrier(&unit.stats))
     else {
-        return HashMap::default();
+        return Arc::default();
     };
     let Some(capital) = board.properties.iter().find(|property| {
         property.terrain == Terrain::Capital
             && property.owner.is_some()
             && property.owner != Some(board.player)
     }) else {
-        return HashMap::default();
+        return Arc::default();
     };
-    calculate_reachable_tile_costs(
+    cache.get_or_compute(
         &board.map,
-        &HashMap::default(),
+        &board.registry,
+        board.player,
         (capital.position.x, capital.position.y),
         carrier.stats.movement_type,
-        u32::MAX / 2,
-        u32::MAX,
-        board.player,
         carrier.stats.unit_type,
-        &board.registry,
     )
-    .into_iter()
-    .collect()
 }
 
 /// 行き先の候補。
@@ -316,23 +383,18 @@ impl ArtilleryFerry<'_> {
     }
 
     /// あるマスから各マスへの、補給輸送車の移動コスト（部隊は無視）。輸送車が居なければ空。
-    fn costs_from(&self, start: Cell) -> HashMap<Cell, u32> {
+    fn costs_from(&self, start: Cell) -> Arc<HashMap<Cell, u32>> {
         let Some(carrier) = self.own().find(|unit| is_artillery_carrier(&unit.stats)) else {
-            return HashMap::default();
+            return Arc::default();
         };
-        calculate_reachable_tile_costs(
+        self.terrain_cache.borrow_mut().get_or_compute(
             &self.board.map,
-            &HashMap::default(),
+            &self.board.registry,
+            self.board.player,
             start,
             carrier.stats.movement_type,
-            u32::MAX / 2,
-            u32::MAX,
-            self.board.player,
             carrier.stats.unit_type,
-            &self.board.registry,
         )
-        .into_iter()
-        .collect()
     }
 
     /// 前線ができる前（方面の帯に前衛が居ない）の行き先: 迎え撃つ要衝（方面の帯の中）。帯の中に
@@ -1189,40 +1251,130 @@ impl ArtilleryFerry<'_> {
             },
         })
     }
+}
 
-    /// 迎え撃つ要衝（前線ができる前の行き先）。`rollout.py` の `model_target` と同じ:
-    /// 輸送車が行けるマスのうち、
-    /// - 橋から 2 マス以内か、拠点（都市・工場・首都）の隣で、
-    /// - 敵がこちらの首都へ向かう最短の道の上か、その隣にあり、
-    /// - 自軍の直接攻撃部隊が敵より遅れずに着ける
-    ///
-    /// マスを、拠点の上を先に、自軍の首都から遠い（前の）順、輸送車から近い順に選ぶ。
-    pub(super) fn intercept_site(&self, carrier: &BoardUnit, gun: &BoardUnit) -> Option<Cell> {
+/// `intercept_site` が全輸送車・全呼出内で共有する迎撃要衝計算の結果。
+pub(super) struct InterceptShared {
+    own_capital: Cell,
+    /// 橋の 2 マス以内または拠点の 1 マス以内で、敵進軍路上（またはその隣）にあり、
+    /// 自軍直接攻撃部隊が敵より遅れずに着ける候補マスの集合。
+    eligible: HashSet<Cell>,
+}
+
+/// 同じ移動種別を持つ複数の自軍部隊からの最小移動コスト（敵マスの位置と ZOC を含む）を、
+/// 多点始発 Dijkstra 1 回で求める。各部隊ごとに `calculate_reachable_tile_costs(..., u32::MAX / 2, u32::MAX, ...)`
+/// を呼んで最小値を取るのと数学的に同値（すべての有効地形コスト >= 1 のため、`cost == 0` は始点のみ）。
+pub(super) fn multi_source_own_costs(
+    map: &Map,
+    enemy_cells: &HashMap<Cell, OccupantInfo>,
+    starts: &[Cell],
+    movement_type: MovementType,
+    player_id: PlayerId,
+    registry: &MasterDataRegistry,
+) -> HashMap<Cell, u32> {
+    if starts.is_empty() {
+        return HashMap::default();
+    }
+    #[derive(Copy, Clone, Eq, PartialEq)]
+    struct State {
+        cost: u32,
+        position: Cell,
+    }
+    impl Ord for State {
+        fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+            other
+                .cost
+                .cmp(&self.cost)
+                .then_with(|| self.position.cmp(&other.position))
+        }
+    }
+    impl PartialOrd for State {
+        fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+            Some(self.cmp(other))
+        }
+    }
+
+    let max_mp = u32::MAX / 2;
+    let mut heap = BinaryHeap::new();
+    let mut min_cost: HashMap<Cell, u32> = HashMap::default();
+    for &start in starts {
+        if min_cost.insert(start, 0).is_none() {
+            heap.push(State {
+                cost: 0,
+                position: start,
+            });
+        }
+    }
+
+    while let Some(State { cost, position }) = heap.pop() {
+        if min_cost.get(&position).is_some_and(|&c| cost > c) {
+            continue;
+        }
+        // `cost == 0` は自軍部隊の開始位置そのものなので、敵 ZOC に接していても 1 歩目を出せる。
+        // `cost > 0` は途中経過（`position != start` 相当）なので敵 ZOC・敵占有マスで拡張を止める。
+        if cost > 0 && is_enemy_zoc(map, enemy_cells, player_id, position.0, position.1) {
+            continue;
+        }
+        if cost > 0 && enemy_cells.contains_key(&position) {
+            continue;
+        }
+        for (nx, ny) in map.get_adjacent(position.0, position.1) {
+            if enemy_cells.contains_key(&(nx, ny)) {
+                continue;
+            }
+            let Some(terrain_cost) = map
+                .get_terrain(nx, ny)
+                .and_then(|t| get_valid_movement_cost(registry, movement_type, t))
+            else {
+                continue;
+            };
+            debug_assert!(terrain_cost >= 1);
+            let next_cost = cost + terrain_cost;
+            if next_cost <= max_mp && min_cost.get(&(nx, ny)).is_none_or(|&c| next_cost < c) {
+                min_cost.insert((nx, ny), next_cost);
+                heap.push(State {
+                    cost: next_cost,
+                    position: (nx, ny),
+                });
+            }
+        }
+    }
+    min_cost
+}
+
+impl ArtilleryFerry<'_> {
+    /// `intercept_site` 用の輸送車非依存データ（敵進軍路・敵味方到着手番・迎撃候補集合）を 1 回だけ構築する。
+    fn build_intercept_shared(&self) -> Option<InterceptShared> {
         let map = &self.board.map;
         let own_capital = self.board.properties.iter().find(|property| {
             property.terrain == Terrain::Capital && property.owner == Some(self.board.player)
         })?;
         let own_capital = Self::cell(own_capital.position);
-        let reach_from = |start: Cell, unit: &BoardUnit, occupancy: &HashMap<Cell, _>| {
-            calculate_reachable_tile_costs(
-                map,
-                occupancy,
-                start,
-                unit.stats.movement_type,
-                u32::MAX / 2,
-                u32::MAX,
-                unit.owner,
-                unit.stats.unit_type,
-                &self.board.registry,
-            )
-        };
         let empty = HashMap::default();
         // 敵の進む道（首都への最短の道の上のマス）と、敵が着くまでの手番。
         let mut flow = HashSet::<Cell>::default();
         let mut enemy_turns = HashMap::<Cell, u32>::default();
+        // `own_capital` からの逆算コストは地形専用キャッシュで敵兵種ごとに共有する。
         for enemy in self.enemies() {
-            let from_enemy = reach_from(Self::cell(enemy.position), enemy, &empty);
-            let to_capital = reach_from(own_capital, enemy, &empty);
+            let from_enemy = calculate_reachable_tile_costs(
+                map,
+                &empty,
+                Self::cell(enemy.position),
+                enemy.stats.movement_type,
+                u32::MAX / 2,
+                u32::MAX,
+                enemy.owner,
+                enemy.stats.unit_type,
+                &self.board.registry,
+            );
+            let to_capital = self.terrain_cache.borrow_mut().get_or_compute(
+                map,
+                &self.board.registry,
+                enemy.owner,
+                own_capital,
+                enemy.stats.movement_type,
+                enemy.stats.unit_type,
+            );
             let total = from_enemy.get(&own_capital).copied();
             let movement = enemy.stats.max_movement.max(1);
             for (cell, cost) in &from_enemy {
@@ -1236,29 +1388,35 @@ impl ArtilleryFerry<'_> {
                 }
             }
         }
-        // 自軍の直接攻撃部隊が着くまでの手番（敵のマスは通れない）。
+        // 自軍の直接攻撃部隊が着くまでの手番（敵のマスは通れない）。移動種別＋移動力ごとに多点始発で一括計算する。
         let enemy_cells = self
             .occupancy
             .iter()
             .filter(|(_, info)| info.player_id != self.board.player)
             .map(|(cell, info)| (*cell, info.clone()))
             .collect::<HashMap<_, _>>();
-        let mut own_turns = HashMap::<Cell, u32>::default();
+        let mut own_starts_by_profile: HashMap<(MovementType, u32), Vec<Cell>> = HashMap::default();
         for unit in self.own().filter(|unit| Self::direct_combat(unit)) {
-            let movement = unit.stats.max_movement.max(1);
-            for (cell, cost) in reach_from(Self::cell(unit.position), unit, &enemy_cells) {
+            own_starts_by_profile
+                .entry((unit.stats.movement_type, unit.stats.max_movement.max(1)))
+                .or_default()
+                .push(Self::cell(unit.position));
+        }
+        let mut own_turns = HashMap::<Cell, u32>::default();
+        for ((movement_type, movement), starts) in own_starts_by_profile {
+            let costs = multi_source_own_costs(
+                map,
+                &enemy_cells,
+                &starts,
+                movement_type,
+                self.board.player,
+                &self.board.registry,
+            );
+            for (cell, cost) in costs {
                 let entry = own_turns.entry(cell).or_insert(u32::MAX);
                 *entry = (*entry).min(cost.div_ceil(movement));
             }
         }
-        let own_capital_costs = reach_from(own_capital, carrier, &empty);
-        let from_carrier = reach_from(Self::cell(carrier.position), carrier, &empty);
-        let property_terrain = |cell: Cell| {
-            matches!(
-                map.get_terrain(cell.0, cell.1),
-                Some(Terrain::City | Terrain::Factory | Terrain::Capital)
-            )
-        };
         let bridges = (0..map.height)
             .flat_map(|y| (0..map.width).map(move |x| (x, y)))
             .filter(|(x, y)| map.get_terrain(*x, *y) == Some(Terrain::Bridge))
@@ -1273,27 +1431,80 @@ impl ArtilleryFerry<'_> {
             x: cell.0,
             y: cell.1,
         };
-        from_carrier
-            .iter()
-            .filter(|(cell, _)| self.passable(&gun.stats, **cell) && self.in_route_band(**cell))
-            .filter(|(cell, _)| {
+        // `flow` またはその隣接マスだけを走査して迎撃要衝の基本条件を満たすマス集合を作る。
+        let mut near_flow = HashSet::<Cell>::default();
+        for &cell in &flow {
+            near_flow.insert(cell);
+            for neighbor in map.get_adjacent(cell.0, cell.1) {
+                near_flow.insert(neighbor);
+            }
+        }
+        let eligible = near_flow
+            .into_iter()
+            .filter(|cell| {
                 bridges
                     .iter()
-                    .any(|bridge| self.distance(**cell, at(*bridge)) <= 2)
+                    .any(|bridge| self.distance(*cell, at(*bridge)) <= 2)
                     || properties
                         .iter()
-                        .any(|property| self.distance(**cell, at(*property)) <= 1)
+                        .any(|property| self.distance(*cell, at(*property)) <= 1)
             })
-            .filter(|(cell, _)| {
-                flow.contains(cell)
-                    || map
-                        .get_adjacent(cell.0, cell.1)
-                        .iter()
-                        .any(|neighbor| flow.contains(neighbor))
-            })
-            .filter(|(cell, _)| {
+            .filter(|cell| {
                 own_turns.get(cell).copied().unwrap_or(u32::MAX)
                     <= enemy_turns.get(cell).copied().unwrap_or(u32::MAX)
+            })
+            .collect();
+        Some(InterceptShared {
+            own_capital,
+            eligible,
+        })
+    }
+
+    /// 迎え撃つ要衝（前線ができる前の行き先）。`rollout.py` の `model_target` と同じ:
+    /// 輸送車が行けるマスのうち、
+    /// - 橋から 2 マス以内か、拠点（都市・工場・首都）の隣で、
+    /// - 敵がこちらの首都へ向かう最短の道の上か、その隣にあり、
+    /// - 自軍の直接攻撃部隊が敵より遅れずに着ける
+    ///
+    /// マスを、拠点の上を先に、自軍の首都から遠い（前の）順、輸送車から近い順に選ぶ。
+    pub(super) fn intercept_site(&self, carrier: &BoardUnit, gun: &BoardUnit) -> Option<Cell> {
+        let shared = self
+            .intercept_shared
+            .get_or_init(|| self.build_intercept_shared())
+            .as_ref()?;
+        let map = &self.board.map;
+        let empty = HashMap::default();
+        let own_capital_costs = self.terrain_cache.borrow_mut().get_or_compute(
+            map,
+            &self.board.registry,
+            carrier.owner,
+            shared.own_capital,
+            carrier.stats.movement_type,
+            carrier.stats.unit_type,
+        );
+        let from_carrier = calculate_reachable_tile_costs(
+            map,
+            &empty,
+            Self::cell(carrier.position),
+            carrier.stats.movement_type,
+            u32::MAX / 2,
+            u32::MAX,
+            carrier.owner,
+            carrier.stats.unit_type,
+            &self.board.registry,
+        );
+        let property_terrain = |cell: Cell| {
+            matches!(
+                map.get_terrain(cell.0, cell.1),
+                Some(Terrain::City | Terrain::Factory | Terrain::Capital)
+            )
+        };
+        from_carrier
+            .iter()
+            .filter(|(cell, _)| {
+                shared.eligible.contains(cell)
+                    && self.passable(&gun.stats, **cell)
+                    && self.in_route_band(**cell)
             })
             .max_by_key(|(cell, cost)| {
                 (

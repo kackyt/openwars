@@ -6,6 +6,38 @@
 
 **状態**: 実験実装・map_20 の比較まで完了。汎用化と他マップの退行検証は未完了。直前の基準コミットは `ce612a8`。本書を含む今回の実装は、このファイルと同じコミットに収録。
 
+## 【最新】思考時間の最適化（挙動不変）の進捗
+
+**目的**: `main`(`e478497`) に対する V4 の思考時間退行（例: map_47先攻 1,472→8,093ms）を、行動履歴ハッシュ完全一致のまま解消する。
+
+### Pass 1（実装・同値性検証済み）
+- `FerryTerrainCostCache` / `InterceptShared` / `ensure_gun_routes`、`capture_completion.rs`・`turn.rs::decide_indirect_first` の早期脱出、`has_unacted_supply_carrier`、`gun_guard.rs` の遅延・上限付き `GuardView::build`、`relief.rs` の clone 削減。
+- Gate A1: map_17 先攻 seed1–4 のハッシュ一致（`32bdf3bd`/`ed26b446`/`90833938`/`28578621`）、平均思考 約0.8–1.0s→0.3–0.5s。
+- Gate A2: map_47 後攻20T `fff56bc4` 一致、map_20 seed1 両順 `2ead1592`/`e8e1db94` 一致（先攻 1971→915ms、後攻 2041→960ms）。
+- map_47 先攻30T `cd1539df`、ただし平均思考は 2774ms（最大 6382ms）と未解消。
+
+### Pass 2（実装済み・**同値性と速度は未検証**）
+- `MasterDataRegistry`/`DamageChart`/`IslandMap` を `Arc` 化（`load()` は `OnceLock` キャッシュ）。clone が支配的だったため。
+- `turn_distance.rs`: `NormalizedOccupancy`（事前ハッシュ）、`calculate_action_distance_to_range_prepared`。`objective_allocation.rs` に `OccupiedBoard{raw,norm}`。
+- `tactical.rs`: `WeaponFast` ビットマスク、射程1近傍・敵リストの高速経路（`probe.is_none()` のみ）。
+- `field_resupply.rs`/`artillery_ferry.rs`: `action_for_with_occupancy`（距離事前判定）、`near_gun_stops` 枝刈り。
+- `eval.rs`: `cached_prop_turn_map` 共有、枝刈り（`capture_eta` は `#[cfg(test)]`）。
+- `cargo fmt` / `clippy -D warnings` / `cargo test` は通過。
+- **注意**: `calculate_action_distance_with_policy` の `firing_positions` は `HashSet`。反復順が同点解消に効くので `Vec` に変えない。
+
+### 残作業
+1. `cargo build --release -p mcp-server` → Gate A を再実行（上記ハッシュと一致必須。map_47先攻30Tの平均思考が 2774ms から大きく下がること）。
+2. 不一致なら疑う順: `tactical.rs` 高速経路 → `action_for_with_occupancy` の距離枝刈り → `eval.rs` 枝刈り。
+3. main と 128局スイープ（map_17/20/22/25/35/39/44/47、seed1–4、先後、`--jobs 2`）で結果同値と思考時間を比較。
+```
+python scripts/run_matchup_sweep.py --variant main=BIN --variant branch=BIN --env branch:OPENWARS_V4_FRONT_FORCE=1 --env branch:OPENWARS_FERRY_FOOT_PLAN=1 --map … --seeds 1,2,3,4 --p1 V4 --p2 V200 --player-order both --max-turns 50 --grid-type hex --jobs 2 --out-dir …
+```
+
+### 成績改善案（根拠は調査済み）
+1. map_17 退行: `pick_core_direct`（`front_force.rs:363`）が最早到達のみ採用。Recon は山(コスト6)を越え Tank は通行不可(99)のため Tank/MdTank が除外され、seed2 で 99,678G が未使用。
+2. map_17/47 後攻: `saves_for_gun` が収入不足で生産を止める。無護衛の降ろしが54%、取り残された砲が `idle_gun_count>0` を保ち増援を固定。
+3. map_20/47 先攻: 残り施設の半分で歩兵を買い（`front_force.rs:852`）131–141体に肥大。人間は計109体で稼働32–36体。`sweep`（`force_demand.rs:2065`）は `posture.is_some()` で無効、`ROUTE_BAND_DETOUR=3` が砲を単一回廊へ集める。
+
 ## 目的とユーザーの判断基準
 
 砲台と前衛を**最初から一組として計画**し、砲台の到着時に前衛が実際に前に出ている状態にする。危険になってから前衛を買うのでは遅い。序盤は資金の制約から軽歩兵・装甲車を主体にし、中戦車を前提にしない。経路は一致しなくてよい。既存部隊が足りれば再利用し、副方面の守備を崩さない。購入リストの人間への一致や資金端数による偶然ではなく、必要な編成と派遣を判断して出力するAIが成果。

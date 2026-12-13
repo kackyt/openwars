@@ -302,9 +302,10 @@ pub(crate) fn indirect_fire_holds(
         ferry
             .own()
             .filter(|unit| {
-                (is_ferried_gun(&unit.stats)
-                    && (ferry.leaves_zone(unit) || ferry.ferry_outweighs_fire(unit)))
-                    || ferry.awaits_supply_before_firing(unit)
+                ferry.can_act(unit)
+                    && ((is_ferried_gun(&unit.stats)
+                        && (ferry.leaves_zone(unit) || ferry.ferry_outweighs_fire(unit)))
+                        || ferry.awaits_supply_before_firing(unit))
             })
             .map(|unit| unit.entity)
             .collect()
@@ -374,12 +375,16 @@ fn with_ferry<R>(
     let occupancy = board.occupancy();
     let threat = ThreatMap::new(&board, &chart, &occupancy, player_id);
     let committed_resupply = crate::ai::v4::field_resupply::committed_assignments(world, player_id);
+    // 地形のみ移動コスト表の永続キャッシュを一時的に借り、判断が終わったら World に戻す。
+    let mut terrain_cache = world
+        .remove_resource::<foot_plan::FerryTerrainCostCache>()
+        .unwrap_or_default();
     // 前衛の足元を行き先にする運搬（既定は無効）の、敵の首都までのコストと持ち越した行き先。
     let foot_plan = foot_plan::foot_plan_enabled(world);
     let capital_costs = if foot_plan {
-        foot_plan::capital_costs(&board)
+        foot_plan::capital_costs_cached(&mut terrain_cache, &board)
     } else {
-        HashMap::default()
+        std::sync::Arc::default()
     };
     let foot_plans = world
         .get_resource::<FerryFootPlans>()
@@ -437,16 +442,20 @@ fn with_ferry<R>(
         foot_plan,
         front: OnceCell::new(),
         intercept: RefCell::new(HashMap::default()),
+        terrain_cache: RefCell::new(terrain_cache),
+        intercept_shared: OnceCell::new(),
     };
     let result = f(&ferry);
+    let ArtilleryFerry {
+        foot_plans,
+        route_anchor,
+        deferred,
+        reserved_sites,
+        terrain_cache,
+        ..
+    } = ferry;
+    world.insert_resource(terrain_cache.into_inner());
     if persist && foot_plan {
-        let ArtilleryFerry {
-            foot_plans,
-            route_anchor,
-            deferred,
-            reserved_sites,
-            ..
-        } = ferry;
         let mut stored = world.get_resource_or_insert_with(FerryFootPlans::default);
         stored.plans.insert(player_id, foot_plans.into_inner());
         if let Some(anchor) = route_anchor.get() {
@@ -546,6 +555,17 @@ fn own_guns(world: &mut World, player: PlayerId) -> Vec<(Entity, UnitStats, Grid
     guns
 }
 
+/// 手番 `turn` の砲台進軍路割当（`GunRouteAssignment`）が未確定なら確定する。既に確定済みなら何もしない。
+pub(crate) fn ensure_gun_routes(world: &mut World, player: PlayerId, turn: u32) {
+    let already_set = world
+        .get_resource::<GunRouteAssignment>()
+        .and_then(|memory| memory.by_player.get(&player))
+        .is_some_and(|routes| routes.turn == turn);
+    if !already_set {
+        let _ = update_gun_routes(world, player, turn);
+    }
+}
+
 /// 攻める進軍路（配分案の守りでない作戦）へ、新しく作った砲台を割り当てる。手番の最初に
 /// 一度だけ決める。砲台を何基買うかは生産計画（RollingPlan）が決め、ここでは数を固定しない。
 ///
@@ -560,13 +580,17 @@ fn update_gun_routes(
     player: PlayerId,
     turn: u32,
 ) -> HashMap<Entity, GridPosition> {
+    if let Some(routes) = world
+        .get_resource::<GunRouteAssignment>()
+        .and_then(|memory| memory.by_player.get(&player))
+        .filter(|routes| routes.turn == turn)
+    {
+        return routes.routes.clone();
+    }
     let previous = world
         .get_resource::<GunRouteAssignment>()
         .and_then(|memory| memory.by_player.get(&player))
         .cloned();
-    if let Some(routes) = previous.as_ref().filter(|routes| routes.turn == turn) {
-        return routes.routes.clone();
-    }
     let orders = world
         .get_resource::<crate::ai::v4::capital_route::force_demand::RoutePostureMemory>()
         .and_then(|memory| memory.by_player.get(&player))
@@ -898,7 +922,7 @@ struct ArtilleryFerry<'a> {
     /// （迂回 `ROUTE_BAND_DETOUR` 以内）の前衛と行き先だけを使う。
     route_anchor: std::cell::Cell<Option<Cell>>,
     /// 方面の起点から各マスへの輸送車の移動コスト（部隊は無視。要るときに 1 回だけ求める）。
-    band_costs: OnceCell<HashMap<Cell, u32>>,
+    band_costs: OnceCell<std::sync::Arc<HashMap<Cell, u32>>>,
     /// 方面の帯で前衛と行き先を絞るか（`OPENWARS_FERRY_ROUTE_BAND`、既定は有効）。
     route_band: bool,
     /// 進軍路の配分案の守りの要衝。
@@ -917,6 +941,10 @@ struct ArtilleryFerry<'a> {
     front: OnceCell<Vec<Cell>>,
     /// 前線ができる前の受け持ち（輸送車ごとの迎え撃つ要衝。判断ごとに 1 回だけ求める）。
     intercept: RefCell<HashMap<Entity, Option<Cell>>>,
+    /// 地形のみの全マップ移動コストキャッシュ（`World` から借りて判断後に戻す）。
+    terrain_cache: RefCell<foot_plan::FerryTerrainCostCache>,
+    /// 迎撃要衝計算で輸送車間・呼出内で共有するデータ。
+    intercept_shared: OnceCell<Option<foot_plan::InterceptShared>>,
 }
 
 impl ArtilleryFerry<'_> {
@@ -2454,8 +2482,14 @@ impl ArtilleryFerry<'_> {
             }) else {
                 continue;
             };
-            if crate::ai::v4::field_resupply::action_for(self.board, self.threat, truck, target)
-                .is_some()
+            if crate::ai::v4::field_resupply::action_for_with_occupancy(
+                self.board,
+                self.occupancy,
+                self.threat,
+                truck,
+                target,
+            )
+            .is_some()
                 && !reserved_for_resupply.contains(&truck.entity)
                 && covered_targets.insert(target.entity)
             {
@@ -2481,12 +2515,15 @@ impl ArtilleryFerry<'_> {
                         if target.entity == truck.entity {
                             continue;
                         }
-                        if let Some((resupply_turns, _)) = crate::ai::v4::field_resupply::action_for(
-                            self.board,
-                            self.threat,
-                            truck,
-                            target,
-                        ) {
+                        if let Some((resupply_turns, _)) =
+                            crate::ai::v4::field_resupply::action_for_with_occupancy(
+                                self.board,
+                                self.occupancy,
+                                self.threat,
+                                truck,
+                                target,
+                            )
+                        {
                             candidates.push((
                                 resupply_turns,
                                 self.distance(Self::cell(truck.position), target.position),
@@ -2613,7 +2650,14 @@ impl ArtilleryFerry<'_> {
 
     /// 4. 空の補給輸送車が、運ぶべき砲台の隣へ迎えに行く。既に隣に迎えが居る砲台は除く。
     fn meet(&self) -> Option<(Entity, AiCommand)> {
-        let roles = self.carrier_roles();
+        if !self.own().any(|unit| {
+            is_artillery_carrier(&unit.stats)
+                && self.can_act(unit)
+                && self.has_room(unit)
+                && !self.moved.contains(&unit.entity)
+        }) {
+            return None;
+        }
         let pending = self
             .idle_guns()
             .into_iter()
@@ -2629,6 +2673,7 @@ impl ArtilleryFerry<'_> {
         if pending.is_empty() {
             return None;
         }
+        let roles = self.carrier_roles();
         for carrier in self.own().filter(|unit| {
             is_artillery_carrier(&unit.stats)
                 && self.can_act(unit)

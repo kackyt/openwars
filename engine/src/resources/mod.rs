@@ -408,12 +408,16 @@ impl Default for MatchState {
     }
 }
 
-#[derive(Resource, Debug, Clone, Default)]
-pub struct DamageChart {
+#[derive(Debug, Clone, Default)]
+struct DamageChartInner {
     // attacker -> defender -> base damage
     table: HashMap<UnitType, HashMap<UnitType, u32>>,
     secondary_table: HashMap<UnitType, HashMap<UnitType, u32>>,
 }
+
+/// 攻撃側・防御側ごとの基礎ダメージ表。`Arc` 共有により探索中の `clone()` を O(1) に抑える。
+#[derive(Resource, Debug, Clone, Default)]
+pub struct DamageChart(std::sync::Arc<DamageChartInner>);
 
 impl DamageChart {
     pub fn new() -> Self {
@@ -421,28 +425,32 @@ impl DamageChart {
     }
 
     pub fn insert_damage(&mut self, attacker: UnitType, defender: UnitType, damage: u32) {
-        self.table
+        std::sync::Arc::make_mut(&mut self.0)
+            .table
             .entry(attacker)
             .or_default()
             .insert(defender, damage);
     }
 
     pub fn insert_secondary_damage(&mut self, attacker: UnitType, defender: UnitType, damage: u32) {
-        self.secondary_table
+        std::sync::Arc::make_mut(&mut self.0)
+            .secondary_table
             .entry(attacker)
             .or_default()
             .insert(defender, damage);
     }
 
     pub fn get_base_damage(&self, attacker: UnitType, defender: UnitType) -> Option<u32> {
-        self.table
+        self.0
+            .table
             .get(&attacker)
             .and_then(|row| row.get(&defender))
             .copied()
     }
 
     pub fn get_base_damage_secondary(&self, attacker: UnitType, defender: UnitType) -> Option<u32> {
-        self.secondary_table
+        self.0
+            .secondary_table
             .get(&attacker)
             .and_then(|row| row.get(&defender))
             .copied()

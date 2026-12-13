@@ -268,14 +268,26 @@ pub(crate) fn decide_holder_action(
 /// 直接攻撃の部隊と、攻撃に使える到達マス。
 type DirectReach<'a> = (&'a UnitView, BTreeSet<(usize, usize)>);
 
-/// 自軍の直接攻撃の部隊ごとの、攻撃に使える到達マス。`entrants`（入線を後回しにした歩兵）は
-/// 入線先のマスからだけ攻撃に加わる。
+/// 直接攻撃の部隊ごとの到達マス。`entrants`（入線を後回しにした歩兵）は入線先のマスからだけ攻撃に加わる。
+/// `target_positions` が `Some(targets)` のときは、そのいずれかの敵から `max_movement.min(fuel) + 1`
+/// マス以内に居る直接攻撃部隊だけ Reachable 計算を行う（範囲外の部隊はいかなる敵の隣接マスにも届かない）。
 fn direct_reach<'a>(
     world: &World,
     player: PlayerId,
     all: &'a [UnitView],
     occupied: &HashMap<(usize, usize), OccupantInfo>,
     entrants: &HashMap<Entity, GridPosition>,
+) -> Option<Vec<DirectReach<'a>>> {
+    direct_reach_filtered(world, player, all, occupied, entrants, None)
+}
+
+fn direct_reach_filtered<'a>(
+    world: &World,
+    player: PlayerId,
+    all: &'a [UnitView],
+    occupied: &HashMap<(usize, usize), OccupantInfo>,
+    entrants: &HashMap<Entity, GridPosition>,
+    target_positions: Option<&[GridPosition]>,
 ) -> Option<Vec<DirectReach<'a>>> {
     let map = world.get_resource::<Map>()?;
     let registry = world.get_resource::<MasterDataRegistry>()?;
@@ -287,12 +299,110 @@ fn direct_reach<'a>(
                     && unit.stats.min_range <= 1
                     && unit.stats.max_range >= 1
             })
+            .filter(
+                |unit| match (target_positions, entrants.get(&unit.entity)) {
+                    (_, Some(_)) | (None, None) => true,
+                    (Some(targets), None) => {
+                        let reach_limit = unit.stats.max_movement.min(unit.fuel).saturating_add(1);
+                        targets.iter().any(|foe_pos| {
+                            map.distance(unit.position.x, unit.position.y, foe_pos.x, foe_pos.y)
+                                <= reach_limit
+                        })
+                    }
+                },
+            )
             .map(|unit| match entrants.get(&unit.entity) {
                 Some(tile) => (unit, BTreeSet::from([(tile.x, tile.y)])),
                 None => (unit, reachable(map, registry, occupied, unit)),
             })
             .collect(),
     )
+}
+
+/// 利用可能な自軍間接部隊が射程内に捉えて期待ダメージ 1 以上を与えられる敵の位置一覧を返す。
+fn targetable_foe_positions(
+    world: &World,
+    player: PlayerId,
+    all: &[UnitView],
+) -> Vec<GridPosition> {
+    let Some(map) = world.get_resource::<Map>() else {
+        return Vec::new();
+    };
+    let Some(chart) = world.get_resource::<crate::resources::DamageChart>() else {
+        return Vec::new();
+    };
+    let shooters = all
+        .iter()
+        .filter(|unit| unit.owner == player && unit.available && unit.stats.min_range > 1)
+        .collect::<Vec<_>>();
+    if shooters.is_empty() {
+        return Vec::new();
+    }
+    all.iter()
+        .filter(|foe| foe.owner != player)
+        .filter(|foe| {
+            shooters.iter().any(|shooter| {
+                let distance = map.distance(
+                    shooter.position.x,
+                    shooter.position.y,
+                    foe.position.x,
+                    foe.position.y,
+                );
+                (shooter.stats.min_range..=shooter.stats.max_range).contains(&distance)
+                    && crate::ai::pruning::evaluate_attack_exchange(
+                        world,
+                        shooter.entity,
+                        foe.entity,
+                        shooter.position,
+                        chart,
+                    )
+                    .is_some_and(|exchange| exchange.expected_damage > 0)
+            })
+        })
+        .map(|foe| foe.position)
+        .collect()
+}
+
+/// `skip` を除いた未行動の自軍間接部隊の中に、射程内の敵へ期待ダメージ 1 以上を出せる撃ち手が
+/// 1 体でも居るかを高速に判定する。居なければ `indirect_fire_holds` 等の重い解析を丸ごと飛ばせる。
+pub(crate) fn has_available_indirect_shot_candidate(
+    world: &World,
+    player: PlayerId,
+    skip: &HashSet<Entity>,
+) -> bool {
+    let Some(map) = world.get_resource::<Map>() else {
+        return false;
+    };
+    let Some(chart) = world.get_resource::<crate::resources::DamageChart>() else {
+        return false;
+    };
+    let all = units(world, skip);
+    let shooters = all
+        .iter()
+        .filter(|unit| unit.owner == player && unit.available && unit.stats.min_range > 1)
+        .collect::<Vec<_>>();
+    if shooters.is_empty() {
+        return false;
+    }
+    shooters.into_iter().any(|shooter| {
+        all.iter().any(|foe| {
+            foe.owner != player
+                && (shooter.stats.min_range..=shooter.stats.max_range).contains(&map.distance(
+                    shooter.position.x,
+                    shooter.position.y,
+                    foe.position.x,
+                    foe.position.y,
+                ))
+                && crate::ai::pruning::evaluate_attack_exchange(
+                    world,
+                    shooter.entity,
+                    foe.entity,
+                    shooter.position,
+                    chart,
+                )
+                .is_some_and(|exchange| exchange.expected_damage > 0)
+        })
+    })
 }
 
 /// 間接部隊（その場から撃てる砲台・重自走砲・ロケット砲など）の1発を、その射撃が生む価値
@@ -308,8 +418,19 @@ pub(crate) fn decide_indirect_shot(
     ranking: indirect_value::ShotRanking,
 ) -> Option<(Entity, AiCommand)> {
     let all = units(world, skip);
+    let target_positions = targetable_foe_positions(world, player, &all);
+    if target_positions.is_empty() {
+        return None;
+    }
     let occupied = occupancy(all.iter());
-    let directs = direct_reach(world, player, &all, &occupied, entrants)?;
+    let directs = direct_reach_filtered(
+        world,
+        player,
+        &all,
+        &occupied,
+        entrants,
+        Some(&target_positions),
+    )?;
     let choice =
         indirect_value::best_shot_detail(world, player, &all, &directs, &occupied, ranking)?;
     if let Some(destination) =

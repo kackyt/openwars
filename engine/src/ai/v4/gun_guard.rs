@@ -148,37 +148,43 @@ fn reach(
     )
 }
 
-/// 敵の次の手番の到達（直接攻撃の部隊ごとの止まれるマス）。
+/// 敵の次の手番の到達（直接攻撃の部隊ごとの止まれるマスを、必要な敵だけ遅延計算する）。
 struct EnemyReach {
-    reach_of: HashMap<Entity, BTreeSet<(usize, usize)>>,
+    reach_of: std::cell::RefCell<HashMap<Entity, BTreeSet<(usize, usize)>>>,
+    occupied_map: HashMap<(usize, usize), OccupantInfo>,
     /// 到達を求めたときに置いた部隊のマス（敵が止まれないマス）。
     occupied: HashSet<(usize, usize)>,
 }
 
 impl EnemyReach {
-    /// `occupied` を置いた盤面で、`player` の敵の直接攻撃の部隊ごとの到達を求める。
-    fn new(
-        map: &Map,
-        registry: &MasterDataRegistry,
-        player: PlayerId,
-        all: &[Piece],
-        occupied: &HashMap<(usize, usize), OccupantInfo>,
-    ) -> Self {
-        let reach_of = all
-            .iter()
-            .filter(|foe| foe.owner != player && foe.is_direct())
-            .map(|foe| (foe.entity, reach(map, registry, occupied, foe)))
-            .collect();
+    /// `occupied` を置いた盤面を表す遅延到達キャッシュを構築する（この時点では Dijkstra を走らせない）。
+    fn new(occupied: HashMap<(usize, usize), OccupantInfo>) -> Self {
+        let occupied_keys = occupied.keys().copied().collect();
         Self {
-            reach_of,
-            occupied: occupied.keys().copied().collect(),
+            reach_of: std::cell::RefCell::new(HashMap::default()),
+            occupied_map: occupied,
+            occupied: occupied_keys,
         }
     }
 
-    fn reaches(&self, foe: &Piece, tile: (usize, usize)) -> bool {
-        self.reach_of
-            .get(&foe.entity)
-            .is_some_and(|tiles| tiles.contains(&tile))
+    fn reaches(
+        &self,
+        foe: &Piece,
+        tile: (usize, usize),
+        map: &Map,
+        registry: &MasterDataRegistry,
+    ) -> bool {
+        // 幾何距離が移動力・残燃料の上限を超えていれば絶対に到達しない。
+        if map.distance(foe.position.x, foe.position.y, tile.0, tile.1)
+            > foe.stats.max_movement.min(foe.fuel)
+        {
+            return false;
+        }
+        let mut cache = self.reach_of.borrow_mut();
+        let tiles = cache
+            .entry(foe.entity)
+            .or_insert_with(|| reach(map, registry, &self.occupied_map, foe));
+        tiles.contains(&tile)
     }
 
     /// `target` が `cell` に立つとき、次の敵の手番に受ける損害の見積もり（HP）。全ての敵が
@@ -199,7 +205,10 @@ impl EnemyReach {
             .filter(|foe| foe.owner != target.owner)
             .map(|foe| {
                 if foe.is_direct() {
-                    if neighbors.iter().any(|tile| self.reaches(foe, *tile)) {
+                    if neighbors
+                        .iter()
+                        .any(|tile| self.reaches(foe, *tile, map, registry))
+                    {
                         expected_damage(foe, target, cell, map, registry, chart, false)
                     } else {
                         0
@@ -251,7 +260,7 @@ impl EnemyReach {
                     let tiles = open
                         .iter()
                         .copied()
-                        .filter(|tile| self.reaches(foe, *tile))
+                        .filter(|tile| self.reaches(foe, *tile, map, registry))
                         .collect::<Vec<_>>();
                     let damage = expected_damage(foe, guard, cell, map, registry, chart, false);
                     (!tiles.is_empty() && damage > 0).then_some((index, damage, tiles))
@@ -377,6 +386,8 @@ fn walls(
     chart: &DamageChart,
     player: PlayerId,
     all: &[Piece],
+    own_guns: &[usize],
+    basic: bool,
 ) -> (HashSet<(usize, usize)>, EnemyReach) {
     let settled = all
         .iter()
@@ -384,6 +395,24 @@ fn walls(
             piece.owner != player
                 || !piece.available
                 || crate::ai::v4::artillery_ferry::is_ferried_gun(&piece.stats)
+        })
+        .collect::<Vec<_>>();
+    // いずれかの自軍砲台から `max_movement.min(fuel) + 2` 以内に居る敵直接攻撃部隊だけを関連敵として数える
+    // （範囲外の敵は `gun_threats` にも `breaks_guard` にも決して届かない）。
+    let relevant_foes = all
+        .iter()
+        .filter(|foe| {
+            foe.owner != player && foe.is_direct() && {
+                let limit = foe.stats.max_movement.min(foe.fuel).saturating_add(2);
+                own_guns.iter().any(|&gi| {
+                    map.distance(
+                        foe.position.x,
+                        foe.position.y,
+                        all[gi].position.x,
+                        all[gi].position.y,
+                    ) <= limit
+                })
+            }
         })
         .collect::<Vec<_>>();
     let occupancy = |pieces: &[&Piece]| {
@@ -395,21 +424,43 @@ fn walls(
     // 次の敵の手番に倒されうる自軍の部隊（砲台以外）は、敵の通り道を塞ぐものとして数えない。
     // 敵は先にそれを倒してから砲台の隣へ入れる（人間の対局と比べて、V4 の砲台が重い敵に撃たれた
     // 多くは、隣の弱った味方を先に倒されてからだった）。
-    let first = EnemyReach::new(map, registry, player, all, &occupancy(&settled));
+    let first = EnemyReach::new(occupancy(&settled));
     let fixed = occupancy(
         &settled
             .iter()
             .copied()
             .filter(|piece| {
-                piece.owner != player
+                if piece.owner != player
                     || crate::ai::v4::artillery_ferry::is_ferried_gun(&piece.stats)
-                    || basic_rules()
+                    || basic
+                {
+                    return true;
+                }
+                // 砲台から 2 マス以内でなく、かつ関連敵の移動圏（＋1 マス余裕）外にある味方は
+                // 砲台脅威および守り突破の経路判定で一切参照されないため倒されうるかの判定を省く。
+                let near_gun_or_foe = own_guns.iter().any(|&gi| {
+                    map.distance(
+                        piece.position.x,
+                        piece.position.y,
+                        all[gi].position.x,
+                        all[gi].position.y,
+                    ) <= 2
+                }) || relevant_foes.iter().any(|foe| {
+                    map.distance(
+                        piece.position.x,
+                        piece.position.y,
+                        foe.position.x,
+                        foe.position.y,
+                    ) <= foe.stats.max_movement.min(foe.fuel).saturating_add(1)
+                });
+                !near_gun_or_foe
                     || first.focus_damage(piece, piece.cell(), all, map, registry, chart) < piece.hp
             })
             .collect::<Vec<_>>(),
     );
-    let enemy = EnemyReach::new(map, registry, player, all, &fixed);
-    (fixed.into_keys().collect(), enemy)
+    let fixed_cells = fixed.keys().copied().collect();
+    let enemy = EnemyReach::new(fixed);
+    (fixed_cells, enemy)
 }
 
 /// 守り役の候補か。砲台・補給輸送車（砲台の運搬と補給に使う）・間接攻撃の部隊は使わない。
@@ -430,6 +481,7 @@ fn best_attack_from<'a>(
     piece: &Piece,
     tile: (usize, usize),
     all: &'a [Piece],
+    enemy_at: &HashMap<(usize, usize), usize>,
     map: &Map,
     registry: &MasterDataRegistry,
     chart: &DamageChart,
@@ -437,8 +489,10 @@ fn best_attack_from<'a>(
     map.get_adjacent(tile.0, tile.1)
         .into_iter()
         .filter_map(|cell| {
-            all.iter()
-                .find(|foe| foe.owner != piece.owner && foe.cell() == cell)
+            enemy_at
+                .get(&cell)
+                .map(|&index| &all[index])
+                .filter(|foe| foe.owner != piece.owner)
         })
         .filter_map(|foe| {
             let dealt = expected_damage(piece, foe, foe.cell(), map, registry, chart, false);
@@ -475,24 +529,51 @@ struct GuardOption<'a> {
 
 /// 砲台の守りを決める盤面の見積もり（部隊、動かない部隊、敵の到達、守り役の候補）。
 /// 守り役の層（[`decide_gun_guard`]）が使う。
-pub(crate) struct GuardView {
+struct GuardView {
     player: PlayerId,
     all: Vec<Piece>,
+    enemy_at: HashMap<(usize, usize), usize>,
     /// 修理の効く自軍の拠点（砲台が手番の初めに修理・補給を受けられるマス）。
     repair_cells: HashSet<(usize, usize)>,
     /// 動かない部隊のマス（[`walls`]）。
     fixed: HashSet<(usize, usize)>,
     enemy: EnemyReach,
+    basic: bool,
+    fights: bool,
+    log_enabled: bool,
     candidates: Vec<Candidate>,
 }
 
 impl GuardView {
-    /// `skip` の自軍部隊は動かせないものとして扱う。資源（地図・マスタ・ダメージ表）が無ければ None。
-    pub(crate) fn new(world: &World, player: PlayerId, skip: &HashSet<Entity>) -> Option<Self> {
-        let map = world.get_resource::<Map>()?;
-        let registry = world.get_resource::<MasterDataRegistry>()?;
-        let chart = world.get_resource::<DamageChart>()?;
+    /// `skip` の自軍部隊は動かせないものとして扱い、脅威が 1 つ以上ある盤面だけ見積もりと脅威一覧を返す。
+    /// 資源（地図・マスタ・ダメージ表）が無い・砲台が無い・脅威が無いときは None。
+    fn build(
+        world: &World,
+        player: PlayerId,
+        skip: &HashSet<Entity>,
+        map: &Map,
+        registry: &MasterDataRegistry,
+        chart: &DamageChart,
+    ) -> Option<(Self, Vec<Threat>)> {
         let all = pieces(world, player, skip);
+        let own_guns = all
+            .iter()
+            .enumerate()
+            .filter(|(_, piece)| {
+                piece.owner == player
+                    && crate::ai::v4::artillery_ferry::is_ferried_gun(&piece.stats)
+            })
+            .map(|(index, _)| index)
+            .collect::<Vec<_>>();
+        if own_guns.is_empty() {
+            return None;
+        }
+        let log_enabled = crate::ai::runtime::action_log::enabled();
+        if !log_enabled && !all.iter().any(|piece| may_guard(piece, player)) {
+            return None;
+        }
+        let basic = basic_rules();
+        let fights = fight_first();
         let properties = world
             .iter_entities()
             .filter_map(|entity| {
@@ -517,21 +598,77 @@ impl GuardView {
             })
             .map(|(_, _, cell)| *cell)
             .collect::<HashSet<_>>();
+        // 幾何距離だけで脅威が 0 と分かるなら、壁や到達の Dijkstra を走らせずに終了する。
+        let has_geometric_threat = own_guns.iter().any(|&gi| {
+            let gun = &all[gi];
+            let cell = gun.cell();
+            let least_damage = if basic || repair_cells.contains(&cell) {
+                HEAVY_DAMAGE_TO_GUN
+            } else {
+                1
+            };
+            all.iter().any(|foe| {
+                foe.owner != player
+                    && foe.is_direct()
+                    && get_base_damage(foe.stats.unit_type, gun.stats.unit_type, chart)
+                        >= least_damage
+                    && map.distance(foe.position.x, foe.position.y, cell.0, cell.1)
+                        <= foe.stats.max_movement.min(foe.fuel).saturating_add(1)
+            })
+        });
+        if !has_geometric_threat {
+            return None;
+        }
+        let (fixed, enemy) = walls(map, registry, chart, player, &all, &own_guns, basic);
+        let mut enemy_at = HashMap::default();
+        for (index, piece) in all.iter().enumerate() {
+            if piece.owner != player {
+                enemy_at.entry(piece.cell()).or_insert(index);
+            }
+        }
+        let mut view = Self {
+            player,
+            all,
+            enemy_at,
+            repair_cells,
+            fixed,
+            enemy,
+            basic,
+            fights,
+            log_enabled,
+            candidates: Vec::new(),
+        };
+        let threats = view.threats(&own_guns, map, registry, chart);
+        if threats.is_empty() {
+            return None;
+        }
         // 自軍のものでない拠点（占領できるマス）
         let capturable = properties
             .iter()
             .filter(|(owner, _, _)| *owner != Some(player))
             .map(|(_, _, cell)| *cell)
             .collect::<HashSet<_>>();
-        let (fixed, enemy) = walls(map, registry, chart, player, &all);
-        let occupied = all
+        let occupied = view
+            .all
             .iter()
             .map(|piece| (piece.cell(), piece.occupant()))
             .collect::<HashMap<_, _>>();
-        let candidates = all
+        view.candidates = view
+            .all
             .iter()
             .enumerate()
             .filter(|(_, piece)| may_guard(piece, player))
+            .filter(|(_, piece)| {
+                let limit = piece.stats.max_movement.min(piece.fuel);
+                threats.iter().any(|threat| {
+                    map.distance(
+                        piece.position.x,
+                        piece.position.y,
+                        threat.tile.0,
+                        threat.tile.1,
+                    ) <= limit
+                })
+            })
             .map(|(index, piece)| {
                 // 止まれるマス: 空きマスと自分の居るマス（到達には味方の居る通り抜けるだけのマスも入る）
                 let tiles = reach(map, registry, &occupied, piece)
@@ -542,7 +679,17 @@ impl GuardView {
                     piece.stats.can_capture && tiles.iter().any(|tile| capturable.contains(tile));
                 let attacks = tiles
                     .iter()
-                    .filter_map(|&tile| best_attack_from(piece, tile, &all, map, registry, chart))
+                    .filter_map(|&tile| {
+                        best_attack_from(
+                            piece,
+                            tile,
+                            &view.all,
+                            &view.enemy_at,
+                            map,
+                            registry,
+                            chart,
+                        )
+                    })
                     .map(|(value, _)| value)
                     .collect::<Vec<_>>();
                 let best_attack = attacks.iter().copied().max().unwrap_or(0).max(0);
@@ -555,14 +702,7 @@ impl GuardView {
                 }
             })
             .collect();
-        Some(Self {
-            player,
-            all,
-            repair_cells,
-            fixed,
-            enemy,
-            candidates,
-        })
+        Some((view, threats))
     }
 
     /// 砲台 `gun` が `cell` に居るとき、敵が次の手番に到達して直接攻撃できる隣の空きマス（自軍の
@@ -576,7 +716,7 @@ impl GuardView {
         registry: &MasterDataRegistry,
         chart: &DamageChart,
     ) -> Vec<Threat> {
-        let least_damage = if basic_rules() || self.repair_cells.contains(&cell) {
+        let least_damage = if self.basic || self.repair_cells.contains(&cell) {
             HEAVY_DAMAGE_TO_GUN
         } else {
             1
@@ -595,7 +735,7 @@ impl GuardView {
                             && foe.is_direct()
                             && get_base_damage(foe.stats.unit_type, gun.stats.unit_type, chart)
                                 >= least_damage
-                            && self.enemy.reaches(foe, tile)
+                            && self.enemy.reaches(foe, tile, map, registry)
                     })
                     .map(|(index, _)| index)
                     .collect::<Vec<_>>();
@@ -627,17 +767,14 @@ impl GuardView {
     /// 据えてある自軍の砲台の全ての塞ぐべきマス（価格の高い砲台、損失の大きいマスの順。同点は位置の順）。
     fn threats(
         &self,
+        own_guns: &[usize],
         map: &Map,
         registry: &MasterDataRegistry,
         chart: &DamageChart,
     ) -> Vec<Threat> {
-        let mut result = self
-            .all
+        let mut result = own_guns
             .iter()
-            .filter(|piece| {
-                piece.owner == self.player
-                    && crate::ai::v4::artillery_ferry::is_ferried_gun(&piece.stats)
-            })
+            .map(|&index| &self.all[index])
             .flat_map(|gun| self.gun_threats(gun, gun.cell(), map, registry, chart))
             .collect::<Vec<_>>();
         sort_threats(&mut result);
@@ -663,7 +800,7 @@ impl GuardView {
                     && !used.contains(&all[candidate.index].entity)
             })
             .filter(|candidate| {
-                basic_rules()
+                self.basic
                     || !self.enemy.breaks_guard(
                         &all[candidate.index],
                         threat.tile,
@@ -676,12 +813,19 @@ impl GuardView {
             })
             .filter_map(|candidate| {
                 let piece = &all[candidate.index];
-                let fights = fight_first();
                 // 守り役も戦う: 守りのマスから損害を与えられる敵が居れば、価値の損得によらず撃つ。
-                let from_tile = best_attack_from(piece, threat.tile, all, map, registry, chart)
-                    .filter(|(value, _)| fights || *value > 0);
+                let from_tile = best_attack_from(
+                    piece,
+                    threat.tile,
+                    all,
+                    &self.enemy_at,
+                    map,
+                    registry,
+                    chart,
+                )
+                .filter(|(value, _)| self.fights || *value > 0);
                 // ほかのマスからしか撃てない部隊は守り役にせず、通常の戦術で戦わせる。
-                if fights && candidate.can_strike && from_tile.is_none() {
+                if self.fights && candidate.can_strike && from_tile.is_none() {
                     return None;
                 }
                 let exposure = threat
@@ -770,18 +914,17 @@ pub(crate) fn decide_gun_guard(
     let map = world.get_resource::<Map>()?;
     let registry = world.get_resource::<MasterDataRegistry>()?;
     let chart = world.get_resource::<DamageChart>()?;
-    let view = GuardView::new(world, player, skip)?;
-    let threats = view.threats(map, registry, chart);
+    let (view, threats) = GuardView::build(world, player, skip, map, registry, chart)?;
     let none_used = HashSet::default();
     for threat in &threats {
         let options = view.options(threat, &none_used, map, registry, chart);
         let Some(chosen) = GuardView::best(&options, threat.tile, map) else {
-            if crate::ai::runtime::action_log::enabled() {
+            if view.log_enabled {
                 open_diag(world, &view, threat, &options, map, registry, chart);
             }
             continue;
         };
-        if crate::ai::runtime::action_log::enabled() {
+        if view.log_enabled {
             let piece = chosen.piece;
             eprintln!(
                 "GUN-GUARD unit={} type={:?} from=({},{}) to=({},{}) attackers={} loss={} gain={} cmd={:?}",
