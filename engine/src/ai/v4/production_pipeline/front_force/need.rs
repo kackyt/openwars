@@ -225,3 +225,52 @@ pub(super) fn gun_decision(
     }
     GunDecision::Buy
 }
+
+/// 主戦場で前に立つ部隊の数。`units` は部隊ごとの（諸元, 主戦場への到着手番）。
+///
+/// 直接戦闘の地上部隊のうち、到着手番が `deadline` 以下のものを数える。
+/// - 守りの判定（砲台を見送るか）は、軽歩兵などの占領部隊も数える（`include_capturers = true`）。
+/// - 前衛の車両の不足は、占領部隊を除いて数える（`include_capturers = false`）。
+pub(super) fn screen_count(
+    units: &[(UnitStats, Option<u32>)],
+    deadline: u32,
+    include_capturers: bool,
+) -> u32 {
+    let count = units
+        .iter()
+        .filter(|(stats, arrival)| {
+            is_direct_ground_combat(stats)
+                && (include_capturers || !stats.can_capture)
+                && arrival.is_some_and(|turns| turns <= deadline)
+        })
+        .count();
+    u32::try_from(count).unwrap_or(u32::MAX)
+}
+
+/// 買う前衛の車両の兵種: 直接戦闘・占領できない・敵に損害を与えられる・主戦場へ着ける兵種のうち、
+/// 最も安いもの。同じ価格なら敵から受ける打撃の平均が小さいもの、次に兵種名の順。
+/// `arrival` は兵種ごとの主戦場への到着手番（着けない兵種は含まない）。資金では絞らない。
+pub(super) fn screen_unit_type(
+    available: &[(UnitType, UnitStats)],
+    chart: &DamageChart,
+    enemies: &[UnitSnapshot],
+    arrival: &HashMap<UnitType, u32>,
+) -> Option<(UnitType, UnitStats)> {
+    available
+        .iter()
+        .filter(|(unit_type, stats)| {
+            is_direct_ground_combat(stats)
+                && !stats.can_capture
+                && stats.cost > 0
+                && arrival.contains_key(unit_type)
+                && mean_damage_to(chart, *unit_type, enemies) > 0
+        })
+        .min_by_key(|(unit_type, stats)| {
+            (
+                stats.cost,
+                mean_damage_from(chart, *unit_type, enemies),
+                unit_type.as_str(),
+            )
+        })
+        .map(|(unit_type, stats)| (*unit_type, stats.clone()))
+}

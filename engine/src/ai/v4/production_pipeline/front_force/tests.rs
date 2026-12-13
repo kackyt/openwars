@@ -856,3 +856,56 @@ fn gun_sites_need_a_hurtable_enemy_in_range_near_the_front() {
         .is_empty()
     );
 }
+
+#[test]
+fn the_screen_counts_arrivals_and_this_turns_purchases() {
+    let infantry = UnitStats {
+        can_capture: true,
+        max_movement: 3,
+        ..stats(UnitType::Infantry, 1_000)
+    };
+    // 盤上は 0 体。今手番に買う軽歩兵 3 体が 2 手番で着く。
+    let units = vec![(infantry.clone(), Some(2)); 3];
+    assert_eq!(need::screen_count(&units, 3, true), 3);
+    // 車両の不足を数えるときは占領部隊を数えない。
+    assert_eq!(need::screen_count(&units, 3, false), 0);
+}
+
+#[test]
+fn the_screen_skips_late_or_unreachable_units() {
+    let tank = UnitStats {
+        max_movement: 6,
+        ..stats(UnitType::Tank, 6_000)
+    };
+    let units = vec![
+        (tank.clone(), Some(4)),
+        (tank.clone(), None),
+        (tank, Some(3)),
+    ];
+    assert_eq!(need::screen_count(&units, 3, false), 1);
+}
+
+#[test]
+fn the_screen_vehicle_is_the_cheapest_that_reaches_the_front() {
+    let mut chart = DamageChart::new();
+    chart.insert_damage(UnitType::Recon, UnitType::Infantry, 70);
+    chart.insert_damage(UnitType::MdTank, UnitType::Infantry, 90);
+    let enemies = [unit(UnitType::Infantry, 1_000, 5)];
+    let available = [
+        mobile(UnitType::MdTank, 18_000, 6),
+        mobile(UnitType::Recon, 4_200, 6),
+    ];
+    let both = HashMap::from_iter([(UnitType::MdTank, 3), (UnitType::Recon, 2)]);
+    let choice = need::screen_unit_type(&available, &chart, &enemies, &both);
+    assert_eq!(
+        choice.map(|(unit_type, _)| unit_type),
+        Some(UnitType::Recon)
+    );
+    // 安い方が主戦場へ着けなければ、着ける方を選ぶ。
+    let only_tank = HashMap::from_iter([(UnitType::MdTank, 3)]);
+    let choice = need::screen_unit_type(&available, &chart, &enemies, &only_tank);
+    assert_eq!(
+        choice.map(|(unit_type, _)| unit_type),
+        Some(UnitType::MdTank)
+    );
+}
