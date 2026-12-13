@@ -193,6 +193,62 @@ pub(super) fn pick_gun(
         .map(|(_, unit_type, stats)| (*unit_type, stats.clone()))
 }
 
+/// 前線の押し上げと敵防衛線（間接砲台・主力）の突破に使う直接戦闘車両を選ぶ。
+/// 軽歩兵や装甲車のような低火力偵察車両（平均与ダメ 35 未満）を除き、
+/// 到着手番あたりの突破力が高い車両（標準データでは中戦車）を選定する。
+fn pick_assault_direct(
+    available: &[(UnitType, UnitStats)],
+    chart: &DamageChart,
+    enemies: &[UnitSnapshot],
+    arrival: &HashMap<UnitType, u32>,
+) -> Option<(UnitType, UnitStats)> {
+    let hard_targets: Vec<UnitSnapshot> = enemies
+        .iter()
+        .filter(|e| e.stats.min_range > 1 || !e.stats.can_capture)
+        .cloned()
+        .collect();
+    let target_slice = if hard_targets.is_empty() {
+        enemies
+    } else {
+        &hard_targets
+    };
+    available
+        .iter()
+        .filter(|(unit_type, stats)| {
+            is_direct_ground_combat(stats)
+                && !stats.can_capture
+                && stats.cost > 0
+                && !is_artillery_carrier(stats)
+                && arrival.contains_key(unit_type)
+        })
+        .filter_map(|(unit_type, stats)| {
+            let dmg = mean_damage_to(chart, *unit_type, target_slice);
+            let turns = arrival.get(unit_type).copied()?;
+            (dmg >= 35).then_some((dmg, turns, unit_type, stats))
+        })
+        .max_by(|(ld, lt, ltype, lstats), (rd, rt, rtype, rstats)| {
+            let l_score = ld.saturating_mul(100) / (*lt).max(1);
+            let r_score = rd.saturating_mul(100) / (*rt).max(1);
+            let l_taken = mean_damage_from(chart, **ltype, target_slice);
+            let r_taken = mean_damage_from(chart, **rtype, target_slice);
+            l_score
+                .cmp(&r_score)
+                .then_with(|| r_taken.cmp(&l_taken))
+                .then_with(|| rstats.cost.cmp(&lstats.cost))
+                .then_with(|| rtype.as_str().cmp(ltype.as_str()))
+        })
+        .map(|(_, _, unit_type, stats)| (*unit_type, stats.clone()))
+}
+
+fn unused_free_facilities(input: &ProductionInputs<'_>, state: &ProductionState) -> usize {
+    input
+        .scan
+        .free_facilities
+        .iter()
+        .filter(|(pos, _)| !state.allocation.is_facility_used(pos))
+        .count()
+}
+
 /// 主戦場の地点と、それを進軍路の判断が決めたか。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct MainFront {
@@ -960,10 +1016,9 @@ pub(super) fn allocate_front_force(
 
     // --- 3. 前衛の車両: 不足分を、予約を除いた資金と空き施設の範囲で買う ---
     let arrival = core_arrival_turns(input, state, anchor);
+    let screen_candidate = need::screen_unit_type(&scan.available_types, chart, &enemies, &arrival);
     let mut vehicles_bought = 0_u32;
-    if let Some((screen_type, screen_stats)) =
-        need::screen_unit_type(&scan.available_types, chart, &enemies, &arrival)
-    {
+    if let Some((screen_type, screen_stats)) = screen_candidate.as_ref() {
         while vehicles_bought < vehicle_shortfall
             && state
                 .allocation
@@ -974,13 +1029,59 @@ pub(super) fn allocate_front_force(
             && buy(
                 input,
                 state,
-                (screen_type, &screen_stats),
+                (*screen_type, screen_stats),
                 anchor,
                 operation_kind,
                 mode,
             )
         {
             vehicles_bought += 1;
+        }
+    }
+
+    // --- 3b. 突破・押し上げ用の直接主力: 砲台貯金中でなければ前線パイプラインを補う ---
+    let saving_only = !gun_bought && !defense_gun_bought && funds_reserved > 0;
+    let hard_enemy_count = enemies
+        .iter()
+        .filter(|e| e.stats.min_range > 1 || !e.stats.can_capture)
+        .count();
+    if !saving_only
+        && (mobile_guns_owned >= 2 || decision == need::GunDecision::GiveUp)
+        && hard_enemy_count > 0
+        && let Some((assault_type, assault_stats)) =
+            pick_assault_direct(&scan.available_types, chart, &enemies, &arrival)
+    {
+        let lead_turns = arrival.get(&assault_type).copied().unwrap_or(3).clamp(2, 6) as usize;
+        let assault_target = (width as usize + lead_turns).max(hard_enemy_count);
+        let owned_assault = scan
+            .my_units
+            .iter()
+            .filter(|u| {
+                is_direct_ground_combat(&u.stats)
+                    && !u.stats.can_capture
+                    && u.stats.cost >= assault_stats.cost
+            })
+            .count();
+        let max_buy = assault_target.saturating_sub(owned_assault).min(3);
+        let min_free = 2 + usize::from(facility_reserve > 0);
+        for _ in 0..max_buy {
+            if unused_free_facilities(input, state) <= min_free
+                || state
+                    .allocation
+                    .remaining_funds()
+                    .saturating_sub(funds_reserved)
+                    < assault_stats.cost
+                || !buy(
+                    input,
+                    state,
+                    (assault_type, &assault_stats),
+                    anchor,
+                    operation_kind,
+                    mode,
+                )
+            {
+                break;
+            }
         }
     }
 

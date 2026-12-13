@@ -1135,7 +1135,7 @@ fn stationary_defense_gun_buys_without_carrier_and_registers_pending_defense() {
         ..stats(UnitType::SupplyTruck, 3_500)
     };
     scan.available_types = vec![
-        (UnitType::Infantry, infantry),
+        (UnitType::Infantry, infantry.clone()),
         (UnitType::Artillery, gun),
         (UnitType::SupplyTruck, truck),
     ];
@@ -1315,7 +1315,7 @@ fn ferried_and_tracked_defense_gun_is_counted_and_prevents_overbuying() {
         ..stats(UnitType::SupplyTruck, 3_500)
     };
     scan.available_types = vec![
-        (UnitType::Infantry, infantry),
+        (UnitType::Infantry, infantry.clone()),
         (UnitType::Artillery, gun.clone()),
         (UnitType::SupplyTruck, truck),
     ];
@@ -1496,5 +1496,220 @@ fn opening_first_player_with_urgent_captures_still_deploys_initial_infantry() {
         5,
         "先攻 T1 で緊急占領が先に積まれていても初期展開の軽歩兵を追加生産すべき: {:?}",
         state.commands
+    );
+}
+
+#[test]
+fn assault_direct_picks_mobile_breakthrough_tank_over_recon_and_slow_heavy() {
+    let mut recon = stats(UnitType::Recon, 4_000);
+    recon.movement_type = crate::resources::MovementType::Tank;
+    recon.max_movement = 8;
+    let mut tank = stats(UnitType::Tank, 7_000);
+    tank.movement_type = crate::resources::MovementType::Tank;
+    tank.max_movement = 4;
+    let mut md_tank = stats(UnitType::MdTank, 10_000);
+    md_tank.movement_type = crate::resources::MovementType::Tank;
+    md_tank.max_movement = 6;
+    let mut heavy_tank = stats(UnitType::TankZ, 16_000);
+    heavy_tank.movement_type = crate::resources::MovementType::Tank;
+    heavy_tank.max_movement = 4;
+
+    let mut chart = DamageChart::new();
+    chart.insert_damage(UnitType::Recon, UnitType::Artillery, 5);
+    chart.insert_damage(UnitType::Tank, UnitType::Artillery, 40);
+    chart.insert_damage(UnitType::MdTank, UnitType::Artillery, 82);
+    chart.insert_damage(UnitType::TankZ, UnitType::Artillery, 88);
+
+    let mut enemy_art = unit(UnitType::Artillery, 20_000, 10);
+    enemy_art.stats.movement_type = crate::resources::MovementType::Artillery;
+    enemy_art.stats.min_range = 3;
+    enemy_art.stats.max_range = 6;
+
+    // Recon が 1 手早く着く盤面でも火力不足（5 < 35）で除外され、到着手番あたり火力の高い MdTank が選ばれる。
+    let mut arrival = HashMap::default();
+    arrival.insert(UnitType::Recon, 2);
+    arrival.insert(UnitType::Tank, 4);
+    arrival.insert(UnitType::MdTank, 3);
+    arrival.insert(UnitType::TankZ, 4);
+
+    let picked = pick_assault_direct(
+        &[
+            (UnitType::Recon, recon),
+            (UnitType::Tank, tank),
+            (UnitType::MdTank, md_tank),
+            (UnitType::TankZ, heavy_tank),
+        ],
+        &chart,
+        &[enemy_art],
+        &arrival,
+    )
+    .map(|(t, _)| t);
+    assert_eq!(picked, Some(UnitType::MdTank));
+}
+
+#[test]
+fn assault_direct_buys_after_gun_and_screen_and_stops_at_pipeline_target() {
+    use crate::ai::v4::capital_route::force_demand::{RouteOrder, RoutePostureDecision};
+    let master_data = MasterDataRegistry::load().unwrap();
+    let mut map = flat_map(12, 3);
+    map.set_terrain(0, 0, Terrain::Capital).unwrap();
+    for x in [1, 2, 3, 4, 5] {
+        map.set_terrain(x, 0, Terrain::Factory).unwrap();
+    }
+    map.set_terrain(11, 0, Terrain::Capital).unwrap();
+
+    let mut chart = DamageChart::new();
+    chart.insert_damage(UnitType::Artillery, UnitType::Artillery, 70);
+    chart.insert_damage(UnitType::Recon, UnitType::Artillery, 5);
+    chart.insert_damage(UnitType::MdTank, UnitType::Artillery, 82);
+
+    let mut scan = crate::ai::v4::test_support::multi_factory_scan();
+    scan.map = map.into();
+    scan.master_data = master_data.into();
+    scan.damage_chart = chart.into();
+    scan.capital_position = Some(pos(0, 0));
+    scan.free_facilities = vec![
+        (pos(1, 0), Terrain::Factory),
+        (pos(2, 0), Terrain::Factory),
+        (pos(3, 0), Terrain::Factory),
+        (pos(4, 0), Terrain::Factory),
+        (pos(5, 0), Terrain::Factory),
+    ];
+    scan.production_facilities = scan.free_facilities.clone();
+    scan.open_properties = vec![pos(11, 0)];
+
+    let infantry = walker(UnitType::Infantry, 1_000, 3);
+    let recon = UnitStats {
+        movement_type: crate::resources::MovementType::Tank,
+        max_movement: 8,
+        ..stats(UnitType::Recon, 4_000)
+    };
+    let md_tank = UnitStats {
+        movement_type: crate::resources::MovementType::Tank,
+        max_movement: 6,
+        ..stats(UnitType::MdTank, 10_000)
+    };
+    let mut gun = stats(UnitType::Artillery, 20_000);
+    gun.movement_type = crate::resources::MovementType::Artillery;
+    gun.max_movement = 1;
+    gun.min_range = 3;
+    gun.max_range = 6;
+    let truck = UnitStats {
+        movement_type: crate::resources::MovementType::Tank,
+        max_movement: 5,
+        max_cargo: 1,
+        loadable_unit_types: vec![UnitType::Artillery],
+        ..stats(UnitType::SupplyTruck, 3_500)
+    };
+    scan.available_types = vec![
+        (UnitType::Infantry, infantry.clone()),
+        (UnitType::Recon, recon.clone()),
+        (UnitType::MdTank, md_tank.clone()),
+        (UnitType::Artillery, gun.clone()),
+        (UnitType::SupplyTruck, truck),
+    ];
+
+    // 既に自軍砲台 2 門・歩兵 2 体・前衛 3 体が居り、砲台評価が貯金でも購入でもない局面を作る。
+    let mut g1 = unit(UnitType::Artillery, 20_000, 2);
+    g1.stats = gun.clone();
+    let mut g2 = unit(UnitType::Artillery, 20_000, 2);
+    g2.stats = gun;
+    let mut inf1 = unit(UnitType::Infantry, 1_000, 8);
+    inf1.stats = infantry.clone();
+    let mut inf2 = unit(UnitType::Infantry, 1_000, 8);
+    inf2.stats = infantry.clone();
+    let mut r1 = unit(UnitType::Recon, 4_000, 8);
+    r1.stats = recon.clone();
+    let mut r2 = unit(UnitType::Recon, 4_000, 8);
+    r2.stats = recon.clone();
+    let mut r3 = unit(UnitType::Recon, 4_000, 8);
+    r3.stats = recon;
+    scan.my_units = vec![g1, g2, inf1, inf2, r1, r2, r3];
+
+    // 敵側に間接砲台を配置（has_hard_enemy = true）。
+    let mut enemy_art = unit(UnitType::Artillery, 20_000, 11);
+    enemy_art.stats.movement_type = crate::resources::MovementType::Artillery;
+    enemy_art.stats.min_range = 3;
+    enemy_art.stats.max_range = 6;
+    scan.enemy_units = vec![enemy_art];
+
+    // 砲台 20,000 + 輸送車 3,500 に対して資金 21,000・収入 1,000 なら砲台貯金に入らない（21,000 + 1,000 < 23,500）。
+    scan.funds = 21_000;
+    scan.my_income = 1_000;
+    scan.route_posture = Some(RoutePostureDecision {
+        main: Some(pos(11, 0)),
+        main_route_key: Some(pos(11, 0)),
+        initial_route_targets: Default::default(),
+        regions: Default::default(),
+        orders: vec![RouteOrder {
+            key_point: pos(11, 0),
+            defend: false,
+            staging: pos(5, 0),
+            force: 50_000,
+        }],
+    });
+
+    let route = crate::ai::v4::capital_route::model::AdvancingCapitalRouteEntities::default();
+    let committed = HashMap::default();
+    let input = ProductionInputs {
+        policy: ProductionPolicy::Standard,
+        scan: &scan,
+        player_id: PlayerId(1),
+        allow_structural_slots: true,
+        committed_combat_assignments: &committed,
+        advancing_route_entities: &route,
+        turn: 10,
+        unified_capture_extras: None,
+    };
+    let mut registry = V4RollingPlanRegistry::default();
+    let mut state = prepare_operations(
+        &input,
+        &registry,
+        &mut crate::ai::v4::plan_contract::PlanContractRegistry::default(),
+    );
+    allocate_front_force(&input, &mut state, &mut registry);
+
+    // 砲台非購入・非貯金で MdTank が最大 2 両買われ、残りは軽歩兵で埋められる。
+    let md_count = state
+        .commands
+        .iter()
+        .filter(|c| c.command.unit_type == UnitType::MdTank)
+        .count();
+    assert_eq!(
+        md_count, 2,
+        "砲台非購入手番で MdTank が最大 2 両買われるべき: {:?}",
+        state.commands
+    );
+
+    // 既にパイプライン目標数（width=1 + lead_turns<=6 => 最大 7）以上の中戦車が居れば買わない。
+    for _ in 0..7 {
+        let mut m = unit(UnitType::MdTank, 10_000, 6);
+        m.stats = md_tank.clone();
+        scan.my_units.push(m);
+    }
+    let input_full = ProductionInputs {
+        policy: ProductionPolicy::Standard,
+        scan: &scan,
+        player_id: PlayerId(1),
+        allow_structural_slots: true,
+        committed_combat_assignments: &committed,
+        advancing_route_entities: &route,
+        turn: 10,
+        unified_capture_extras: None,
+    };
+    let mut state_full = prepare_operations(
+        &input_full,
+        &registry,
+        &mut crate::ai::v4::plan_contract::PlanContractRegistry::default(),
+    );
+    allocate_front_force(&input_full, &mut state_full, &mut registry);
+    let md_count_full = state_full
+        .commands
+        .iter()
+        .filter(|c| c.command.unit_type == UnitType::MdTank)
+        .count();
+    assert_eq!(
+        md_count_full, 0,
+        "パイプライン目標数に到達後は MdTank を追加購入しないべき"
     );
 }
