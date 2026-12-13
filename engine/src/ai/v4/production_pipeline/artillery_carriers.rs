@@ -20,6 +20,43 @@ pub(super) fn carrier_surcharge(unit_type: UnitType, planned_cost: u32, scan: &B
         .map_or(0, |(_, stats)| planned_cost.saturating_sub(stats.cost))
 }
 
+/// 既存の砲台が、防衛副方面（`order.defend == true`）の据え置き防衛砲（輸送車不要）であるか。
+///
+/// 防衛要衝が全進軍路の中で最も近く、かつ「生産施設上に立っている」または「防衛要衝から最大射程以内」
+/// であれば、運搬不要の据え置き防衛砲とみなす。
+pub(super) fn is_stationary_defense_gun(scan: &BoardScan, unit: &UnitSnapshot) -> bool {
+    if !is_ferried_gun(&unit.stats) {
+        return false;
+    }
+    let Some(posture) = scan.route_posture.as_ref() else {
+        return false;
+    };
+    let Some(nearest) = posture.orders.iter().min_by_key(|o| {
+        (
+            scan.map
+                .distance(unit.pos.x, unit.pos.y, o.key_point.x, o.key_point.y),
+            o.key_point.y,
+            o.key_point.x,
+        )
+    }) else {
+        return false;
+    };
+    if !nearest.defend {
+        return false;
+    }
+    let on_facility = scan
+        .production_facilities
+        .iter()
+        .any(|(fac, _)| *fac == unit.pos);
+    let within_range = scan.map.distance(
+        unit.pos.x,
+        unit.pos.y,
+        nearest.key_point.x,
+        nearest.key_point.y,
+    ) <= unit.stats.max_range;
+    on_facility || within_range
+}
+
 /// 砲台に対して足りない補給輸送車を、残額と空き施設で買う。新しく買う砲台の隣の施設を
 /// 優先し、次の手番にすぐ積み込めるようにする。
 pub(super) fn allocate_artillery_carriers(
@@ -48,10 +85,11 @@ pub(super) fn allocate_artillery_carriers(
         .iter()
         .filter(|unit| is_artillery_carrier(&unit.stats))
         .collect::<Vec<_>>();
+    // 据え置き防衛砲は運搬不要なので、輸送車需要から除外する。
     let guns = scan
         .my_units
         .iter()
-        .filter(|unit| is_ferried_gun(&unit.stats))
+        .filter(|unit| is_ferried_gun(&unit.stats) && !is_stationary_defense_gun(scan, unit))
         .map(|unit| unit.pos)
         .collect::<Vec<_>>();
     // 近くに補給輸送車が居ない孤立した砲台（護衛を失って前線に取り残された砲台）。
@@ -60,6 +98,7 @@ pub(super) fn allocate_artillery_carriers(
         .iter()
         .filter(|unit| {
             is_ferried_gun(&unit.stats)
+                && !is_stationary_defense_gun(scan, unit)
                 && !carriers
                     .iter()
                     .any(|c| scan.map.distance(c.pos.x, c.pos.y, unit.pos.x, unit.pos.y) <= 2)
@@ -80,6 +119,7 @@ pub(super) fn allocate_artillery_carriers(
             x: planned.command.target_x,
             y: planned.command.target_y,
         })
+        .filter(|pos| !state.stationary_defense_guns.contains(pos))
         .collect::<Vec<_>>();
     let new_carriers = state
         .commands
@@ -232,6 +272,9 @@ fn place_new_guns_for_fastest_emplacement(
             continue;
         }
         let current = facility_of(&state.commands[gun_index]);
+        if state.stationary_defense_guns.contains(&current) {
+            continue;
+        }
         // 候補施設と、そこを使っている別の購入（空き施設ならNone）。
         let mut candidates = vec![(current, None)];
         candidates.extend(

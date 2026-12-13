@@ -35,6 +35,8 @@ struct ProductionState {
     empty_committed_entities: HashSet<Entity>,
     commands: Vec<PlannedProduction>,
     issued_plan_purchase_cost: u32,
+    /// 前線編成が購入した据え置き防衛砲の生産施設座標（輸送車・施設スワップの対象外）。
+    stationary_defense_guns: HashSet<GridPosition>,
 }
 pub(in crate::ai::v4) fn plan_production_with_registry(
     input: &ProductionInputs<'_>,
@@ -46,25 +48,11 @@ pub(in crate::ai::v4) fn plan_production_with_registry(
         && front_force::front_force_enabled()
         && front_force::front_force_applies(input, &mut state)
     {
-        // 試験: 地上部隊だけで戦う盤面では、作戦ごとの部隊計画に代えて、主戦場を軸にした
-        // 前線の編成で買う。運ぶ手段の無い既存の砲台へ輸送車を付け、占領の需要（作戦の占領枠と
-        // 統合生産の占領役）を確保してから、中心の部隊と残りの資金の補充を買い、この手番の砲台へ
-        // 輸送車を付ける。部隊計画を使わないので、計画の予約や予備資金は差し引かない。
+        // 地上部隊だけで戦う盤面では、既存生産の先行占領段から切り離し、
+        // 緊急中立占領 → 既存砲への輸送車 → 前線編成（砲・占領安全弁・前衛・端数歩兵）
+        // → 新造砲への輸送車 の単一配分で完結させる。
+        front_force::allocate_urgent_captures(input, &mut state);
         allocate_artillery_carriers(input, &mut state);
-        // 占領の需要を先に確保するが、主戦場へ毎手番 1 両は送れるよう、空き施設を 1 つ残す。
-        // 施設の少ない盤面で占領役が施設を使い切ると、資金が余ったまま前線へ何も送れない。
-        let kept_for_front = 1;
-        allocate_capture_slots(
-            input,
-            &mut state,
-            plan_registry,
-            contract_registry,
-            kept_for_front,
-        );
-        if input.policy.reserves_unified_capture() {
-            let budget = state.allocation.remaining_funds();
-            allocate_unified_captures_within(input, &mut state, budget, kept_for_front);
-        }
         front_force::allocate_front_force(input, &mut state, plan_registry);
         allocate_artillery_carriers(input, &mut state);
         return finalize_turn_production(input, state, plan_registry, None);
@@ -192,6 +180,7 @@ fn prepare_operations(
         empty_committed_entities: HashSet::default(),
         commands: Vec::new(),
         issued_plan_purchase_cost: 0,
+        stationary_defense_guns: HashSet::default(),
     }
 }
 

@@ -381,7 +381,58 @@ fn needs_mobile_support(
         })
 }
 
+/// `plan_urgent_captures` の要求リストを順次確保し、命令とトレースに積む。
+fn issue_urgent_capture_requests(
+    input: &ProductionInputs<'_>,
+    state: &mut ProductionState,
+    requests: Vec<need::UrgentCaptureRequest>,
+    capture_type: UnitType,
+    capture_unit: &UnitStats,
+) {
+    for req in requests {
+        let remaining_funds_before = state.allocation.remaining_funds();
+        if remaining_funds_before < capture_unit.cost {
+            break;
+        }
+        if state
+            .allocation
+            .try_claim(req.facility, capture_unit.cost, 0)
+            .is_err()
+        {
+            continue;
+        }
+        state.plan_trace.steps.push(ProductionStepTrace {
+            operation_kind: OperationKind::Capture,
+            operation_anchor: req.target,
+            slot_kind: SlotKind::Capture,
+            deficit_before: 0.0,
+            deficit_after: 0.0,
+            remaining_funds_before,
+            decision: ProductionDecision::ProducedImmediateReinforcement {
+                unit_type: capture_type,
+                cost: capture_unit.cost,
+                facility: req.facility,
+            },
+        });
+        state.commands.push(PlannedProduction {
+            command: ProduceUnitCommand {
+                player_id: input.player_id,
+                target_x: req.facility.x,
+                target_y: req.facility.y,
+                unit_type: capture_type,
+            },
+            role: SlotKind::Capture,
+            cost: capture_unit.cost,
+            purpose: PurchasePurpose::Mobilization,
+            deployment: None,
+            capture_intent: None,
+        });
+    }
+}
+
 /// 購入できない兵種を飛ばし、資金か到達可能な施設が尽きるまで繰り返す。
+/// 機動力重視の盤面では、中盤以降も占領役が枯渇しないよう、1 周目（主力のロケット・歩兵・装甲車）を
+/// 確保したあと、2 周目の高価な部隊で資金を使い切る前に未所有拠点向けの軽歩兵を補う。
 fn allocate_mobile_force(
     input: &ProductionInputs<'_>,
     state: &mut ProductionState,
@@ -403,6 +454,7 @@ fn allocate_mobile_force(
             .iter()
             .find(|(unit, _)| *unit == kind)
     });
+    let mut round = 0_u32;
     loop {
         let before = state.commands.len();
         for (kind, stats) in candidates[..count].iter().flatten().copied() {
@@ -410,10 +462,131 @@ fn allocate_mobile_force(
                 buy(input, state, (*kind, stats), anchor, operation_kind, mode);
             }
         }
+        round += 1;
+        if round == 1 {
+            let scan = input.scan;
+            if !scan.open_properties.is_empty()
+                && let Some((filler_type, filler_stats)) =
+                    cheapest_capture_unit(&scan.available_types)
+            {
+                let unused_count = scan
+                    .free_facilities
+                    .iter()
+                    .filter(|(pos, terrain)| {
+                        !state.allocation.is_facility_used(pos)
+                            && scan.can_produce(*terrain, filler_type)
+                    })
+                    .count();
+                let fill_count = unused_count.saturating_sub(2);
+                for _ in 0..fill_count {
+                    if state.allocation.remaining_funds() < filler_stats.cost
+                        || !buy(
+                            input,
+                            state,
+                            (filler_type, &filler_stats),
+                            anchor,
+                            operation_kind,
+                            mode,
+                        )
+                    {
+                        break;
+                    }
+                }
+            }
+        }
         if state.commands.len() == before {
             break;
         }
     }
+}
+
+/// 盤面上の中立拠点一覧を返す（標準走査では `open_properties` から敵所有を除いた座標）。
+fn neutral_properties(input: &ProductionInputs<'_>) -> Vec<GridPosition> {
+    let scan = input.scan;
+    if !scan.neutral_properties.is_empty() {
+        return scan.neutral_properties.clone();
+    }
+    let Some(extras) = input.unified_capture_extras else {
+        return Vec::new();
+    };
+    scan.open_properties
+        .iter()
+        .copied()
+        .filter(|pos| {
+            !extras
+                .enemy_properties
+                .iter()
+                .any(|(enemy, _)| enemy == pos)
+        })
+        .collect()
+}
+
+/// 緊急中立占領（敵より先に確保でき、既存占領役で未カバーの中立拠点）を生産する。
+/// 前線用に空き施設を 1 つ残す（ただし自軍 0 体のときは全滅回避のため最低 1 体確保）。
+pub(super) fn allocate_urgent_captures(input: &ProductionInputs<'_>, state: &mut ProductionState) {
+    let scan = input.scan;
+    let Some((capture_type, capture_unit)) = cheapest_capture_unit(&scan.available_types) else {
+        return;
+    };
+    let neutrals = neutral_properties(input);
+    let unused_facilities: Vec<(GridPosition, Terrain)> = scan
+        .free_facilities
+        .iter()
+        .filter(|(pos, _)| !state.allocation.is_facility_used(pos))
+        .copied()
+        .collect();
+    let plan = need::plan_urgent_captures(
+        &scan.map,
+        &scan.master_data,
+        &capture_unit,
+        &unused_facilities,
+        &neutrals,
+        &scan.my_units,
+        &scan.enemy_units,
+        scan.capital_position,
+        1,
+    );
+    if diagnostics_enabled() {
+        let own_capturers = scan
+            .my_units
+            .iter()
+            .filter(|unit| unit.stats.can_capture)
+            .count();
+        let enemies = scan
+            .enemy_units
+            .iter()
+            .filter(|enemy| is_ground(&enemy.stats))
+            .count();
+        let targets: Vec<[usize; 2]> = plan
+            .requests
+            .iter()
+            .map(|r| [r.target.x, r.target.y])
+            .collect();
+        let facilities: Vec<[usize; 2]> = plan
+            .requests
+            .iter()
+            .map(|r| [r.facility.x, r.facility.y])
+            .collect();
+        eprintln!(
+            "FRONT-FORCE-CAPTURE {}",
+            serde_json::json!({
+                "turn": input.turn,
+                "player": input.player_id.0,
+                "enemies": enemies,
+                "own_units": scan.my_units.len(),
+                "own_capturers": own_capturers,
+                "funds": scan.funds,
+                "free_facilities": scan.free_facilities.len(),
+                "total_neutrals": plan.total_neutrals,
+                "winnable_neutrals": plan.winnable_neutrals,
+                "covered_by_existing": plan.covered_by_existing,
+                "requested": plan.requests.len(),
+                "targets": targets,
+                "facilities": facilities,
+            })
+        );
+    }
+    issue_urgent_capture_requests(input, state, plan.requests, capture_type, &capture_unit);
 }
 
 /// 前線の編成で、この手番の購入を確保する。
@@ -425,6 +598,12 @@ pub(super) fn allocate_front_force(
     let ProductionInputs {
         scan, player_id, ..
     } = *input;
+    let enemies = scan
+        .enemy_units
+        .iter()
+        .filter(|enemy| is_ground(&enemy.stats))
+        .cloned()
+        .collect::<Vec<_>>();
     let Some(MainFront {
         anchor,
         fixed: front_fixed,
@@ -438,14 +617,73 @@ pub(super) fn allocate_front_force(
         .find(|operation| operation.anchor == anchor)
         .or(state.operations.first())
         .map_or(OperationKind::Capture, |operation| operation.kind);
-    let enemies = scan
-        .enemy_units
-        .iter()
-        .filter(|enemy| is_ground(&enemy.stats))
-        .cloned()
-        .collect::<Vec<_>>();
-    // 敵が見えなければ兵種の良し悪しを敵から測れないので、この段では買わない。
+    // 敵が見えない手番（先攻 T1 等）は、まだ盤面に自軍が 0 体なら全滅回避と初期展開のため
+    // 主戦場・中立拠点向けに軽歩兵を必要数だけ出して終える。既に展開済みなら買わない。
     if enemies.is_empty() {
+        let has_deployed_units = !scan.my_units.is_empty() || !scan.ferried_units.is_empty();
+        if !has_deployed_units
+            && let Some((filler_type, filler_stats)) = cheapest_capture_unit(&scan.available_types)
+        {
+            let width = scan
+                .reference_capture_unit()
+                .zip(scan.capital_position)
+                .map_or(1, |(capture_unit, own_capital)| {
+                    need::route_width(
+                        &scan.map,
+                        &scan.master_data,
+                        capture_unit,
+                        anchor,
+                        own_capital,
+                    )
+                });
+            let target = need::screen_target(width);
+            for _ in 0..target {
+                if state.allocation.remaining_funds() < filler_stats.cost
+                    || !buy(
+                        input,
+                        state,
+                        (filler_type, &filler_stats),
+                        anchor,
+                        operation_kind,
+                        FrontForceMode::Standard,
+                    )
+                {
+                    break;
+                }
+            }
+            // 中立拠点や作戦の占領要求数に満たない場合は、残りの工場で初期占領歩兵を補充する。
+            let capture_need = state
+                .operations
+                .iter()
+                .map(|op| op.slots.capture_units as usize)
+                .sum::<usize>()
+                .max(neutral_properties(input).len());
+            let planned_capturers = state
+                .commands
+                .iter()
+                .filter(|c| {
+                    scan.available_types
+                        .iter()
+                        .find(|(t, _)| *t == c.command.unit_type)
+                        .is_some_and(|(_, s)| s.can_capture)
+                })
+                .count();
+            let extra_capturers = capture_need.saturating_sub(planned_capturers);
+            for _ in 0..extra_capturers {
+                if state.allocation.remaining_funds() < filler_stats.cost
+                    || !buy(
+                        input,
+                        state,
+                        (filler_type, &filler_stats),
+                        anchor,
+                        operation_kind,
+                        FrontForceMode::Standard,
+                    )
+                {
+                    break;
+                }
+            }
+        }
         return;
     }
     let mode = if !front_fixed && needs_mobile_support(scan, player_id, &mut state.ctx.action_turns)
@@ -472,10 +710,13 @@ pub(super) fn allocate_front_force(
     let gun = carrier
         .as_ref()
         .and_then(|_| pick_gun(&scan.available_types, chart, &enemies));
-    let guns_owned = scan
+    let mobile_guns_owned = scan
         .my_units
         .iter()
-        .filter(|unit| is_ferried_gun(&unit.stats))
+        .filter(|unit| {
+            is_ferried_gun(&unit.stats)
+                && !artillery_carriers::is_stationary_defense_gun(scan, unit)
+        })
         .count()
         + scan.ferried_units.len();
     let carriers = scan
@@ -483,9 +724,9 @@ pub(super) fn allocate_front_force(
         .iter()
         .filter(|unit| is_artillery_carrier(&unit.stats))
         .count();
-    // 輸送車が砲台の数に足りないときは、輸送車の分を残す（既存の段が後で買う）。
+    // 輸送車が移動砲台の数に足りないときは、輸送車の分を残す（既存の段が後で買う）。
     let carrier_reserve = match (&gun, &carrier) {
-        (Some(_), Some(carrier)) if carriers < guns_owned + 1 => carrier.cost,
+        (Some(_), Some(carrier)) if carriers < mobile_guns_owned + 1 => carrier.cost,
         _ => 0,
     };
 
@@ -509,25 +750,136 @@ pub(super) fn allocate_front_force(
     let vehicle_shortfall =
         target.saturating_sub(need::screen_count(&front_units, u32::MAX, false));
     // 砲台は「着いて据わったとき」の盤面で評価する（接触地点・前衛が揃うまでの待ち・4 手番の回収）。
+    let needed_for_gun = gun
+        .as_ref()
+        .map_or(0, |(_, stats)| stats.cost.saturating_add(carrier_reserve));
     let forecast = match (&gun, &carrier) {
-        (Some((_, gun_stats)), Some(truck)) => {
-            gun_forecast(input, state, anchor, &enemies, gun_stats, truck, guns_owned)
-        }
+        (Some((_, gun_stats)), Some(truck)) => gun_forecast(
+            input,
+            state,
+            anchor,
+            &enemies,
+            gun_stats,
+            truck,
+            mobile_guns_owned,
+            needed_for_gun,
+            income,
+            target,
+        ),
         _ => None,
     };
     // 砲台か輸送車を作れない、または見積もれない盤面では、砲台は買えない。
     let decision = forecast
         .as_ref()
         .map_or(need::GunDecision::GiveUp, |forecast| forecast.decision);
+    let def_candidate = gun.as_ref().and_then(|(_, gun_stats)| {
+        evaluate_defense_gun(
+            input,
+            state,
+            registry,
+            &enemies,
+            gun_stats,
+            carrier.as_ref(),
+            forecast.as_ref(),
+        )
+    });
 
-    // --- 2. 砲台: 買うか、資金が足りなければ砲台と輸送車の分だけ残す ---
+    // --- 2. 砲台: 防衛副方面と主攻を比較し、買うか、資金が足りなければ砲台と輸送車の分だけ残す ---
     let has_units_after_turn =
         !scan.my_units.is_empty() || !scan.ferried_units.is_empty() || !state.commands.is_empty();
     // 資金の予約（以降の購入で使わない額）と、施設の予約（輸送車の施設を残すか）。
     let mut funds_reserved = 0_u32;
     let mut facility_reserve = 0_u32;
     let mut gun_bought = false;
-    if decision == need::GunDecision::Buy
+    let mut defense_gun_bought = false;
+    let main_wants = decision == need::GunDecision::Buy;
+    let prefer_defense = match (&def_candidate, forecast.as_ref(), main_wants) {
+        (Some((_, df, def_guns)), Some(mf), true) => {
+            (*def_guns == 0 && mobile_guns_owned > 0)
+                || (df.payback.saturating_mul(mf.price) > mf.payback.saturating_mul(df.price))
+        }
+        (Some(_), _, false) => true,
+        _ => false,
+    };
+    if prefer_defense
+        && let (Some((gun_type, gun_stats)), Some((def_anchor, def_forecast, _))) =
+            (gun.as_ref(), def_candidate.as_ref())
+    {
+        let remaining = state.allocation.remaining_funds();
+        if def_forecast.stationary
+            && let Some(fac) = def_forecast.best_facility
+        {
+            if remaining >= gun_stats.cost
+                && state.allocation.try_claim(fac, gun_stats.cost, 0).is_ok()
+            {
+                state.plan_trace.steps.push(ProductionStepTrace {
+                    operation_kind: OperationKind::Defense,
+                    operation_anchor: *def_anchor,
+                    slot_kind: SlotKind::Combat,
+                    deficit_before: 0.0,
+                    deficit_after: 0.0,
+                    remaining_funds_before: remaining,
+                    decision: ProductionDecision::ProducedImmediateReinforcement {
+                        unit_type: *gun_type,
+                        cost: gun_stats.cost,
+                        facility: fac,
+                    },
+                });
+                state.commands.push(PlannedProduction {
+                    command: ProduceUnitCommand {
+                        player_id,
+                        target_x: fac.x,
+                        target_y: fac.y,
+                        unit_type: *gun_type,
+                    },
+                    role: SlotKind::Combat,
+                    cost: gun_stats.cost,
+                    purpose: PurchasePurpose::Mobilization,
+                    deployment: None,
+                    capture_intent: None,
+                });
+                state.stationary_defense_guns.insert(fac);
+                registry
+                    .pending_defense_guns
+                    .entry(player_id)
+                    .or_default()
+                    .push((fac, *def_anchor));
+                defense_gun_bought = true;
+            }
+        } else {
+            let needed = gun_stats.cost + carrier_reserve;
+            if remaining >= needed
+                && (carrier_reserve == 0 || has_spare_facility(input, state, carrier_reserve))
+                && buy(
+                    input,
+                    state,
+                    (*gun_type, gun_stats),
+                    *def_anchor,
+                    OperationKind::Defense,
+                    mode,
+                )
+            {
+                if let Some(last) = state.commands.last() {
+                    registry
+                        .pending_defense_guns
+                        .entry(player_id)
+                        .or_default()
+                        .push((
+                            GridPosition {
+                                x: last.command.target_x,
+                                y: last.command.target_y,
+                            },
+                            *def_anchor,
+                        ));
+                }
+                funds_reserved = carrier_reserve;
+                facility_reserve = carrier_reserve;
+                defense_gun_bought = true;
+            }
+        }
+    }
+    if !defense_gun_bought
+        && main_wants
         && let Some((gun_type, gun_stats)) = gun.as_ref()
     {
         let needed = gun_stats.cost + carrier_reserve;
@@ -560,8 +912,51 @@ pub(super) fn allocate_front_force(
         front_fixed,
         carrier.is_some(),
         gun_bought,
-        guns_owned,
+        mobile_guns_owned,
     );
+
+    // --- 2b. 占領役枯渇の安全弁: 未所有拠点があり占領役が 2 体未満なら先に補充する ---
+    let mut safety_infantry = 0_u32;
+    if !scan.open_properties.is_empty()
+        && let Some((filler_type, filler_stats)) = cheapest_capture_unit(&scan.available_types)
+    {
+        let capturer_types: HashSet<UnitType> = scan
+            .available_types
+            .iter()
+            .filter(|(_, stats)| stats.can_capture)
+            .map(|(unit_type, _)| *unit_type)
+            .collect();
+        let existing_capturers = scan
+            .my_units
+            .iter()
+            .filter(|unit| unit.stats.can_capture)
+            .count();
+        let planned_capturers = state
+            .commands
+            .iter()
+            .filter(|planned| capturer_types.contains(&planned.command.unit_type))
+            .count();
+        let mut total_capturers = existing_capturers + planned_capturers;
+        while total_capturers < 2
+            && state
+                .allocation
+                .remaining_funds()
+                .saturating_sub(funds_reserved)
+                >= filler_stats.cost
+            && has_spare_facility(input, state, facility_reserve)
+            && buy(
+                input,
+                state,
+                (filler_type, &filler_stats),
+                anchor,
+                operation_kind,
+                mode,
+            )
+        {
+            total_capturers += 1;
+            safety_infantry += 1;
+        }
+    }
 
     // --- 3. 前衛の車両: 不足分を、予約を除いた資金と空き施設の範囲で買う ---
     let arrival = core_arrival_turns(input, state, anchor);
@@ -590,7 +985,7 @@ pub(super) fn allocate_front_force(
     }
 
     // --- 4. 端数: 残りは最も安い占領部隊（軽歩兵）で埋める ---
-    let mut infantry_bought = 0_u32;
+    let mut infantry_bought = safety_infantry;
     if let Some((filler_type, filler_stats)) = cheapest_capture_unit(&scan.available_types) {
         while state
             .allocation
@@ -611,7 +1006,7 @@ pub(super) fn allocate_front_force(
         }
     }
     if diagnostics_enabled() {
-        let forecast = forecast.as_ref().map(|f| {
+        let forecast_json = forecast.as_ref().map(|f| {
             serde_json::json!({
                 "contact": [f.contact.x, f.contact.y], "sites": f.sites, "settle": f.settle_turns,
                 "payback": f.payback, "price": f.price, "screens": f.screens,
@@ -627,16 +1022,158 @@ pub(super) fn allocate_front_force(
                 "gun_bought": gun_bought, "reserved": funds_reserved,
                 "funds": scan.funds, "income": income,
                 "screen_site": screen_site.map(|p| [p.x,p.y]),
-                "guns": guns_owned, "carriers": carriers, "front_fixed": front_fixed,
+                "guns": mobile_guns_owned, "carriers": carriers, "front_fixed": front_fixed,
+                "defense_gun_bought": defense_gun_bought,
                 "vehicles": vehicles_bought, "infantry": infantry_bought,
-                "left": state.allocation.remaining_funds(), "forecast": forecast,
+                "left": state.allocation.remaining_funds(), "forecast": forecast_json,
             })
         );
     }
 }
 
+/// 防衛副方面（`order.defend == true`）の砲台・据え置き防衛砲の需要を評価し、最も投資効率の高い
+/// `Buy` 候補を返す（診断有効時は全防衛方面を `FRONT-FORCE-DEFENSE` へログ出力する）。
+fn evaluate_defense_gun(
+    input: &ProductionInputs<'_>,
+    state: &ProductionState,
+    registry: &V4RollingPlanRegistry,
+    enemies: &[UnitSnapshot],
+    gun_stats: &UnitStats,
+    carrier: Option<&UnitStats>,
+    main_forecast: Option<&need::GunForecast>,
+) -> Option<(GridPosition, need::DefenseGunForecast, usize)> {
+    let main_decision = main_forecast.map_or(need::GunDecision::GiveUp, |f| f.decision);
+    let scan = input.scan;
+    let posture = scan.route_posture.as_ref()?;
+    let capture_unit = scan.reference_capture_unit()?;
+    let own_capital = scan.capital_position?;
+    let all_facilities: Vec<GridPosition> = scan
+        .production_facilities
+        .iter()
+        .map(|(pos, _)| *pos)
+        .collect();
+    let unused_facilities: Vec<(GridPosition, Terrain)> = scan
+        .free_facilities
+        .iter()
+        .filter(|(pos, _)| !state.allocation.is_facility_used(pos))
+        .copied()
+        .collect();
+    let nearest_order_is = |pos: GridPosition, target: GridPosition| -> bool {
+        posture
+            .orders
+            .iter()
+            .min_by_key(|o| {
+                (
+                    scan.map
+                        .distance(pos.x, pos.y, o.key_point.x, o.key_point.y),
+                    o.key_point.y,
+                    o.key_point.x,
+                )
+            })
+            .is_some_and(|o| o.key_point == target)
+    };
+    let mut best: Option<(GridPosition, need::DefenseGunForecast, usize)> = None;
+    for order in posture.orders.iter().filter(|o| o.defend) {
+        let defend_enemies: Vec<UnitSnapshot> = enemies
+            .iter()
+            .filter(|enemy| nearest_order_is(enemy.pos, order.key_point))
+            .cloned()
+            .collect();
+        let tracked = registry.defense_gun_anchors.get(&input.player_id);
+        let all_guns: Vec<&UnitSnapshot> = scan
+            .my_units
+            .iter()
+            .chain(&scan.ferried_units)
+            .filter(|unit| is_ferried_gun(&unit.stats))
+            .collect();
+        let tracked_count = all_guns
+            .iter()
+            .filter(|unit| {
+                let assigned = unit
+                    .entity
+                    .and_then(|e| tracked.and_then(|m| m.get(&e)))
+                    .copied()
+                    .unwrap_or(unit.pos);
+                nearest_order_is(assigned, order.key_point)
+            })
+            .count();
+        // まだ `update_gun_routes` に消費されていない pending の防衛砲台も二重カウントを避けて加算する。
+        let pending_extra =
+            registry
+                .pending_defense_guns
+                .get(&input.player_id)
+                .map_or(0, |pending| {
+                    pending
+                        .iter()
+                        .filter(|(fac, saved_anchor)| {
+                            nearest_order_is(*saved_anchor, order.key_point)
+                                && !all_guns.iter().any(|u| {
+                                    u.pos == *fac
+                                        && u.entity.is_none_or(|e| {
+                                            tracked.is_none_or(|m| !m.contains_key(&e))
+                                        })
+                                })
+                        })
+                        .count()
+                });
+        let defend_guns = tracked_count + pending_extra;
+        let def = need::forecast_defense_gun(
+            &scan.map,
+            &scan.master_data,
+            capture_unit,
+            &unused_facilities,
+            &all_facilities,
+            order.key_point,
+            own_capital,
+            gun_stats,
+            carrier,
+            &defend_enemies,
+            &scan.damage_chart,
+            defend_guns,
+        );
+        if diagnostics_enabled() {
+            eprintln!(
+                "FRONT-FORCE-DEFENSE {}",
+                serde_json::json!({
+                    "turn": input.turn,
+                    "player": input.player_id.0,
+                    "defend_anchor": [order.key_point.x, order.key_point.y],
+                    "defend_enemies": defend_enemies.len(),
+                    "defend_guns": defend_guns,
+                    "contact": def.as_ref().map(|d| [d.contact.x, d.contact.y]),
+                    "stationary": def.as_ref().map(|d| d.stationary),
+                    "best_facility": def.as_ref().and_then(|d| d.best_facility.map(|p| [p.x, p.y])),
+                    "sites": def.as_ref().map(|d| d.sites),
+                    "settle": def.as_ref().map(|d| d.settle_turns),
+                    "payback": def.as_ref().map(|d| d.payback),
+                    "price": def.as_ref().map(|d| d.price),
+                    "decision": def.as_ref().map(|d| format!("{:?}", d.decision)),
+                    "main_payback": main_forecast.map(|f| f.payback),
+                    "main_price": main_forecast.map(|f| f.price),
+                    "main_decision": format!("{main_decision:?}"),
+                })
+            );
+        }
+        if let Some(df) = def
+            && df.decision == need::GunDecision::Buy
+        {
+            let replace = match &best {
+                None => true,
+                Some((_, cur, _)) => {
+                    df.payback.saturating_mul(cur.price) > cur.payback.saturating_mul(df.price)
+                }
+            };
+            if replace {
+                best = Some((order.key_point, df, defend_guns));
+            }
+        }
+    }
+    best
+}
+
 /// 砲台を「着いて据わったとき」の盤面で評価した見積もり（`need::forecast_gun`）。
 /// 自軍首都・占領部隊が無い盤面では見積もれない（None）。
+#[allow(clippy::too_many_arguments)]
 fn gun_forecast(
     input: &ProductionInputs<'_>,
     state: &ProductionState,
@@ -645,6 +1182,9 @@ fn gun_forecast(
     gun: &UnitStats,
     carrier: &UnitStats,
     guns_owned: usize,
+    needed_for_gun: u32,
+    income: u32,
+    screen_target: u32,
 ) -> Option<need::GunForecast> {
     let scan = input.scan;
     let capture_unit = scan.reference_capture_unit()?;
@@ -654,7 +1194,7 @@ fn gun_forecast(
         .iter()
         .map(|(position, _)| *position)
         .collect::<Vec<_>>();
-    // この手番に既に積んだ購入（占領枠の軽歩兵など）。前衛として数える。
+    // この手番に既に積んだ購入（緊急中立占領の軽歩兵など）。前衛として数える。
     let planned = state
         .commands
         .iter()
@@ -672,6 +1212,67 @@ fn gun_forecast(
             ))
         })
         .collect::<Vec<_>>();
+    // 砲台（＋輸送車）を買った後の残額と翌手番以降の余剰収入で補充見込みの軽歩兵。
+    let mut future_screens = Vec::new();
+    if let Some((_, filler)) = cheapest_capture_unit(&scan.available_types)
+        && filler.cost > 0
+    {
+        let reserved_fac = if needed_for_gun > gun.cost { 2 } else { 1 };
+        let mut free_for_filler: Vec<GridPosition> = scan
+            .free_facilities
+            .iter()
+            .filter(|(pos, terrain)| {
+                !state.allocation.is_facility_used(pos)
+                    && scan.can_produce(*terrain, filler.unit_type)
+            })
+            .map(|(pos, _)| *pos)
+            .collect();
+        free_for_filler.sort_by_key(|pos| {
+            (
+                scan.map.distance(pos.x, pos.y, anchor.x, anchor.y),
+                pos.y,
+                pos.x,
+            )
+        });
+        let remaining = state.allocation.remaining_funds();
+        if remaining >= needed_for_gun {
+            let cap_now = free_for_filler.len().saturating_sub(reserved_fac);
+            let count_now = ((remaining - needed_for_gun) / filler.cost) as usize;
+            for &fac in free_for_filler.iter().take(cap_now.min(count_now)) {
+                future_screens.push((filler.clone(), fac, 0_u32));
+            }
+        }
+        let surplus_per_turn = income.saturating_sub(needed_for_gun);
+        if surplus_per_turn >= filler.cost {
+            let mut all_for_filler: Vec<GridPosition> = scan
+                .production_facilities
+                .iter()
+                .filter(|(_, terrain)| scan.can_produce(*terrain, filler.unit_type))
+                .map(|(pos, _)| *pos)
+                .collect();
+            all_for_filler.sort_by_key(|pos| {
+                (
+                    scan.map.distance(pos.x, pos.y, anchor.x, anchor.y),
+                    pos.y,
+                    pos.x,
+                )
+            });
+            let cap_next = all_for_filler.len().saturating_sub(reserved_fac);
+            let count_next = (surplus_per_turn / filler.cost) as usize;
+            let limit = (screen_target as usize).saturating_add(2);
+            for delay in 1..=2_u32 {
+                if future_screens.len() >= limit {
+                    break;
+                }
+                for &fac in all_for_filler.iter().take(cap_next.min(count_next)) {
+                    future_screens.push((filler.clone(), fac, delay));
+                    if future_screens.len() >= limit {
+                        break;
+                    }
+                }
+            }
+        }
+    }
     need::forecast_gun(&need::ForecastInput {
         map: &scan.map,
         master_data: &scan.master_data,
@@ -684,6 +1285,7 @@ fn gun_forecast(
         enemies,
         own_units: &scan.my_units,
         planned: &planned,
+        future_screens: &future_screens,
         chart: &scan.damage_chart,
         guns_owned,
     })

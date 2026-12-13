@@ -710,6 +710,14 @@ fn forecast_on_row_with(
     enemy_x: usize,
     planned: &[(UnitStats, GridPosition)],
 ) -> need::GunForecast {
+    forecast_on_row_with_future(enemy_x, planned, &[])
+}
+
+fn forecast_on_row_with_future(
+    enemy_x: usize,
+    planned: &[(UnitStats, GridPosition)],
+    future_screens: &[(UnitStats, GridPosition, u32)],
+) -> need::GunForecast {
     let master_data = MasterDataRegistry::load().unwrap();
     let map = row_map("CF.........C");
     let infantry = walker(UnitType::Infantry, 1_000, 3);
@@ -723,6 +731,8 @@ fn forecast_on_row_with(
     let truck = UnitStats {
         movement_type: crate::resources::MovementType::Tank,
         max_movement: 5,
+        max_cargo: 1,
+        loadable_unit_types: vec![UnitType::Artillery],
         ..stats(UnitType::SupplyTruck, 3_500)
     };
     let mut enemy = unit(UnitType::Infantry, 10_000, enemy_x);
@@ -739,6 +749,7 @@ fn forecast_on_row_with(
         enemies: &[enemy],
         own_units: &[],
         planned,
+        future_screens,
         chart: &chart,
         guns_owned: 0,
     })
@@ -798,4 +809,692 @@ fn payback_counts_enemies_that_reach_the_contact_while_the_gun_fires() {
     let near = forecast_on_row(10);
     assert_eq!(near.payback, 36_000);
     assert_eq!(near.price, 23_500);
+}
+
+#[test]
+fn turn_grid_to_matches_forward_turn_field_on_asymmetric_terrain() {
+    let master_data = MasterDataRegistry::load().unwrap();
+    // 平地・森・山・海（通行不可）・道路・都市を混ぜた 2D ヘックス盤面。
+    let mut map = flat_map(6, 5);
+    map.topology = crate::resources::GridTopology::Hex;
+    let layout = [
+        Terrain::Plains,
+        Terrain::Forest,
+        Terrain::Mountain,
+        Terrain::Sea,
+        Terrain::Road,
+        Terrain::City,
+    ];
+    for y in 0..map.height {
+        for x in 0..map.width {
+            let terrain = layout[(x * 3 + y * 5) % layout.len()];
+            map.set_terrain(x, y, terrain).unwrap();
+        }
+    }
+    // 出発点・目標点に森・山・海を含む全組み合わせで検証する。
+    for (movement_type, max_movement) in [
+        (crate::resources::MovementType::Infantry, 3),
+        (crate::resources::MovementType::Tank, 6),
+        (crate::resources::MovementType::Infantry, 0),
+    ] {
+        for ty in 0..map.height {
+            for tx in 0..map.width {
+                let target = pos(tx, ty);
+                let reverse =
+                    need::turn_grid_to(&map, &master_data, target, movement_type, max_movement);
+                for sy in 0..map.height {
+                    for sx in 0..map.width {
+                        let src = pos(sx, sy);
+                        let forward = need::turn_field(
+                            &map,
+                            &master_data,
+                            &[src],
+                            movement_type,
+                            max_movement,
+                        );
+                        let expected = forward.get(&target).copied();
+                        let got = reverse[sy * map.width + sx];
+                        let actual = (got != u32::MAX).then_some(got);
+                        assert_eq!(
+                            actual, expected,
+                            "mismatch src={src:?} target={target:?} mt={movement_type:?} mov={max_movement}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn urgent_captures_ignore_enemy_side_neutrals_and_deduct_existing_capturers() {
+    let master_data = MasterDataRegistry::load().unwrap();
+    // 0:自軍首都, 1-2:自軍工場, 4:自軍寄り中立, 9:敵寄り中立, 11:敵首都
+    let map = row_map("CFF.......FC");
+    let infantry = walker(UnitType::Infantry, 1_000, 3);
+    let facilities = [(pos(1, 0), Terrain::Factory), (pos(2, 0), Terrain::Factory)];
+    let own_capital = Some(pos(0, 0));
+
+    // 1. 中立拠点が 0 なら要求も 0。
+    let empty = need::plan_urgent_captures(
+        &map,
+        &master_data,
+        &infantry,
+        &facilities,
+        &[],
+        &[],
+        &[],
+        own_capital,
+        1,
+    );
+    assert_eq!(empty.total_neutrals, 0);
+    assert!(empty.requests.is_empty());
+
+    // 2. 自軍寄り (4,0) と敵寄り (10,0) がある場合、(10,0) は敵首都 (11,0) 側で除外される。
+    //    既存ユニットが 1 体いるので、空き施設 2 - kept(1) = 1 枠で (4,0) を最寄り工場 (2,0) から要求。
+    let neutrals = [pos(4, 0), pos(10, 0)];
+    let dummy_tank = unit(UnitType::Tank, 7_000, 1);
+    let plan = need::plan_urgent_captures(
+        &map,
+        &master_data,
+        &infantry,
+        &facilities,
+        &neutrals,
+        std::slice::from_ref(&dummy_tank),
+        &[],
+        own_capital,
+        1,
+    );
+    assert_eq!(plan.total_neutrals, 2);
+    assert_eq!(plan.winnable_neutrals, 1);
+    assert_eq!(plan.covered_by_existing, 0);
+    assert_eq!(plan.requests.len(), 1);
+    assert_eq!(plan.requests[0].target, pos(4, 0));
+    assert_eq!(plan.requests[0].facility, pos(2, 0));
+
+    // 3. 既存占領役が (3,0) にいれば (4,0) はカバー済みとなり新規要求は 0。
+    let mut existing_cap = unit(UnitType::Infantry, 1_000, 3);
+    existing_cap.stats = infantry.clone();
+    let covered = need::plan_urgent_captures(
+        &map,
+        &master_data,
+        &infantry,
+        &facilities,
+        &neutrals,
+        &[existing_cap],
+        &[],
+        own_capital,
+        1,
+    );
+    assert_eq!(covered.winnable_neutrals, 1);
+    assert_eq!(covered.covered_by_existing, 1);
+    assert!(covered.requests.is_empty());
+
+    // 4. 空き施設が 1 つだけでも、自軍ユニットが 0 体なら全滅回避のため最低 1 体は許可する。
+    let single_fac = [(pos(1, 0), Terrain::Factory)];
+    let survival = need::plan_urgent_captures(
+        &map,
+        &master_data,
+        &infantry,
+        &single_fac,
+        &[pos(4, 0)],
+        &[],
+        &[],
+        own_capital,
+        1,
+    );
+    assert_eq!(survival.requests.len(), 1);
+    // 自軍ユニットが既にいる場合は kept_for_front=1 により施設を 1 つ残して要求 0 になる。
+    let kept = need::plan_urgent_captures(
+        &map,
+        &master_data,
+        &infantry,
+        &single_fac,
+        &[pos(4, 0)],
+        &[dummy_tank],
+        &[],
+        own_capital,
+        1,
+    );
+    assert!(kept.requests.is_empty());
+}
+
+#[test]
+fn future_screens_unlock_turn1_gun_purchase_when_income_supports_follow_up_infantry() {
+    use need::{GunDecision, GunWait};
+    // 盤上・既発注の前衛が 0 体でも、今手番残額 (delay=0) と翌手番余剰 (delay=1) で
+    // 歩兵が揃う見積もりなら Buy になる。
+    let infantry = walker(UnitType::Infantry, 1_000, 3);
+    let future = vec![
+        (infantry.clone(), pos(1, 0), 0),
+        (infantry.clone(), pos(1, 0), 0),
+        (infantry, pos(1, 0), 1),
+    ];
+    let with_future = forecast_on_row_with_future(10, &[], &future);
+    assert_eq!(with_future.decision, GunDecision::Buy);
+    assert_eq!(with_future.screens, 3);
+
+    // 余剰収入がなく future_screens が空のままなら従来どおり ThinScreen で見送る。
+    let without_future = forecast_on_row_with_future(10, &[], &[]);
+    assert_eq!(
+        without_future.decision,
+        GunDecision::Wait(GunWait::ThinScreen)
+    );
+}
+
+#[test]
+fn mobile_force_reserves_infantry_for_open_properties_before_second_rockets() {
+    use UnitType::{Infantry, Recon, Rockets};
+    let mut scan = crate::ai::v4::test_support::multi_factory_scan();
+    scan.available_types
+        .extend([mobile(Rockets, 6_200, 4), mobile(Recon, 4_200, 5)]);
+    scan.free_facilities.extend([
+        (pos(2, 1), Terrain::Factory),
+        (pos(2, 2), Terrain::Factory),
+        (pos(3, 0), Terrain::Factory),
+        (pos(3, 1), Terrain::Factory),
+    ]);
+    scan.production_facilities.clone_from(&scan.free_facilities);
+    scan.capital_position = Some(pos(0, 0));
+    scan.open_properties = vec![pos(4, 0), pos(4, 1), pos(4, 2)];
+    scan.funds = 18_000;
+    let bought = mobile_purchases(&scan, pos(6, 2), FrontForceMode::Standard);
+    let infantry_count = bought.iter().filter(|u| **u == Infantry).count();
+    assert!(
+        infantry_count >= 3,
+        "未所有拠点向けの軽歩兵が先に確保されるべき: {bought:?}"
+    );
+}
+
+#[test]
+fn defense_gun_detects_stationary_facility_and_counts_existing_defense_guns() {
+    use need::{GunDecision, GunWait};
+    let master_data = MasterDataRegistry::load().unwrap();
+    // 0:自軍首都, 1:工場(射程5で接触地点(6,0)を直接射撃可能), 11:敵首都
+    let map = row_map("CF.........C");
+    let infantry = walker(UnitType::Infantry, 1_000, 3);
+    let mut chart = DamageChart::new();
+    chart.insert_damage(UnitType::Artillery, UnitType::Infantry, 90);
+    let gun = UnitStats {
+        movement_type: crate::resources::MovementType::Artillery,
+        max_movement: 1,
+        min_range: 3,
+        max_range: 6,
+        ..stats(UnitType::Artillery, 20_000)
+    };
+    let truck = UnitStats {
+        movement_type: crate::resources::MovementType::Tank,
+        max_movement: 5,
+        max_cargo: 1,
+        loadable_unit_types: vec![UnitType::Artillery],
+        ..stats(UnitType::SupplyTruck, 3_500)
+    };
+    let enemy_infantry = walker(UnitType::Infantry, 10_000, 3);
+    let mut enemy1 = unit(UnitType::Infantry, 10_000, 10);
+    enemy1.stats = enemy_infantry.clone();
+    let mut enemy2 = unit(UnitType::Infantry, 10_000, 10);
+    enemy2.stats = enemy_infantry;
+
+    // 1. 敵 1 体のとき、1 基目 (defend_guns=0) は据え置き防衛砲として Buy、輸送車不要 (20_000G)。
+    let one_enemy_first = need::forecast_defense_gun(
+        &map,
+        &master_data,
+        &infantry,
+        &[(pos(1, 0), Terrain::Factory)],
+        &[pos(1, 0)],
+        pos(6, 0),
+        pos(0, 0),
+        &gun,
+        Some(&truck),
+        std::slice::from_ref(&enemy1),
+        &chart,
+        0,
+    )
+    .expect("防衛見積もり");
+    assert!(one_enemy_first.stationary);
+    assert_eq!(one_enemy_first.price, 20_000);
+    assert_eq!(one_enemy_first.settle_turns, 1);
+    assert_eq!(one_enemy_first.best_facility, Some(pos(1, 0)));
+    assert_eq!(one_enemy_first.decision, GunDecision::Buy);
+
+    // 2. 敵 1 体のまま 2 基目 (defend_guns=1) を見積もると、2 番目の敵がいないため payback=0 -> NoPayback。
+    let one_enemy_second = need::forecast_defense_gun(
+        &map,
+        &master_data,
+        &infantry,
+        &[(pos(1, 0), Terrain::Factory)],
+        &[pos(1, 0)],
+        pos(6, 0),
+        pos(0, 0),
+        &gun,
+        Some(&truck),
+        std::slice::from_ref(&enemy1),
+        &chart,
+        1,
+    )
+    .expect("防衛見積もり");
+    assert_eq!(one_enemy_second.payback, 0);
+    assert_eq!(
+        one_enemy_second.decision,
+        GunDecision::Wait(GunWait::NoPayback)
+    );
+
+    // 3. 敵が 2 体来ているときは 2 基目 (defend_guns=1) も Buy になる。
+    let two_enemies_second = need::forecast_defense_gun(
+        &map,
+        &master_data,
+        &infantry,
+        &[(pos(1, 0), Terrain::Factory)],
+        &[pos(1, 0)],
+        pos(6, 0),
+        pos(0, 0),
+        &gun,
+        Some(&truck),
+        &[enemy1, enemy2],
+        &chart,
+        1,
+    )
+    .expect("防衛見積もり");
+    assert_eq!(two_enemies_second.decision, GunDecision::Buy);
+}
+
+#[test]
+fn stationary_defense_gun_buys_without_carrier_and_registers_pending_defense() {
+    use crate::ai::v4::capital_route::force_demand::{RouteOrder, RoutePostureDecision};
+    let master_data = MasterDataRegistry::load().unwrap();
+    // 12x5 盤面: (0,0)自軍首都, (1,0)工場, (11,0)敵首都。
+    // 防衛要衝 (6,0) に敵 (10,0) が迫り、主攻 (11,4) より防衛を優先する。
+    let mut map = flat_map(12, 5);
+    map.set_terrain(0, 0, Terrain::Capital).unwrap();
+    map.set_terrain(1, 0, Terrain::Factory).unwrap();
+    map.set_terrain(11, 0, Terrain::Capital).unwrap();
+    let mut chart = DamageChart::new();
+    chart.insert_damage(UnitType::Artillery, UnitType::Infantry, 90);
+    chart.insert_damage(UnitType::Tank, UnitType::Infantry, 70);
+
+    let mut scan = crate::ai::v4::test_support::multi_factory_scan();
+    scan.map = map.into();
+    scan.master_data = master_data.into();
+    scan.damage_chart = chart.into();
+    scan.capital_position = Some(pos(0, 0));
+    scan.free_facilities = vec![(pos(1, 0), Terrain::Factory)];
+    scan.production_facilities = vec![(pos(1, 0), Terrain::Factory)];
+    let infantry = walker(UnitType::Infantry, 1_000, 3);
+    let gun = UnitStats {
+        movement_type: crate::resources::MovementType::Artillery,
+        max_movement: 1,
+        min_range: 3,
+        max_range: 6,
+        ..stats(UnitType::Artillery, 20_000)
+    };
+    let truck = UnitStats {
+        movement_type: crate::resources::MovementType::Tank,
+        max_movement: 5,
+        max_cargo: 1,
+        loadable_unit_types: vec![UnitType::Artillery],
+        ..stats(UnitType::SupplyTruck, 3_500)
+    };
+    scan.available_types = vec![
+        (UnitType::Infantry, infantry),
+        (UnitType::Artillery, gun),
+        (UnitType::SupplyTruck, truck),
+    ];
+    let mut enemy = unit(UnitType::Infantry, 10_000, 10);
+    enemy.stats = walker(UnitType::Infantry, 10_000, 3);
+    scan.enemy_units = vec![enemy];
+    scan.funds = 20_000;
+    scan.my_income = 20_000;
+    scan.route_posture = Some(RoutePostureDecision {
+        main: Some(pos(11, 4)),
+        main_route_key: Some(pos(11, 4)),
+        initial_route_targets: Default::default(),
+        regions: Default::default(),
+        orders: vec![
+            RouteOrder {
+                key_point: pos(11, 4),
+                defend: false,
+                staging: pos(1, 0),
+                force: 50_000,
+            },
+            RouteOrder {
+                key_point: pos(6, 0),
+                defend: true,
+                staging: pos(6, 0),
+                force: 20_000,
+            },
+        ],
+    });
+
+    let route = crate::ai::v4::capital_route::model::AdvancingCapitalRouteEntities::default();
+    let committed = HashMap::default();
+    let input = ProductionInputs {
+        policy: ProductionPolicy::Standard,
+        scan: &scan,
+        player_id: PlayerId(1),
+        allow_structural_slots: true,
+        committed_combat_assignments: &committed,
+        advancing_route_entities: &route,
+        turn: 1,
+        unified_capture_extras: None,
+    };
+    let mut state = prepare_operations(
+        &input,
+        &V4RollingPlanRegistry::default(),
+        &mut crate::ai::v4::plan_contract::PlanContractRegistry::default(),
+    );
+    let mut registry = V4RollingPlanRegistry::default();
+    allocate_front_force(&input, &mut state, &mut registry);
+    allocate_artillery_carriers(&input, &mut state);
+
+    // 砲台のみ生産され、据え置き防衛砲なので輸送車 (SupplyTruck) は買われない。
+    let produced_types: Vec<UnitType> =
+        state.commands.iter().map(|c| c.command.unit_type).collect();
+    assert_eq!(produced_types, vec![UnitType::Artillery]);
+    assert_eq!(
+        registry.pending_defense_guns.get(&PlayerId(1)),
+        Some(&vec![(pos(1, 0), pos(6, 0))])
+    );
+}
+
+#[test]
+fn pending_defense_gun_is_not_pulled_to_attack_route() {
+    use crate::ai::v4::artillery_ferry::{GunRouteAssignment, update_gun_routes};
+    use crate::ai::v4::capital_route::force_demand::{
+        RouteOrder, RoutePostureDecision, RoutePostureMemory,
+    };
+    let mut world = World::new();
+    world.insert_resource(row_map("CF.........C"));
+    let mut posture_mem = RoutePostureMemory::default();
+    posture_mem.by_player.insert(
+        PlayerId(1),
+        RoutePostureDecision {
+            main: Some(pos(10, 0)),
+            main_route_key: Some(pos(10, 0)),
+            initial_route_targets: Default::default(),
+            regions: Default::default(),
+            orders: vec![
+                RouteOrder {
+                    key_point: pos(10, 0),
+                    defend: false,
+                    staging: pos(1, 0),
+                    force: 50_000,
+                },
+                RouteOrder {
+                    key_point: pos(6, 0),
+                    defend: true,
+                    staging: pos(6, 0),
+                    force: 20_000,
+                },
+            ],
+        },
+    );
+    world.insert_resource(posture_mem);
+    // 前ターンまでの認識済み砲台を空で初期化（今回の砲台が is_new = true になる）。
+    let mut gun_routes = GunRouteAssignment::default();
+    gun_routes.by_player.insert(
+        PlayerId(1),
+        crate::ai::v4::artillery_ferry::GunRoutes::default(),
+    );
+    world.insert_resource(gun_routes);
+
+    let mut registry = V4RollingPlanRegistry::default();
+    registry
+        .pending_defense_guns
+        .insert(PlayerId(1), vec![(pos(1, 0), pos(6, 0))]);
+    world.insert_resource(registry);
+
+    let gun_stats = UnitStats {
+        movement_type: crate::resources::MovementType::Artillery,
+        max_movement: 1,
+        min_range: 3,
+        max_range: 6,
+        ..stats(UnitType::Artillery, 20_000)
+    };
+    let gun_entity = world
+        .spawn((
+            crate::components::Faction(PlayerId(1)),
+            pos(1, 0),
+            gun_stats,
+            crate::components::ActionCompleted(false),
+        ))
+        .id();
+
+    let routes = update_gun_routes(&mut world, PlayerId(1), 1);
+    assert!(
+        !routes.contains_key(&gun_entity),
+        "pending_defense_guns の砲台は攻めの進軍路へ引き抜かれないべき: {routes:?}"
+    );
+    let reg = world.resource::<V4RollingPlanRegistry>();
+    assert!(
+        reg.pending_defense_guns
+            .get(&PlayerId(1))
+            .is_some_and(|v| v.is_empty()),
+        "消費された pending_defense_guns は空になるべき"
+    );
+    assert_eq!(
+        reg.defense_gun_anchors
+            .get(&PlayerId(1))
+            .and_then(|m| m.get(&gun_entity))
+            .copied(),
+        Some(pos(6, 0)),
+        "消費された防衛砲台のアンカーが defense_gun_anchors に記録されるべき"
+    );
+}
+
+#[test]
+fn ferried_and_tracked_defense_gun_is_counted_and_prevents_overbuying() {
+    use crate::ai::v4::capital_route::force_demand::{RouteOrder, RoutePostureDecision};
+    let master_data = MasterDataRegistry::load().unwrap();
+    let mut map = flat_map(12, 5);
+    map.set_terrain(0, 0, Terrain::Capital).unwrap();
+    map.set_terrain(1, 0, Terrain::Factory).unwrap();
+    map.set_terrain(11, 0, Terrain::Capital).unwrap();
+    let mut chart = DamageChart::new();
+    chart.insert_damage(UnitType::Artillery, UnitType::Infantry, 90);
+    chart.insert_damage(UnitType::Tank, UnitType::Infantry, 70);
+
+    let mut scan = crate::ai::v4::test_support::multi_factory_scan();
+    scan.map = map.into();
+    scan.master_data = master_data.into();
+    scan.damage_chart = chart.into();
+    scan.capital_position = Some(pos(0, 0));
+    scan.free_facilities = vec![(pos(1, 0), Terrain::Factory)];
+    scan.production_facilities = vec![(pos(1, 0), Terrain::Factory)];
+    scan.open_properties = vec![pos(11, 0)];
+    let infantry = walker(UnitType::Infantry, 1_000, 3);
+    let mut gun = stats(UnitType::Artillery, 20_000);
+    gun.movement_type = crate::resources::MovementType::Artillery;
+    gun.max_movement = 1;
+    gun.min_range = 3;
+    gun.max_range = 6;
+    let truck = UnitStats {
+        movement_type: crate::resources::MovementType::Tank,
+        max_movement: 5,
+        max_cargo: 1,
+        loadable_unit_types: vec![UnitType::Artillery],
+        ..stats(UnitType::SupplyTruck, 3_500)
+    };
+    scan.available_types = vec![
+        (UnitType::Infantry, infantry),
+        (UnitType::Artillery, gun.clone()),
+        (UnitType::SupplyTruck, truck),
+    ];
+    let mut enemy = unit(UnitType::Infantry, 10_000, 10);
+    enemy.stats = walker(UnitType::Infantry, 10_000, 3);
+    scan.enemy_units = vec![enemy];
+    scan.funds = 20_000;
+    scan.my_income = 20_000;
+    scan.route_posture = Some(RoutePostureDecision {
+        main: Some(pos(11, 4)),
+        main_route_key: Some(pos(11, 4)),
+        initial_route_targets: Default::default(),
+        regions: Default::default(),
+        orders: vec![
+            RouteOrder {
+                key_point: pos(11, 4),
+                defend: false,
+                staging: pos(1, 0),
+                force: 50_000,
+            },
+            RouteOrder {
+                key_point: pos(6, 0),
+                defend: true,
+                staging: pos(6, 0),
+                force: 20_000,
+            },
+        ],
+    });
+
+    // 主攻砲台が 1 門あり、さらに防衛砲台が輸送車に搭載されて主攻寄り (11, 1) を移動中。
+    let mut world = World::new();
+    let main_gun_entity = world.spawn_empty().id();
+    let tracked_def_entity = world.spawn_empty().id();
+    let mut main_gun = unit(UnitType::Artillery, 20_000, 9);
+    main_gun.stats = gun.clone();
+    main_gun.entity = Some(main_gun_entity);
+    scan.my_units = vec![main_gun];
+
+    let mut ferried_def_gun = unit(UnitType::Artillery, 20_000, 11);
+    ferried_def_gun.pos = pos(11, 1);
+    ferried_def_gun.stats = gun;
+    ferried_def_gun.entity = Some(tracked_def_entity);
+    scan.ferried_units = vec![ferried_def_gun];
+
+    let mut registry = V4RollingPlanRegistry::default();
+    registry
+        .defense_gun_anchors
+        .entry(PlayerId(1))
+        .or_default()
+        .insert(tracked_def_entity, pos(6, 0));
+
+    let route = crate::ai::v4::capital_route::model::AdvancingCapitalRouteEntities::default();
+    let committed = HashMap::default();
+    let input = ProductionInputs {
+        policy: ProductionPolicy::Standard,
+        scan: &scan,
+        player_id: PlayerId(1),
+        allow_structural_slots: true,
+        committed_combat_assignments: &committed,
+        advancing_route_entities: &route,
+        turn: 2,
+        unified_capture_extras: None,
+    };
+    let mut state = prepare_operations(
+        &input,
+        &registry,
+        &mut crate::ai::v4::plan_contract::PlanContractRegistry::default(),
+    );
+    allocate_front_force(&input, &mut state, &mut registry);
+
+    // 既に防衛砲台が 1 門カウントされているため、防衛砲台の重複購入は行われない。
+    assert!(
+        registry
+            .pending_defense_guns
+            .get(&PlayerId(1))
+            .is_none_or(|v| v.is_empty()),
+        "輸送中かつ defense_gun_anchors 登録済みの防衛砲台があるときは追加購入しないべき: {:?}",
+        registry.pending_defense_guns
+    );
+}
+
+#[test]
+fn opening_first_player_with_urgent_captures_still_deploys_initial_infantry() {
+    use crate::ai::v4::capital_route::force_demand::{RouteOrder, RoutePostureDecision};
+    use crate::events::ProduceUnitCommand;
+    let master_data = MasterDataRegistry::load().unwrap();
+    let mut map = flat_map(12, 3);
+    map.set_terrain(0, 0, Terrain::Capital).unwrap();
+    for x in [1, 3, 5, 7, 9] {
+        map.set_terrain(x, 0, Terrain::Factory).unwrap();
+    }
+    for x in [2, 4, 6, 8, 10] {
+        map.set_terrain(x, 0, Terrain::City).unwrap();
+    }
+    map.set_terrain(11, 0, Terrain::Capital).unwrap();
+
+    let mut scan = crate::ai::v4::test_support::multi_factory_scan();
+    scan.map = map.into();
+    scan.master_data = master_data.into();
+    scan.capital_position = Some(pos(0, 0));
+    scan.free_facilities = vec![
+        (pos(1, 0), Terrain::Factory),
+        (pos(3, 0), Terrain::Factory),
+        (pos(5, 0), Terrain::Factory),
+        (pos(7, 0), Terrain::Factory),
+        (pos(9, 0), Terrain::Factory),
+    ];
+    scan.production_facilities = scan.free_facilities.clone();
+    scan.open_properties = vec![
+        pos(2, 0),
+        pos(4, 0),
+        pos(6, 0),
+        pos(8, 0),
+        pos(10, 0),
+        pos(11, 0),
+    ];
+    scan.neutral_properties = vec![pos(2, 0), pos(4, 0), pos(6, 0), pos(8, 0), pos(10, 0)];
+    let infantry = walker(UnitType::Infantry, 1_000, 3);
+    scan.available_types = vec![(UnitType::Infantry, infantry)];
+    scan.enemy_units = Vec::new();
+    scan.my_units = Vec::new();
+    scan.ferried_units = Vec::new();
+    scan.funds = 26_000;
+    scan.my_income = 26_000;
+    scan.route_posture = Some(RoutePostureDecision {
+        main: Some(pos(11, 0)),
+        main_route_key: Some(pos(11, 0)),
+        initial_route_targets: Default::default(),
+        regions: Default::default(),
+        orders: vec![RouteOrder {
+            key_point: pos(11, 0),
+            defend: false,
+            staging: pos(1, 0),
+            force: 50_000,
+        }],
+    });
+
+    let route = crate::ai::v4::capital_route::model::AdvancingCapitalRouteEntities::default();
+    let committed = HashMap::default();
+    let input = ProductionInputs {
+        policy: ProductionPolicy::Standard,
+        scan: &scan,
+        player_id: PlayerId(1),
+        allow_structural_slots: true,
+        committed_combat_assignments: &committed,
+        advancing_route_entities: &route,
+        turn: 1,
+        unified_capture_extras: None,
+    };
+    let mut registry = V4RollingPlanRegistry::default();
+    let mut state = prepare_operations(
+        &input,
+        &registry,
+        &mut crate::ai::v4::plan_contract::PlanContractRegistry::default(),
+    );
+
+    // 事前に緊急占領で 1 工場だけ軽歩兵を積んだ状態にする。
+    let _ = state.allocation.try_claim(pos(1, 0), 1_000, 0);
+    state.commands.push(PlannedProduction {
+        command: ProduceUnitCommand {
+            player_id: PlayerId(1),
+            target_x: 1,
+            target_y: 0,
+            unit_type: UnitType::Infantry,
+        },
+        role: SlotKind::Capture,
+        cost: 1_000,
+        purpose: crate::ai::v4::production_pipeline::PurchasePurpose::Mobilization,
+        deployment: None,
+        capture_intent: None,
+    });
+
+    allocate_front_force(&input, &mut state, &mut registry);
+
+    // 事前 1 体で打ち切らず、残りの空き工場（4 工場）でも軽歩兵が追加生産されること。
+    assert_eq!(
+        state.commands.len(),
+        5,
+        "先攻 T1 で緊急占領が先に積まれていても初期展開の軽歩兵を追加生産すべき: {:?}",
+        state.commands
+    );
 }

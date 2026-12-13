@@ -509,11 +509,11 @@ pub(crate) fn carrier_roles(
 /// 砲台の進軍路への割り当て（砲台 → 進軍路の要衝）と、これまでに見た砲台。
 #[derive(Resource, Debug, Clone, Default)]
 pub(crate) struct GunRouteAssignment {
-    by_player: HashMap<PlayerId, GunRoutes>,
+    pub(in crate::ai::v4) by_player: HashMap<PlayerId, GunRoutes>,
 }
 
 #[derive(Debug, Clone, Default)]
-struct GunRoutes {
+pub(in crate::ai::v4) struct GunRoutes {
     /// 割り当てを決めた手番。手番の途中では決め直さない。
     turn: u32,
     routes: HashMap<Entity, GridPosition>,
@@ -575,7 +575,7 @@ pub(crate) fn ensure_gun_routes(world: &mut World, player: PlayerId, turn: u32) 
 ///   それに合わせて砲台を戦線の間で運び直したりしない。
 /// - 新しく作った砲台（前の手番までに居なかった砲台）は、割り当ての少ない攻めの要衝から順に、
 ///   要衝に近いものを割り当てる。既に居る砲台（守りの砲台など）は引き抜かない。
-fn update_gun_routes(
+pub(in crate::ai::v4) fn update_gun_routes(
     world: &mut World,
     player: PlayerId,
     turn: u32,
@@ -608,6 +608,43 @@ fn update_gun_routes(
         .map(|(point, _)| *point)
         .collect::<Vec<_>>();
     let guns = own_guns(world, player);
+    // 新しく作った砲台（前の手番までに居なかった砲台）を、進軍路作戦（SquadManager）や
+    // 生産時の防衛砲指定に従って攻め・守りに振り分ける。守りの進軍路へ配属された砲台は攻めへ引き抜かない。
+    let is_new = |entity: &Entity| {
+        previous
+            .as_ref()
+            .is_some_and(|previous| !previous.seen.contains(entity))
+    };
+    let mut defending_new = HashSet::<Entity>::default();
+    if let Some(mut registry) =
+        world.get_resource_mut::<crate::ai::v4::plan_revision::V4RollingPlanRegistry>()
+    {
+        if let Some(pending) = registry.pending_defense_guns.get_mut(&player)
+            && !pending.is_empty()
+        {
+            let mut assigned_anchors = Vec::new();
+            for (entity, _, at, _) in &guns {
+                if is_new(entity)
+                    && let Some(pos_idx) = pending.iter().position(|(fac, _)| fac == at)
+                {
+                    let (_, defend_anchor) = pending.remove(pos_idx);
+                    defending_new.insert(*entity);
+                    assigned_anchors.push((*entity, defend_anchor));
+                }
+            }
+            if !assigned_anchors.is_empty() {
+                let anchor_map = registry.defense_gun_anchors.entry(player).or_default();
+                for (entity, defend_anchor) in assigned_anchors {
+                    anchor_map.insert(entity, defend_anchor);
+                }
+            }
+        }
+        // 撃破された砲台を defense_gun_anchors から掃除する。
+        let alive: HashSet<Entity> = guns.iter().map(|(entity, ..)| *entity).collect();
+        if let Some(anchor_map) = registry.defense_gun_anchors.get_mut(&player) {
+            anchor_map.retain(|entity, _| alive.contains(entity));
+        }
+    }
     let Some(map) = world.get_resource::<crate::resources::Map>() else {
         return HashMap::default();
     };
@@ -630,22 +667,16 @@ fn update_gun_routes(
         };
         routes.insert(*entity, kept);
     }
-    // 新しく作った砲台（前の手番までに居なかった砲台）を、進軍路作戦（SquadManager）の
-    // 所属に従って攻め・守りに振り分ける。守りの進軍路へ配属された砲台は攻めへ引き抜かない。
-    let is_new = |entity: &Entity| {
-        previous
-            .as_ref()
-            .is_some_and(|previous| !previous.seen.contains(entity))
-    };
     let squad_routes = world
         .get_resource::<crate::ai::squad::SquadManager>()
         .map(|manager| manager.route_operation_members.clone());
-    let mut defending_new = HashSet::<Entity>::default();
     if let Some(squad_routes) = squad_routes.as_ref() {
         let unassigned_new_guns: Vec<Entity> = guns
             .iter()
             .map(|(entity, ..)| *entity)
-            .filter(|entity| !routes.contains_key(entity) && is_new(entity))
+            .filter(|entity| {
+                !routes.contains_key(entity) && !defending_new.contains(entity) && is_new(entity)
+            })
             .collect();
         for entity in unassigned_new_guns {
             let Some(assigned) = squad_routes.get(&entity).copied() else {

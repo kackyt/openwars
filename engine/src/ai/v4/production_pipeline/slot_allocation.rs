@@ -69,6 +69,7 @@ pub(super) fn allocate_operation_slots(
 /// 戦闘枠は前線の編成が受け持つので、部隊計画は評価しない。占領役の選び方・送り先・充足の
 /// 記録は [`allocate_operation_slots`] の占領枠と同じ [`purchase_operation_slot`] を使う。
 /// 空き施設は `kept_facilities` 個を残す（前線へ送る部隊の分）。
+#[allow(dead_code)]
 pub(super) fn allocate_capture_slots(
     input: &ProductionInputs<'_>,
     state: &mut ProductionState,

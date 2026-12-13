@@ -774,6 +774,11 @@ pub struct V4RollingPlanRegistry {
     pub(super) front_income_shortfall: HashMap<PlayerId, bool>,
     /// 砲台と一緒に計画した前衛の派遣先。運搬側で更新し次の生産で不足を補う。
     pub(super) gun_teams: HashMap<PlayerId, super::artillery_ferry::screen::GunTeams>,
+    /// 前線編成が防衛副方面向けに購入した砲台の（生産施設座標, 防衛アンカー座標）
+    /// （翌手番の `artillery_ferry` で防衛配属に直結する）。
+    pub(super) pending_defense_guns: HashMap<PlayerId, Vec<(GridPosition, GridPosition)>>,
+    /// 防衛配属として確定した砲台エンティティと、その防衛アンカー座標。
+    pub(super) defense_gun_anchors: HashMap<PlayerId, HashMap<Entity, GridPosition>>,
     next_plan_id: u64,
     active: Vec<StoredPlan>,
     audits: Vec<PlanRevisionAudit>,
