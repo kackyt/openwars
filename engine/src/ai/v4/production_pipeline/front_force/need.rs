@@ -372,13 +372,14 @@ pub(super) struct GunForecast {
     pub(super) contact: GridPosition,
     /// 接触地点を射程に収め、自軍が先に着ける側の、砲台を置けるマスの数。
     pub(super) sites: usize,
-    /// 最も早く着く置き場所へ据わるまでの手番（輸送車の移動＋積む 1 手番）。
+    /// 据わる手番: 輸送車が置き場所へ着く手番（移動＋積む 1 手番）と、前衛が必要数だけ
+    /// 接触地点に揃う手番の遅い方。前衛が揃わなければ輸送車の手番。
     pub(super) settle_turns: u32,
     /// 据えてから 4 手番に撃てる、接触地点へ来た敵への 1 射の価値の合計。
     pub(super) payback: i64,
     /// 砲台と輸送車の価格の合計。
     pub(super) price: i64,
-    /// 据わるまでに接触地点へ着ける自軍の直接戦闘の地上部隊（軽歩兵を含む）の数。
+    /// 据わる手番までに接触地点へ着いている自軍の直接戦闘の地上部隊（軽歩兵を含む）の数。
     pub(super) screens: u32,
     /// 前衛の必要数（接触地点での進軍路の幅 + 1、最低 3）。
     pub(super) screen_target: u32,
@@ -392,7 +393,8 @@ pub(super) struct GunForecast {
 /// 2. 置き場所: 接触地点を射程に収め、自軍が敵より先に着け、輸送車で隣まで運べる、砲台の入れるマス。
 /// 3. 回収: 敵は自軍首都へ向かい、前の守りで接触地点に止まるとみなす。据えた次の手番から
 ///    4 手番、毎手番、接触地点に着いた敵のうち最も価値の高い 1 体を撃つ。その合計を価格と比べる。
-/// 4. 守り: 据わるまでに接触地点へ着ける味方の数を、前衛の必要数と比べる。
+/// 4. 守り: 前衛（盤上の味方とこの手番に買う部隊）が必要数だけ接触地点に揃うまで、砲台は待つ。
+///    据わる手番をその分遅らせて回収を測る。前衛がいつまでも揃わないときだけ見送る。
 ///
 /// 敵首都・自軍の進路が無ければ None。
 pub(super) fn forecast_gun(input: &ForecastInput<'_>) -> Option<GunForecast> {
@@ -514,11 +516,53 @@ pub(super) fn forecast_gun(input: &ForecastInput<'_>) -> Option<GunForecast> {
         })
         .filter_map(|cell| settle(cell).map(|turns| (cell, turns)))
         .collect::<Vec<_>>();
-    let settle_turns = sites
+    // 輸送車で置き場所へ着ける最も早い手番（前衛を待たない場合）。
+    let truck_turns = sites
         .iter()
         .map(|(_, turns)| *turns)
         .min()
         .unwrap_or(u32::MAX);
+    // 前衛: 盤上の味方と、この手番に買う部隊（生産する施設から）が接触地点へ着く手番。
+    // 直接戦闘の地上部隊（軽歩兵を含む）を数える。
+    let screen_arrival = |stats: &UnitStats, from: GridPosition| {
+        is_direct_ground_combat(stats)
+            .then(|| {
+                turn_field(
+                    map,
+                    master_data,
+                    &[from],
+                    stats.movement_type,
+                    stats.max_movement,
+                )
+                .get(&contact)
+                .copied()
+            })
+            .flatten()
+    };
+    let mut screen_arrivals = own_units
+        .iter()
+        .filter_map(|unit| screen_arrival(&unit.stats, unit.pos))
+        .chain(
+            planned
+                .iter()
+                .filter_map(|(stats, facility)| screen_arrival(stats, *facility)),
+        )
+        .collect::<Vec<_>>();
+    screen_arrivals.sort_unstable();
+    let screen_target = screen_target(route_width(
+        map,
+        master_data,
+        capture_unit,
+        contact,
+        own_capital,
+    ));
+    // 前衛が必要数だけ揃う手番。揃わなければ None。
+    let screens_ready = usize::try_from(screen_target)
+        .ok()
+        .and_then(|target| target.checked_sub(1))
+        .and_then(|index| screen_arrivals.get(index).copied());
+    // 据わる手番: 輸送車が着く手番と、前衛が揃う手番の遅い方（前衛が揃うまで砲台は待つ）。
+    let settle_turns = screens_ready.map_or(truck_turns, |ready| truck_turns.max(ready));
     // 回収: 据えた次の手番から 4 手番、接触地点に着いた敵のうち最も価値の高い 1 体を撃つ。
     let arrivals = enemies
         .iter()
@@ -544,37 +588,16 @@ pub(super) fn forecast_gun(input: &ForecastInput<'_>) -> Option<GunForecast> {
             .sum::<i64>()
     };
     let price = i64::from(gun.cost) + i64::from(carrier.cost);
-    // 守り: 据わるまでに接触地点へ着ける味方（直接戦闘の地上部隊。軽歩兵を含む）。
-    // 盤上の部隊に加え、この手番に買う部隊も生産する施設から数える（砲台と同じ手番に買う前衛）。
-    let reaches_in_time = |stats: &UnitStats, from: GridPosition| {
-        is_direct_ground_combat(stats)
-            && turn_field(
-                map,
-                master_data,
-                &[from],
-                stats.movement_type,
-                stats.max_movement,
-            )
-            .get(&contact)
-            .is_some_and(|turns| *turns <= settle_turns)
-    };
-    let screens = own_units
-        .iter()
-        .filter(|unit| reaches_in_time(&unit.stats, unit.pos))
-        .count()
-        + planned
+    // 据わる手番までに接触地点へ着いている前衛の数（診断用）。
+    let screens = u32::try_from(
+        screen_arrivals
             .iter()
-            .filter(|(stats, facility)| reaches_in_time(stats, *facility))
-            .count();
-    let screens = u32::try_from(screens).unwrap_or(u32::MAX);
-    let screen_target = screen_target(route_width(
-        map,
-        master_data,
-        capture_unit,
-        contact,
-        own_capital,
-    ));
-    let decision = if screens < screen_target {
+            .filter(|turns| **turns <= settle_turns)
+            .count(),
+    )
+    .unwrap_or(u32::MAX);
+    // 前衛がいつまでも揃わなければ、据われないので見送る。
+    let decision = if screens_ready.is_none() {
         GunDecision::Wait(GunWait::ThinScreen)
     } else if sites.len() <= guns_owned {
         GunDecision::GiveUp

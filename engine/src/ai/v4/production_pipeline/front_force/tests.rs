@@ -840,7 +840,25 @@ fn this_turns_purchases_count_as_screens_if_they_reach_the_contact_in_time() {
         (slow, pos(1, 0)),
     ];
     let with_purchases = forecast_on_row_with(10, &planned);
-    assert_eq!(with_purchases.screens, 2);
+    // 前衛の必要数は 3。3 体目（移動力 3）が着く 2 手番目まで砲台は待ち、そこで据わる。
+    assert_eq!(with_purchases.settle_turns, 2);
+    assert_eq!(with_purchases.screens, 3);
+}
+
+#[test]
+fn the_gun_waits_for_screens_instead_of_giving_up_the_purchase() {
+    use need::{GunDecision, GunWait};
+    // 前衛が 1 体もいなければ、いつまでも据われないので見送る。
+    assert_eq!(
+        forecast_on_row(10).decision,
+        GunDecision::Wait(GunWait::ThinScreen)
+    );
+    // 前衛が砲台より遅れて揃うなら、砲台はそれまで待つ。据わる手番が遅れるだけで、見送らない。
+    let slow = walker(UnitType::Infantry, 1_000, 3);
+    let planned = vec![(slow, pos(1, 0)); 3];
+    let forecast = forecast_on_row_with(10, &planned);
+    assert_eq!(forecast.settle_turns, 2);
+    assert_ne!(forecast.decision, GunDecision::Wait(GunWait::ThinScreen));
 }
 
 #[test]
