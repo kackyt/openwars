@@ -628,6 +628,7 @@ pub(super) fn allocate_front_force(
         }
     }
     if diagnostics_enabled() {
+        let forecast = gun_forecast_diagnostic(input, anchor, &enemies, guns_owned);
         eprintln!(
             "FRONT-FORCE {}",
             serde_json::json!({
@@ -639,10 +640,64 @@ pub(super) fn allocate_front_force(
                 "screen_site": screen_site.map(|p| [p.x,p.y]),
                 "guns": guns_owned, "carriers": carriers, "front_fixed": front_fixed,
                 "vehicles": vehicles_bought, "infantry": infantry_bought,
-                "left": state.allocation.remaining_funds(),
+                "left": state.allocation.remaining_funds(), "forecast": forecast,
             })
         );
     }
+}
+
+/// 診断用: 砲台を「着いて据わったとき」の盤面で評価した見積もり（購入には使わない影の実行）。
+fn gun_forecast_diagnostic(
+    input: &ProductionInputs<'_>,
+    anchor: GridPosition,
+    enemies: &[UnitSnapshot],
+    guns_owned: usize,
+) -> serde_json::Value {
+    let scan = input.scan;
+    let gun = scan
+        .available_types
+        .iter()
+        .find(|(_, stats)| is_ferried_gun(stats))
+        .map(|(_, stats)| stats);
+    let carrier = scan
+        .available_types
+        .iter()
+        .find(|(_, stats)| is_artillery_carrier(stats))
+        .map(|(_, stats)| stats);
+    let (Some(gun), Some(carrier), Some(capture_unit), Some(own_capital)) = (
+        gun,
+        carrier,
+        scan.reference_capture_unit(),
+        scan.capital_position,
+    ) else {
+        return serde_json::Value::Null;
+    };
+    let facilities = scan
+        .production_facilities
+        .iter()
+        .map(|(position, _)| *position)
+        .collect::<Vec<_>>();
+    let forecast = need::forecast_gun(&need::ForecastInput {
+        map: &scan.map,
+        master_data: &scan.master_data,
+        capture_unit,
+        facilities: &facilities,
+        anchor,
+        own_capital,
+        gun,
+        carrier,
+        enemies,
+        own_units: &scan.my_units,
+        chart: &scan.damage_chart,
+        guns_owned,
+    });
+    forecast.map_or(serde_json::Value::Null, |f| {
+        serde_json::json!({
+            "contact": [f.contact.x, f.contact.y], "sites": f.sites, "settle": f.settle_turns,
+            "payback": f.payback, "price": f.price, "screens": f.screens,
+            "screen_target": f.screen_target, "decision": format!("{:?}", f.decision),
+        })
+    })
 }
 
 /// 前に立つ候補の部隊と、主戦場への到着手番（着けなければ None）。

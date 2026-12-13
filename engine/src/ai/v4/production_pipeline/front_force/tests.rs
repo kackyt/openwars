@@ -751,3 +751,84 @@ fn the_screen_vehicle_is_the_cheapest_that_reaches_the_front() {
         Some(UnitType::MdTank)
     );
 }
+
+/// 着くころの見積もりに使う、移動力を持たせた歩兵。
+fn walker(unit_type: UnitType, cost: u32, movement: u32) -> UnitStats {
+    UnitStats {
+        max_movement: movement,
+        can_capture: unit_type == UnitType::Infantry,
+        movement_type: crate::resources::MovementType::Infantry,
+        ..stats(unit_type, cost)
+    }
+}
+
+#[test]
+fn turn_field_counts_turns_by_movement() {
+    let master_data = MasterDataRegistry::load().unwrap();
+    let map = row_map("C.........");
+    let field = need::turn_field(
+        &map,
+        &master_data,
+        &[pos(0, 0)],
+        crate::resources::MovementType::Infantry,
+        3,
+    );
+    assert_eq!(field.get(&pos(0, 0)), Some(&0));
+    assert_eq!(field.get(&pos(3, 0)), Some(&1));
+    assert_eq!(field.get(&pos(4, 0)), Some(&2));
+    assert_eq!(field.get(&pos(9, 0)), Some(&3));
+}
+
+/// 1 列の盤面: 自軍首都 (0,0)・工場 (1,0)、敵首都 (11,0)、敵の歩兵 (10,0)。
+fn forecast_on_row(enemy_x: usize) -> need::GunForecast {
+    let master_data = MasterDataRegistry::load().unwrap();
+    let map = row_map("CF.........C");
+    let infantry = walker(UnitType::Infantry, 1_000, 3);
+    let mut chart = DamageChart::new();
+    chart.insert_damage(UnitType::Artillery, UnitType::Infantry, 90);
+    let gun = UnitStats {
+        movement_type: crate::resources::MovementType::Artillery,
+        max_movement: 1,
+        ..stats(UnitType::Artillery, 20_000)
+    };
+    let truck = UnitStats {
+        movement_type: crate::resources::MovementType::Tank,
+        max_movement: 5,
+        ..stats(UnitType::SupplyTruck, 3_500)
+    };
+    let mut enemy = unit(UnitType::Infantry, 10_000, enemy_x);
+    enemy.stats = walker(UnitType::Infantry, 10_000, 3);
+    need::forecast_gun(&need::ForecastInput {
+        map: &map,
+        master_data: &master_data,
+        capture_unit: &infantry,
+        facilities: &[pos(1, 0)],
+        anchor: pos(6, 0),
+        own_capital: pos(0, 0),
+        gun: &gun,
+        carrier: &truck,
+        enemies: &[enemy],
+        own_units: &[],
+        chart: &chart,
+        guns_owned: 0,
+    })
+    .expect("見積もり")
+}
+
+#[test]
+fn the_contact_is_the_farthest_route_cell_we_reach_first() {
+    // 自軍は工場 (1,0) から、敵は (10,0) から歩兵の速さで進む。
+    // x=6 は双方 2 手番で着き、x=7 は敵が先に着く。
+    let forecast = forecast_on_row(10);
+    assert_eq!(forecast.contact, pos(6, 0));
+    // 砲台の置き場所は接触地点を射程に収め、自軍が先に着ける側にある。
+    assert!(forecast.sites > 0);
+}
+
+#[test]
+fn payback_counts_enemies_that_reach_the_contact_while_the_gun_fires() {
+    // 敵 1 体（10_000）が接触地点へ来るので、据えた後の 4 手番は毎手番 9_000 の 1 射を撃てる。
+    let near = forecast_on_row(10);
+    assert_eq!(near.payback, 36_000);
+    assert_eq!(near.price, 23_500);
+}

@@ -274,3 +274,334 @@ pub(super) fn screen_unit_type(
         })
         .map(|(unit_type, stats)| (*unit_type, stats.clone()))
 }
+
+/// 各マスへ着くまでの手番（出発点は 0）。手番ごとに移動力の範囲を広げる。
+/// 占有・ZOC・燃料は数えない（地形だけの見積もり）。
+pub(super) fn turn_field(
+    map: &Map,
+    master_data: &MasterDataRegistry,
+    sources: &[GridPosition],
+    movement_type: MovementType,
+    max_movement: u32,
+) -> HashMap<GridPosition, u32> {
+    let mut field = sources
+        .iter()
+        .map(|cell| (*cell, 0_u32))
+        .collect::<HashMap<_, _>>();
+    if max_movement == 0 {
+        return field;
+    }
+    let cost = |cell: GridPosition| {
+        map.get_terrain(cell.x, cell.y).and_then(|terrain| {
+            crate::systems::movement::get_valid_movement_cost(master_data, movement_type, terrain)
+        })
+    };
+    let mut frontier = sources.to_vec();
+    let mut turn = 0_u32;
+    while !frontier.is_empty() {
+        turn += 1;
+        // この手番に、これまでに着いたマスから移動力の範囲で着けるマス（Dijkstra）。
+        let mut spent = field
+            .keys()
+            .map(|cell| (*cell, 0_u32))
+            .collect::<HashMap<_, _>>();
+        let mut queue = std::collections::BinaryHeap::new();
+        for cell in field.keys() {
+            queue.push(std::cmp::Reverse((0_u32, cell.y, cell.x)));
+        }
+        let mut reached = Vec::new();
+        while let Some(std::cmp::Reverse((used, y, x))) = queue.pop() {
+            if spent
+                .get(&GridPosition { x, y })
+                .is_some_and(|best| *best < used)
+            {
+                continue;
+            }
+            for (nx, ny) in map.get_adjacent(x, y) {
+                let next = GridPosition { x: nx, y: ny };
+                let Some(step) = cost(next) else {
+                    continue;
+                };
+                let total = used + step;
+                if total > max_movement || spent.get(&next).is_some_and(|best| *best <= total) {
+                    continue;
+                }
+                spent.insert(next, total);
+                if !field.contains_key(&next) {
+                    reached.push(next);
+                }
+                queue.push(std::cmp::Reverse((total, ny, nx)));
+            }
+        }
+        frontier.clear();
+        for cell in reached {
+            if let std::collections::hash_map::Entry::Vacant(entry) = field.entry(cell) {
+                entry.insert(turn);
+                frontier.push(cell);
+            }
+        }
+    }
+    field
+}
+
+/// 着くころの砲台の見積もりに使う盤面の部品。
+pub(super) struct ForecastInput<'a> {
+    pub(super) map: &'a Map,
+    pub(super) master_data: &'a MasterDataRegistry,
+    /// 自軍の占領部隊（接触地点を測る足）。
+    pub(super) capture_unit: &'a UnitStats,
+    /// 自軍の生産施設（輸送車と前に立つ部隊の出発点）。
+    pub(super) facilities: &'a [GridPosition],
+    /// 主戦場の地点（どの進軍路で接するかを決める）。
+    pub(super) anchor: GridPosition,
+    pub(super) own_capital: GridPosition,
+    pub(super) gun: &'a UnitStats,
+    pub(super) carrier: &'a UnitStats,
+    pub(super) enemies: &'a [UnitSnapshot],
+    pub(super) own_units: &'a [UnitSnapshot],
+    pub(super) chart: &'a DamageChart,
+    pub(super) guns_owned: usize,
+}
+
+/// 「砲台が着いて据わったとき」の見積もり。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct GunForecast {
+    /// 主戦場の進軍路で、自軍が敵より先に（同時を含む）着ける最も前のマス。
+    pub(super) contact: GridPosition,
+    /// 接触地点を射程に収め、自軍が先に着ける側の、砲台を置けるマスの数。
+    pub(super) sites: usize,
+    /// 最も早く着く置き場所へ据わるまでの手番（輸送車の移動＋積む 1 手番）。
+    pub(super) settle_turns: u32,
+    /// 据えてから 4 手番に撃てる、接触地点へ来た敵への 1 射の価値の合計。
+    pub(super) payback: i64,
+    /// 砲台と輸送車の価格の合計。
+    pub(super) price: i64,
+    /// 据わるまでに接触地点へ着ける自軍の直接戦闘の地上部隊（軽歩兵を含む）の数。
+    pub(super) screens: u32,
+    /// 前衛の必要数（接触地点での進軍路の幅 + 1、最低 3）。
+    pub(super) screen_target: u32,
+    pub(super) decision: GunDecision,
+}
+
+/// 砲台を、据わったときの盤面で評価する。
+///
+/// 1. 接触地点: 自軍首都〜主戦場〜敵首都の最短の進軍路（手番で測る）上で、自軍が敵より先に
+///    着ける最も前のマス。敵は今いる部隊の速さで、自軍は生産施設から占領部隊の速さで測る。
+/// 2. 置き場所: 接触地点を射程に収め、自軍が敵より先に着け、輸送車で隣まで運べる、砲台の入れるマス。
+/// 3. 回収: 敵は自軍首都へ向かい、前の守りで接触地点に止まるとみなす。据えた次の手番から
+///    4 手番、毎手番、接触地点に着いた敵のうち最も価値の高い 1 体を撃つ。その合計を価格と比べる。
+/// 4. 守り: 据わるまでに接触地点へ着ける味方の数を、前衛の必要数と比べる。
+///
+/// 敵首都・自軍の進路が無ければ None。
+pub(super) fn forecast_gun(input: &ForecastInput<'_>) -> Option<GunForecast> {
+    let ForecastInput {
+        map,
+        master_data,
+        capture_unit,
+        facilities,
+        anchor,
+        own_capital,
+        gun,
+        carrier,
+        enemies,
+        own_units,
+        chart,
+        guns_owned,
+    } = *input;
+    let enemy_capital = nearest_other_capital(map, own_capital, anchor)?;
+    let walk = |sources: &[GridPosition]| {
+        turn_field(
+            map,
+            master_data,
+            sources,
+            capture_unit.movement_type,
+            capture_unit.max_movement,
+        )
+    };
+    let own = walk(facilities);
+    let from_capital = walk(&[own_capital]);
+    let from_anchor = walk(&[anchor]);
+    let from_enemy_capital = walk(&[enemy_capital]);
+    let through =
+        |field: &HashMap<GridPosition, u32>, cell: GridPosition| field.get(&cell).copied();
+    // 主戦場を通る最短の進軍路（手番で測る）。自軍首都→主戦場、主戦場→敵首都の両区間。
+    let leg_own = through(&from_capital, anchor)?;
+    let leg_enemy = through(&from_anchor, enemy_capital)?;
+    let on_route = |cell: GridPosition| {
+        let first = through(&from_capital, cell)
+            .zip(through(&from_anchor, cell))
+            .is_some_and(|(a, b)| a + b == leg_own);
+        let second = through(&from_anchor, cell)
+            .zip(through(&from_enemy_capital, cell))
+            .is_some_and(|(a, b)| a + b == leg_enemy);
+        first || second
+    };
+    // 敵の部隊それぞれが各マスへ着く手番。
+    let enemy_fields = enemies
+        .iter()
+        .map(|enemy| {
+            turn_field(
+                map,
+                master_data,
+                &[enemy.pos],
+                enemy.stats.movement_type,
+                enemy.stats.max_movement,
+            )
+        })
+        .collect::<Vec<_>>();
+    let enemy_arrival = |cell: GridPosition| {
+        enemy_fields
+            .iter()
+            .filter_map(|field| field.get(&cell).copied())
+            .min()
+            .unwrap_or(u32::MAX)
+    };
+    let cells = (0..map.height)
+        .flat_map(|y| (0..map.width).map(move |x| GridPosition { x, y }))
+        .collect::<Vec<_>>();
+    let contact = cells
+        .iter()
+        .copied()
+        .filter(|cell| on_route(*cell))
+        .filter_map(|cell| {
+            let ours = through(&own, cell)?;
+            (ours <= enemy_arrival(cell)).then_some((ours, cell))
+        })
+        .max_by_key(|(ours, cell)| {
+            (
+                *ours,
+                std::cmp::Reverse(enemy_arrival(*cell)),
+                std::cmp::Reverse((cell.y, cell.x)),
+            )
+        })
+        .map(|(_, cell)| cell)?;
+    // 置き場所と、輸送車で据わるまでの手番。
+    let truck = turn_field(
+        map,
+        master_data,
+        facilities,
+        carrier.movement_type,
+        carrier.max_movement,
+    );
+    let gun_enters = |cell: GridPosition| {
+        map.get_terrain(cell.x, cell.y).is_some_and(|terrain| {
+            crate::systems::movement::get_valid_movement_cost(
+                master_data,
+                gun.movement_type,
+                terrain,
+            )
+            .is_some()
+        })
+    };
+    let distance = |a: GridPosition, b: GridPosition| map.distance(a.x, a.y, b.x, b.y);
+    let settle = |cell: GridPosition| {
+        map.get_adjacent(cell.x, cell.y)
+            .into_iter()
+            .filter_map(|(x, y)| truck.get(&GridPosition { x, y }).copied())
+            .min()
+            .map(|turns| turns + 1)
+    };
+    let sites = cells
+        .iter()
+        .copied()
+        .filter(|cell| {
+            gun_enters(*cell)
+                && (gun.min_range..=gun.max_range).contains(&distance(*cell, contact))
+                && through(&own, *cell).is_some_and(|ours| ours <= enemy_arrival(*cell))
+        })
+        .filter_map(|cell| settle(cell).map(|turns| (cell, turns)))
+        .collect::<Vec<_>>();
+    let settle_turns = sites
+        .iter()
+        .map(|(_, turns)| *turns)
+        .min()
+        .unwrap_or(u32::MAX);
+    // 回収: 据えた次の手番から 4 手番、接触地点に着いた敵のうち最も価値の高い 1 体を撃つ。
+    let arrivals = enemies
+        .iter()
+        .zip(&enemy_fields)
+        .filter_map(|(enemy, field)| {
+            let value = shot_value(chart, gun, enemy);
+            (value > 0).then(|| field.get(&contact).map(|turns| (*turns, value)))?
+        })
+        .collect::<Vec<_>>();
+    let payback = if sites.is_empty() {
+        0
+    } else {
+        (1..=GUN_PAYBACK_TURNS as u32)
+            .map(|offset| {
+                let turn = settle_turns.saturating_add(offset);
+                arrivals
+                    .iter()
+                    .filter(|(arrive, _)| *arrive <= turn)
+                    .map(|(_, value)| *value)
+                    .max()
+                    .unwrap_or(0)
+            })
+            .sum::<i64>()
+    };
+    let price = i64::from(gun.cost) + i64::from(carrier.cost);
+    // 守り: 据わるまでに接触地点へ着ける味方（直接戦闘の地上部隊。軽歩兵を含む）。
+    let screens = own_units
+        .iter()
+        .filter(|unit| is_direct_ground_combat(&unit.stats))
+        .filter(|unit| {
+            turn_field(
+                map,
+                master_data,
+                &[unit.pos],
+                unit.stats.movement_type,
+                unit.stats.max_movement,
+            )
+            .get(&contact)
+            .is_some_and(|turns| *turns <= settle_turns)
+        })
+        .count();
+    let screens = u32::try_from(screens).unwrap_or(u32::MAX);
+    let screen_target = screen_target(route_width(
+        map,
+        master_data,
+        capture_unit,
+        contact,
+        own_capital,
+    ));
+    let decision = if screens < screen_target {
+        GunDecision::Wait(GunWait::ThinScreen)
+    } else if sites.len() <= guns_owned {
+        GunDecision::GiveUp
+    } else if payback < price {
+        GunDecision::Wait(GunWait::NoPayback)
+    } else {
+        GunDecision::Buy
+    };
+    Some(GunForecast {
+        contact,
+        sites: sites.len(),
+        settle_turns,
+        payback,
+        price,
+        screens,
+        screen_target,
+        decision,
+    })
+}
+
+/// 主戦場の地点に最も近い、自軍首都以外の首都。
+fn nearest_other_capital(
+    map: &Map,
+    own_capital: GridPosition,
+    anchor: GridPosition,
+) -> Option<GridPosition> {
+    (0..map.height)
+        .flat_map(|y| (0..map.width).map(move |x| GridPosition { x, y }))
+        .filter(|cell| {
+            *cell != own_capital && map.get_terrain(cell.x, cell.y) == Some(Terrain::Capital)
+        })
+        .min_by_key(|cell| {
+            (
+                map.distance(cell.x, cell.y, anchor.x, anchor.y),
+                cell.y,
+                cell.x,
+            )
+        })
+}
