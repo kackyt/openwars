@@ -359,6 +359,8 @@ pub(super) struct ForecastInput<'a> {
     pub(super) carrier: &'a UnitStats,
     pub(super) enemies: &'a [UnitSnapshot],
     pub(super) own_units: &'a [UnitSnapshot],
+    /// この手番に買う部隊（諸元, 生産する施設）。次の手番から施設を出て動く。
+    pub(super) planned: &'a [(UnitStats, GridPosition)],
     pub(super) chart: &'a DamageChart,
     pub(super) guns_owned: usize,
 }
@@ -405,6 +407,7 @@ pub(super) fn forecast_gun(input: &ForecastInput<'_>) -> Option<GunForecast> {
         carrier,
         enemies,
         own_units,
+        planned,
         chart,
         guns_owned,
     } = *input;
@@ -542,21 +545,27 @@ pub(super) fn forecast_gun(input: &ForecastInput<'_>) -> Option<GunForecast> {
     };
     let price = i64::from(gun.cost) + i64::from(carrier.cost);
     // 守り: 据わるまでに接触地点へ着ける味方（直接戦闘の地上部隊。軽歩兵を含む）。
-    let screens = own_units
-        .iter()
-        .filter(|unit| is_direct_ground_combat(&unit.stats))
-        .filter(|unit| {
-            turn_field(
+    // 盤上の部隊に加え、この手番に買う部隊も生産する施設から数える（砲台と同じ手番に買う前衛）。
+    let reaches_in_time = |stats: &UnitStats, from: GridPosition| {
+        is_direct_ground_combat(stats)
+            && turn_field(
                 map,
                 master_data,
-                &[unit.pos],
-                unit.stats.movement_type,
-                unit.stats.max_movement,
+                &[from],
+                stats.movement_type,
+                stats.max_movement,
             )
             .get(&contact)
             .is_some_and(|turns| *turns <= settle_turns)
-        })
-        .count();
+    };
+    let screens = own_units
+        .iter()
+        .filter(|unit| reaches_in_time(&unit.stats, unit.pos))
+        .count()
+        + planned
+            .iter()
+            .filter(|(stats, facility)| reaches_in_time(stats, *facility))
+            .count();
     let screens = u32::try_from(screens).unwrap_or(u32::MAX);
     let screen_target = screen_target(route_width(
         map,

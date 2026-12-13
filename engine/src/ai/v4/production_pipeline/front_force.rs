@@ -628,7 +628,7 @@ pub(super) fn allocate_front_force(
         }
     }
     if diagnostics_enabled() {
-        let forecast = gun_forecast_diagnostic(input, anchor, &enemies, guns_owned);
+        let forecast = gun_forecast_diagnostic(input, state, anchor, &enemies, guns_owned);
         eprintln!(
             "FRONT-FORCE {}",
             serde_json::json!({
@@ -649,6 +649,7 @@ pub(super) fn allocate_front_force(
 /// 診断用: 砲台を「着いて据わったとき」の盤面で評価した見積もり（購入には使わない影の実行）。
 fn gun_forecast_diagnostic(
     input: &ProductionInputs<'_>,
+    state: &ProductionState,
     anchor: GridPosition,
     enemies: &[UnitSnapshot],
     guns_owned: usize,
@@ -677,6 +678,24 @@ fn gun_forecast_diagnostic(
         .iter()
         .map(|(position, _)| *position)
         .collect::<Vec<_>>();
+    // この手番に既に積んだ購入（占領枠の軽歩兵など）。
+    let planned = state
+        .commands
+        .iter()
+        .filter_map(|planned| {
+            let (_, stats) = scan
+                .available_types
+                .iter()
+                .find(|(kind, _)| *kind == planned.command.unit_type)?;
+            Some((
+                stats.clone(),
+                GridPosition {
+                    x: planned.command.target_x,
+                    y: planned.command.target_y,
+                },
+            ))
+        })
+        .collect::<Vec<_>>();
     let forecast = need::forecast_gun(&need::ForecastInput {
         map: &scan.map,
         master_data: &scan.master_data,
@@ -688,6 +707,7 @@ fn gun_forecast_diagnostic(
         carrier,
         enemies,
         own_units: &scan.my_units,
+        planned: &planned,
         chart: &scan.damage_chart,
         guns_owned,
     });

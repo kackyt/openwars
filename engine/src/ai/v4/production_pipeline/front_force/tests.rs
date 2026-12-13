@@ -781,6 +781,14 @@ fn turn_field_counts_turns_by_movement() {
 
 /// 1 列の盤面: 自軍首都 (0,0)・工場 (1,0)、敵首都 (11,0)、敵の歩兵 (10,0)。
 fn forecast_on_row(enemy_x: usize) -> need::GunForecast {
+    forecast_on_row_with(enemy_x, &[])
+}
+
+/// `planned` はこの手番に買う部隊（諸元, 生産する施設）。
+fn forecast_on_row_with(
+    enemy_x: usize,
+    planned: &[(UnitStats, GridPosition)],
+) -> need::GunForecast {
     let master_data = MasterDataRegistry::load().unwrap();
     let map = row_map("CF.........C");
     let infantry = walker(UnitType::Infantry, 1_000, 3);
@@ -809,10 +817,30 @@ fn forecast_on_row(enemy_x: usize) -> need::GunForecast {
         carrier: &truck,
         enemies: &[enemy],
         own_units: &[],
+        planned,
         chart: &chart,
         guns_owned: 0,
     })
     .expect("見積もり")
+}
+
+#[test]
+fn this_turns_purchases_count_as_screens_if_they_reach_the_contact_in_time() {
+    // 盤上に味方がいなくても、この手番に買う部隊が据わるまでに接触地点へ着けば守りに数える。
+    let nobody = forecast_on_row(10);
+    assert_eq!(nobody.screens, 0);
+    // この盤面は首都の隣に 1 手番で据われる。工場 (1,0) から接触地点 (6,0) まで、
+    // 移動力 6 の部隊は 1 手番で着くが、移動力 3 の軽歩兵は 2 手番かかる。
+    assert_eq!(nobody.settle_turns, 1);
+    let fast = walker(UnitType::Infantry, 1_000, 6);
+    let slow = walker(UnitType::Infantry, 1_000, 3);
+    let planned = vec![
+        (fast.clone(), pos(1, 0)),
+        (fast, pos(1, 0)),
+        (slow, pos(1, 0)),
+    ];
+    let with_purchases = forecast_on_row_with(10, &planned);
+    assert_eq!(with_purchases.screens, 2);
 }
 
 #[test]
