@@ -276,20 +276,27 @@ fn mobile_force_checks_ownership_majority_and_each_players_income() {
 }
 
 /// 砲台がまだ無い段階で、配置予定地までに間に合う前衛を一緒に確保する。
-/// 必要数先行の購入を試す盤面: 主戦場 (5,1)、砲台の射程に高価な敵戦車 (8,1)。
-/// 地形の幅は自軍首都が無いので 1、前衛の目標は 3。
+/// 必要数先行の購入を試す盤面（横 20 × 縦 3 の平地）。
+/// - 自軍首都 (0,1)、工場は x=1..3 の 9 基（資金が購入の上限になる）。敵首都 (19,1)。
+/// - 主戦場 (8,1)。敵の戦車（移動力 5）は (18,1) で、主戦場の周り（半径 3）のどのマスからも
+///   射程（最大 6）の外にいるが、2 手番で接触地点へ来る。
+/// - 進軍路の幅は 3 なので、前衛の必要数は 4。
 fn need_first_scan() -> BoardScan {
     use crate::ai::v4::capital_route::force_demand::RoutePostureDecision;
     use UnitType::{Artillery, Recon, SupplyTruck, Tank};
     let mut scan = crate::ai::v4::test_support::multi_factory_scan();
+    let mut map = flat_map(20, 3);
+    map.tiles[20] = Terrain::Capital;
+    map.tiles[20 + 19] = Terrain::Capital;
+    scan.map = map.into();
+    scan.capital_position = Some(pos(0, 1));
     scan.my_income = 10_000;
-    // 施設が先に尽きないよう、工場を 10 基にする（資金が購入の上限になる盤面）。
-    scan.free_facilities = (0..5)
-        .flat_map(|y| [(pos(0, y), Terrain::Factory), (pos(1, y), Terrain::Factory)])
+    scan.free_facilities = (1..=3)
+        .flat_map(|x| (0..3).map(move |y| (pos(x, y), Terrain::Factory)))
         .collect();
     scan.production_facilities.clone_from(&scan.free_facilities);
     scan.route_posture = Some(RoutePostureDecision {
-        main: Some(pos(5, 1)),
+        main: Some(pos(8, 1)),
         main_route_key: None,
         initial_route_targets: Default::default(),
         regions: vec![],
@@ -316,23 +323,43 @@ fn need_first_scan() -> BoardScan {
     );
     scan.available_types
         .extend([(Artillery, gun), (SupplyTruck, truck), (Recon, recon)]);
-    let mut enemy = unit(Tank, 7_000, 8);
-    enemy.pos = pos(8, 1);
+    let mut enemy = unit(Tank, 7_000, 18);
+    enemy.pos = pos(18, 1);
     enemy.stats = tank;
     enemy.stats.cost = 7_000;
+    enemy.stats.max_movement = 5;
     scan.enemy_units = vec![enemy];
     scan
 }
 
-/// 主戦場の近くに立つ自軍の軽歩兵 `count` 体（守りを満たす）。
+/// 主戦場の手前に立つ自軍の軽歩兵 `count` 体（x=6.. に縦 3 列で並べる）。
 fn screens(count: usize) -> Vec<UnitSnapshot> {
     (0..count)
         .map(|index| {
-            let mut guard = unit(UnitType::Infantry, 1_000, 4);
-            guard.pos = pos(4, index);
+            let mut guard = unit(UnitType::Infantry, 1_000, 6);
+            guard.pos = pos(6 + index / 3, index % 3);
             guard.stats.max_movement = 3;
             guard.stats.can_capture = true;
             guard
+        })
+        .collect()
+}
+
+/// 主戦場の手前に立つ自軍の装甲車 `count` 両（x=4.. に縦 3 列で並べる）。
+fn recons(scan: &BoardScan, count: usize) -> Vec<UnitSnapshot> {
+    let recon_stats = scan
+        .available_types
+        .iter()
+        .find(|(kind, _)| *kind == UnitType::Recon)
+        .unwrap()
+        .1
+        .clone();
+    (0..count)
+        .map(|index| {
+            let mut recon = unit(UnitType::Recon, 4_200, 4);
+            recon.pos = pos(4 + index / 3, index % 3);
+            recon.stats = recon_stats.clone();
+            recon
         })
         .collect()
 }
@@ -373,21 +400,10 @@ fn non_infantry(purchases: &[UnitType]) -> Vec<&'static str> {
 #[test]
 fn spare_funds_go_to_infantry_once_screens_are_enough() {
     let mut scan = need_first_scan();
-    // 軽歩兵 3 体と装甲車 3 両が既に前にいる（守りも前衛の車両も足りている）。
-    let mut units = screens(3);
-    let recon_stats = scan
-        .available_types
-        .iter()
-        .find(|(kind, _)| *kind == UnitType::Recon)
-        .unwrap()
-        .1
-        .clone();
-    for index in 0..3 {
-        let mut recon = unit(UnitType::Recon, 4_200, 5);
-        recon.pos = pos(5, index);
-        recon.stats = recon_stats.clone();
-        units.push(recon);
-    }
+    // 軽歩兵 4 体と装甲車 4 両が既に前にいる（守りも前衛の車両も足りている）。
+    // 敵はまだ主戦場の周りの射程の外だが、砲台が据わるころには来るので砲台は買う。
+    let mut units = screens(4);
+    units.extend(recons(&scan, 4));
     scan.my_units = units;
     // 資金を 100G 刻みで変えても、軽歩兵以外は砲台 1 基のまま（余りは軽歩兵だけで埋める）。
     for funds in (26_000..=60_000).step_by(100) {
@@ -403,7 +419,9 @@ fn spare_funds_go_to_infantry_once_screens_are_enough() {
 #[test]
 fn a_saving_turn_still_buys_infantry() {
     let mut scan = need_first_scan();
-    scan.my_units = screens(3);
+    let mut units = screens(4);
+    units.extend(recons(&scan, 4));
+    scan.my_units = units;
     // 砲台（20_000）に足りないが、次の収入（10_000）で買える。
     scan.funds = 15_000;
     let purchases = front_purchases(&scan);
@@ -416,7 +434,7 @@ fn without_a_carrier_the_gun_is_given_up_for_screens_and_infantry() {
     let mut scan = need_first_scan();
     scan.available_types
         .retain(|(kind, _)| *kind != UnitType::SupplyTruck);
-    scan.my_units = screens(3);
+    scan.my_units = screens(4);
     scan.funds = 30_000;
     let purchases = front_purchases(&scan);
     assert!(!purchases.contains(&UnitType::Artillery), "{purchases:?}");
@@ -429,21 +447,10 @@ fn screen_vehicles_are_bought_only_up_to_the_shortfall() {
     let mut scan = need_first_scan();
     scan.available_types
         .retain(|(kind, _)| *kind != UnitType::SupplyTruck);
-    let mut guards = screens(3);
-    // 既存の装甲車 2 両。目標 3 なので不足は 1 両。
-    for index in 0..2 {
-        let mut recon = unit(UnitType::Recon, 4_200, 4);
-        recon.pos = pos(5, index);
-        recon.stats = scan
-            .available_types
-            .iter()
-            .find(|(kind, _)| *kind == UnitType::Recon)
-            .unwrap()
-            .1
-            .clone();
-        guards.push(recon);
-    }
-    scan.my_units = guards;
+    // 既存の装甲車 3 両。前衛の必要数は 4 なので不足は 1 両。
+    let mut units = screens(4);
+    units.extend(recons(&scan, 3));
+    scan.my_units = units;
     scan.funds = 30_000;
     let purchases = front_purchases(&scan);
     let recons = purchases
@@ -611,92 +618,6 @@ fn a_sea_gap_narrows_the_route_to_its_opening() {
     // 主戦場の手前で、3 行のうち 2 行が海で塞がれ、1 マスだけ通れる。
     let map = rows_map(&["......~.....", "C..........C", "......~....."]);
     assert_eq!(width_at(&map, pos(0, 1), pos(5, 1)), 1);
-}
-
-/// 置き場所 1 つ分（マス, 最良の 1 射の価値）。
-fn site(x: usize, value: i64) -> (GridPosition, i64) {
-    (pos(x, 0), value)
-}
-
-#[test]
-fn a_thin_screen_waits_whatever_else_holds() {
-    use need::{GunDecision, GunWait};
-    let sites = [site(1, 50_000), site(2, 50_000)];
-    assert_eq!(
-        need::gun_decision(&sites, 0, 20_000, 3_500, false),
-        GunDecision::Wait(GunWait::ThinScreen)
-    );
-}
-
-#[test]
-fn a_gun_is_given_up_when_every_site_is_taken() {
-    use need::GunDecision;
-    let sites = [site(1, 50_000), site(2, 50_000)];
-    assert_eq!(
-        need::gun_decision(&sites, 2, 20_000, 3_500, true),
-        GunDecision::GiveUp
-    );
-}
-
-#[test]
-fn a_gun_waits_when_four_shots_do_not_repay_gun_and_carrier() {
-    use need::{GunDecision, GunWait};
-    // 5_000 × 4 = 20_000 < 23_500
-    assert_eq!(
-        need::gun_decision(&[site(1, 5_000)], 0, 20_000, 3_500, true),
-        GunDecision::Wait(GunWait::NoPayback)
-    );
-    // 6_000 × 4 = 24_000 ≥ 23_500
-    assert_eq!(
-        need::gun_decision(&[site(1, 6_000)], 0, 20_000, 3_500, true),
-        GunDecision::Buy
-    );
-}
-
-#[test]
-fn gun_sites_need_a_hurtable_enemy_in_range_near_the_front() {
-    let master_data = MasterDataRegistry::load().unwrap();
-    let map = flat_map(30, 1);
-    let mut chart = DamageChart::new();
-    chart.insert_damage(UnitType::Artillery, UnitType::Tank, 90);
-    let gun = stats(UnitType::Artillery, 20_000);
-    let (min_range, max_range) = (gun.min_range as usize, gun.max_range as usize);
-    let anchor = pos(10, 0);
-    let enemy_x = 10 + max_range;
-    let enemies = [unit(UnitType::Tank, 6_000, enemy_x)];
-    let sites = need::gun_sites(
-        &map,
-        &master_data,
-        anchor,
-        &gun,
-        &enemies,
-        &HashSet::default(),
-        &chart,
-    );
-    let cells = sites.iter().map(|(cell, _)| cell.x).collect::<Vec<_>>();
-    // 敵を射程に収め、主戦場から 3 マス以内のマスだけ。
-    for x in &cells {
-        let range = enemy_x.abs_diff(*x);
-        assert!((min_range..=max_range).contains(&range), "射程外のマス {x}");
-        assert!(x.abs_diff(10) <= 3, "主戦場から遠いマス {x}");
-    }
-    assert!(cells.contains(&10));
-    // 1 射の価値は 基本ダメージ×敵の価格×敵HP÷10000（= 90×6000×100÷10000）。
-    assert!(sites.iter().all(|(_, value)| *value == 5_400));
-    // 損害を与えられない敵しかいなければ、置き場所は無い。
-    let untouchable = [unit(UnitType::Infantry, 1_000, enemy_x)];
-    assert!(
-        need::gun_sites(
-            &map,
-            &master_data,
-            anchor,
-            &gun,
-            &untouchable,
-            &HashSet::default(),
-            &chart
-        )
-        .is_empty()
-    );
 }
 
 #[test]

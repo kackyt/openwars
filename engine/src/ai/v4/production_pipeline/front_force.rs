@@ -506,36 +506,19 @@ pub(super) fn allocate_front_force(
     let target = need::screen_target(width);
     // 前に立つ部隊: 他の方面に割り当て済みでない自軍と、この手番に既に積んだ購入。主戦場への到着手番を添える。
     let front_units = front_units(input, state, anchor);
-    // 守りは、砲台（輸送車で運ぶ）が主戦場へ着くまでに着ける部隊で数える。軽歩兵も数える。
-    let gun_deadline = carrier
-        .as_ref()
-        .and_then(|truck| facility_arrival_turns(input, state, anchor, truck))
-        .map_or(0, |turns| turns.saturating_add(1));
-    let screen_ready = need::screen_count(&front_units, gun_deadline, true) >= target;
     let vehicle_shortfall =
         target.saturating_sub(need::screen_count(&front_units, u32::MAX, false));
-    let decision = match (&gun, &carrier) {
+    // 砲台は「着いて据わったとき」の盤面で評価する（接触地点・前衛が揃うまでの待ち・4 手番の回収）。
+    let forecast = match (&gun, &carrier) {
         (Some((_, gun_stats)), Some(truck)) => {
-            let occupied = scan
-                .my_units
-                .iter()
-                .chain(&scan.enemy_units)
-                .map(|unit| unit.pos)
-                .collect::<HashSet<_>>();
-            let sites = need::gun_sites(
-                &scan.map,
-                &scan.master_data,
-                anchor,
-                gun_stats,
-                &enemies,
-                &occupied,
-                chart,
-            );
-            need::gun_decision(&sites, guns_owned, gun_stats.cost, truck.cost, screen_ready)
+            gun_forecast(input, state, anchor, &enemies, gun_stats, truck, guns_owned)
         }
-        // 砲台か輸送車を作れなければ、砲台は買えない。
-        _ => need::GunDecision::GiveUp,
+        _ => None,
     };
+    // 砲台か輸送車を作れない、または見積もれない盤面では、砲台は買えない。
+    let decision = forecast
+        .as_ref()
+        .map_or(need::GunDecision::GiveUp, |forecast| forecast.decision);
 
     // --- 2. 砲台: 買うか、資金が足りなければ砲台と輸送車の分だけ残す ---
     let has_units_after_turn =
@@ -628,12 +611,18 @@ pub(super) fn allocate_front_force(
         }
     }
     if diagnostics_enabled() {
-        let forecast = gun_forecast_diagnostic(input, state, anchor, &enemies, guns_owned);
+        let forecast = forecast.as_ref().map(|f| {
+            serde_json::json!({
+                "contact": [f.contact.x, f.contact.y], "sites": f.sites, "settle": f.settle_turns,
+                "payback": f.payback, "price": f.price, "screens": f.screens,
+                "screen_target": f.screen_target,
+            })
+        });
         eprintln!(
             "FRONT-FORCE {}",
             serde_json::json!({
                 "turn": input.turn, "player": player_id.0, "anchor": [anchor.x, anchor.y],
-                "route_width": width, "screen_target": target, "screen_ready": screen_ready,
+                "route_width": width, "screen_target": target,
                 "vehicle_shortfall": vehicle_shortfall, "gun_decision": format!("{decision:?}"),
                 "gun_bought": gun_bought, "reserved": funds_reserved,
                 "funds": scan.funds, "income": income,
@@ -646,39 +635,26 @@ pub(super) fn allocate_front_force(
     }
 }
 
-/// 診断用: 砲台を「着いて据わったとき」の盤面で評価した見積もり（購入には使わない影の実行）。
-fn gun_forecast_diagnostic(
+/// 砲台を「着いて据わったとき」の盤面で評価した見積もり（`need::forecast_gun`）。
+/// 自軍首都・占領部隊が無い盤面では見積もれない（None）。
+fn gun_forecast(
     input: &ProductionInputs<'_>,
     state: &ProductionState,
     anchor: GridPosition,
     enemies: &[UnitSnapshot],
+    gun: &UnitStats,
+    carrier: &UnitStats,
     guns_owned: usize,
-) -> serde_json::Value {
+) -> Option<need::GunForecast> {
     let scan = input.scan;
-    let gun = scan
-        .available_types
-        .iter()
-        .find(|(_, stats)| is_ferried_gun(stats))
-        .map(|(_, stats)| stats);
-    let carrier = scan
-        .available_types
-        .iter()
-        .find(|(_, stats)| is_artillery_carrier(stats))
-        .map(|(_, stats)| stats);
-    let (Some(gun), Some(carrier), Some(capture_unit), Some(own_capital)) = (
-        gun,
-        carrier,
-        scan.reference_capture_unit(),
-        scan.capital_position,
-    ) else {
-        return serde_json::Value::Null;
-    };
+    let capture_unit = scan.reference_capture_unit()?;
+    let own_capital = scan.capital_position?;
     let facilities = scan
         .production_facilities
         .iter()
         .map(|(position, _)| *position)
         .collect::<Vec<_>>();
-    // この手番に既に積んだ購入（占領枠の軽歩兵など）。
+    // この手番に既に積んだ購入（占領枠の軽歩兵など）。前衛として数える。
     let planned = state
         .commands
         .iter()
@@ -696,7 +672,7 @@ fn gun_forecast_diagnostic(
             ))
         })
         .collect::<Vec<_>>();
-    let forecast = need::forecast_gun(&need::ForecastInput {
+    need::forecast_gun(&need::ForecastInput {
         map: &scan.map,
         master_data: &scan.master_data,
         capture_unit,
@@ -710,13 +686,6 @@ fn gun_forecast_diagnostic(
         planned: &planned,
         chart: &scan.damage_chart,
         guns_owned,
-    });
-    forecast.map_or(serde_json::Value::Null, |f| {
-        serde_json::json!({
-            "contact": [f.contact.x, f.contact.y], "sites": f.sites, "settle": f.settle_turns,
-            "payback": f.payback, "price": f.price, "screens": f.screens,
-            "screen_target": f.screen_target, "decision": format!("{:?}", f.decision),
-        })
     })
 }
 
@@ -794,29 +763,6 @@ fn arrival_turns(
         input.player_id,
         &mut state.ctx.action_turns,
     )
-}
-
-/// 空いている施設のうち `stats` の部隊を作れるものから、主戦場へ着く最も少ない手番。
-fn facility_arrival_turns(
-    input: &ProductionInputs<'_>,
-    state: &mut ProductionState,
-    anchor: GridPosition,
-    stats: &UnitStats,
-) -> Option<u32> {
-    let scan = input.scan;
-    let facilities = scan
-        .free_facilities
-        .iter()
-        .filter(|(position, terrain)| {
-            !state.allocation.is_facility_used(position)
-                && scan.can_produce(*terrain, stats.unit_type)
-        })
-        .map(|(position, _)| *position)
-        .collect::<Vec<_>>();
-    facilities
-        .into_iter()
-        .filter_map(|facility| arrival_turns(input, state, facility, anchor, stats))
-        .min()
 }
 
 /// 最も安い占領部隊（端数を埋める軽歩兵）。
