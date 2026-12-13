@@ -1258,7 +1258,7 @@ fn route_of_unit(map: &Map, unit: &UnitSnapshot, anchors: &[Vec<GridPosition>]) 
 /// 守りの地点の前面で、敵が同時に戦闘へ加われる部隊数（通路の幅）。前面は守りの地点の
 /// 地域のうち敵に最も近いマスで、その隣のマスのうち守りの地点から見て前面と同じか
 /// 外側にあり、占領役が1手番で入れるマスの数を数える。狭い通路では少なくなる。
-fn frontage_width(
+pub(in crate::ai::v4) fn frontage_width(
     map: &Map,
     guard: GridPosition,
     enemy_units: &[UnitSnapshot],

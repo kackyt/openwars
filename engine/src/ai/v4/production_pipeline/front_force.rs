@@ -34,6 +34,9 @@ use super::*;
 use crate::ai::v4::artillery_ferry::{is_artillery_carrier, is_ferried_gun};
 use crate::ai::v4::rolling_plan::is_non_combat_transport;
 
+/// 資金より先に決める必要数と砲台の判断。
+mod need;
+
 /// 試験スイッチ。
 pub(in crate::ai::v4) fn front_force_enabled() -> bool {
     std::env::var_os("OPENWARS_V4_FRONT_FORCE").is_some()
@@ -892,10 +895,23 @@ pub(super) fn allocate_front_force(
         }
     }
     if diagnostics_enabled() {
+        // 前衛の必要数の根拠（進軍路の幅）。診断時だけ計算する。
+        let route_width = scan.reference_capture_unit().map(|capture_unit| {
+            need::route_width(
+                &scan.map,
+                &scan.master_data,
+                capture_unit,
+                anchor,
+                &enemies,
+                player_id,
+                &mut state.ctx.action_turns,
+            )
+        });
         eprintln!(
             "FRONT-FORCE {}",
             serde_json::json!({
                 "turn": input.turn, "player": player_id.0, "anchor": [anchor.x, anchor.y],
+                "route_width": route_width, "screen_target": route_width.map(need::screen_target),
                 "funds": scan.funds, "income": income, "idle_guns": idle_guns,
                 "screen_site": screen_site.map(|p| [p.x,p.y]), "screen_ready": ready,
                 "guns": guns_owned, "carriers": carriers, "core": core_choice, "saving": saving_for_gun, "front_fixed": front_fixed,

@@ -721,3 +721,34 @@ fn rockets_can_cover_an_unreachable_city_only_within_range() {
     );
     assert!(mobile_purchases(&scan, pos(range + 1, 0), FrontForceMode::Mobile).is_empty());
 }
+
+#[test]
+fn screen_target_is_route_width_plus_one_at_least_three() {
+    assert_eq!(need::screen_target(1), 3);
+    assert_eq!(need::screen_target(2), 3);
+    assert_eq!(need::screen_target(3), 4);
+    assert_eq!(need::screen_target(6), 7);
+}
+
+#[test]
+fn a_one_tile_corridor_has_route_width_one() {
+    let master_data = MasterDataRegistry::load().unwrap();
+    let infantry = UnitStats {
+        max_movement: 3,
+        can_capture: true,
+        ..stats(UnitType::Infantry, 1_000)
+    };
+    // 1 列の盤面は、どこも幅 1 の通路になる。
+    let map = row_map("C..........C");
+    let enemy = unit(UnitType::Tank, 6_000, 9);
+    let width = need::route_width(
+        &map,
+        &master_data,
+        &infantry,
+        pos(5, 0),
+        &[enemy],
+        PlayerId(1),
+        &mut ActionTurnDistanceCache::default(),
+    );
+    assert_eq!(width, 1);
+}
