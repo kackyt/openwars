@@ -24,34 +24,6 @@ fn mobile(unit_type: UnitType, cost: u32, max_movement: u32) -> (UnitType, UnitS
 }
 
 #[test]
-fn a_gun_with_an_enemy_in_range_is_working_and_one_without_is_idle() {
-    let map = flat_map(12, 1);
-    let mut chart = DamageChart::new();
-    chart.insert_damage(UnitType::Artillery, UnitType::Tank, 70);
-    let gun = unit(UnitType::Artillery, 20_000, 0);
-    let (min_range, max_range) = (gun.stats.min_range, gun.stats.max_range);
-    assert!(
-        min_range > 1 && max_range < 11,
-        "砲台の射程: {min_range}..{max_range}"
-    );
-
-    let in_range = unit(UnitType::Tank, 6_000, max_range as usize);
-    assert_eq!(
-        idle_gun_count(&map, &chart, std::slice::from_ref(&gun), &[in_range]),
-        0
-    );
-    // 射程の外の敵しかいない砲台は遊んでいる。
-    let out_of_range = unit(UnitType::Tank, 6_000, max_range as usize + 1);
-    assert_eq!(
-        idle_gun_count(&map, &chart, std::slice::from_ref(&gun), &[out_of_range]),
-        1
-    );
-    // 射程内でも、打撃を与えられない敵しかいなければ遊んでいる。
-    let untouchable = unit(UnitType::Infantry, 1_000, max_range as usize);
-    assert_eq!(idle_gun_count(&map, &chart, &[gun], &[untouchable]), 1);
-}
-
-#[test]
 fn the_gun_is_a_ferried_gun_that_hurts_the_enemies_on_the_board() {
     let mut chart = DamageChart::new();
     chart.insert_damage(UnitType::Artillery, UnitType::Tank, 90);
@@ -68,154 +40,6 @@ fn the_gun_is_a_ferried_gun_that_hurts_the_enemies_on_the_board() {
     // 今いる敵へ打撃を与えられなければ買わない。
     let infantry_only = [unit(UnitType::Infantry, 1_000, 0)];
     assert!(pick_gun(&available, &chart, &infantry_only).is_none());
-}
-
-#[test]
-fn the_core_unit_takes_the_least_damage_among_units_the_income_can_buy() {
-    let mut chart = DamageChart::new();
-    for attacker in [UnitType::Tank, UnitType::MdTank, UnitType::TankZ] {
-        chart.insert_damage(attacker, UnitType::Artillery, 60);
-    }
-    chart.insert_damage(UnitType::Artillery, UnitType::Tank, 90);
-    chart.insert_damage(UnitType::Artillery, UnitType::MdTank, 60);
-    chart.insert_damage(UnitType::Artillery, UnitType::TankZ, 30);
-    let enemies = [unit(UnitType::Artillery, 20_000, 0)];
-    let available = [
-        mobile(UnitType::Tank, 6_000, 6),
-        mobile(UnitType::MdTank, 18_000, 6),
-        mobile(UnitType::TankZ, 28_000, 4),
-    ];
-
-    let same_arrival = HashMap::from_iter(available.iter().map(|(unit_type, _)| (*unit_type, 3)));
-
-    // 重戦車は最も打たれ強いが、毎手番の収入では買えない。
-    let (core, _) = pick_core_direct(&available, &chart, &enemies, 26_000, &same_arrival).unwrap();
-    assert_eq!(core, UnitType::MdTank);
-    let (core, _) = pick_core_direct(&available, &chart, &enemies, 30_000, &same_arrival).unwrap();
-    assert_eq!(core, UnitType::TankZ);
-}
-
-#[test]
-fn the_core_unit_is_chosen_among_the_types_that_reach_the_front_first() {
-    let mut chart = DamageChart::new();
-    for attacker in [UnitType::Tank, UnitType::MdTank, UnitType::TankZ] {
-        chart.insert_damage(attacker, UnitType::Artillery, 60);
-    }
-    chart.insert_damage(UnitType::Artillery, UnitType::Tank, 90);
-    chart.insert_damage(UnitType::Artillery, UnitType::MdTank, 60);
-    chart.insert_damage(UnitType::Artillery, UnitType::TankZ, 30);
-    let enemies = [unit(UnitType::Artillery, 20_000, 0)];
-    let available = [
-        mobile(UnitType::Tank, 6_000, 6),
-        mobile(UnitType::MdTank, 18_000, 6),
-        mobile(UnitType::TankZ, 28_000, 4),
-    ];
-    // 重戦車は足が遅く、主戦場へ 1 手番遅れて着く。
-    let arrival = HashMap::from_iter([
-        (UnitType::Tank, 3),
-        (UnitType::MdTank, 3),
-        (UnitType::TankZ, 4),
-    ]);
-
-    let (core, _) = pick_core_direct(&available, &chart, &enemies, 30_000, &arrival).unwrap();
-    assert_eq!(core, UnitType::MdTank);
-}
-
-#[test]
-fn a_filler_vehicle_is_upgraded_only_when_the_share_per_facility_buys_one() {
-    let mut chart = DamageChart::new();
-    for attacker in [UnitType::Tank, UnitType::MdTank] {
-        chart.insert_damage(attacker, UnitType::Artillery, 60);
-    }
-    chart.insert_damage(UnitType::Artillery, UnitType::Tank, 90);
-    chart.insert_damage(UnitType::Artillery, UnitType::MdTank, 60);
-    let enemies = [unit(UnitType::Artillery, 20_000, 0)];
-    let available = [
-        mobile(UnitType::Tank, 6_000, 6),
-        mobile(UnitType::MdTank, 18_000, 6),
-    ];
-    let same_arrival = HashMap::from_iter(available.iter().map(|(unit_type, _)| (*unit_type, 3)));
-
-    // 資金が先に尽きる盤面: 施設 1 つあたりの資金では車両を買えないので、上げずに最も安い車両のまま。
-    assert!(pick_core_direct(&available, &chart, &enemies, 26_000 / 10, &same_arrival).is_none());
-    // 施設が先に尽きる盤面: 施設 1 つあたりの資金で買える最も打たれ強い車両に上げる。
-    let (vehicle, _) =
-        pick_core_direct(&available, &chart, &enemies, 99_000 / 5, &same_arrival).unwrap();
-    assert_eq!(vehicle, UnitType::MdTank);
-}
-
-#[test]
-fn fillers_are_the_cheapest_capturer_and_the_cheapest_direct_vehicle() {
-    let mut chart = DamageChart::new();
-    for attacker in [
-        UnitType::Infantry,
-        UnitType::Mech,
-        UnitType::Recon,
-        UnitType::Tank,
-    ] {
-        chart.insert_damage(attacker, UnitType::Infantry, 50);
-    }
-    let enemies = [unit(UnitType::Infantry, 1_000, 0)];
-    let capturer = |unit_type, cost| {
-        (
-            unit_type,
-            UnitStats {
-                can_capture: true,
-                max_movement: 3,
-                ..stats(unit_type, cost)
-            },
-        )
-    };
-    let available = [
-        capturer(UnitType::Mech, 2_000),
-        capturer(UnitType::Infantry, 1_000),
-        mobile(UnitType::Tank, 6_000, 6),
-        mobile(UnitType::Recon, 4_200, 6),
-    ];
-
-    let all_reach = HashMap::from_iter([(UnitType::Tank, 2), (UnitType::Recon, 2)]);
-
-    let fillers = pick_fillers(&available, &chart, &enemies, &all_reach)
-        .into_iter()
-        .map(|(unit_type, _)| unit_type)
-        .collect::<Vec<_>>();
-    assert_eq!(fillers, vec![UnitType::Infantry, UnitType::Recon]);
-
-    // 最も安い車両が主戦場へ着けなければ、着ける車両のうち最も安いものにする。
-    let tank_only = HashMap::from_iter([(UnitType::Tank, 2)]);
-    let fillers = pick_fillers(&available, &chart, &enemies, &tank_only)
-        .into_iter()
-        .map(|(unit_type, _)| unit_type)
-        .collect::<Vec<_>>();
-    assert_eq!(fillers, vec![UnitType::Infantry, UnitType::Tank]);
-    // どの車両も着けなければ、車両は補充しない（占領部隊は着けるかで絞らない）。
-    let fillers = pick_fillers(&available, &chart, &enemies, &HashMap::default())
-        .into_iter()
-        .map(|(unit_type, _)| unit_type)
-        .collect::<Vec<_>>();
-    assert_eq!(fillers, vec![UnitType::Infantry]);
-}
-
-#[test]
-fn a_core_unit_that_cannot_reach_the_front_is_not_a_candidate() {
-    let mut chart = DamageChart::new();
-    for attacker in [UnitType::Tank, UnitType::MdTank] {
-        chart.insert_damage(attacker, UnitType::Artillery, 60);
-    }
-    chart.insert_damage(UnitType::Artillery, UnitType::Tank, 90);
-    chart.insert_damage(UnitType::Artillery, UnitType::MdTank, 60);
-    let enemies = [unit(UnitType::Artillery, 20_000, 0)];
-    let available = [
-        mobile(UnitType::Tank, 6_000, 6),
-        mobile(UnitType::MdTank, 18_000, 6),
-    ];
-
-    // 中戦車は打たれ強いが主戦場へ着けない（歩兵しか通れない地形の先）ので、軽戦車にする。
-    let tank_only = HashMap::from_iter([(UnitType::Tank, 3)]);
-    let (core, _) = pick_core_direct(&available, &chart, &enemies, 30_000, &tank_only).unwrap();
-    assert_eq!(core, UnitType::Tank);
-    // どの車両も着けなければ、中心の部隊は買わない。
-    assert!(pick_core_direct(&available, &chart, &enemies, 30_000, &HashMap::default()).is_none());
 }
 
 /// 横 1 列の盤面。`row` の各文字が 1 マスの地形（C 首都、F 工場、A 空港、P 港、~ 海、. 平地）。
@@ -451,47 +275,19 @@ fn mobile_force_checks_ownership_majority_and_each_players_income() {
     assert!(!use_mobile_force(&neutral, &mut registry, false, &enemies));
 }
 
-/// 同じ都市でも、歩兵だけが渡れる川と車両も通る橋では支援の必要性が異なる。
-#[test]
-fn fire_support_requires_an_accessible_city_beyond_vehicle_terrain() {
-    let mut scan = crate::ai::v4::test_support::multi_factory_scan();
-    scan.capital_position = Some(pos(0, 0));
-    scan.production_facilities = vec![(pos(0, 0), Terrain::Factory)];
-    let mut tank = unit(UnitType::Tank, 6_000, 1);
-    tank.stats.movement_type = MovementType::Tank;
-    tank.stats.max_movement = 4;
-    tank.stats.can_capture = false;
-    scan.my_units = vec![tank];
-    scan.available_types[0].1.movement_type = MovementType::Infantry;
-    let gun = stats(UnitType::Artillery, 20_000);
-    let mut needs = |crossing, distance| {
-        let mut map = flat_map(9, 1);
-        map.set_terrain(0, 0, Terrain::Factory).unwrap();
-        map.set_terrain(2, 0, crossing).unwrap();
-        map.set_terrain(distance, 0, Terrain::City).unwrap();
-        scan.map = map.into();
-        scan.open_properties = vec![pos(distance, 0)];
-        needs_fire_support(
-            &scan,
-            PlayerId(1),
-            &gun,
-            &mut ActionTurnDistanceCache::default(),
-        )
-    };
-    assert!(needs(Terrain::River, 5));
-    assert!(!needs(Terrain::Bridge, 5));
-    assert!(!needs(Terrain::Sea, 5));
-    assert!(!needs(Terrain::River, 8));
-}
-
 /// 砲台がまだ無い段階で、配置予定地までに間に合う前衛を一緒に確保する。
-#[test]
-fn gun_and_screen_are_planned_together_before_transport() {
+/// 必要数先行の購入を試す盤面: 主戦場 (5,1)、砲台の射程に高価な敵戦車 (8,1)。
+/// 地形の幅は自軍首都が無いので 1、前衛の目標は 3。
+fn need_first_scan() -> BoardScan {
     use crate::ai::v4::capital_route::force_demand::RoutePostureDecision;
-    use UnitType::{Artillery, SupplyTruck, Tank};
+    use UnitType::{Artillery, Recon, SupplyTruck, Tank};
     let mut scan = crate::ai::v4::test_support::multi_factory_scan();
-    scan.funds = 26_000;
-    scan.my_income = 26_000;
+    scan.my_income = 10_000;
+    // 施設が先に尽きないよう、工場を 10 基にする（資金が購入の上限になる盤面）。
+    scan.free_facilities = (0..5)
+        .flat_map(|y| [(pos(0, y), Terrain::Factory), (pos(1, y), Terrain::Factory)])
+        .collect();
+    scan.production_facilities.clone_from(&scan.free_facilities);
     scan.route_posture = Some(RoutePostureDecision {
         main: Some(pos(5, 1)),
         main_route_key: None,
@@ -500,115 +296,161 @@ fn gun_and_screen_are_planned_together_before_transport() {
         orders: vec![],
     });
     let mut chart = DamageChart::new();
-    chart.insert_damage(Artillery, Tank, 70);
+    chart.insert_damage(Artillery, Tank, 90);
+    chart.insert_damage(Recon, Tank, 20);
     chart.insert_damage(Tank, Tank, 60);
     chart.insert_damage(Tank, Artillery, 70);
     scan.damage_chart = chart.into();
-    let gun = unit(Artillery, 20_000, 4);
-    let carrier = scan
-        .master_data
-        .create_unit_stats(&crate::resources::master_data::UnitName(
-            SupplyTruck.as_str().to_owned(),
-        ))
-        .unwrap();
-    scan.available_types
-        .extend([(Artillery, gun.stats.clone()), (SupplyTruck, carrier)]);
-    scan.enemy_units = vec![unit(Tank, 7_000, 7)];
-    scan.enemy_units[0].stats = scan
-        .master_data
-        .create_unit_stats(&crate::resources::master_data::UnitName(
-            Tank.as_str().to_owned(),
-        ))
-        .unwrap();
-    scan.my_units.clear();
-    let guard_id = Entity::from_raw(42);
-    let assigned_purchase = |scan: &BoardScan, objective: Option<GridPosition>| {
-        let mut assignments = HashMap::default();
-        if objective.is_some() {
-            assignments.insert(
-                guard_id,
-                deployment::ActiveTargetAssignment {
-                    plan_id: None,
-                    slot_kind: SlotKind::Combat,
-                    objective,
-                    targets: HashSet::default(),
-                },
-            );
-        }
-        let input = ProductionInputs {
-            policy: ProductionPolicy::Standard,
-            scan,
-            player_id: PlayerId(1),
-            allow_structural_slots: true,
-            committed_combat_assignments: &assignments,
-            advancing_route_entities: &AdvancingCapitalRouteEntities::default(),
-            turn: 1,
-            unified_capture_extras: None,
-        };
-        let mut registry = V4RollingPlanRegistry::default();
-        let mut state = prepare_operations(
-            &input,
-            &registry,
-            &mut plan_contract::PlanContractRegistry::default(),
-        );
-        allocate_front_force(&input, &mut state, &mut registry);
-        state
-            .commands
-            .iter()
-            .map(|p| p.command.unit_type)
-            .collect::<Vec<_>>()
+    let master = |unit_type: UnitType| {
+        scan.master_data
+            .create_unit_stats(&crate::resources::master_data::UnitName(
+                unit_type.as_str().to_owned(),
+            ))
+            .unwrap()
     };
-    let purchase = |scan: &BoardScan| assigned_purchase(scan, None);
-    // 砲台と輸送車の費用しかなければ、先に歩兵を出す。
-    scan.funds = 23_500;
-    assert_eq!(purchase(&scan).first(), Some(&UnitType::Infantry));
-    assert!(!purchase(&scan).contains(&Artillery));
-    // 既存の前衛がいるなら同じ予算で砲台を作れる。
-    let mut guard = unit(UnitType::Infantry, 1_000, 6);
-    guard.pos = pos(6, 1);
-    guard.stats.max_movement = 3;
-    guard.entity = Some(guard_id);
-    scan.my_units.push(guard);
-    assert_eq!(purchase(&scan).first(), Some(&Artillery));
-    // 同じ集結点の守備は前衛を兼ねられるが、別方面の担当を見込んではならない。
-    assert_eq!(
-        assigned_purchase(&scan, Some(pos(5, 1))).first(),
-        Some(&Artillery)
+    let (gun, truck, recon, tank) = (
+        master(Artillery),
+        master(SupplyTruck),
+        master(Recon),
+        master(Tank),
     );
-    assert_eq!(
-        assigned_purchase(&scan, Some(pos(0, 4))).first(),
-        Some(&UnitType::Infantry)
+    scan.available_types
+        .extend([(Artillery, gun), (SupplyTruck, truck), (Recon, recon)]);
+    let mut enemy = unit(Tank, 7_000, 8);
+    enemy.pos = pos(8, 1);
+    enemy.stats = tank;
+    enemy.stats.cost = 7_000;
+    scan.enemy_units = vec![enemy];
+    scan
+}
+
+/// 主戦場の近くに立つ自軍の軽歩兵 `count` 体（守りを満たす）。
+fn screens(count: usize) -> Vec<UnitSnapshot> {
+    (0..count)
+        .map(|index| {
+            let mut guard = unit(UnitType::Infantry, 1_000, 4);
+            guard.pos = pos(4, index);
+            guard.stats.max_movement = 3;
+            guard.stats.can_capture = true;
+            guard
+        })
+        .collect()
+}
+
+/// 前線の編成だけを実行した購入。
+fn front_purchases(scan: &BoardScan) -> Vec<UnitType> {
+    let input = ProductionInputs {
+        policy: ProductionPolicy::Standard,
+        scan,
+        player_id: PlayerId(1),
+        allow_structural_slots: true,
+        committed_combat_assignments: &HashMap::default(),
+        advancing_route_entities: &AdvancingCapitalRouteEntities::default(),
+        turn: 1,
+        unified_capture_extras: None,
+    };
+    let mut registry = V4RollingPlanRegistry::default();
+    let mut state = prepare_operations(
+        &input,
+        &registry,
+        &mut plan_contract::PlanContractRegistry::default(),
     );
-    // 作戦の所属は目標地点で記録されるため、集結点と目標が違っても同じ方面なら兼任できる。
-    let posture = scan.route_posture.as_mut().unwrap();
-    posture.main = Some(pos(8, 1));
-    posture
-        .orders
-        .push(crate::ai::v4::capital_route::force_demand::RouteOrder {
-            key_point: pos(8, 1),
-            staging: pos(5, 1),
-            defend: false,
-            force: 0,
-        });
-    assert_eq!(
-        assigned_purchase(&scan, Some(pos(8, 1))).first(),
-        Some(&Artillery)
-    );
-    // 集結点の既設砲台を支える担当を、次の砲台の余剰戦力には数えない。
-    scan.my_units.push(gun);
-    assert_eq!(
-        assigned_purchase(&scan, Some(pos(8, 1))).first(),
-        Some(&UnitType::Infantry)
-    );
-    // 前進して集結点と砲座が離れても、射撃中の砲台を残して兼任させない。
-    scan.my_units[1].pos = pos(2, 0);
-    assert_eq!(
-        assigned_purchase(&scan, Some(pos(8, 1))).first(),
-        Some(&UnitType::Infantry)
-    );
-    scan.my_units.clear();
-    scan.funds = 26_000;
-    assert!(purchase(&scan).starts_with(&[UnitType::Infantry, Artillery]));
+    allocate_front_force(&input, &mut state, &mut registry);
+    state.commands.iter().map(|p| p.command.unit_type).collect()
+}
+
+/// 軽歩兵以外の購入（兵種名で並べる）。
+fn non_infantry(purchases: &[UnitType]) -> Vec<&'static str> {
+    let mut kinds = purchases
+        .iter()
+        .filter(|kind| **kind != UnitType::Infantry)
+        .map(|kind| kind.as_str())
+        .collect::<Vec<_>>();
+    kinds.sort_unstable();
+    kinds
+}
+
+#[test]
+fn spare_funds_go_to_infantry_once_screens_are_enough() {
+    let mut scan = need_first_scan();
+    // 軽歩兵 3 体と装甲車 3 両が既に前にいる（守りも前衛の車両も足りている）。
+    let mut units = screens(3);
+    let recon_stats = scan
+        .available_types
+        .iter()
+        .find(|(kind, _)| *kind == UnitType::Recon)
+        .unwrap()
+        .1
+        .clone();
+    for index in 0..3 {
+        let mut recon = unit(UnitType::Recon, 4_200, 5);
+        recon.pos = pos(5, index);
+        recon.stats = recon_stats.clone();
+        units.push(recon);
+    }
+    scan.my_units = units;
+    // 資金を 100G 刻みで変えても、軽歩兵以外は砲台 1 基のまま（余りは軽歩兵だけで埋める）。
+    for funds in (26_000..=60_000).step_by(100) {
+        scan.funds = funds;
+        assert_eq!(
+            non_infantry(&front_purchases(&scan)),
+            vec![UnitType::Artillery.as_str()],
+            "資金 {funds}"
+        );
+    }
+}
+
+#[test]
+fn a_saving_turn_still_buys_infantry() {
+    let mut scan = need_first_scan();
+    scan.my_units = screens(3);
+    // 砲台（20_000）に足りないが、次の収入（10_000）で買える。
+    scan.funds = 15_000;
+    let purchases = front_purchases(&scan);
+    assert!(!purchases.contains(&UnitType::Artillery), "{purchases:?}");
+    assert!(purchases.contains(&UnitType::Infantry), "{purchases:?}");
+}
+
+#[test]
+fn without_a_carrier_the_gun_is_given_up_for_screens_and_infantry() {
+    let mut scan = need_first_scan();
+    scan.available_types
+        .retain(|(kind, _)| *kind != UnitType::SupplyTruck);
+    scan.my_units = screens(3);
+    scan.funds = 30_000;
+    let purchases = front_purchases(&scan);
+    assert!(!purchases.contains(&UnitType::Artillery), "{purchases:?}");
+    assert!(purchases.contains(&UnitType::Recon), "{purchases:?}");
+    assert!(purchases.contains(&UnitType::Infantry), "{purchases:?}");
+}
+
+#[test]
+fn screen_vehicles_are_bought_only_up_to_the_shortfall() {
+    let mut scan = need_first_scan();
+    scan.available_types
+        .retain(|(kind, _)| *kind != UnitType::SupplyTruck);
+    let mut guards = screens(3);
+    // 既存の装甲車 2 両。目標 3 なので不足は 1 両。
+    for index in 0..2 {
+        let mut recon = unit(UnitType::Recon, 4_200, 4);
+        recon.pos = pos(5, index);
+        recon.stats = scan
+            .available_types
+            .iter()
+            .find(|(kind, _)| *kind == UnitType::Recon)
+            .unwrap()
+            .1
+            .clone();
+        guards.push(recon);
+    }
+    scan.my_units = guards;
+    scan.funds = 30_000;
+    let purchases = front_purchases(&scan);
+    let recons = purchases
+        .iter()
+        .filter(|kind| **kind == UnitType::Recon)
+        .count();
+    assert_eq!(recons, 1, "{purchases:?}");
 }
 
 /// 占領枠を処理した後の、主戦場向けの購入だけを調べる。
