@@ -445,6 +445,8 @@ fn issue_urgent_capture_requests(
     capture_type: UnitType,
     capture_unit: &UnitStats,
 ) {
+    let island_map =
+        (!requests.is_empty()).then(|| crate::ai::islands::IslandMap::analyze(&input.scan.map));
     for req in requests {
         let remaining_funds_before = state.allocation.remaining_funds();
         if remaining_funds_before < capture_unit.cost {
@@ -470,18 +472,30 @@ fn issue_urgent_capture_requests(
                 facility: req.facility,
             },
         });
+        let command = ProduceUnitCommand {
+            player_id: input.player_id,
+            target_x: req.facility.x,
+            target_y: req.facility.y,
+            unit_type: capture_type,
+        };
+        let capture_intent = island_map
+            .as_ref()
+            .and_then(|map| map.get_island_at(&req.target))
+            .map(
+                |island| crate::ai::v4::campaign_execution::CampaignProductionIntent {
+                    command: command.clone(),
+                    island_id: island.id,
+                    role: crate::ai::v4::campaign_execution::CampaignProductionRole::Capture,
+                    mission_target: Some(req.target),
+                },
+            );
         state.commands.push(PlannedProduction {
-            command: ProduceUnitCommand {
-                player_id: input.player_id,
-                target_x: req.facility.x,
-                target_y: req.facility.y,
-                unit_type: capture_type,
-            },
+            command,
             role: SlotKind::Capture,
             cost: capture_unit.cost,
             purpose: PurchasePurpose::Mobilization,
             deployment: None,
-            capture_intent: None,
+            capture_intent,
         });
     }
 }
@@ -848,7 +862,11 @@ pub(super) fn allocate_front_force(
     let mut facility_reserve = 0_u32;
     let mut gun_bought = false;
     let mut defense_gun_bought = false;
-    let main_wants = decision == need::GunDecision::Buy;
+    // 既に輸送車に積まれたまま前線へ降ろせていない砲台が前線幅以上滞留しているときは、
+    // 主攻の追加砲台を待って突破主力へ資金を回す（立ち上げ期と据え置き防衛砲は止めない）。
+    let ferried_guns = scan.ferried_units.len();
+    let ferry_congested = mobile_guns_owned >= 6 && ferried_guns >= (width as usize * 2).max(6);
+    let main_wants = decision == need::GunDecision::Buy && !ferry_congested;
     let prefer_defense = match (&def_candidate, forecast.as_ref(), main_wants) {
         (Some((_, df, def_guns)), Some(mf), true) => {
             (*def_guns == 0 && mobile_guns_owned > 0)
@@ -862,6 +880,7 @@ pub(super) fn allocate_front_force(
             (gun.as_ref(), def_candidate.as_ref())
     {
         let remaining = state.allocation.remaining_funds();
+        let def_priorities = sorted_priority_enemies(&scan.map, &enemies, *def_anchor, false, 8);
         if def_forecast.stationary
             && let Some(fac) = def_forecast.best_facility
         {
@@ -891,7 +910,11 @@ pub(super) fn allocate_front_force(
                     role: SlotKind::Combat,
                     cost: gun_stats.cost,
                     purpose: PurchasePurpose::Mobilization,
-                    deployment: None,
+                    deployment: Some(make_front_deployment(
+                        *def_anchor,
+                        SlotKind::Combat,
+                        def_priorities,
+                    )),
                     capture_intent: None,
                 });
                 state.stationary_defense_guns.insert(fac);
@@ -906,13 +929,14 @@ pub(super) fn allocate_front_force(
             let needed = gun_stats.cost + carrier_reserve;
             if remaining >= needed
                 && (carrier_reserve == 0 || has_spare_facility(input, state, carrier_reserve))
-                && buy(
+                && buy_with_priority(
                     input,
                     state,
                     (*gun_type, gun_stats),
                     *def_anchor,
                     OperationKind::Defense,
                     mode,
+                    def_priorities,
                 )
             {
                 if let Some(last) = state.commands.last() {
@@ -1039,14 +1063,17 @@ pub(super) fn allocate_front_force(
         }
     }
 
-    // --- 3b. 突破・押し上げ用の直接主力: 砲台貯金中でなければ前線パイプラインを補う ---
-    let saving_only = !gun_bought && !defense_gun_bought && funds_reserved > 0;
-    let hard_enemy_count = enemies
+    // --- 3b. 突破・押し上げ用の直接主力: 砲台を買わず貯金中でもない手番で前線パイプラインを補う ---
+    let hard_enemies: Vec<UnitSnapshot> = enemies
         .iter()
         .filter(|e| e.stats.min_range > 1 || !e.stats.can_capture)
-        .count();
-    if !saving_only
-        && (mobile_guns_owned >= 2 || decision == need::GunDecision::GiveUp)
+        .cloned()
+        .collect();
+    let hard_enemy_count = hard_enemies.len();
+    if !gun_bought
+        && !defense_gun_bought
+        && funds_reserved == 0
+        && (mobile_guns_owned >= 2 || decision != need::GunDecision::Buy)
         && hard_enemy_count > 0
         && let Some((assault_type, assault_stats)) =
             pick_assault_direct(&scan.available_types, chart, &enemies, &arrival)
@@ -1064,6 +1091,7 @@ pub(super) fn allocate_front_force(
             .count();
         let max_buy = assault_target.saturating_sub(owned_assault).min(3);
         let min_free = 2 + usize::from(facility_reserve > 0);
+        let assault_priorities = sorted_priority_enemies(&scan.map, &hard_enemies, anchor, true, 8);
         for _ in 0..max_buy {
             if unused_free_facilities(input, state) <= min_free
                 || state
@@ -1071,13 +1099,14 @@ pub(super) fn allocate_front_force(
                     .remaining_funds()
                     .saturating_sub(funds_reserved)
                     < assault_stats.cost
-                || !buy(
+                || !buy_with_priority(
                     input,
                     state,
                     (assault_type, &assault_stats),
                     anchor,
                     operation_kind,
                     mode,
+                    assault_priorities.clone(),
                 )
             {
                 break;
@@ -1599,6 +1628,26 @@ fn buy(
     operation_kind: OperationKind,
     mode: FrontForceMode,
 ) -> bool {
+    buy_with_priority(
+        input,
+        state,
+        (unit_type, stats),
+        anchor,
+        operation_kind,
+        mode,
+        Vec::new(),
+    )
+}
+
+fn buy_with_priority(
+    input: &ProductionInputs<'_>,
+    state: &mut ProductionState,
+    (unit_type, stats): (UnitType, &UnitStats),
+    anchor: GridPosition,
+    operation_kind: OperationKind,
+    mode: FrontForceMode,
+    priority_enemies: Vec<Entity>,
+) -> bool {
     let scan = input.scan;
     let allocation = &state.allocation;
     let action_turns = &mut state.ctx.action_turns;
@@ -1678,6 +1727,8 @@ fn buy(
             facility,
         },
     });
+    let deployment = (slot_kind == SlotKind::Combat)
+        .then(|| make_front_deployment(anchor, SlotKind::Combat, priority_enemies));
     state.commands.push(PlannedProduction {
         command: ProduceUnitCommand {
             player_id: input.player_id,
@@ -1688,10 +1739,58 @@ fn buy(
         role: slot_kind,
         cost: stats.cost,
         purpose: PurchasePurpose::Mobilization,
-        deployment: None,
+        deployment,
         capture_intent: None,
     });
     true
+}
+
+/// 前線編成で生産した Combat ユニットの配備意図を組み立てる。
+fn make_front_deployment(
+    anchor: GridPosition,
+    slot_kind: SlotKind,
+    priority_enemies: Vec<Entity>,
+) -> PlannedDeployment {
+    PlannedDeployment {
+        anchor,
+        staging_anchor: anchor,
+        posture: crate::ai::v4::deployment::DeploymentPosture::Execute,
+        slot_kind,
+        priority_enemies,
+        threat_horizon: 0,
+        forecast: crate::ai::v4::deployment::DeploymentForecast::default(),
+        plan_step: None,
+        operation_binding: None,
+    }
+}
+
+/// 優先攻撃対象の敵 Entity リストを返す（間接部隊優先または拠点への近さ順）。
+fn sorted_priority_enemies(
+    map: &Map,
+    enemies: &[UnitSnapshot],
+    anchor: GridPosition,
+    indirect_first: bool,
+    limit: usize,
+) -> Vec<Entity> {
+    let mut ranked: Vec<(usize, u32, usize, usize, u64, Entity)> = enemies
+        .iter()
+        .filter_map(|e| {
+            let entity = e.entity?;
+            let tier = if indirect_first && e.stats.min_range <= 1 {
+                1
+            } else {
+                0
+            };
+            let dist = map.distance(e.pos.x, e.pos.y, anchor.x, anchor.y);
+            Some((tier, dist, e.pos.y, e.pos.x, entity.to_bits(), entity))
+        })
+        .collect();
+    ranked.sort_unstable_by_key(|k| (k.0, k.1, k.2, k.3, k.4));
+    ranked
+        .into_iter()
+        .take(limit)
+        .map(|(_, _, _, _, _, e)| e)
+        .collect()
 }
 
 #[cfg(test)]

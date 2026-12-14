@@ -1713,3 +1713,301 @@ fn assault_direct_buys_after_gun_and_screen_and_stops_at_pipeline_target() {
         "パイプライン目標数に到達後は MdTank を追加購入しないべき"
     );
 }
+
+#[test]
+fn ferry_congestion_pauses_extra_main_gun_and_frees_funds_for_assault_direct() {
+    use crate::ai::v4::capital_route::force_demand::{RouteOrder, RoutePostureDecision};
+    let master_data = MasterDataRegistry::load().unwrap();
+    let mut map = flat_map(12, 3);
+    map.set_terrain(0, 0, Terrain::Capital).unwrap();
+    for x in [1, 2, 3, 4, 5] {
+        map.set_terrain(x, 0, Terrain::Factory).unwrap();
+    }
+    map.set_terrain(11, 0, Terrain::Capital).unwrap();
+
+    let mut chart = DamageChart::new();
+    chart.insert_damage(UnitType::Artillery, UnitType::Artillery, 70);
+    chart.insert_damage(UnitType::Recon, UnitType::Artillery, 5);
+    chart.insert_damage(UnitType::MdTank, UnitType::Artillery, 82);
+
+    let mut scan = crate::ai::v4::test_support::multi_factory_scan();
+    scan.map = map.into();
+    scan.master_data = master_data.into();
+    scan.damage_chart = chart.into();
+    scan.capital_position = Some(pos(0, 0));
+    scan.free_facilities = vec![
+        (pos(1, 0), Terrain::Factory),
+        (pos(2, 0), Terrain::Factory),
+        (pos(3, 0), Terrain::Factory),
+        (pos(4, 0), Terrain::Factory),
+        (pos(5, 0), Terrain::Factory),
+    ];
+    scan.production_facilities = scan.free_facilities.clone();
+    scan.open_properties = vec![pos(11, 0)];
+
+    let infantry = walker(UnitType::Infantry, 1_000, 3);
+    let recon = UnitStats {
+        movement_type: crate::resources::MovementType::Tank,
+        max_movement: 8,
+        ..stats(UnitType::Recon, 4_000)
+    };
+    let md_tank = UnitStats {
+        movement_type: crate::resources::MovementType::Tank,
+        max_movement: 6,
+        ..stats(UnitType::MdTank, 10_000)
+    };
+    let mut gun = stats(UnitType::Artillery, 20_000);
+    gun.movement_type = crate::resources::MovementType::Artillery;
+    gun.max_movement = 1;
+    gun.min_range = 3;
+    gun.max_range = 6;
+    let truck = UnitStats {
+        movement_type: crate::resources::MovementType::Tank,
+        max_movement: 5,
+        max_cargo: 1,
+        loadable_unit_types: vec![UnitType::Artillery],
+        ..stats(UnitType::SupplyTruck, 3_500)
+    };
+    scan.available_types = vec![
+        (UnitType::Infantry, infantry.clone()),
+        (UnitType::Recon, recon.clone()),
+        (UnitType::MdTank, md_tank),
+        (UnitType::Artillery, gun.clone()),
+        (UnitType::SupplyTruck, truck.clone()),
+    ];
+
+    // 輸送車に積まれたままの砲台が 6 門（ferried_units.len() >= 6）滞留している盤面。
+    for i in 0..6 {
+        let mut fg = unit(UnitType::Artillery, 20_000, 4 + (i % 4));
+        fg.stats = gun.clone();
+        scan.ferried_units.push(fg);
+        let mut tr = unit(UnitType::SupplyTruck, 3_500, 4 + (i % 4));
+        tr.stats = truck.clone();
+        scan.my_units.push(tr);
+        let mut rc = unit(UnitType::Recon, 4_000, 8);
+        rc.stats = recon.clone();
+        scan.my_units.push(rc);
+    }
+    for _ in 0..2 {
+        let mut inf = unit(UnitType::Infantry, 1_000, 8);
+        inf.stats = infantry.clone();
+        scan.my_units.push(inf);
+    }
+
+    let mut enemy_art = unit(UnitType::Artillery, 20_000, 11);
+    enemy_art.stats.movement_type = crate::resources::MovementType::Artillery;
+    enemy_art.stats.min_range = 3;
+    enemy_art.stats.max_range = 6;
+    scan.enemy_units = vec![enemy_art];
+
+    // 資金は 25,000G（砲台も買える額）だが、輸送滞留中のため砲台を見送り MdTank を買う。
+    scan.funds = 25_000;
+    scan.my_income = 25_000;
+    scan.route_posture = Some(RoutePostureDecision {
+        main: Some(pos(11, 0)),
+        main_route_key: Some(pos(11, 0)),
+        initial_route_targets: Default::default(),
+        regions: Default::default(),
+        orders: vec![RouteOrder {
+            key_point: pos(11, 0),
+            defend: false,
+            staging: pos(5, 0),
+            force: 50_000,
+        }],
+    });
+
+    let route = crate::ai::v4::capital_route::model::AdvancingCapitalRouteEntities::default();
+    let committed = HashMap::default();
+    let input = ProductionInputs {
+        policy: ProductionPolicy::Standard,
+        scan: &scan,
+        player_id: PlayerId(1),
+        allow_structural_slots: true,
+        committed_combat_assignments: &committed,
+        advancing_route_entities: &route,
+        turn: 12,
+        unified_capture_extras: None,
+    };
+    let mut registry = V4RollingPlanRegistry::default();
+    let mut state = prepare_operations(
+        &input,
+        &registry,
+        &mut crate::ai::v4::plan_contract::PlanContractRegistry::default(),
+    );
+    allocate_front_force(&input, &mut state, &mut registry);
+
+    let art_count = state
+        .commands
+        .iter()
+        .filter(|c| c.command.unit_type == UnitType::Artillery)
+        .count();
+    let md_count = state
+        .commands
+        .iter()
+        .filter(|c| c.command.unit_type == UnitType::MdTank)
+        .count();
+    assert_eq!(
+        art_count, 0,
+        "輸送滞留中は主攻の追加砲台を見送るべき: {:?}",
+        state.commands
+    );
+    assert!(
+        md_count >= 1,
+        "浮いた資金で突破直接主力（MdTank）が買われるべき: {:?}",
+        state.commands
+    );
+}
+
+#[test]
+fn front_force_populates_deployment_with_priority_enemies_and_capture_intent() {
+    use crate::ai::v4::capital_route::force_demand::{RouteOrder, RoutePostureDecision};
+    let master_data = MasterDataRegistry::load().unwrap();
+    let mut map = flat_map(12, 3);
+    map.set_terrain(0, 0, Terrain::Capital).unwrap();
+    for x in [1, 2, 3, 4, 5] {
+        map.set_terrain(x, 0, Terrain::Factory).unwrap();
+    }
+    map.set_terrain(6, 0, Terrain::City).unwrap();
+    map.set_terrain(11, 0, Terrain::Capital).unwrap();
+
+    let mut chart = DamageChart::new();
+    chart.insert_damage(UnitType::Artillery, UnitType::Artillery, 70);
+    chart.insert_damage(UnitType::Recon, UnitType::Artillery, 5);
+    chart.insert_damage(UnitType::MdTank, UnitType::Artillery, 82);
+    chart.insert_damage(UnitType::MdTank, UnitType::Tank, 70);
+
+    let mut scan = crate::ai::v4::test_support::multi_factory_scan();
+    scan.map = map.into();
+    scan.master_data = master_data.into();
+    scan.damage_chart = chart.into();
+    scan.capital_position = Some(pos(0, 0));
+    scan.free_facilities = vec![
+        (pos(1, 0), Terrain::Factory),
+        (pos(2, 0), Terrain::Factory),
+        (pos(3, 0), Terrain::Factory),
+        (pos(4, 0), Terrain::Factory),
+        (pos(5, 0), Terrain::Factory),
+    ];
+    scan.production_facilities = scan.free_facilities.clone();
+    scan.neutral_properties = vec![pos(6, 0)];
+    scan.open_properties = vec![pos(6, 0), pos(11, 0)];
+
+    let infantry = walker(UnitType::Infantry, 1_000, 3);
+    let recon = UnitStats {
+        movement_type: crate::resources::MovementType::Tank,
+        max_movement: 8,
+        ..stats(UnitType::Recon, 4_000)
+    };
+    let md_tank = UnitStats {
+        movement_type: crate::resources::MovementType::Tank,
+        max_movement: 6,
+        ..stats(UnitType::MdTank, 10_000)
+    };
+    let mut gun = stats(UnitType::Artillery, 20_000);
+    gun.movement_type = crate::resources::MovementType::Artillery;
+    gun.max_movement = 1;
+    gun.min_range = 3;
+    gun.max_range = 6;
+    let truck = UnitStats {
+        movement_type: crate::resources::MovementType::Tank,
+        max_movement: 5,
+        max_cargo: 1,
+        loadable_unit_types: vec![UnitType::Artillery],
+        ..stats(UnitType::SupplyTruck, 3_500)
+    };
+    scan.available_types = vec![
+        (UnitType::Infantry, infantry.clone()),
+        (UnitType::Recon, recon.clone()),
+        (UnitType::MdTank, md_tank),
+        (UnitType::Artillery, gun),
+        (UnitType::SupplyTruck, truck),
+    ];
+
+    for _ in 0..3 {
+        let mut rc = unit(UnitType::Recon, 4_000, 8);
+        rc.stats = recon.clone();
+        scan.my_units.push(rc);
+    }
+
+    let mut world = World::new();
+    let near_tank_entity = world.spawn_empty().id();
+    let far_art_entity = world.spawn_empty().id();
+
+    let mut near_tank = unit(UnitType::Tank, 7_000, 10);
+    near_tank.entity = Some(near_tank_entity);
+    near_tank.stats.movement_type = crate::resources::MovementType::Tank;
+    near_tank.stats.can_capture = false;
+
+    let mut far_art = unit(UnitType::Artillery, 20_000, 11);
+    far_art.entity = Some(far_art_entity);
+    far_art.stats.movement_type = crate::resources::MovementType::Artillery;
+    far_art.stats.min_range = 3;
+    far_art.stats.max_range = 6;
+
+    scan.enemy_units = vec![near_tank, far_art];
+    scan.funds = 15_000;
+    scan.my_income = 15_000;
+    scan.route_posture = Some(RoutePostureDecision {
+        main: Some(pos(11, 0)),
+        main_route_key: Some(pos(11, 0)),
+        initial_route_targets: Default::default(),
+        regions: Default::default(),
+        orders: vec![RouteOrder {
+            key_point: pos(11, 0),
+            defend: false,
+            staging: pos(5, 0),
+            force: 50_000,
+        }],
+    });
+
+    let route = crate::ai::v4::capital_route::model::AdvancingCapitalRouteEntities::default();
+    let committed = HashMap::default();
+    let input = ProductionInputs {
+        policy: ProductionPolicy::Standard,
+        scan: &scan,
+        player_id: PlayerId(1),
+        allow_structural_slots: true,
+        committed_combat_assignments: &committed,
+        advancing_route_entities: &route,
+        turn: 10,
+        unified_capture_extras: None,
+    };
+    let mut registry = V4RollingPlanRegistry::default();
+    let mut state = prepare_operations(
+        &input,
+        &registry,
+        &mut crate::ai::v4::plan_contract::PlanContractRegistry::default(),
+    );
+    allocate_urgent_captures(&input, &mut state);
+    allocate_front_force(&input, &mut state, &mut registry);
+
+    let inf_cmd = state
+        .commands
+        .iter()
+        .find(|c| c.command.unit_type == UnitType::Infantry && c.capture_intent.is_some())
+        .expect("緊急占領歩兵に capture_intent が付くべき");
+    assert_eq!(
+        inf_cmd
+            .capture_intent
+            .as_ref()
+            .and_then(|i| i.mission_target),
+        Some(pos(6, 0))
+    );
+
+    let md_cmd = state
+        .commands
+        .iter()
+        .find(|c| c.command.unit_type == UnitType::MdTank)
+        .expect("突破直接主力 (MdTank) が生産されるべき");
+    let dep = md_cmd
+        .deployment
+        .as_ref()
+        .expect("MdTank には deployment が付与されるべき");
+    assert_eq!(dep.anchor, pos(11, 0));
+    assert_eq!(dep.slot_kind, SlotKind::Combat);
+    assert_eq!(
+        dep.priority_enemies,
+        vec![far_art_entity, near_tank_entity],
+        "突破主力の priority_enemies は間接砲台が先頭になるべき"
+    );
+}
