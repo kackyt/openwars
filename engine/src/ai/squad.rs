@@ -2682,12 +2682,19 @@ fn prepare_campaign_local_assignment_scoped(
                         capture_responsibilities,
                         orders,
                     );
-                let released = objective_allocation::assign_uncovered_route_captures(
+                let mut released = objective_allocation::assign_uncovered_route_captures(
                     world,
                     &mut capture_responsibilities,
                     released,
                     orders,
                 );
+                // 戦域計画で主戦場以外の占領役に上限があれば、超えた分を進軍路作戦へ回す。
+                released.extend(objective_allocation::cap_secondary_captures(
+                    world,
+                    player_id,
+                    &mut capture_responsibilities,
+                    orders,
+                ));
                 let combat = assignment
                     .combat_entities
                     .iter()

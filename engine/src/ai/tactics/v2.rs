@@ -294,16 +294,23 @@ impl UnitTactics {
             });
         let is_solo = assault_objective.is_none()
             && (board.squads.is_solo_fallback(entity) || squad_target.is_none());
+        // 近くに敵の間接部隊がいれば、占領の担当でない直接部隊はそれを目標にして、
+        // 被弾を受け入れて急いで近づく（間接部隊は最小射程より内側を撃てない）。
+        let rush = rush_indirect_target(board, &state, campaign.as_ref());
+        let (squad_target, is_solo, accepts_exposure) = match rush {
+            Some(target) => (Some(target), false, true),
+            None => (squad_target, is_solo, assault_objective.is_some()),
+        };
         Some(Self {
             state,
             deployment_target,
             campaign,
             squad_target,
-            has_offensive_mission,
+            has_offensive_mission: has_offensive_mission || rush.is_some(),
             is_solo,
             assault_objective,
             assault_target: None,
-            accepts_exposure: assault_objective.is_some(),
+            accepts_exposure,
         })
     }
 
@@ -336,6 +343,82 @@ impl UnitTactics {
             unit.stats.unit_type,
             &board.registry,
         )
+    }
+}
+
+/// 敵の間接部隊へ急いで近づいて叩くか（`OPENWARS_RUSH_INDIRECT`）。
+/// 戦域計画（`OPENWARS_THEATER_*`）と組み合わせたときに map_20 で決着が早まることを確かめている。
+/// 単独では決着が遅れたので、既定では無効。
+fn rush_indirect_enabled() -> bool {
+    std::env::var_os("OPENWARS_RUSH_INDIRECT").is_some()
+}
+
+/// 敵の間接部隊を目標にして近づく範囲（マス）。
+const RUSH_INDIRECT_RADIUS: u32 = 10;
+
+/// 敵の間接部隊の最小射程より内側（撃たれないマス）に立つ価値。
+const RUSH_DEAD_ZONE_BONUS: i32 = 4000;
+
+/// 急いで近づく対象の部隊か（直接攻撃できる部隊で、占領の担当・輸送専用・間接部隊・航空を除く）。
+fn is_rushing_unit(state: &UnitState, campaign: Option<&CampaignActionContext>) -> bool {
+    state.stats.min_range <= 1
+        && state.stats.max_range >= 1
+        && state.stats.movement_type != crate::resources::MovementType::Air
+        && !crate::ai::v4::rolling_plan::is_non_combat_transport(&state.stats)
+        && !campaign.is_some_and(|context| context.mission_type == MissionType::Capture)
+}
+
+/// `from` から範囲内で最も近い敵の間接部隊の位置（同じ距離なら座標順）。
+fn nearest_enemy_indirect(board: &TacticalBoard, from: GridPosition) -> Option<GridPosition> {
+    board
+        .enemies
+        .iter()
+        .filter(|enemy| enemy.min_range > 1)
+        .map(|enemy| {
+            (
+                board
+                    .map
+                    .distance(from.x, from.y, enemy.position.x, enemy.position.y),
+                enemy.position,
+            )
+        })
+        .filter(|(distance, _)| *distance <= RUSH_INDIRECT_RADIUS)
+        .min_by_key(|(distance, at)| (*distance, at.y, at.x))
+        .map(|(_, at)| at)
+}
+
+/// `position` が、どれかの敵の間接部隊の最小射程より内側（その部隊が撃てないマス）か。
+fn in_indirect_dead_zone(board: &TacticalBoard, position: GridPosition) -> bool {
+    board.enemies.iter().any(|enemy| {
+        enemy.min_range > 1
+            && board
+                .map
+                .distance(position.x, position.y, enemy.position.x, enemy.position.y)
+                < enemy.min_range
+    })
+}
+
+/// 急いで近づく先: 有効なときだけ、対象の部隊から最も近い敵の間接部隊。
+fn rush_indirect_target(
+    board: &TacticalBoard,
+    state: &UnitState,
+    campaign: Option<&CampaignActionContext>,
+) -> Option<GridPosition> {
+    if !rush_indirect_enabled() || !is_rushing_unit(state, campaign) {
+        return None;
+    }
+    nearest_enemy_indirect(board, state.position)
+}
+
+/// 敵の間接部隊の最小射程より内側に立つ加点（有効なときの、急いで近づく部隊だけ）。
+fn rush_dead_zone_score(board: &TacticalBoard, unit: &UnitTactics, position: GridPosition) -> i32 {
+    if !rush_indirect_enabled() || !is_rushing_unit(&unit.state, unit.campaign.as_ref()) {
+        return 0;
+    }
+    if in_indirect_dead_zone(board, position) {
+        RUSH_DEAD_ZONE_BONUS
+    } else {
+        0
     }
 }
 
@@ -577,6 +660,7 @@ fn tile_score(
         0
     };
     score += positioning;
+    score += rush_dead_zone_score(board, unit, position);
     let mut squad_approach = 0;
     if !unit.is_solo
         && let Some(target) = unit.squad_target
@@ -1076,5 +1160,38 @@ mod tests {
             plain_score > road_score && plain_score > bridge_score,
             "間接ユニットは道路・橋の上より平地を高く評価するべき (plain={plain_score}, road={road_score}, bridge={bridge_score})"
         );
+    }
+
+    /// 急いで近づく先は範囲内で最も近い敵の間接部隊で、最小射程より内側だけが撃たれないマスになる。
+    #[test]
+    fn rush_targets_nearest_enemy_indirect_and_its_dead_zone() {
+        let mut world = world(false);
+        let infantry = spawn(&mut world, PlayerId(1), UnitType::Infantry, pos(1, 1));
+        let own_gun = spawn(&mut world, PlayerId(1), UnitType::Artillery, pos(1, 3));
+        spawn(&mut world, PlayerId(2), UnitType::Artillery, pos(8, 1));
+        spawn(&mut world, PlayerId(2), UnitType::Artillery, pos(5, 1));
+        let (_, occupancy) =
+            movable_units_and_occupancy(&mut world, PlayerId(1), &HashSet::default(), None);
+        let squads = SquadRoles::from_manager(SquadManager::default());
+        let board = TacticalBoard::observe(&mut world, PlayerId(1), occupancy, squads);
+
+        let infantry = UnitTactics::observe(&world, &board, infantry, None).unwrap();
+        let own_gun = UnitTactics::observe(&world, &board, own_gun, None).unwrap();
+        // 直接部隊は対象、自軍の間接部隊は対象外。
+        assert!(is_rushing_unit(&infantry.state, None));
+        assert!(!is_rushing_unit(&own_gun.state, None));
+        // 範囲（10マス）内で最も近い (5,1) を目標にする。(24,4) からはどちらも範囲外。
+        assert_eq!(nearest_enemy_indirect(&board, pos(1, 1)), Some(pos(5, 1)));
+        assert_eq!(nearest_enemy_indirect(&board, pos(24, 4)), None);
+        // (5,1) の最小射程より1マス内側は撃たれず、最小射程ちょうどの距離は撃たれる。
+        let min_range = board
+            .enemies
+            .iter()
+            .find(|enemy| enemy.position == pos(5, 1))
+            .unwrap()
+            .min_range as usize;
+        assert!(min_range > 1 && min_range <= 4);
+        assert!(in_indirect_dead_zone(&board, pos(5 - (min_range - 1), 1)));
+        assert!(!in_indirect_dead_zone(&board, pos(5 - min_range, 1)));
     }
 }

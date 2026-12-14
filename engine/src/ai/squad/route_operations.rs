@@ -185,9 +185,18 @@ pub(super) fn responsibilities(
         distance_to(entity, orders[index].key_point)
             <= nearest.saturating_add(reach(entity).saturating_mul(FAR_FRONT_TURNS))
     };
+    // 戦域計画があるプレイヤーは、守りの作戦を先に埋める。守りは敵が要衝へ着くまでに
+    // 間に合わなければ意味がなく、攻めの主戦場は不足が大きくても後から足せる。
+    let defend_first = crate::ai::v4::capital_route::force_demand::theater_plan_active(player);
     while !pool.is_empty() {
         let mut by_deficit = (0..orders.len()).collect::<Vec<_>>();
-        by_deficit.sort_by_key(|index| (std::cmp::Reverse(deficits[*index]), *index));
+        by_deficit.sort_by_key(|index| {
+            (
+                !(defend_first && orders[*index].defend && deficits[*index] > 0),
+                std::cmp::Reverse(deficits[*index]),
+                *index,
+            )
+        });
         let choice = by_deficit.into_iter().find_map(|index| {
             let key = orders[index].key_point;
             pool.iter()

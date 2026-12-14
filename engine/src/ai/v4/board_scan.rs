@@ -2,8 +2,8 @@
 
 use super::capital_route::force_demand::{
     PostureBudgets, PostureValues, ROUTE_CONTEST_WINDOW, RoutePostureDecision, RoutePostureMemory,
-    RouteProgress, RouteRegion, concentrate_route_efforts, defend_outmatched_routes, region_holder,
-    split_bridge_route_objectives, split_route_front_objectives,
+    RouteProgress, RouteRegion, concentrate_route_efforts_with_theater, defend_outmatched_routes,
+    region_holder, split_bridge_route_objectives, split_route_front_objectives,
 };
 use crate::ai::v4::capital_route::model::CAPITAL_ROUTE_REGION_RADIUS;
 use crate::ai::v4::capital_route::node_operation::{
@@ -816,6 +816,7 @@ impl BoardScan {
                     income: my_income,
                 };
                 let mut cache = crate::ai::turn_distance::ActionTurnDistanceCache::default();
+                let mut enemy_cache = crate::ai::turn_distance::ActionTurnDistanceCache::default();
                 let mut turns = |from: GridPosition, to: GridPosition| {
                     crate::ai::v4::property_control::capture_arrival_turns(
                         &map,
@@ -876,7 +877,7 @@ impl BoardScan {
                     &route_members,
                     decided.as_ref().map(|d| &d.initial_route_targets),
                 );
-                let efforts = concentrate_route_efforts(
+                let efforts = concentrate_route_efforts_with_theater(
                     &map,
                     campaign_objectives,
                     &all_own_units,
@@ -889,6 +890,21 @@ impl BoardScan {
                     decided.as_ref(),
                     &route_members,
                     &route_progress,
+                    crate::ai::v4::capital_route::force_demand::TheaterPlan::from_env(player_id),
+                    &mut |unit: &UnitSnapshot, to: GridPosition| {
+                        // 敵部隊ごとの足（移動タイプ・移動力・燃料）で要衝への到着手番を測る。
+                        crate::ai::v4::property_control::capture_arrival_turns(
+                            &map,
+                            &master_data,
+                            (unit.pos.x, unit.pos.y),
+                            (to.x, to.y),
+                            unit.stats.movement_type,
+                            unit.stats.max_movement,
+                            unit.stats.max_fuel,
+                            player_id,
+                            &mut enemy_cache,
+                        )
+                    },
                     &mut turns,
                 );
                 campaign_objectives = efforts.objectives;

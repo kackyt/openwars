@@ -1868,6 +1868,8 @@ fn choose_route_posture(
 /// 最も安い編成だけを買うので、資金は主戦場へ回る。敵のいない進軍路の占領は安く取れる
 /// ので、どの案でもそのまま残す。`decided` は地域の状況が変わっていないときの決定済みの案で、
 /// あれば比べ直さず、主戦場・要衝・攻守もそのままに遂行する。`turns` は占領役の足で測る実ターン（届かなければNone）。
+/// 本番の呼出しは [`concentrate_route_efforts_with_theater`] を使うので、戦域計画の無い形はテストだけで使う。
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(in crate::ai::v4) fn concentrate_route_efforts(
     map: &Map,
@@ -1884,6 +1886,142 @@ pub(in crate::ai::v4) fn concentrate_route_efforts(
     route_progress: &[RouteProgress],
     turns: &mut dyn FnMut(GridPosition, GridPosition) -> Option<u32>,
 ) -> RouteEffortPlan {
+    concentrate_route_efforts_with_theater(
+        map,
+        objectives,
+        my_units,
+        enemy_units,
+        own_properties,
+        regions,
+        capitals,
+        budgets,
+        values,
+        decided,
+        route_members,
+        route_progress,
+        None,
+        &mut |_, _| None,
+        turns,
+    )
+}
+
+/// 戦域計画: どの進軍路を攻め（主戦場）、どの進軍路を守るかを対局の初めに決めたもの。
+///
+/// 計画があると、敵が見える前（T1）から配分案を立て、主戦場を計画の進軍路に固定する。
+/// 主戦場以外の進軍路は守りとし、要衝は目標に最も近い自軍拠点（翼の都市）に置く。
+/// 守りの進軍路への生産は、そこへ寄せてくる敵の戦力と互角になる額だけなので、敵が
+/// まだ寄せてこない手番（T1）には守りの部隊を買わない。計画を変えるのは、主戦場を
+/// 取り切った（[`is_route_cleared`]）ときだけ。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::ai::v4) struct TheaterPlan {
+    /// 主戦場にする進軍路を選ぶ地点。目標がこの地点に最も近い進軍路を主戦場にする。
+    pub(in crate::ai::v4) main_near: GridPosition,
+    /// 守りの要衝にする自軍拠点。無ければ目標に最も近い自軍拠点（翼の都市）。翼を捨てて
+    /// 手前の都市で待ち受けるときに与える。この地点に最も近い進軍路の守りに使う。
+    pub(in crate::ai::v4) hold_point: Option<GridPosition>,
+    /// 主戦場そのものを守り（`hold_point` で待ち受ける）にするか。このとき主戦場以外の
+    /// 進軍路は、生産を足さず、いる部隊だけで占領に行く。
+    pub(in crate::ai::v4) main_defends: bool,
+    /// 主戦場以外の進軍路を守りにせず、生産を足さずにいる部隊だけで占領に行かせるか。
+    pub(in crate::ai::v4) secondary_capture: bool,
+}
+
+/// `x,y` の座標を読む。
+fn parse_point(raw: &str) -> Option<GridPosition> {
+    let (x, y) = raw.split_once(',')?;
+    Some(GridPosition {
+        x: x.trim().parse().ok()?,
+        y: y.trim().parse().ok()?,
+    })
+}
+
+impl TheaterPlan {
+    /// 実験用: `OPENWARS_THEATER_MAIN=x,y` と `OPENWARS_THEATER_PLAYER=<id>` で、
+    /// 指定プレイヤーの戦域計画を与える。
+    pub(in crate::ai::v4) fn from_env(player: crate::components::PlayerId) -> Option<Self> {
+        let target_player = std::env::var("OPENWARS_THEATER_PLAYER")
+            .ok()?
+            .parse::<u32>()
+            .ok()?;
+        if player.0 != target_player {
+            return None;
+        }
+        let main_near = parse_point(&std::env::var("OPENWARS_THEATER_MAIN").ok()?)?;
+        let hold_point = std::env::var("OPENWARS_THEATER_HOLD")
+            .ok()
+            .and_then(|raw| parse_point(&raw));
+        let main_defends = hold_point.is_some()
+            && std::env::var("OPENWARS_THEATER_MAIN_DEFEND").is_ok_and(|value| value == "1");
+        let secondary_capture =
+            std::env::var("OPENWARS_THEATER_SECONDARY_CAPTURE").is_ok_and(|value| value == "1");
+        Some(Self {
+            main_near,
+            hold_point,
+            main_defends,
+            secondary_capture,
+        })
+    }
+}
+
+/// 守りの要衝 `guard` へ、自軍の備えが間に合う手番のうちに届く敵の戦力価値（価格×HP）。
+///
+/// 自軍の備えは首都で生産して要衝へ向かうので、着くまでの手番は「首都から要衝への手番＋1」
+/// （生産した手番は動けない。`turns` は占領役の足）。その手番に1手番の余裕を足した期間内に
+/// 要衝へ届く敵だけを数える。敵の到着は各部隊の足（`enemy_turns`）で測り、装甲車や
+/// 自走砲のように速い部隊を遠いと見誤らない。これより遠い敵には、次の手番以降に生産しても
+/// 間に合う。首都が分からなければ見積もり期間（[`ROUTE_CONTEST_WINDOW`]）で測る。
+fn hold_route_threat(
+    enemy_units: &[UnitSnapshot],
+    own_capital: Option<GridPosition>,
+    guard: GridPosition,
+    enemy_turns: &mut dyn FnMut(&UnitSnapshot, GridPosition) -> Option<u32>,
+    turns: &mut dyn FnMut(GridPosition, GridPosition) -> Option<u32>,
+) -> u32 {
+    let lead = own_capital
+        .and_then(|capital| turns(capital, guard))
+        .map_or(ROUTE_CONTEST_WINDOW, |eta| eta.saturating_add(1));
+    let horizon = lead.saturating_add(1);
+    enemy_units
+        .iter()
+        .filter(|unit| enemy_turns(unit, guard).is_some_and(|eta| eta <= horizon))
+        .map(|unit| unit.stats.cost.saturating_mul(unit.hp) / 100)
+        .fold(0_u32, u32::saturating_add)
+}
+
+/// 戦域計画で、主戦場以外の進軍路の占領に充てる占領役の上限（実験用:
+/// `OPENWARS_THEATER_SECONDARY_CAPTURERS=N`）。上限を超えた占領役は主戦場の作戦へ回す。
+pub(crate) fn theater_secondary_capturers(player: crate::components::PlayerId) -> Option<usize> {
+    TheaterPlan::from_env(player)?;
+    std::env::var("OPENWARS_THEATER_SECONDARY_CAPTURERS")
+        .ok()?
+        .parse()
+        .ok()
+}
+
+/// このプレイヤーに戦域計画（[`TheaterPlan`]）が与えられているか。
+pub(crate) fn theater_plan_active(player: crate::components::PlayerId) -> bool {
+    TheaterPlan::from_env(player).is_some()
+}
+
+/// [`concentrate_route_efforts`] に戦域計画（[`TheaterPlan`]）を与えたもの。
+#[allow(clippy::too_many_arguments)]
+pub(in crate::ai::v4) fn concentrate_route_efforts_with_theater(
+    map: &Map,
+    objectives: Vec<CampaignPlanningObjective>,
+    my_units: &[UnitSnapshot],
+    enemy_units: &[UnitSnapshot],
+    own_properties: &[GridPosition],
+    regions: &[RouteRegion],
+    capitals: (Option<GridPosition>, Option<GridPosition>),
+    budgets: PostureBudgets,
+    values: PostureValues,
+    decided: Option<&RoutePostureDecision>,
+    route_members: &[Vec<GridPosition>],
+    route_progress: &[RouteProgress],
+    theater: Option<TheaterPlan>,
+    enemy_turns: &mut dyn FnMut(&UnitSnapshot, GridPosition) -> Option<u32>,
+    turns: &mut dyn FnMut(GridPosition, GridPosition) -> Option<u32>,
+) -> RouteEffortPlan {
     let (own_capital, enemy_capital) = capitals;
     let route_anchors = objectives
         .iter()
@@ -1894,8 +2032,15 @@ pub(in crate::ai::v4) fn concentrate_route_efforts(
         .map(|anchor| anchor.iter().copied().collect::<Vec<_>>())
         .collect::<Vec<_>>();
     let raw_enemy_values = partitioned_route_values(map, enemy_units, &anchor_sets);
+    // 戦域計画があれば、敵が見えていなくても全ての進軍路を配分案の対象にする。
     let contested = (0..objectives.len())
-        .filter(|index| raw_enemy_values[*index] > 0)
+        .filter(|index| {
+            if theater.is_some() {
+                route_anchors[*index].is_some()
+            } else {
+                raw_enemy_values[*index] > 0
+            }
+        })
         .collect::<Vec<_>>();
     if std::env::var_os("OPENWARS_CONCENTRATE_DEBUG").is_some() {
         eprintln!(
@@ -2006,7 +2151,7 @@ pub(in crate::ai::v4) fn concentrate_route_efforts(
         let tally = if own { &mut losses } else { &mut gains };
         tally[route] = tally[route].saturating_add(region.properties);
     }
-    let prospects = (0..objectives.len())
+    let mut prospects = (0..objectives.len())
         .map(|index| {
             if !contested.contains(&index) {
                 return RouteProspect::default();
@@ -2048,9 +2193,68 @@ pub(in crate::ai::v4) fn concentrate_route_efforts(
             })
     });
     let posture = choose_route_posture(&prospects, &contested, &cleared, decided_main, values);
+    // 実験用: 主戦場を指定地点に最も近い進軍路へ固定する（OPENWARS_FORCE_MAIN_NEAR=x,y）。
+    let posture = match theater
+        .map(|plan| (plan.main_near.x, plan.main_near.y))
+        .or_else(|| {
+            std::env::var("OPENWARS_FORCE_MAIN_NEAR")
+                .ok()
+                .and_then(|v| {
+                    let (x, y) = v.split_once(',')?;
+                    Some((x.parse::<usize>().ok()?, y.parse::<usize>().ok()?))
+                })
+        }) {
+        Some((x, y)) => contested
+            .iter()
+            .copied()
+            .filter(|&route| !cleared[route])
+            .min_by_key(|&route| {
+                let anchor = objectives[route].anchor;
+                map.distance(anchor.x, anchor.y, x, y)
+            })
+            .or(posture),
+        None => posture,
+    };
+    // 戦域計画で `hold_point` に待ち受ける進軍路。
+    let hold_route = theater.and_then(|plan| {
+        let hold = plan.hold_point?;
+        if plan.main_defends {
+            return posture;
+        }
+        contested
+            .iter()
+            .copied()
+            .filter(|route| Some(*route) != posture)
+            .min_by_key(|route| {
+                let anchor = objectives[*route].anchor;
+                (map.distance(anchor.x, anchor.y, hold.x, hold.y), *route)
+            })
+    });
+    // 戦域計画の守りの進軍路は、敵が守りの要衝へ着くまでに自軍の生産が間に合う分だけを
+    // 備える。敵の戦力は「生産から要衝へ着くまでの手番＋1」以内に要衝へ届く部隊だけを数え、
+    // 前面の幅（contact_cap）では削らない。敵がまだ遠い手番（T1を含む）には何も買わない。
+    if theater.is_some()
+        && let Some(main) = posture
+    {
+        for &route in contested.iter().filter(|route| **route != main) {
+            // 待ち受ける地点（hold_point）があれば、その地点への敵の到着で測る。
+            let guard = if hold_route == Some(route) {
+                theater.and_then(|plan| plan.hold_point).or(guards[route])
+            } else {
+                guards[route]
+            };
+            let Some(guard) = guard else {
+                continue;
+            };
+            let threat = hold_route_threat(enemy_units, own_capital, guard, enemy_turns, turns);
+            enemy_values[route] = threat;
+            prospects[route].enemy = threat;
+            prospects[route].contact_cap = u32::MAX;
+        }
+    }
     if std::env::var_os("OPENWARS_CONCENTRATE_DEBUG").is_some() {
         eprintln!(
-            "ROUTE_POSTURE cleared={cleared:?} progress={progress:?} deployed_enemy={deployed_enemy:?} income={} chosen={posture:?}",
+            "ROUTE_POSTURE cleared={cleared:?} progress={progress:?} deployed_enemy={deployed_enemy:?} income={} chosen={posture:?} enemy_values={enemy_values:?}",
             budgets.income
         );
     }
@@ -2065,8 +2269,18 @@ pub(in crate::ai::v4) fn concentrate_route_efforts(
     let sweep = sweep_routes_enabled()
         && (posture.is_none() || sweep_with_main_enabled())
         && overwhelms(my_units, enemy_units);
-    // 配分案の戦力で各進軍路の要衝を決める。
-    let main_anchor = posture.map(|main| objectives[main].anchor);
+    let main_defends = theater.is_some_and(|plan| plan.main_defends) && hold_route.is_some();
+    // 配分案の戦力で各進軍路の要衝を決める。主戦場が守るときは、待ち受ける地点を主戦場の地点にする
+    // （生産・砲台の送り先が翼の向こうへ出ない）。
+    let main_anchor = posture.map(|main| {
+        if main_defends {
+            theater
+                .and_then(|plan| plan.hold_point)
+                .unwrap_or(objectives[main].anchor)
+        } else {
+            objectives[main].anchor
+        }
+    });
     let main_route_key = posture.map(|main| progress[main].key);
     let allocation =
         posture_allocation(posture, &prospects, &contested, &enemy_values, budgets.own);
@@ -2081,11 +2295,17 @@ pub(in crate::ai::v4) fn concentrate_route_efforts(
             }
             match posture {
                 None => true,
-                Some(main) if main == index => true,
+                // 主戦場が守る戦域計画では、主戦場は待ち受け、他の進軍路はいる部隊で占領に行く。
+                Some(main) if main == index => !main_defends,
+                Some(_) if main_defends || theater.is_some_and(|plan| plan.secondary_capture) => {
+                    true
+                }
                 Some(_) => {
                     cleared[index]
                         || sweep
-                        || (local_stance_active && own_values[index] > enemy_values[index])
+                        || (theater.is_none()
+                            && local_stance_active
+                            && own_values[index] > enemy_values[index])
                 }
             }
         })
@@ -2209,7 +2429,18 @@ pub(in crate::ai::v4) fn concentrate_route_efforts(
                 });
                 return objective;
             }
-            // 守りの要衝は敵より先に押さえられる地点から選ぶ。
+            // 守りの要衝は敵より先に押さえられる地点から選ぶ。戦域計画の守りは、
+            // 目標に最も近い自軍拠点（翼の都市）で待ち構える。
+            let key_point = if theater.is_some() {
+                if hold_route == Some(index) {
+                    theater.and_then(|plan| plan.hold_point).or(guards[index])
+                } else {
+                    guards[index]
+                }
+                .or(key_point)
+            } else {
+                key_point
+            };
             let guarded = match key_point {
                 Some(key_point) => defense_objective(objective, key_point),
                 None => guard_route(map, objective, own_properties),
@@ -2314,6 +2545,15 @@ mod posture_tests {
             exposed_capital_turns: None,
             contact_cap: u32::MAX,
         }
+    }
+
+    /// 戦域計画の地点指定 `x,y` を読み、形の崩れた指定は捨てる。
+    #[test]
+    fn theater_point_parses_x_comma_y() {
+        assert_eq!(parse_point("24,13"), Some(GridPosition { x: 24, y: 13 }));
+        assert_eq!(parse_point(" 2 , 18 "), Some(GridPosition { x: 2, y: 18 }));
+        assert_eq!(parse_point("24"), None);
+        assert_eq!(parse_point("a,1"), None);
     }
 
     #[test]

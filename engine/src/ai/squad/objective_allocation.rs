@@ -626,6 +626,74 @@ pub(super) fn assign_uncovered_route_captures(
     remaining
 }
 
+/// 戦域計画で主戦場以外の進軍路の占領役に上限があるとき、上限を超えた占領役を外す。
+/// 施設に最も近い要衝が主戦場以外の攻めの作戦のものを「主戦場以外の占領」とみなし、
+/// 施設に近い（占領に近い）占領役から上限まで残す。外した占領役は進軍路作戦へ回る。
+pub(super) fn cap_secondary_captures(
+    world: &World,
+    player: PlayerId,
+    capture_responsibilities: &mut Vec<CampaignResponsibility>,
+    orders: &[crate::ai::v4::capital_route::force_demand::RouteOrder],
+) -> Vec<Entity> {
+    let Some(limit) =
+        crate::ai::v4::capital_route::force_demand::theater_secondary_capturers(player)
+    else {
+        return Vec::new();
+    };
+    let Some(map) = world.get_resource::<Map>() else {
+        return Vec::new();
+    };
+    let Some(main) = world
+        .get_resource::<crate::ai::v4::capital_route::force_demand::RoutePostureMemory>()
+        .and_then(|memory| memory.by_player.get(&player))
+        .and_then(|decision| decision.main)
+    else {
+        return Vec::new();
+    };
+    let distance = |a: GridPosition, b: GridPosition| map.distance(a.x, a.y, b.x, b.y);
+    // 施設に最も近い要衝の作戦が、主戦場以外の攻めの作戦か。
+    let secondary = |target: GridPosition| {
+        orders
+            .iter()
+            .flat_map(|order| [(order.key_point, order), (order.staging, order)])
+            .min_by_key(|(point, _)| (distance(*point, target), point.y, point.x))
+            .is_some_and(|(_, order)| !order.defend && order.key_point != main)
+    };
+    // 主戦場以外の占領役を、施設までの距離の近い順に並べる。
+    let mut ranked = Vec::new();
+    for (index, responsibility) in capture_responsibilities.iter().enumerate() {
+        if !secondary(responsibility.target) {
+            continue;
+        }
+        for member in &responsibility.members {
+            let gap = world
+                .get::<GridPosition>(*member)
+                .map_or(u32::MAX, |at| distance(*at, responsibility.target));
+            ranked.push((gap, member.to_bits(), index, *member));
+        }
+    }
+    ranked.sort();
+    let released = ranked
+        .iter()
+        .skip(limit)
+        .map(|(_, _, _, member)| *member)
+        .collect::<Vec<_>>();
+    if released.is_empty() {
+        return released;
+    }
+    let dropped = released
+        .iter()
+        .copied()
+        .collect::<crate::collections::HashSet<_>>();
+    for responsibility in capture_responsibilities.iter_mut() {
+        responsibility
+            .members
+            .retain(|member| !dropped.contains(member));
+    }
+    capture_responsibilities.retain(|responsibility| !responsibility.members.is_empty());
+    released
+}
+
 /// [`capture_is_holdable`] で数える敵の範囲（施設からのマス数）。
 const CAPTURE_ENEMY_RADIUS: u32 = 3;
 
