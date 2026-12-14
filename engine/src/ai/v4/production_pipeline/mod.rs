@@ -37,6 +37,9 @@ struct ProductionState {
     issued_plan_purchase_cost: u32,
     /// 前線編成が購入した据え置き防衛砲の生産施設座標（輸送車・施設スワップの対象外）。
     stationary_defense_guns: HashSet<GridPosition>,
+    /// 前線編成が主攻へ買った砲台の、据える置き場所（購入の添字 → 置き場所のマス）。
+    /// 砲台を作る施設は、作戦地点ではなく、この置き場所へ据えられる手番で選ぶ。
+    ferried_gun_sites: HashMap<usize, Vec<GridPosition>>,
 }
 pub(in crate::ai::v4) fn plan_production_with_registry(
     input: &ProductionInputs<'_>,
@@ -181,6 +184,7 @@ fn prepare_operations(
         commands: Vec::new(),
         issued_plan_purchase_cost: 0,
         stationary_defense_guns: HashSet::default(),
+        ferried_gun_sites: HashMap::default(),
     }
 }
 

@@ -2253,3 +2253,23 @@ fn indirect_first_fast_guard_preserves_gun_route_assignment_and_detects_shots() 
         )
     );
 }
+
+#[test]
+fn empty_truck_meets_the_gun_on_the_side_it_will_carry_it_to() {
+    // 左端が自軍首都、右端が敵首都。前線の都市 (10,1) へ運ぶ砲台 (5,1) を、輸送車が迎えに行く。
+    let mut world = naval_world(&["................", "H.........C....H", "................"]);
+    property(&mut world, 1, 0, 1);
+    property(&mut world, 2, 15, 1);
+    property(&mut world, 1, 10, 1);
+    let truck = spawn(&mut world, 1, UnitType::SupplyTruck, 3, 0);
+    spawn(&mut world, 1, UnitType::Artillery, 5, 1);
+    spawn(&mut world, 2, UnitType::Infantry, 15, 1);
+
+    let (entity, command) = decide(&mut world).unwrap();
+    assert_eq!(entity, truck);
+    // 砲台の隣のうち、運ぶ先（東）の側で待つ。乗せた手番は動けないので、反対側で待つと 1 マス損をする。
+    assert!(
+        matches!(command, AiCommand::Wait { target_pos } if target_pos == GridPosition { x: 6, y: 1 }),
+        "運ぶ先の側の隣で待つはず: {command:?}"
+    );
+}

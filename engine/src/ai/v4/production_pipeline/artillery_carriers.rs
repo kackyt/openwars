@@ -304,20 +304,53 @@ fn place_new_guns_for_fastest_emplacement(
         );
         let allocation = &state.allocation;
         let action_turns = &mut state.ctx.action_turns;
+        // 据える置き場所が分かっている砲台（前線編成の主攻）は、置き場所の隣（輸送車が降ろすマス）へ
+        // 着く手番で比べる。分からなければ従来どおり作戦地点へ着く手番で比べる。
+        let gun_stats = scan
+            .available_types
+            .iter()
+            .find(|(unit_type, _)| *unit_type == gun_type)
+            .map(|(_, stats)| stats);
+        let mut route =
+            state
+                .ferried_gun_sites
+                .get(&gun_index)
+                .zip(gun_stats)
+                .map(|(sites, gun)| BoardingRoute {
+                    map: &scan.map,
+                    master_data: &scan.master_data,
+                    player_id: input.player_id,
+                    carrier_type,
+                    carrier: carrier_stats,
+                    gun,
+                    drop_stops: sites
+                        .iter()
+                        .flat_map(|site| scan.map.get_adjacent(site.x, site.y))
+                        .collect(),
+                    stop_costs: HashMap::default(),
+                });
         let best = candidates
             .into_iter()
             .filter_map(|(facility, occupant)| {
-                let arrival = property_control::capture_arrival_turns(
-                    &scan.map,
-                    &scan.master_data,
-                    (facility.x, facility.y),
-                    (anchor.x, anchor.y),
-                    carrier_stats.movement_type,
-                    carrier_stats.max_movement,
-                    carrier_stats.max_fuel,
-                    input.player_id,
-                    action_turns,
-                )?;
+                // (据えるまでの手番, 輸送車の道のり)。道のりは同じ手番の中での余裕（味方に道を塞がれても
+                // 間に合うか）を比べる細かい差。
+                let (arrival, slack_cost) = match route.as_mut() {
+                    Some(route) => route.emplacement(facility)?,
+                    None => (
+                        property_control::capture_arrival_turns(
+                            &scan.map,
+                            &scan.master_data,
+                            (facility.x, facility.y),
+                            (anchor.x, anchor.y),
+                            carrier_stats.movement_type,
+                            carrier_stats.max_movement,
+                            carrier_stats.max_fuel,
+                            input.player_id,
+                            action_turns,
+                        )?,
+                        0,
+                    ),
+                };
                 // 移った後に空く施設（空き施設へ移るなら今の施設）も輸送車の生産に使える。
                 let vacated = if occupant.is_none() && facility != current {
                     Some(current)
@@ -341,6 +374,7 @@ fn place_new_guns_for_fastest_emplacement(
                 Some((
                     (
                         emplaced,
+                        slack_cost,
                         u32::from(facility != current),
                         distance,
                         facility.y,
@@ -371,6 +405,81 @@ fn place_new_guns_for_fastest_emplacement(
     }
 }
 
+/// 砲台を作る施設から、置き場所の隣（輸送車が降ろすマス）までの運び方の見積もり。
+///
+/// 生産の次の手番、輸送車は砲台の隣のマスへ動いて砲台を乗せる（乗せた手番はもう動けない）。
+/// そこで輸送車は運ぶ方向の側の隣へ寄れるので、「砲台の隣のマスのうち、降ろすマスへ最も近いマス」から
+/// 次の手番以降に走る。積んだ手番には降ろせないので、走る手番は最低 1。
+struct BoardingRoute<'a> {
+    map: &'a Map,
+    master_data: &'a MasterDataRegistry,
+    player_id: PlayerId,
+    carrier_type: UnitType,
+    carrier: &'a UnitStats,
+    gun: &'a UnitStats,
+    /// 輸送車が止まって砲台を降ろせるマス（置き場所の隣）。
+    drop_stops: HashSet<(usize, usize)>,
+    /// 乗せるマスごとの、降ろすマスまでの道のり（届かなければ None）。
+    stop_costs: HashMap<(usize, usize), Option<u32>>,
+}
+
+impl BoardingRoute<'_> {
+    /// `facility` で作った砲台を降ろせるまでの手番（生産の手番から数えて「乗せる 1 手番 + 走る手番」）と、
+    /// 輸送車の道のり。砲台が乗れる隣のマスが無い、または降ろすマスへ届かなければ None。
+    fn emplacement(&mut self, facility: GridPosition) -> Option<(u32, u32)> {
+        let enterable = |cell: (usize, usize), movement_type: MovementType| {
+            self.map.get_terrain(cell.0, cell.1).is_some_and(|terrain| {
+                crate::systems::movement::get_valid_movement_cost(
+                    self.master_data,
+                    movement_type,
+                    terrain,
+                )
+                .is_some()
+            })
+        };
+        // 輸送車が止まれて、砲台が1マス動いて乗り込めるマス。
+        let boarding = self
+            .map
+            .get_adjacent(facility.x, facility.y)
+            .into_iter()
+            .filter(|stop| {
+                enterable(*stop, self.carrier.movement_type)
+                    && enterable(*stop, self.gun.movement_type)
+            })
+            .collect::<Vec<_>>();
+        let cost = boarding
+            .into_iter()
+            .filter_map(|stop| self.cost_from(stop))
+            .min()?;
+        let drive_turns = cost.div_ceil(self.carrier.max_movement.max(1)).max(1);
+        Some((1 + drive_turns, cost))
+    }
+
+    /// 乗せるマスから、降ろすマスまでの輸送車の道のり（部隊は無視）。
+    fn cost_from(&mut self, stop: (usize, usize)) -> Option<u32> {
+        if let Some(cost) = self.stop_costs.get(&stop) {
+            return *cost;
+        }
+        let cost = crate::systems::movement::calculate_reachable_tile_costs(
+            self.map,
+            &HashMap::default(),
+            stop,
+            self.carrier.movement_type,
+            u32::MAX / 2,
+            self.carrier.max_fuel.max(1),
+            self.player_id,
+            self.carrier_type,
+            self.master_data,
+        )
+        .into_iter()
+        .filter(|(cell, _)| self.drop_stops.contains(cell))
+        .map(|(_, cost)| cost)
+        .min();
+        self.stop_costs.insert(stop, cost);
+        cost
+    }
+}
+
 /// 購入の生産施設を書き換える。占領の意図も同じ施設を指す。
 fn set_facility(planned: &mut PlannedProduction, facility: GridPosition) {
     planned.command.target_x = facility.x;
@@ -378,5 +487,100 @@ fn set_facility(planned: &mut PlannedProduction, facility: GridPosition) {
     if let Some(intent) = planned.capture_intent.as_mut() {
         intent.command.target_x = facility.x;
         intent.command.target_y = facility.y;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ai::v4::maritime::test_support::map_from_rows;
+    use crate::resources::master_data::UnitName;
+
+    fn stats(registry: &MasterDataRegistry, unit_type: UnitType) -> UnitStats {
+        registry
+            .create_unit_stats(&UnitName(unit_type.as_str().to_owned()))
+            .unwrap()
+    }
+
+    /// 平地 1 マスあたりの輸送車の移動コスト。
+    fn plains_cost(registry: &MasterDataRegistry, truck: &UnitStats) -> u32 {
+        crate::systems::movement::get_valid_movement_cost(
+            registry,
+            truck.movement_type,
+            Terrain::Plains,
+        )
+        .unwrap()
+    }
+
+    fn route<'a>(
+        map: &'a Map,
+        registry: &'a MasterDataRegistry,
+        truck: &'a UnitStats,
+        gun: &'a UnitStats,
+        site: GridPosition,
+    ) -> BoardingRoute<'a> {
+        BoardingRoute {
+            map,
+            master_data: registry,
+            player_id: PlayerId(1),
+            carrier_type: UnitType::SupplyTruck,
+            carrier: truck,
+            gun,
+            drop_stops: map.get_adjacent(site.x, site.y).into_iter().collect(),
+            stop_costs: HashMap::default(),
+        }
+    }
+
+    #[test]
+    fn boarding_stop_on_the_site_side_shortens_the_drive() {
+        let map = map_from_rows(&[
+            "....................",
+            "....................",
+            "....................",
+        ]);
+        let registry = MasterDataRegistry::load().unwrap();
+        let truck = stats(&registry, UnitType::SupplyTruck);
+        let gun = stats(&registry, UnitType::Artillery);
+        let cost = plains_cost(&registry, &truck);
+        let site = GridPosition { x: 12, y: 1 };
+        let mut route = route(&map, &registry, &truck, &gun, site);
+        // 砲台は (5,1) で生まれ、輸送車は置き場所の側の隣 (6,1) で乗せる。そこから降ろすマス (11,1) まで 5 マス。
+        let (turns, drive) = route.emplacement(GridPosition { x: 5, y: 1 }).unwrap();
+        assert_eq!(drive, 5 * cost);
+        assert_eq!(turns, 1 + (5 * cost).div_ceil(truck.max_movement));
+        // 置き場所から遠い施設は、据えるまでの道のりが長い。
+        let (far_turns, far_drive) = route.emplacement(GridPosition { x: 0, y: 1 }).unwrap();
+        assert_eq!(far_drive, 10 * cost);
+        assert!(far_turns >= turns);
+    }
+
+    #[test]
+    fn a_gun_loaded_beside_the_site_still_unloads_on_the_next_turn() {
+        let map = map_from_rows(&[
+            "....................",
+            "....................",
+            "....................",
+        ]);
+        let registry = MasterDataRegistry::load().unwrap();
+        let truck = stats(&registry, UnitType::SupplyTruck);
+        let gun = stats(&registry, UnitType::Artillery);
+        let site = GridPosition { x: 12, y: 1 };
+        let mut route = route(&map, &registry, &truck, &gun, site);
+        // 乗せるマス (11,1) がそのまま降ろすマスでも、積んだ手番には降ろせないので 1 手番走る扱い。
+        assert_eq!(
+            route.emplacement(GridPosition { x: 10, y: 1 }),
+            Some((2, 0))
+        );
+    }
+
+    #[test]
+    fn a_facility_without_a_boarding_tile_cannot_emplace() {
+        // (1,1) の工場は海に囲まれ、輸送車が隣に止まれない。
+        let map = map_from_rows(&["~~~......", "~F~......", "~~~......"]);
+        let registry = MasterDataRegistry::load().unwrap();
+        let truck = stats(&registry, UnitType::SupplyTruck);
+        let gun = stats(&registry, UnitType::Artillery);
+        let mut route = route(&map, &registry, &truck, &gun, GridPosition { x: 7, y: 1 });
+        assert_eq!(route.emplacement(GridPosition { x: 1, y: 1 }), None);
     }
 }

@@ -978,6 +978,14 @@ pub(super) fn allocate_front_force(
             gun_bought = true;
             funds_reserved = carrier_reserve;
             facility_reserve = carrier_reserve;
+            // 据える置き場所を残し、施設の選び直し（輸送車の手当て）で置き場所への早さを比べる。
+            if let Some(forecast) = forecast.as_ref()
+                && !forecast.site_cells.is_empty()
+            {
+                state
+                    .ferried_gun_sites
+                    .insert(state.commands.len() - 1, forecast.site_cells.clone());
+            }
         } else if saves_for_gun(true, has_units_after_turn, remaining, income, needed) {
             // 次の手番の収入で差額を埋めるので、今残すのは「必要額 − 次の収入」だけ。
             // 残りは軽歩兵の補充に回し、貯める手番でも前線への補充を止めない。

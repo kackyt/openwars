@@ -438,6 +438,8 @@ pub(super) struct GunForecast {
     pub(super) contact: GridPosition,
     /// 接触地点を射程に収め、自軍が先に着ける側の、砲台を置けるマスの数。
     pub(super) sites: usize,
+    /// その置き場所のマス。この手番に買う砲台を、どの施設で作れば最も早く据えられるかの比較に使う。
+    pub(super) site_cells: Vec<GridPosition>,
     /// 据わる手番: 輸送車が置き場所へ着く手番（移動＋積む 1 手番）と、前衛が必要数だけ
     /// 接触地点に揃う手番の遅い方。前衛が揃わなければ輸送車の手番。
     pub(super) settle_turns: u32,
@@ -698,6 +700,7 @@ pub(super) fn forecast_gun(input: &ForecastInput<'_>) -> Option<GunForecast> {
     Some(GunForecast {
         contact,
         sites: sites.len(),
+        site_cells: sites.iter().map(|(cell, _)| *cell).collect(),
         settle_turns,
         payback,
         price,

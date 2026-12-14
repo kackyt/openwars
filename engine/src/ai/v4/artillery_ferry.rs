@@ -2713,22 +2713,40 @@ impl ArtilleryFerry<'_> {
                 && roles.get(&unit.entity) == Some(&ArtilleryCarrierRole::Meet)
         }) {
             let hp = carrier.health.unwrap_or(100).max(1);
-            // (撃破されない, 砲台が乗れる, 砲台に近い, 被弾が少ない, 座標) が最大の待ち合わせ先。
+            // 砲台ごとの、乗せた後に運ぶ先からの道のり。乗り込む手番は輸送車がもう動けないので、
+            // 待ち合わせ先を運ぶ方向の側に寄せておくと、その分だけ早く据えられる。
+            let goal_costs = pending
+                .iter()
+                .map(|gun| {
+                    let costs = self
+                        .meet_goal(carrier, gun)
+                        .map(|goal| self.travel_costs(carrier, goal));
+                    (gun.entity, costs)
+                })
+                .collect::<HashMap<_, _>>();
+            // (撃破されない, 砲台が乗れる, 砲台に近い, 被弾が少ない, 運ぶ先に近い, 座標) が最大の待ち合わせ先。
             let best = self
                 .stops(carrier)
                 .into_iter()
                 .filter_map(|stop| {
-                    let nearest = pending
+                    let (nearest, met) = pending
                         .iter()
-                        .map(|gun| self.distance(stop, gun.position))
+                        .map(|gun| (self.distance(stop, gun.position), gun.entity))
                         .min()?;
                     let boardable = pending.iter().any(|gun| self.boardable_from(gun, stop));
                     let threat_hp = self.threat.damage_hp(carrier, stop);
+                    // 待ち合わせる砲台（最も近い砲台）を運ぶ先までの道のり。分からなければ最も遠い扱い。
+                    let to_goal = goal_costs
+                        .get(&met)
+                        .and_then(Option::as_ref)
+                        .and_then(|costs| costs.get(&stop).copied())
+                        .unwrap_or(u32::MAX);
                     Some((
                         threat_hp < hp,
                         boardable,
                         Reverse(nearest),
                         Reverse(threat_hp),
+                        Reverse(to_goal),
                         Reverse(stop),
                     ))
                 })
@@ -2749,6 +2767,23 @@ impl ArtilleryFerry<'_> {
             ));
         }
         None
+    }
+
+    /// 迎えに行く砲台を、乗せた後に運ぶ先。運ぶ手番の判断（[`Self::deliver_one`]）と同じ順で、
+    /// 前線ができる前（前衛の足元の運搬で前衛が居ない）は迎え撃つ要衝、それ以外は受け持ち、
+    /// 受け持ちが無ければ前線の都市。待ち合わせ先を選ぶだけなので、記憶（方面の要衝）は書き換えない。
+    fn meet_goal(&self, carrier: &BoardUnit, gun: &BoardUnit) -> Option<Cell> {
+        if self.foot_plan && !self.capital_costs.is_empty() && self.vanguard().is_empty() {
+            let intercept = self
+                .intercept_site(carrier, gun)
+                .or_else(|| self.route_anchor.get());
+            if intercept.is_some() {
+                return intercept;
+            }
+        }
+        self.post(gun)
+            .map(|post| Self::cell(post.point))
+            .or_else(|| self.frontline_city(gun).map(Self::cell))
     }
 
     /// 5. 交戦中の砲台に付き添う補給輸送車が、砲台の乗り込めないマス（森・山）に居れば、
