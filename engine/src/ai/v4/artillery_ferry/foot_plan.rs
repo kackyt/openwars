@@ -520,6 +520,8 @@ impl ArtilleryFerry<'_> {
             Some("occupied")
         } else if !self.passable(&gun.stats, cell) || !self.reboardable(gun, cell) {
             Some("impassable")
+        } else if self.on_bridge(cell) {
+            Some("bridge")
         } else if self.on_own_facility(cell)
             || self.on_unowned_property(cell)
             || self.is_city_reserved_for_repair(cell, gun)
@@ -1559,6 +1561,7 @@ impl ArtilleryFerry<'_> {
                     && self.passable(&gun.stats, *cell)
                     && self.reboardable(gun, *cell)
                     && !self.on_own_facility(*cell)
+                    && !self.on_bridge(*cell)
                     && !self.on_unowned_property(*cell)
                     && !self.is_city_reserved_for_repair(*cell, gun)
                     && self.threat.damage_hp(gun, *cell) < gun_hp

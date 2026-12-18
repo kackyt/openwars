@@ -1104,6 +1104,11 @@ impl ArtilleryFerry<'_> {
         )
     }
 
+    /// 橋マスか。移動力の低い砲台が居座ると 1 本道の進軍路を永久封鎖するため降車先から除外する。
+    fn on_bridge(&self, cell: Cell) -> bool {
+        self.board.map.get_terrain(cell.0, cell.1) == Some(Terrain::Bridge)
+    }
+
     /// 砲台を守る味方の直接部隊が存在するか、または敵の脅威が届かない・軽微な位置か。
     /// 1ターンで撃破される位置（damage_hp >= gun_hp）はスクリーンがあっても禁止する。
     /// 味方の直接戦闘部隊が存在する場合、交戦圏内（射程+HOLD_MARGIN以内）では
@@ -1188,6 +1193,7 @@ impl ArtilleryFerry<'_> {
             && self.reboardable(gun, cell)
             && self.in_zone(gun, cell)
             && !self.on_own_facility(cell)
+            && !self.on_bridge(cell)
             && !self.on_unowned_property(cell)
             && !self.is_city_reserved_for_repair(cell, gun)
     }
@@ -1865,6 +1871,7 @@ impl ArtilleryFerry<'_> {
             && self.reboardable(gun, cell)
             && self.in_zone(gun, cell)
             && !self.on_own_facility(cell)
+            && !self.on_bridge(cell)
             && !self.on_unowned_property(cell)
             && !self.is_city_reserved_for_repair(cell, gun)
             && self.can_safely_emplace(gun, cell)
@@ -2850,6 +2857,7 @@ impl ArtilleryFerry<'_> {
                     !self.occupancy.contains_key(cell)
                         && self.passable(&gun.stats, *cell)
                         && !self.on_own_facility(*cell)
+                        && !self.on_bridge(*cell)
                 })
                 .min_by_key(|cell| {
                     let threat = self.threat.damage_hp(gun, *cell);

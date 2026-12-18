@@ -2253,3 +2253,76 @@ fn indirect_first_fast_guard_preserves_gun_route_assignment_and_detects_shots() 
         )
     );
 }
+
+#[test]
+fn does_not_drop_gun_onto_bridge_even_when_only_option() {
+    let mut world = line_world();
+    let mut map = crate::ai::v4::test_support::flat_map(16, 3);
+    // y=0, y=2 は海、y=1 の x=6..=9 は橋。橋の上しか降車候補がない状況を作る。
+    for x in 0..16 {
+        map.set_terrain(x, 0, Terrain::Sea).unwrap();
+        map.set_terrain(x, 2, Terrain::Sea).unwrap();
+    }
+    for x in 6..=9 {
+        map.set_terrain(x, 1, Terrain::Bridge).unwrap();
+    }
+    world.insert_resource(map);
+    let mut chart = DamageChart::new();
+    chart.insert_damage(UnitType::Artillery, UnitType::Infantry, 80);
+    world.insert_resource(chart);
+
+    spawn(&mut world, 2, UnitType::Infantry, 2, 1);
+    spawn(&mut world, 1, UnitType::Tank, 4, 1);
+    // 輸送車 (x=7, y=1) は橋上。x=5 以前を味方で埋めておけば、空いているのは橋上 (x=6, 8, 9) のみ。
+    spawn(&mut world, 1, UnitType::Infantry, 5, 1);
+    let truck = spawn(&mut world, 1, UnitType::SupplyTruck, 7, 1);
+    load(&mut world, truck, UnitType::Artillery, 1);
+
+    if let Some((entity, command)) = decide(&mut world)
+        && entity == truck
+        && let AiCommand::Drop { cargo_drop_pos, .. } = command
+    {
+        let map = world.resource::<Map>();
+        assert_ne!(
+            map.get_terrain(cargo_drop_pos.x, cargo_drop_pos.y),
+            Some(Terrain::Bridge),
+            "橋マスへ砲台を降ろしてはいけない: {cargo_drop_pos:?}"
+        );
+    }
+}
+
+#[test]
+fn foot_plan_does_not_drop_gun_onto_bridge() {
+    let mut world = line_world();
+    world.insert_resource(foot_plan::FerryFootPlanSwitch(true));
+    let mut map = crate::ai::v4::test_support::flat_map(16, 3);
+    for x in 0..16 {
+        map.set_terrain(x, 0, Terrain::Sea).unwrap();
+        map.set_terrain(x, 2, Terrain::Sea).unwrap();
+    }
+    for x in 6..=9 {
+        map.set_terrain(x, 1, Terrain::Bridge).unwrap();
+    }
+    world.insert_resource(map);
+    let mut chart = DamageChart::new();
+    chart.insert_damage(UnitType::Artillery, UnitType::Infantry, 80);
+    world.insert_resource(chart);
+
+    spawn(&mut world, 2, UnitType::Infantry, 2, 1);
+    spawn(&mut world, 1, UnitType::Tank, 4, 1);
+    spawn(&mut world, 1, UnitType::Infantry, 5, 1);
+    let truck = spawn(&mut world, 1, UnitType::SupplyTruck, 7, 1);
+    load(&mut world, truck, UnitType::Artillery, 1);
+
+    if let Some((entity, command)) = decide(&mut world)
+        && entity == truck
+        && let AiCommand::Drop { cargo_drop_pos, .. } = command
+    {
+        let map = world.resource::<Map>();
+        assert_ne!(
+            map.get_terrain(cargo_drop_pos.x, cargo_drop_pos.y),
+            Some(Terrain::Bridge),
+            "foot_plan でも橋マスへ砲台を降ろしてはいけない: {cargo_drop_pos:?}"
+        );
+    }
+}
