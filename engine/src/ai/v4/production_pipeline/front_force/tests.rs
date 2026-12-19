@@ -567,9 +567,51 @@ fn gun_and_screen_are_planned_together_before_transport() {
     let mut guard = unit(UnitType::Infantry, 1_000, 6);
     guard.pos = pos(6, 1);
     guard.stats.max_movement = 3;
+    guard.stats.can_capture = true;
     guard.entity = Some(guard_id);
     scan.my_units.push(guard);
     assert_eq!(purchase(&scan).first(), Some(&Artillery));
+    // 翌手番の砲台と輸送車を確保できる範囲でのみ、前衛が敵より少ない貯金中に前衛を補充する。
+    scan.my_income = 17_000;
+    scan.funds = 13_500;
+    assert_eq!(purchase(&scan), [Tank]);
+    scan.funds -= 1;
+    assert!(purchase(&scan).is_empty());
+    // 敵と同数以上の直接戦闘車両がいるなら貯金中は補充しない。
+    scan.funds = 13_500;
+    let mut friendly_tank = unit(Tank, 7_000, 7);
+    friendly_tank.pos = pos(4, 1);
+    scan.my_units.push(friendly_tank);
+    assert!(purchase(&scan).is_empty());
+    scan.my_units.pop();
+    // 収入が砲台と輸送車の合計以上なら貯金中は補充しない。
+    scan.my_income = 23_500;
+    scan.funds = 13_500;
+    assert!(purchase(&scan).is_empty());
+    // 先行支出があると、その分だけ必要貯金額が増えて補充が抑えられる。
+    scan.my_income = 17_000;
+    scan.funds = 14_500;
+    let input = ProductionInputs {
+        policy: ProductionPolicy::Standard,
+        scan: &scan,
+        player_id: PlayerId(1),
+        allow_structural_slots: true,
+        committed_combat_assignments: &HashMap::default(),
+        advancing_route_entities: &AdvancingCapitalRouteEntities::default(),
+        turn: 1,
+        unified_capture_extras: None,
+    };
+    let mut registry = V4RollingPlanRegistry::default();
+    let mut state = prepare_operations(
+        &input,
+        &registry,
+        &mut plan_contract::PlanContractRegistry::default(),
+    );
+    state.allocation = AllocationState::new(13_500);
+    allocate_front_force(&input, &mut state, &mut registry);
+    assert!(state.commands.is_empty());
+    scan.funds = 23_500;
+    scan.my_income = 26_000;
     // 同じ集結点の守備は前衛を兼ねられるが、別方面の担当を見込んではならない。
     assert_eq!(
         assigned_purchase(&scan, Some(pos(5, 1))).first(),

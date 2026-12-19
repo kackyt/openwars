@@ -806,7 +806,42 @@ pub(super) fn allocate_front_force(
     let mut reserved = 0_u32;
     let mut core_choice = "none";
     let mut bought_fillers = Vec::new();
-    if !saving_for_gun {
+    let count_direct_vehicles = |units: &[UnitSnapshot]| {
+        units
+            .iter()
+            .filter(|unit| is_direct_ground_combat(&unit.stats) && !unit.stats.can_capture)
+            .count()
+    };
+    let my_direct_vehicles = count_direct_vehicles(&scan.my_units);
+    let enemy_direct_vehicles = count_direct_vehicles(&enemies);
+    if saving_for_gun {
+        // 砲台と輸送車を翌手番に買うための不足分だけを残し、収入が砲台組に届かず前衛が敵より少ない間は補充を途切れさせない。
+        if my_direct_vehicles < enemy_direct_vehicles
+            && let Some((_, gun_stats)) = wanted_gun
+            && income < gun_stats.cost + carrier_reserve
+        {
+            // 同手番の先行支出（占領役など）が翌手番も掛かる前提で、砲台組の貯金額に見込む。
+            let prior_spend = scan.funds.saturating_sub(remaining);
+            let keep = (gun_stats.cost + carrier_reserve + prior_spend).saturating_sub(income);
+            let budget = remaining.saturating_sub(keep);
+            let arrival = core_arrival_turns(input, state, anchor);
+            if let Some((vehicle, stats)) =
+                pick_fillers(&scan.available_types, chart, &enemies, &arrival)
+                    .into_iter()
+                    .find(|(_, stats)| !stats.can_capture && stats.cost <= budget)
+                && buy(
+                    input,
+                    state,
+                    (vehicle, &stats),
+                    anchor,
+                    operation_kind,
+                    mode,
+                )
+            {
+                bought_fillers.push(vehicle.as_str());
+            }
+        }
+    } else {
         if let Some((gun_type, gun_stats)) = wanted_gun
             && buy(
                 input,
