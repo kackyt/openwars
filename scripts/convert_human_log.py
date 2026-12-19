@@ -50,15 +50,20 @@ EN_TO_JA: dict[str, str] = {
 def extract_last_run(events: list[dict]) -> list[dict]:
     """ログ内に序盤のやり直しが含まれる場合、最後のゲーム開始位置以降を返す。"""
     last_start = 0
+    seen_t1_p1_snapshot = False
+    prev_turn = 0
     for i, ev in enumerate(events):
-        if (
-            ev.get("turn") == 1
-            and ev.get("player") == 1
-            and ev.get("event") == "UnitProduced"
-            and i > 0
-            and events[i - 1].get("turn", 0) > 1
-        ):
-            last_start = i
+        turn = ev.get("turn", 0)
+        player = ev.get("player")
+        kind = ev.get("event")
+        if turn == 1 and player == 1:
+            if kind == "TurnSnapshot":
+                if seen_t1_p1_snapshot or prev_turn > 1:
+                    last_start = i
+                seen_t1_p1_snapshot = True
+            elif prev_turn > 1:
+                last_start = i
+        prev_turn = turn
     return events[last_start:]
 
 
@@ -110,9 +115,14 @@ def convert_jsonl_to_branch_sim(
     loaded_by: dict[int, int] = {}
     # 積載中の部隊は TurnSnapshot に載らないので、最後に盤面で見えたときの記録を持っておく
     last_seen: dict[int, dict] = {}
-    round_end_snaps: dict[int, tuple[dict, dict[int, int]]] = {}
+    # 占領途中の拠点座標 -> 残り占領ポイント（未登録の拠点は 200）
+    capture_points_by_pos: dict[tuple[int, int], int] = {}
+    round_end_snaps: dict[int, tuple[dict, dict[int, int], dict[tuple[int, int], int]]] = {}
     # TurnSnapshot(turn=r, player=2) の P1 資金は、P1 ターン r 終了後かつターン r+1 の収入加算前の残高。
     p1_round_end_funds: dict[int, int] = {}
+    # TurnSnapshot(turn=r, player=2) 以降 P2 ターン終了時点までの P1 ユニット HP（次ターン開始の自動修理前）。
+    p1_round_end_hp: dict[int, int] = {}
+    p1_round_end_hp_turn: int | None = None
     for ev in events:
         kind = ev.get("event")
         if kind == "TurnSnapshot":
@@ -128,22 +138,72 @@ def convert_jsonl_to_branch_sim(
             for cargo_id, transport_id in list(loaded_by.items()):
                 if transport_id == entity:
                     loaded_by.pop(cargo_id, None)
+        elif kind == "UnitAttacked":
+            if ev.get("player") == 2 and p1_round_end_hp_turn == ev.get("turn"):
+                defender_id = ev.get("defender")
+                if defender_id in p1_round_end_hp and "defender_hp_after" in ev:
+                    p1_round_end_hp[defender_id] = int(ev["defender_hp_after"])
+                attacker_id = ev.get("attacker")
+                if attacker_id in p1_round_end_hp and "attacker_hp_after" in ev:
+                    p1_round_end_hp[attacker_id] = int(ev["attacker_hp_after"])
+        elif kind == "PropertyCaptureProgressed":
+            pos = (int(ev["x"]), int(ev["y"]))
+            remaining = int(ev["remaining_capture_points"])
+            if ev.get("completed") or remaining <= 0:
+                capture_points_by_pos.pop(pos, None)
+            else:
+                capture_points_by_pos[pos] = remaining
+        elif kind == "PropertyCaptured":
+            capture_points_by_pos.pop((int(ev["x"]), int(ev["y"])), None)
+        elif kind == "UnitMoved":
+            from_pos = (int(ev["from"][0]), int(ev["from"][1]))
+            to_pos = (int(ev["to"][0]), int(ev["to"][1]))
+            if from_pos != to_pos:
+                capture_points_by_pos.pop(from_pos, None)
         elif kind == "TurnSnapshot":
             turn = ev["turn"]
             player = ev["player"]
+            occupied_positions = {(int(u["x"]), int(u["y"])) for u in ev["units"]}
+            for pos in list(capture_points_by_pos):
+                if pos not in occupied_positions:
+                    capture_points_by_pos.pop(pos, None)
+            snap_with_cargo = with_cargo(ev, loaded_by, last_seen)
             if player == 2:
                 p1_round_end_funds[turn] = extract_player_funds(ev.get("players_funds", {}), 1)
+                p1_round_end_hp = {
+                    u["entity_index"]: int(u["hp"])
+                    for u in snap_with_cargo["units"]
+                    if u["player"] == 1
+                }
+                p1_round_end_hp_turn = turn
             # P1(turn = r + 1) 開始時のスナップショット = ラウンド r 終了時点の盤面
             if player == 1 and turn >= 2:
-                round_end_snaps[turn - 1] = (with_cargo(ev, loaded_by, last_seen), dict(loaded_by))
+                round_num = turn - 1
+                if p1_round_end_hp_turn == round_num:
+                    units = [
+                        {**u, "hp": p1_round_end_hp.get(u["entity_index"], u["hp"])}
+                        if u["player"] == 1
+                        else u
+                        for u in snap_with_cargo["units"]
+                    ]
+                    snap_with_cargo = {**snap_with_cargo, "units": units}
+                round_end_snaps[round_num] = (
+                    snap_with_cargo,
+                    dict(loaded_by),
+                    dict(capture_points_by_pos),
+                )
             # 最終ラウンドは次ラウンドの P1 開始が無いため、最終 P2 開始時点を補助として保持
             if turn == max_snapshot_turn and player == 2 and turn not in round_end_snaps:
-                round_end_snaps[turn] = (with_cargo(ev, loaded_by, last_seen), dict(loaded_by))
+                round_end_snaps[turn] = (
+                    snap_with_cargo,
+                    dict(loaded_by),
+                    dict(capture_points_by_pos),
+                )
 
     strategic_history = []
     metrics = []
     for round_num in sorted(round_end_snaps):
-        snap, cargo_map = round_end_snaps[round_num]
+        snap, cargo_map, capture_points_map = round_end_snaps[round_num]
         units = []
         for u in snap["units"]:
             uid = u["entity_index"]
@@ -163,7 +223,7 @@ def convert_jsonl_to_branch_sim(
                 "x": pr["x"],
                 "y": pr["y"],
                 "owner": pr["owner"],
-                "capture_points": 200,
+                "capture_points": capture_points_map.get((pr["x"], pr["y"]), 200),
             }
             for pr in snap["properties"]
         ]
