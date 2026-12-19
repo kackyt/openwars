@@ -193,3 +193,6 @@ GUIは後回し
 
 ### Git Workflow
 GitHub Flowを採用する
+
+## Code Review Rules
+すべてのレビューコメント・指摘事項・要約は日本語で記述すること（Write all review comments, findings, and summaries in Japanese.）。
