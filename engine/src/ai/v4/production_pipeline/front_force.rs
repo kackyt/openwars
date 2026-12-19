@@ -665,6 +665,12 @@ fn needs_fire_support(
     })
 }
 
+/// 前線の編成が購入判断を実行できる状態か（主戦場が決まり、地上敵が見えている）。
+pub(super) fn can_allocate_front_force(scan: &BoardScan, operations: &[Operation]) -> bool {
+    main_front_anchor(scan, operations).is_some()
+        && scan.enemy_units.iter().any(|enemy| is_ground(&enemy.stats))
+}
+
 /// 前線の編成で、この手番の購入を確保する。
 pub(super) fn allocate_front_force(
     input: &ProductionInputs<'_>,

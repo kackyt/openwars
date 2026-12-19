@@ -763,3 +763,57 @@ fn rockets_can_cover_an_unreachable_city_only_within_range() {
     );
     assert!(mobile_purchases(&scan, pos(range + 1, 0), FrontForceMode::Mobile).is_empty());
 }
+
+#[test]
+fn single_facility_opening_without_enemies_releases_facility_for_capture() {
+    let mut scan = crate::ai::v4::test_support::multi_factory_scan();
+    let capital = pos(0, 0);
+    let mut map = flat_map(4, 1);
+    map.set_terrain(0, 0, Terrain::Capital).unwrap();
+    map.set_terrain(1, 0, Terrain::City).unwrap();
+    map.set_terrain(3, 0, Terrain::Capital).unwrap();
+    scan.map = map.into();
+    scan.capital_position = Some(capital);
+    scan.free_facilities = vec![(capital, Terrain::Capital)];
+    scan.production_facilities.clone_from(&scan.free_facilities);
+    let mut infantry = unit(UnitType::Infantry, 1_000, 1).stats;
+    infantry.can_capture = true;
+    infantry.max_movement = 3;
+    scan.available_types = vec![(UnitType::Infantry, infantry)];
+    scan.my_units.clear();
+    scan.enemy_units.clear();
+    scan.open_properties = vec![pos(1, 0)];
+    scan.neutral_properties = vec![pos(1, 0)];
+    scan.campaign_objectives = vec![CampaignPlanningObjective {
+        island_id: crate::ai::islands::IslandId(0),
+        kind: OperationKind::Capture,
+        anchor: pos(1, 0),
+        objective_properties: vec![pos(1, 0)],
+        capture_eta: Some(1),
+        required_capture_survivors: 1,
+        logistics_rank: None,
+        forced_target_enemies: HashSet::default(),
+        protected_capture_entities: HashSet::default(),
+        capture_replacement_pending: false,
+        staging_anchor: capital,
+        execution_authorized: true,
+    }];
+    scan.funds = 5_000;
+    let input = ProductionInputs {
+        policy: ProductionPolicy::Standard,
+        scan: &scan,
+        player_id: PlayerId(1),
+        allow_structural_slots: true,
+        committed_combat_assignments: &HashMap::default(),
+        advancing_route_entities: &AdvancingCapitalRouteEntities::default(),
+        turn: 1,
+        unified_capture_extras: None,
+    };
+    let (commands, _) = plan_production_with_registry(
+        &input,
+        &mut V4RollingPlanRegistry::default(),
+        &mut plan_contract::PlanContractRegistry::default(),
+    );
+    assert_eq!(commands.len(), 1);
+    assert_eq!(commands[0].command.unit_type, UnitType::Infantry);
+}

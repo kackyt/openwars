@@ -381,10 +381,12 @@ fn with_ferry<R>(
         .unwrap_or_default();
     // 前衛の足元を行き先にする運搬の、敵の首都までのコストと持ち越した行き先。
     let capital_costs = foot_plan::capital_costs_cached(&mut terrain_cache, &board);
-    let foot_plans = world
+    let mut foot_plans = world
         .get_resource::<FerryFootPlans>()
         .and_then(|plans| plans.plans.get(&player_id).cloned())
         .unwrap_or_default();
+    let alive_carriers: HashSet<Entity> = board.units.iter().map(|u| u.entity).collect();
+    foot_plans.retain(|entity, _| alive_carriers.contains(entity));
     // 進軍路の配分案: 主攻の集結点（砲台の方面の起点）と、守りの要衝。
     let posture = world
         .get_resource::<crate::ai::v4::capital_route::force_demand::RoutePostureMemory>()

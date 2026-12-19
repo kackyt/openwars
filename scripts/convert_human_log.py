@@ -111,6 +111,8 @@ def convert_jsonl_to_branch_sim(
     # 積載中の部隊は TurnSnapshot に載らないので、最後に盤面で見えたときの記録を持っておく
     last_seen: dict[int, dict] = {}
     round_end_snaps: dict[int, tuple[dict, dict[int, int]]] = {}
+    # TurnSnapshot(turn=r, player=2) の P1 資金は、P1 ターン r 終了後かつターン r+1 の収入加算前の残高。
+    p1_round_end_funds: dict[int, int] = {}
     for ev in events:
         kind = ev.get("event")
         if kind == "TurnSnapshot":
@@ -129,6 +131,8 @@ def convert_jsonl_to_branch_sim(
         elif kind == "TurnSnapshot":
             turn = ev["turn"]
             player = ev["player"]
+            if player == 2:
+                p1_round_end_funds[turn] = extract_player_funds(ev.get("players_funds", {}), 1)
             # P1(turn = r + 1) 開始時のスナップショット = ラウンド r 終了時点の盤面
             if player == 1 and turn >= 2:
                 round_end_snaps[turn - 1] = (with_cargo(ev, loaded_by, last_seen), dict(loaded_by))
@@ -175,7 +179,7 @@ def convert_jsonl_to_branch_sim(
         metrics.append(
             {
                 "turn": round_num,
-                "p1_funds": extract_player_funds(pf, 1),
+                "p1_funds": p1_round_end_funds.get(round_num, extract_player_funds(pf, 1)),
                 "p2_funds": extract_player_funds(pf, 2),
             }
         )

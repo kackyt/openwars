@@ -50,9 +50,12 @@ pub(in crate::ai::v4) fn plan_production_with_registry(
         // 統合生産の占領役）を確保してから、中心の部隊と残りの資金の補充を買い、この手番の砲台へ
         // 輸送車を付ける。部隊計画を使わないので、計画の予約や予備資金は差し引かない。
         allocate_artillery_carriers(input, &mut state);
-        // 占領の需要を先に確保するが、主戦場へ毎手番 1 両は送れるよう、空き施設を 1 つ残す。
-        // 施設の少ない盤面で占領役が施設を使い切ると、資金が余ったまま前線へ何も送れない。
-        let kept_for_front = 1;
+        // 占領の需要を先に確保する。前線の編成が動けるときだけ空き施設を 1 つ残し、
+        // 敵が見えない開幕など前線編成が買えない手番は全施設を占領役へ解放する。
+        let kept_for_front = usize::from(front_force::can_allocate_front_force(
+            input.scan,
+            &state.operations,
+        ));
         allocate_capture_slots(
             input,
             &mut state,

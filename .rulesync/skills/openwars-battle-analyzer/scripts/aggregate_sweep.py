@@ -129,12 +129,14 @@ def load_game(path: Path, label: str) -> dict:
     if [m["turn"] for m in r["metrics"]] != [s["turn"] for s in hist]:
         fail(f"{path}: metrics と strategic_history の turn が一致しない")
     th = {int(k): v for k, v in r["thinking_times"].items()}
-    if len(th[1]) != turns or len(th[2]) not in (turns, turns - 1):
-        fail(f"{path}: thinking_times 件数が不整合 p1={len(th[1])} p2={len(th[2])} turns={turns}")
+    th_p1 = th.get(1, [])
+    th_p2 = th.get(2, [])
+    if len(th_p1) != turns or len(th_p2) not in (turns, turns - 1):
+        fail(f"{path}: thinking_times 件数が不整合 p1={len(th_p1)} p2={len(th_p2)} turns={turns}")
     result = r["result"]
     max_turn_end = result.endswith("_MaxTurns")
     # 終局ラウンドでP2が行動していなければ、そのスナップは手番途中の終局盤面。
-    mid_terminal = len(th[2]) == turns - 1
+    mid_terminal = len(th_p2) == turns - 1
     # 手番途中の決着は、P1の行動中に勝敗が付いた場合（反撃で自軍が全滅した場合を含め、
     # 勝者はP1とは限らない）。MaxTurns終了では起こり得ない。
     if mid_terminal and max_turn_end:
@@ -177,8 +179,8 @@ def load_game(path: Path, label: str) -> dict:
             # 終局ラウンドが手番途中の盤面か（T==turns かつ P2未行動）
             "mid_terminal": bool(mid_terminal and t == turns),
         }
-    my_ms = th[subj]
-    en_ms = th[enemy]
+    my_ms = th.get(subj, [])
+    en_ms = th.get(enemy, [])
     return {
         "label": label,
         "map": r["map"],

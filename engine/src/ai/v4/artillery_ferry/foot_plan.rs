@@ -1283,9 +1283,14 @@ pub(super) fn multi_source_own_costs(
 
     let max_mp = u32::MAX / 2;
     let mut heap = BinaryHeap::new();
-    let mut min_cost: HashMap<Cell, u32> = HashMap::default();
+    let mut min_cost = vec![u32::MAX; map.width * map.height];
     for &start in starts {
-        if min_cost.insert(start, 0).is_none() {
+        if start.0 >= map.width || start.1 >= map.height {
+            continue;
+        }
+        let idx = start.1 * map.width + start.0;
+        if min_cost[idx] == u32::MAX {
+            min_cost[idx] = 0;
             heap.push(State {
                 cost: 0,
                 position: start,
@@ -1294,7 +1299,8 @@ pub(super) fn multi_source_own_costs(
     }
 
     while let Some(State { cost, position }) = heap.pop() {
-        if min_cost.get(&position).is_some_and(|&c| cost > c) {
+        let idx = position.1 * map.width + position.0;
+        if cost > min_cost[idx] {
             continue;
         }
         // `cost == 0` は自軍部隊の開始位置そのものなので、敵 ZOC に接していても 1 歩目を出せる。
@@ -1316,9 +1322,10 @@ pub(super) fn multi_source_own_costs(
                 continue;
             };
             debug_assert!(terrain_cost >= 1);
-            let next_cost = cost + terrain_cost;
-            if next_cost <= max_mp && min_cost.get(&(nx, ny)).is_none_or(|&c| next_cost < c) {
-                min_cost.insert((nx, ny), next_cost);
+            let next_cost = cost.saturating_add(terrain_cost);
+            let n_idx = ny * map.width + nx;
+            if next_cost <= max_mp && next_cost < min_cost[n_idx] {
+                min_cost[n_idx] = next_cost;
                 heap.push(State {
                     cost: next_cost,
                     position: (nx, ny),
@@ -1326,7 +1333,16 @@ pub(super) fn multi_source_own_costs(
             }
         }
     }
-    min_cost
+    let mut result = HashMap::default();
+    for y in 0..map.height {
+        for x in 0..map.width {
+            let cost = min_cost[y * map.width + x];
+            if cost != u32::MAX {
+                result.insert((x, y), cost);
+            }
+        }
+    }
+    result
 }
 
 impl ArtilleryFerry<'_> {
