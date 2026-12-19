@@ -346,8 +346,9 @@ fn truck_with_enough_fuel_tiles_crosses_forest_to_resupply() {
         }
     }
     let truck = spawn(&mut world, 1, UnitType::SupplyTruck, 1, 0);
-    // (1,0) から補給位置 (7,0) まで 6 マス（消費燃料 6）。森の移動コストは 6 を超えるが燃料は足りる。
-    world.get_mut::<Fuel>(truck).unwrap().current = 6;
+    // (1,0) から補給位置 (7,0) まで 6 マス。燃料は使った移動力分だけ減るため、
+    // 森（移動コスト2）6マスで消費燃料は 12。燃料が12あれば到達できる。
+    world.get_mut::<Fuel>(truck).unwrap().current = 12;
     let tank = spawn(&mut world, 1, UnitType::Tank, 8, 0);
     world.get_mut::<Fuel>(tank).unwrap().current = 0;
 
@@ -356,7 +357,7 @@ fn truck_with_enough_fuel_tiles_crosses_forest_to_resupply() {
             decide_field_resupply(&mut world, PlayerId(1), &HashSet::default()),
             Some((entity, AiCommand::Wait { target_pos })) if entity == truck && target_pos.x > 1
         ),
-        "地形コストではなく消費タイル数で燃料が足りるなら派遣されるはず"
+        "移動力ベースの消費燃料で足りるなら派遣されるはず"
     );
 }
 
