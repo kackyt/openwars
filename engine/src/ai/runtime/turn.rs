@@ -107,18 +107,6 @@ pub(crate) fn execute_turn_step(world: &mut World, player_id: PlayerId) -> Optio
         return issue_production_command(world, command);
     }
     prepare_squads(world, &step);
-    // 両首都が同じ陸塊の盤面では、装甲車が後方の歩兵類を主攻の前線まで運ぶ（V4）。
-    // 生産口から部隊をどかす判断より先に決める。後だと、生産したばかりの歩兵がどかされて
-    // 歩き出し（移動済みの歩兵は乗れない）、積むのが2手番以上遅れる。人間は生産の次の
-    // 手番に積んでいる。迎えの装甲車は生産口の外で待ち、乗った歩兵も生産口を空ける。
-    if step.is_v4
-        && step.tactics == TurnTactics::Standard
-        && crate::ai::v4::ground_lift::ground_lift_enabled()
-        && let Some((entity, command)) =
-            crate::ai::v4::ground_lift::decide_ground_lift(world, player_id, &step.acted)
-    {
-        return Some(issue_transport_command(world, entity, command));
-    }
     crate::ai::wait_probe::stage(world, "early_production_relief");
     // 未完成の島嶼輸送パッケージが生産施設上でFormingすると、不足している次の
     // 輸送役を自分で生産不能にする。任務所属は維持したまま隣接待機地へ一歩だけ退避する。
@@ -163,7 +151,6 @@ pub(crate) fn execute_turn_step(world: &mut World, player_id: PlayerId) -> Optio
     // 運搬が範囲の外として運び直す砲台と、補給を受けられる間接部隊（補給が先）は撃たせない。
     if step.is_v4
         && step.tactics == TurnTactics::Standard
-        && indirect_first_enabled()
         && let Some((entity, command)) = decide_indirect_first(world, &step)
     {
         crate::ai::v4::gun_turn_diag::record(world, entity, "indirect_first", &command);
@@ -209,10 +196,7 @@ pub(crate) fn execute_turn_step(world: &mut World, player_id: PlayerId) -> Optio
     }
     // 重い敵が次の手番に砲台の隣へ入れるマスを、攻撃も占領もない味方で塞ぐ（V4）。
     // 通常の戦術より先に決め、砲台が直接攻撃を受けないようにする。
-    if step.is_v4
-        && step.tactics == TurnTactics::Standard
-        && crate::ai::v4::gun_guard::gun_guard_enabled()
-    {
+    if step.is_v4 && step.tactics == TurnTactics::Standard {
         let skip = decision_skip_entities(world, &step);
         if let Some((entity, command)) =
             crate::ai::v4::gun_guard::decide_gun_guard(world, player_id, &skip)
@@ -305,11 +289,6 @@ pub(crate) fn execute_turn_step(world: &mut World, player_id: PlayerId) -> Optio
         return Some(issue_transport_command(world, entity, command));
     }
     issue_production_or_end_turn(world, &step)
-}
-
-/// 間接射撃を直接攻撃より先に決めるか（既定は有効。`OPENWARS_INDIRECT_FIRST=0` で無効にして比べる）。
-fn indirect_first_enabled() -> bool {
-    std::env::var("OPENWARS_INDIRECT_FIRST").map_or(true, |value| value != "0")
 }
 
 /// 通常経路のV4で、その場から撃てる間接部隊の1発を選ぶ。運搬が撃たせない砲台と、この手番に
@@ -491,16 +470,7 @@ fn decide_normal_action(
     skip: &HashSet<Entity>,
 ) -> Option<(Entity, AiCommand)> {
     match step.tactics {
-        TurnTactics::Standard => {
-            // 揚陸後の敵首都島では、橋頭堡を起点にした首都攻略DAGのSquad指令
-            // （Nodeの制圧・占領、前衛と待機線、敵生産口の占位）に従って動かす（V4）。
-            if step.is_v4
-                && let Some(action) = decide_beachhead_route_action(world, step.player_id, skip)
-            {
-                return Some(action);
-            }
-            decide_ai_action_v2(world, step.player_id, skip)
-        }
+        TurnTactics::Standard => decide_ai_action_v2(world, step.player_id, skip),
         TurnTactics::SmallMapSquads => {
             // 確定撃破の2体の組で、削り役の後に仕上げ役を撃つ
             if let Some(action) = crate::ai::v4::capture_completion::sure_kill::continue_finish(
@@ -632,51 +602,6 @@ fn trace_indirect_source(world: &World, action: Option<&(Entity, AiCommand)>, so
             "command": format!("{command:?}"),
         })
     );
-}
-
-/// 橋頭堡DAGの島に居る戦闘役だけを、DAGを読むSquad executorで動かす。
-///
-/// 戦闘役はDAGの前線Nodeを制圧しながら敵首都・敵生産口へ進む。占領役はDAGの順序で
-/// 拠点を待たせると確保が遅れるため、通常の行動選択で橋頭堡の近くの拠点を並行して占領する。
-fn decide_beachhead_route_action(
-    world: &mut World,
-    player_id: PlayerId,
-    skip: &HashSet<Entity>,
-) -> Option<(Entity, AiCommand)> {
-    let mut landed = crate::ai::v4::capital_route::beachhead_route_units(world, player_id);
-    landed.retain(|entity| {
-        world
-            .get::<crate::components::UnitStats>(*entity)
-            .is_some_and(|stats| !stats.can_capture)
-    });
-    if landed.iter().all(|entity| skip.contains(entity)) {
-        return None;
-    }
-    // 他の島のunitは通常の行動選択に残す。
-    let mut others = skip.clone();
-    let mut query = world.query::<(Entity, &crate::components::Faction)>();
-    others.extend(
-        query
-            .iter(world)
-            .filter(|(entity, faction)| faction.0 == player_id && !landed.contains(entity))
-            .map(|(entity, _)| entity),
-    );
-    let action = decide_squad_action_v4(world, player_id, &others);
-    if std::env::var("OPENWARS_ASSAULT_TRACE").is_ok() && action.is_none() {
-        let left: Vec<String> = landed
-            .iter()
-            .filter(|entity| !skip.contains(entity))
-            .map(|entity| crate::ai::v4::capital_route::describe_route_order(world, *entity))
-            .collect();
-        eprintln!("BEACHHEAD_NONE {}", left.join(" | "));
-    }
-    if std::env::var("OPENWARS_ASSAULT_TRACE").is_ok()
-        && let Some((entity, command)) = &action
-    {
-        let route = crate::ai::v4::capital_route::describe_route_order(world, *entity);
-        eprintln!("BEACHHEAD_ACT {entity:?} {command:?} {route}");
-    }
-    action
 }
 
 /// 再接続後の通常行動。輸送Squadのunitも対象に含める（行動済みだけを除外する）。

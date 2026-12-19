@@ -43,10 +43,9 @@ pub(in crate::ai::v4) fn plan_production_with_registry(
 ) -> (Vec<PlannedProduction>, ProductionPlanTrace) {
     let mut state = prepare_operations(input, plan_registry, contract_registry);
     if input.policy == ProductionPolicy::Standard
-        && front_force::front_force_enabled()
         && front_force::front_force_applies(input, &mut state)
     {
-        // 試験: 地上部隊だけで戦う盤面では、作戦ごとの部隊計画に代えて、主戦場を軸にした
+        // 地上部隊だけで戦う盤面では、作戦ごとの部隊計画に代えて、主戦場を軸にした
         // 前線の編成で買う。運ぶ手段の無い既存の砲台へ輸送車を付け、占領の需要（作戦の占領枠と
         // 統合生産の占領役）を確保してから、中心の部隊と残りの資金の補充を買い、この手番の砲台へ
         // 輸送車を付ける。部隊計画を使わないので、計画の予約や予備資金は差し引かない。
@@ -84,11 +83,6 @@ pub(in crate::ai::v4) fn plan_production_with_registry(
     if ferries_artillery {
         // この手番に計画が買った砲台へ、残額で補給輸送車を付ける。
         allocate_artillery_carriers(input, &mut state);
-    }
-    if input.policy == ProductionPolicy::Standard
-        && crate::ai::v4::ground_lift::ground_lift_enabled()
-    {
-        allocate_ground_lift_carriers(input, &mut state);
     }
     // 作戦の必須枠（砲台・輸送車・主力）を優先したうえで、残った工場と資金から
     // 統合生産の占領役・空輸機を動的に確保する。
@@ -373,9 +367,6 @@ use immediate_combat::*;
 
 mod mobilization;
 use mobilization::*;
-
-mod ground_lift_carriers;
-use ground_lift_carriers::*;
 
 mod artillery_carriers;
 use artillery_carriers::*;

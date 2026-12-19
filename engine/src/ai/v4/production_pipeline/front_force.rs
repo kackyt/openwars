@@ -1,4 +1,4 @@
-//! 前線の編成で買う生産（試験、`OPENWARS_V4_FRONT_FORCE=1`、既定オフ）。
+//! 前線の編成で買う生産。
 //!
 //! 作戦ごとの部隊計画（rolling plan）は、作戦ごとに今見えている敵を倒す組み合わせを選ぶ。
 //! そのため、1 手番の資金を 1 つの作戦がすべて使い、作戦が手番ごとに入れ替わって兵種が散らばる。
@@ -33,11 +33,6 @@
 use super::*;
 use crate::ai::v4::artillery_ferry::{is_artillery_carrier, is_ferried_gun};
 use crate::ai::v4::rolling_plan::is_non_combat_transport;
-
-/// 試験スイッチ。
-pub(in crate::ai::v4) fn front_force_enabled() -> bool {
-    std::env::var_os("OPENWARS_V4_FRONT_FORCE").is_some()
-}
 
 /// 診断出力のスイッチ。
 fn diagnostics_enabled() -> bool {

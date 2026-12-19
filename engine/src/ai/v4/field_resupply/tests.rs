@@ -173,11 +173,15 @@ fn no_suicidal_stop_is_selected() {
 #[test]
 fn spare_truck_supplies_while_other_fetches_gun() {
     let mut world = naval_world(&["................"]);
+    let mut chart = DamageChart::new();
+    chart.insert_damage(UnitType::Artillery, UnitType::HeavySpGun, 88);
+    world.insert_resource(chart);
     let fetcher = spawn(&mut world, 1, UnitType::SupplyTruck, 8, 0);
     let spare = spawn(&mut world, 1, UnitType::SupplyTruck, 2, 0);
     let tank = spawn(&mut world, 1, UnitType::Tank, 4, 0);
     world.get_mut::<Fuel>(tank).unwrap().current = 0;
     spawn(&mut world, 1, UnitType::Artillery, 14, 0);
+    spawn(&mut world, 2, UnitType::HeavySpGun, 0, 0);
     let (entity, command) = crate::ai::v4::artillery_ferry::decide_artillery_ferry(
         &mut world,
         PlayerId(1),
@@ -393,10 +397,14 @@ fn closer_stranded_tank_is_resupplied_before_fetching_distant_gun() {
 
     // ケース2: 近い砲台の方が早く迎えられるなら砲台迎えを優先。
     let mut world = naval_world(&["........................"]);
+    let mut chart = DamageChart::new();
+    chart.insert_damage(UnitType::Artillery, UnitType::Infantry, 88);
+    world.insert_resource(chart);
     let truck = spawn(&mut world, 1, UnitType::SupplyTruck, 5, 0);
     spawn(&mut world, 1, UnitType::Artillery, 8, 0);
     let tank = spawn(&mut world, 1, UnitType::Tank, 20, 0);
     world.get_mut::<Fuel>(tank).unwrap().current = 0;
+    spawn(&mut world, 2, UnitType::Infantry, 23, 0);
 
     let roles =
         crate::ai::v4::artillery_ferry::carrier_roles(&mut world, PlayerId(1), &HashSet::default());

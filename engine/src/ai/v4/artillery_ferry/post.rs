@@ -21,9 +21,7 @@ use crate::components::GridPosition;
 /// 受け持ちの種類。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum PostKind {
-    /// 攻めの進軍路の要衝（従来）。
-    Route,
-    /// 守り場所（従来）。
+    /// 守り場所。
     Guard,
     /// 前線（前衛の足元の運搬）。
     Front,
@@ -48,13 +46,12 @@ impl GunPost {
     /// 撃てる敵が居なくても、向かう先から離れていれば前へ運び直す受け持ちか。
     /// 前線は範囲そのものが前衛について動くので、範囲の中に居れば運び直さない。
     pub(super) fn presses_to_point(&self) -> bool {
-        matches!(self.kind, PostKind::Route | PostKind::Intercept)
+        self.kind == PostKind::Intercept
     }
 
     /// 診断用の名前。
     pub(super) fn label(&self) -> &'static str {
         match self.kind {
-            PostKind::Route => "route",
             PostKind::Guard => "guard",
             PostKind::Front => "front",
             PostKind::Intercept => "intercept",
@@ -70,23 +67,8 @@ fn at(cell: Cell) -> GridPosition {
 }
 
 impl ArtilleryFerry<'_> {
-    /// 砲台の受け持ち。無ければ None（従来は配分案の無い砲台、前衛の足元の運搬では敵が居ないとき）。
+    /// 砲台の受け持ち。無ければ None（敵が居ないとき）。
     pub(super) fn post(&self, gun: &BoardUnit) -> Option<GunPost> {
-        if !self.foot_plan {
-            return self
-                .routes
-                .get(&gun.entity)
-                .map(|point| GunPost {
-                    kind: PostKind::Route,
-                    point: *point,
-                })
-                .or_else(|| {
-                    self.guards.get(&gun.entity).map(|point| GunPost {
-                        kind: PostKind::Guard,
-                        point: *point,
-                    })
-                });
-        }
         if let Some(point) = self.defense_point(gun) {
             return Some(GunPost {
                 kind: PostKind::Guard,
@@ -107,17 +89,6 @@ impl ArtilleryFerry<'_> {
 
     /// そのマスが、砲台の受け持ちの範囲か。
     pub(super) fn in_zone(&self, gun: &BoardUnit, cell: Cell) -> bool {
-        if !self.foot_plan {
-            // 攻めの砲台は要衝から射程＋余裕まで、守りの砲台は守り場所を射程に収めるマスまで
-            // （敵を追って前へ出ない）。配分案が無ければどこでもよい。
-            if let Some(point) = self.routes.get(&gun.entity) {
-                return self.distance(cell, *point) <= route_zone_radius(&gun.stats);
-            }
-            return self
-                .guards
-                .get(&gun.entity)
-                .is_none_or(|point| self.distance(cell, *point) <= gun.stats.max_range);
-        }
         if let Some(point) = self.defense_point(gun) {
             return self.distance(cell, point) <= gun.stats.max_range;
         }
@@ -133,7 +104,7 @@ impl ArtilleryFerry<'_> {
     /// 自軍首都の隣の工場 (21,15)・(20,15) で作った砲台 2 基を、東の守りとしてその場に据えたまま
     /// 撃たせた（守りの要衝 (24,13) まで 5・6 マス）。西へ運んだ 5 基は (19,19) で作った（11 マス）。
     fn defense_point(&self, gun: &BoardUnit) -> Option<GridPosition> {
-        if !self.defense_guns || !gun.is_deployed() {
+        if !gun.is_deployed() {
             return None;
         }
         self.defend_points

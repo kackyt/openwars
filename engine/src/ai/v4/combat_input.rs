@@ -87,35 +87,6 @@ fn collect_combat_targets(input: &CombatInputs<'_>, ctx: &mut ReachCtx) -> Optio
     let hold_window = (input.policy == ProductionPolicy::Standard
         && matches!(op.kind, OperationKind::Capture | OperationKind::Defense))
     .then(|| capture_hold_window(op, capture_completion_turn));
-    if hold_window.is_some() && std::env::var("OPENWARS_THEATRE").is_ok() {
-        // 実験: 同じ陸塊の残りの敵も計画へ加える。保持の判定には使わず、保持できる案の
-        // 中で戦域全体をどれだけ削れるかを比べるのに使う。
-        let island_map = crate::ai::islands::IslandMap::analyze(&scan.map);
-        let anchor_island = island_map.get_island_at(&op.anchor).map(|island| island.id);
-        let known = enemies
-            .iter()
-            .filter_map(|enemy| enemy.entity)
-            .collect::<HashSet<_>>();
-        for unit in &scan.enemy_units {
-            if unit.entity.is_some_and(|entity| known.contains(&entity))
-                || island_map.get_island_at(&unit.pos).map(|island| island.id) != anchor_island
-            {
-                continue;
-            }
-            let terrain = scan
-                .map
-                .get_terrain(unit.pos.x, unit.pos.y)
-                .unwrap_or(Terrain::Plains);
-            enemies.push(EnemyPlanUnit {
-                entity: unit.entity,
-                stats: unit.stats.clone(),
-                position: unit.pos,
-                hp: unit.hp,
-                defense_bonus: scan.master_data.get_terrain_defense_bonus(terrain),
-                available_turn: 0,
-            });
-        }
-    }
     // 標準経路のCaptureは「到達できる敵の全滅」ではなく「取って保持する」作戦である。
     // 占領完了から保持期間までに作戦地点へ届く敵だけを、保持の判定に使う相手にする。
     // 届かない敵も計画からは外さない。保持できる案の中で、前線全体をどれだけ削れるかを

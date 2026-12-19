@@ -1105,13 +1105,7 @@ pub(in crate::ai::v4) fn split_route_front_objectives(
         for (index, properties) in groups.iter().enumerate() {
             // 島campaignが選んだ目標がこの進軍路にあればそれを作戦地点にし、
             // なければこの進軍路で最も手前の前線拠点にする。
-            let anchor = if std::env::var("OPENWARS_ROUTE_ANCHOR").is_ok()
-                && properties.contains(&objective.anchor)
-            {
-                objective.anchor
-            } else {
-                nearest_fronts[index]
-            };
+            let anchor = nearest_fronts[index];
             // 占領役の必要数は物件数に比例して配り、端数は最後の進軍路へ寄せる。
             let required_capture_survivors = if index + 1 == groups.len() {
                 objective
@@ -1436,11 +1430,6 @@ const SWEEP_RATIO: u64 = 3;
 /// 二乗則で敵の戦力を大きく上回って勝つ分を充てる。
 const SWEEP_MARGIN: u64 = 2;
 
-/// 掃討（全ての進軍路を攻める）を使うか。`OPENWARS_SWEEP_ROUTES=0` で使わない。
-fn sweep_routes_enabled() -> bool {
-    std::env::var("OPENWARS_SWEEP_ROUTES").map_or(true, |value| value != "0")
-}
-
 /// 掃討する進軍路で攻める地域。この進軍路の目標に最も近い（他の進軍路の目標より近い）
 /// 自軍が押さえていない地域のうち、周り（地域の半径）にいる敵の戦力価値が最も大きいもの。
 /// 前の手番の要衝にまだ最大の半分以上の敵がいれば、それを保つ（敵が動くたびに行き先を
@@ -1490,28 +1479,6 @@ fn sweep_target(
     Some(kept.unwrap_or(best))
 }
 
-/// 掃討の局面で、攻めの任務の部隊が敵の砲の射程へ踏み込むか。
-/// `OPENWARS_SWEEP_EXPOSURE=0` で踏み込まない。
-fn sweep_exposure_enabled() -> bool {
-    std::env::var("OPENWARS_SWEEP_EXPOSURE").map_or(true, |value| value != "0")
-}
-
-/// 掃討の局面で、敵の工場に部隊を立たせて補充を止めるか（実験中。`OPENWARS_SWEEP_FACTORIES=1`
-/// で立たせる）。map_20 の 8 局では工場の上の部隊も敵の生産も変わらなかった。工場の周りに
-/// 着く部隊が少なく（4 マス以内に平均 8 体）、塞ぐ部隊を出せていない。
-pub(crate) fn sweep_factories_enabled() -> bool {
-    std::env::var("OPENWARS_SWEEP_FACTORIES").is_ok_and(|value| value == "1")
-}
-
-/// 主戦場がある間も掃討に入るか（従来の動作）。`OPENWARS_SWEEP_WITH_MAIN=1` で入る。
-///
-/// 人間の対局（map_20）は、全軍で敵を大きく上回った後も、西の拠点を取り切るまで生産を
-/// 西へ送り続け、北東は守りのままにした。全軍の戦力比だけで掃討に入ると、主戦場が西の
-/// まま北東を攻め、生産が北東へ流れていた（16局で 68 手番）。
-fn sweep_with_main_enabled() -> bool {
-    std::env::var("OPENWARS_SWEEP_WITH_MAIN").is_ok_and(|value| value == "1")
-}
-
 /// 自軍全体の戦力価値（価格×HP）が敵全体の [`SWEEP_RATIO`] 倍以上か。
 fn overwhelms(my_units: &[UnitSnapshot], enemy_units: &[UnitSnapshot]) -> bool {
     let value = |units: &[UnitSnapshot]| {
@@ -1531,9 +1498,6 @@ fn overwhelming(own: u64, enemy: u64) -> bool {
 /// 盤面の全部隊で見て、`player` が掃討の局面にいるか（[`overwhelms`] と同じ基準）。
 /// 行動の選択（攻めの任務の部隊が敵の間接攻撃の射程へ踏み込むか）で使う。
 pub(crate) fn sweeping(world: &World, player: PlayerId) -> bool {
-    if !sweep_exposure_enabled() {
-        return false;
-    }
     let (mut own, mut enemy) = (0_u64, 0_u64);
     for entity in world.iter_entities() {
         let (Some(faction), Some(stats)) = (
@@ -1732,16 +1696,6 @@ fn route_front_points(
     points
 }
 
-/// 主戦場以外の進軍路の攻守を、決めた案のまま保たず、毎手番そこにいる部隊の戦力で決めるか。
-/// `OPENWARS_ROUTE_LOCAL_STANCE=0` で決めた案のまま守る。
-///
-/// 決めた案のまま守ると、map_20 では北東を主戦場に選んだ後、西の部隊が敵の約3倍の戦力の
-/// まま十数手番、防衛任務で留まっていた。主戦場の選択は生産の送り先として保ち、すでに
-/// 前線にいる部隊の攻守はその場の戦力で決める。
-fn local_stance_enabled() -> bool {
-    std::env::var("OPENWARS_ROUTE_LOCAL_STANCE").map_or(true, |value| value != "0")
-}
-
 /// 前線の地点のいずれかから `to` へ着く実ターン（最も早いもの）。
 fn front_turns(
     fronts: &[GridPosition],
@@ -1749,11 +1703,6 @@ fn front_turns(
     turns: &mut dyn FnMut(GridPosition, GridPosition) -> Option<u32>,
 ) -> Option<u32> {
     fronts.iter().filter_map(|&point| turns(point, to)).min()
-}
-
-/// 進軍路を目標の一拠点ではなく前線の拠点の集合で測るか。`OPENWARS_ROUTE_FRONTS=0` で目標だけ。
-fn route_fronts_enabled() -> bool {
-    std::env::var("OPENWARS_ROUTE_FRONTS").map_or(true, |value| value != "0")
 }
 
 /// 進軍路の残敵が「十分に小さい」とみなすときの自軍戦力との倍率。
@@ -1923,9 +1872,6 @@ pub(in crate::ai::v4) fn concentrate_route_efforts(
             if !contested.contains(&index) {
                 return Vec::new();
             }
-            if !route_fronts_enabled() {
-                return vec![objective.anchor];
-            }
             route_front_points(
                 objective.anchor,
                 guards[index],
@@ -2061,10 +2007,8 @@ pub(in crate::ai::v4) fn concentrate_route_efforts(
         .map(|decision| decision.orders.as_slice())
         .filter(|orders| orders.len() == contested.len());
     // 掃討の局面（全軍の戦力が敵全軍の SWEEP_RATIO 倍以上）では、全ての進軍路を守りに回さず
-    // 攻める。ただし主戦場がある（集中案）間は掃討に入らない（[`sweep_with_main_enabled`]）。
-    let sweep = sweep_routes_enabled()
-        && (posture.is_none() || sweep_with_main_enabled())
-        && overwhelms(my_units, enemy_units);
+    // 攻める。ただし主戦場がある（集中案）間は掃討に入らない。
+    let sweep = posture.is_none() && overwhelms(my_units, enemy_units);
     // 配分案の戦力で各進軍路の要衝を決める。
     let main_anchor = posture.map(|main| objectives[main].anchor);
     let main_route_key = posture.map(|main| progress[main].key);
@@ -2073,7 +2017,6 @@ pub(in crate::ai::v4) fn concentrate_route_efforts(
     let mut economy_anchors = Vec::new();
     let mut orders = Vec::new();
     // 各進軍路が攻め（true）か守り（false）かを先に確定する。
-    let local_stance_active = local_stance_enabled();
     let route_attacks = (0..objectives.len())
         .map(|index| {
             if !contested.contains(&index) {
@@ -2082,11 +2025,7 @@ pub(in crate::ai::v4) fn concentrate_route_efforts(
             match posture {
                 None => true,
                 Some(main) if main == index => true,
-                Some(_) => {
-                    cleared[index]
-                        || sweep
-                        || (local_stance_active && own_values[index] > enemy_values[index])
-                }
+                Some(_) => cleared[index] || sweep || own_values[index] > enemy_values[index],
             }
         })
         .collect::<Vec<_>>();

@@ -821,7 +821,7 @@ pub(crate) fn plan_force_package(input: &RollingPlanInput) -> Option<ForcePackag
             } else if plan.feasible && holds_objective {
                 // 保持できる案同士は、最も安い案ではなく前線全体を最も削る案を選ぶ。
                 // 局地の最小限の購入で残りの資金と施設を遊ばせないためである。
-                update_best_hold(input, &mut best_hold, &plan);
+                update_best_hold(&mut best_hold, &plan);
             } else if plan.feasible {
                 update_best_feasible(&mut best_feasible, &plan, input.delay_cost_per_turn);
                 if input.hard_deadline.is_some_and(|deadline| {
@@ -843,7 +843,6 @@ pub(crate) fn plan_force_package(input: &RollingPlanInput) -> Option<ForcePackag
             evaluated_next.sort_by_key(|(_, _, plan)| {
                 (
                     holds_objective && !plan.feasible,
-                    hold_exchange_rank(input, plan),
                     plan.remaining_hp(),
                     plan.expected_loss,
                     plan.completion_for_ordering(),
@@ -1055,45 +1054,19 @@ fn update_best_feasible(
     }
 }
 
-/// 実験: 保持できる案同士の比較で、敵に与えた価値から自軍が失った価値を引いた交換を使う。
-fn hold_exchange_rank(input: &RollingPlanInput, plan: &ForcePackagePlan) -> i64 {
-    if input.hold_window.is_none() || std::env::var("OPENWARS_HOLD_EXCHANGE").is_err() {
-        return 0;
-    }
-    let removed = plan
-        .target_forecasts
-        .iter()
-        .zip(&input.enemies)
-        .map(|(target, enemy)| {
-            i64::from(enemy.stats.cost)
-                * i64::from(target.initial_hp.saturating_sub(target.remaining_hp))
-                / 100
-        })
-        .sum::<i64>();
-    i64::from(plan.expected_loss) - removed
-}
-
-fn update_best_hold(
-    input: &RollingPlanInput,
-    best: &mut Option<ForcePackagePlan>,
-    candidate: &ForcePackagePlan,
-) {
+fn update_best_hold(best: &mut Option<ForcePackagePlan>, candidate: &ForcePackagePlan) {
     let better = best.as_ref().is_none_or(|current| {
-        let candidate_key = hold_exchange_rank(input, candidate);
-        let current_key = hold_exchange_rank(input, current);
-        candidate_key < current_key
-            || candidate_key == current_key
-                && (
-                    candidate.remaining_hp(),
-                    candidate.expected_loss,
-                    candidate.first_attack_turn.unwrap_or(u32::MAX),
-                    candidate.production_cost,
-                ) < (
-                    current.remaining_hp(),
-                    current.expected_loss,
-                    current.first_attack_turn.unwrap_or(u32::MAX),
-                    current.production_cost,
-                )
+        (
+            candidate.remaining_hp(),
+            candidate.expected_loss,
+            candidate.first_attack_turn.unwrap_or(u32::MAX),
+            candidate.production_cost,
+        ) < (
+            current.remaining_hp(),
+            current.expected_loss,
+            current.first_attack_turn.unwrap_or(u32::MAX),
+            current.production_cost,
+        )
     });
     if better {
         *best = Some(candidate.clone());

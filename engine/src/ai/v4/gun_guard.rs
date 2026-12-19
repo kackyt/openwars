@@ -29,29 +29,6 @@ use std::collections::BTreeSet;
 /// ダメージ 5）が来られる手番は許し、重歩兵（35）以上が来られる手番はほとんど作らなかった。
 const HEAVY_DAMAGE_TO_GUN: u32 = 30;
 
-/// 比較用: 砲台の居るマスによらず重い敵だけを塞ぎ、弱った味方も壁に数え、守り役が倒されうるかを
-/// 見ない（`OPENWARS_GUN_GUARD_BASIC=1`）。既定は使わない。
-fn basic_rules() -> bool {
-    std::env::var("OPENWARS_GUN_GUARD_BASIC").is_ok_and(|v| v == "1")
-}
-
-/// 守り役も戦わせるか（既定で使う。`OPENWARS_GUN_GUARD_FIGHT=0` で切る）。
-///
-/// 損害の価値で攻撃を選ぶと、中戦車が軽歩兵を撃つ攻撃は、反撃（乱数の平均 +5 を含む）で
-/// 失う中戦車の価値が軽歩兵に与える価値を上回り、得にならない。そのため守り役は、隣に
-/// 撃てる敵が居ても待機していた（map_20 で中戦車の守りの待機は1局に約13回。うち約4回は
-/// 守りのマスから、約7回はほかのマスから撃てた）。人間は守り役の半分ほどがそのマスから
-/// 攻撃している。守りのマスから損害を与えられる敵が居れば撃ち、ほかのマスからしか撃てない
-/// 部隊は守り役にせず通常の戦術で戦わせる。
-fn fight_first() -> bool {
-    std::env::var("OPENWARS_GUN_GUARD_FIGHT").map_or(true, |value| value != "0")
-}
-
-/// 守り役の層を使うか（既定で使う。`OPENWARS_GUN_GUARD=0` で切る）。
-pub(crate) fn gun_guard_enabled() -> bool {
-    std::env::var("OPENWARS_GUN_GUARD").map_or(true, |value| value != "0")
-}
-
 /// 盤面上の 1 部隊。
 struct Piece {
     entity: Entity,
@@ -387,7 +364,6 @@ fn walls(
     player: PlayerId,
     all: &[Piece],
     own_guns: &[usize],
-    basic: bool,
 ) -> (HashSet<(usize, usize)>, EnemyReach) {
     let settled = all
         .iter()
@@ -432,7 +408,6 @@ fn walls(
             .filter(|piece| {
                 if piece.owner != player
                     || crate::ai::v4::artillery_ferry::is_ferried_gun(&piece.stats)
-                    || basic
                 {
                     return true;
                 }
@@ -538,8 +513,6 @@ struct GuardView {
     /// 動かない部隊のマス（[`walls`]）。
     fixed: HashSet<(usize, usize)>,
     enemy: EnemyReach,
-    basic: bool,
-    fights: bool,
     log_enabled: bool,
     candidates: Vec<Candidate>,
 }
@@ -572,8 +545,6 @@ impl GuardView {
         if !log_enabled && !all.iter().any(|piece| may_guard(piece, player)) {
             return None;
         }
-        let basic = basic_rules();
-        let fights = fight_first();
         let properties = world
             .iter_entities()
             .filter_map(|entity| {
@@ -602,7 +573,7 @@ impl GuardView {
         let has_geometric_threat = own_guns.iter().any(|&gi| {
             let gun = &all[gi];
             let cell = gun.cell();
-            let least_damage = if basic || repair_cells.contains(&cell) {
+            let least_damage = if repair_cells.contains(&cell) {
                 HEAVY_DAMAGE_TO_GUN
             } else {
                 1
@@ -619,7 +590,7 @@ impl GuardView {
         if !has_geometric_threat {
             return None;
         }
-        let (fixed, enemy) = walls(map, registry, chart, player, &all, &own_guns, basic);
+        let (fixed, enemy) = walls(map, registry, chart, player, &all, &own_guns);
         let mut enemy_at = HashMap::default();
         for (index, piece) in all.iter().enumerate() {
             if piece.owner != player {
@@ -633,8 +604,6 @@ impl GuardView {
             repair_cells,
             fixed,
             enemy,
-            basic,
-            fights,
             log_enabled,
             candidates: Vec::new(),
         };
@@ -716,7 +685,7 @@ impl GuardView {
         registry: &MasterDataRegistry,
         chart: &DamageChart,
     ) -> Vec<Threat> {
-        let least_damage = if self.basic || self.repair_cells.contains(&cell) {
+        let least_damage = if self.repair_cells.contains(&cell) {
             HEAVY_DAMAGE_TO_GUN
         } else {
             1
@@ -800,16 +769,15 @@ impl GuardView {
                     && !used.contains(&all[candidate.index].entity)
             })
             .filter(|candidate| {
-                self.basic
-                    || !self.enemy.breaks_guard(
-                        &all[candidate.index],
-                        threat.tile,
-                        &threat.attackers,
-                        all,
-                        map,
-                        registry,
-                        chart,
-                    )
+                !self.enemy.breaks_guard(
+                    &all[candidate.index],
+                    threat.tile,
+                    &threat.attackers,
+                    all,
+                    map,
+                    registry,
+                    chart,
+                )
             })
             .filter_map(|candidate| {
                 let piece = &all[candidate.index];
@@ -822,10 +790,9 @@ impl GuardView {
                     map,
                     registry,
                     chart,
-                )
-                .filter(|(value, _)| self.fights || *value > 0);
+                );
                 // ほかのマスからしか撃てない部隊は守り役にせず、通常の戦術で戦わせる。
-                if self.fights && candidate.can_strike && from_tile.is_none() {
+                if candidate.can_strike && from_tile.is_none() {
                     return None;
                 }
                 let exposure = threat

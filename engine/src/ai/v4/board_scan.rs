@@ -774,8 +774,7 @@ impl BoardScan {
             && let Some(island) = home_island
             && let Some(fronts) = capital_route_front_properties(world, player_id, island)
         {
-            let route_properties =
-                route_targets(fronts, enemy_capital, keep_capital_target_enabled());
+            let route_properties = route_targets(fronts, enemy_capital);
             let unit_targets = squad_unit_targets(world, player_id);
             campaign_objectives = split_route_front_objectives(
                 &map,
@@ -915,12 +914,7 @@ impl BoardScan {
                     &enemy_units,
                     &own_positions,
                     funds.saturating_add(my_income.saturating_mul(budget_turns)),
-                    // 敵の見込み生産を比較に入れるかは実験中（OPENWARS_ROUTE_ENEMY_BUDGET）。
-                    if std::env::var_os("OPENWARS_ROUTE_ENEMY_BUDGET").is_some() {
-                        enemy_income.saturating_mul(budget_turns)
-                    } else {
-                        0
-                    },
+                    0,
                 );
             }
         }
@@ -1090,21 +1084,14 @@ pub(crate) struct CapitalAssaultGeography {
     pub enemy_capital_pos: Option<GridPosition>,
 }
 
-/// 途中の拠点を取り切った進軍路を、敵首都を目標にして残すか。`OPENWARS_ROUTE_KEEP_CAPITAL=0`
-/// で残さない（従来の動作）。
-fn keep_capital_target_enabled() -> bool {
-    std::env::var("OPENWARS_ROUTE_KEEP_CAPITAL").map_or(true, |value| value != "0")
-}
-
 /// 各進軍路の目標にする前線拠点。敵首都は首都作戦が担うので除く。
 ///
-/// 進軍路の最終目標は敵首都なので、`keep_capital` なら途中の拠点を取り切った進軍路も消さず、
+/// 進軍路の最終目標は敵首都なので、途中の拠点を取り切った進軍路も消さず、
 /// 敵首都を目標に残す。消すと進軍路が一本になって主戦場の比較が無くなり、取り切った進軍路の
 /// 部隊が目標を失う（map_20 では西の拠点を取った直後に主戦場が消え、生産が北東へ流れた）。
 fn route_targets(
     fronts: Vec<Vec<GridPosition>>,
     enemy_capital: Option<GridPosition>,
-    keep_capital: bool,
 ) -> Vec<Vec<GridPosition>> {
     fronts
         .into_iter()
@@ -1114,7 +1101,7 @@ fn route_targets(
                 .filter(|position| Some(*position) != enemy_capital)
                 .collect::<Vec<_>>();
             match enemy_capital {
-                Some(capital) if keep_capital && remaining.is_empty() => vec![capital],
+                Some(capital) if remaining.is_empty() => vec![capital],
                 _ => remaining,
             }
         })

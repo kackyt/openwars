@@ -379,13 +379,8 @@ fn with_ferry<R>(
     let mut terrain_cache = world
         .remove_resource::<foot_plan::FerryTerrainCostCache>()
         .unwrap_or_default();
-    // 前衛の足元を行き先にする運搬（既定は無効）の、敵の首都までのコストと持ち越した行き先。
-    let foot_plan = foot_plan::foot_plan_enabled(world);
-    let capital_costs = if foot_plan {
-        foot_plan::capital_costs_cached(&mut terrain_cache, &board)
-    } else {
-        std::sync::Arc::default()
-    };
+    // 前衛の足元を行き先にする運搬の、敵の首都までのコストと持ち越した行き先。
+    let capital_costs = foot_plan::capital_costs_cached(&mut terrain_cache, &board);
     let foot_plans = world
         .get_resource::<FerryFootPlans>()
         .and_then(|plans| plans.plans.get(&player_id).cloned())
@@ -426,20 +421,15 @@ fn with_ferry<R>(
         moved: &moved,
         cargo_of: &cargo_of,
         skip,
-        routes: &routes,
-        guards: &guards,
         committed_resupply: &committed_resupply,
         capital_costs: &capital_costs,
         foot_plans: RefCell::new(foot_plans),
         route_anchor: std::cell::Cell::new(route_anchor),
         band_costs: OnceCell::new(),
-        route_band: foot_plan::route_band_enabled(),
         defend_points,
-        defense_guns: foot_plan::defense_guns_enabled(),
         deferred: RefCell::new(HashSet::default()),
         reserved_sites: RefCell::new(HashSet::default()),
         final_pass,
-        foot_plan,
         front: OnceCell::new(),
         intercept: RefCell::new(HashMap::default()),
         terrain_cache: RefCell::new(terrain_cache),
@@ -455,7 +445,7 @@ fn with_ferry<R>(
         ..
     } = ferry;
     world.insert_resource(terrain_cache.into_inner());
-    if persist && foot_plan {
+    if persist {
         let mut stored = world.get_resource_or_insert_with(FerryFootPlans::default);
         stored.plans.insert(player_id, foot_plans.into_inner());
         if let Some(anchor) = route_anchor.get() {
@@ -908,10 +898,6 @@ struct ArtilleryFerry<'a> {
     /// 輸送部隊から、載せている部隊へ。
     cargo_of: &'a HashMap<Entity, Entity>,
     skip: &'a HashSet<Entity>,
-    /// 砲台から、割り当てた攻めの進軍路の要衝へ（[`update_gun_routes`]）。
-    routes: &'a HashMap<Entity, GridPosition>,
-    /// 攻めに割り当てていない砲台から、守り場所へ（[`guard_posts`]）。
-    guards: &'a HashMap<Entity, GridPosition>,
     /// 直近の野戦補給割当（輸送車 → 補給対象）。
     committed_resupply: &'a HashMap<Entity, Entity>,
     /// 敵の首都から各マスへの輸送車の移動コスト（前衛の足元を行き先にする運搬のときだけ）。
@@ -923,20 +909,14 @@ struct ArtilleryFerry<'a> {
     route_anchor: std::cell::Cell<Option<Cell>>,
     /// 方面の起点から各マスへの輸送車の移動コスト（部隊は無視。要るときに 1 回だけ求める）。
     band_costs: OnceCell<std::sync::Arc<HashMap<Cell, u32>>>,
-    /// 方面の帯で前衛と行き先を絞るか（`OPENWARS_FERRY_ROUTE_BAND`、既定は有効）。
-    route_band: bool,
     /// 進軍路の配分案の守りの要衝。
     defend_points: Vec<GridPosition>,
-    /// 守りの要衝を射程に収めて据わった砲台を、守りに残すか（`OPENWARS_FERRY_DEFENSE_GUNS`、既定は有効）。
-    defense_guns: bool,
     /// この呼び出しで判断を保留した輸送車（前衛が行き先を空けるのを待つ）。
     deferred: RefCell<HashSet<Entity>>,
     /// この呼び出しで砲台の置き場として予約したマス（立っている味方を先にどかす）。
     reserved_sites: RefCell<HashSet<Cell>>,
     /// 手番の終わりの1回（保留しない）。
     final_pass: bool,
-    /// 前衛の足元を行き先にする運搬を使うか。
-    foot_plan: bool,
     /// 前衛のマス（受け持ちの範囲の判定で使う。判断ごとに 1 回だけ求める）。
     front: OnceCell<Vec<Cell>>,
     /// 前線ができる前の受け持ち（輸送車ごとの迎え撃つ要衝。判断ごとに 1 回だけ求める）。
@@ -1373,8 +1353,7 @@ impl ArtilleryFerry<'_> {
     /// 射程に敵が居る砲台は範囲の外でもその場で撃つ（前線は手番の途中でも動くので、撃てるのに
     /// 乗せて運び去らない）。
     fn leaves_zone(&self, gun: &BoardUnit) -> bool {
-        self.out_of_zone(gun)
-            && !(self.foot_plan && self.best_shot(gun, Self::cell(gun.position)).is_some())
+        self.out_of_zone(gun) && self.best_shot(gun, Self::cell(gun.position)).is_none()
     }
 
     /// 砲台をそのマスへ降ろしても、後で隣の輸送車へ乗り直せるか（隣に砲台の通れるマスがある）。
@@ -1878,10 +1857,8 @@ impl ArtilleryFerry<'_> {
     }
 
     fn deliver_one(&self, carrier: &BoardUnit, gun: &BoardUnit) -> Option<AiCommand> {
-        // 前衛の足元を行き先にする運搬（既定は無効）。前衛が居ないなどで判断しないときは従来の運び方。
-        if self.foot_plan
-            && let Some(decision) = self.deliver_by_foot_plan(carrier, gun)
-        {
+        // 前衛の足元を行き先にする運搬。前衛が居ないなどで判断しないときは従来の運び方。
+        if let Some(decision) = self.deliver_by_foot_plan(carrier, gun) {
             return decision;
         }
         let current = Self::cell(carrier.position);
@@ -2240,11 +2217,10 @@ impl ArtilleryFerry<'_> {
         // 受け持ちの無い砲台は、従来は常に運ぶ（配分案が無い）。前衛の足元の運搬では敵が居ないときなので、
         // 撃てる陣地が無ければ運ばない。
         let Some(post) = self.post(gun) else {
-            return !self.foot_plan
-                || self
-                    .sites(gun, current, FAR_SITE_SEARCH_TURNS)
-                    .iter()
-                    .any(|(cell, ..)| *cell != current);
+            return self
+                .sites(gun, current, FAR_SITE_SEARCH_TURNS)
+                .iter()
+                .any(|(cell, ..)| *cell != current);
         };
         // 4手番以内に今すぐ敵を撃てる陣地があるなら運ぶ。
         if self

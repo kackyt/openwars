@@ -79,18 +79,9 @@ pub(crate) fn decide_naval_action(
         .and_then(|plans| plans.0.get(&player_id))
         .map(|plan| plan.stops.clone())
         .unwrap_or_default();
-    // 揚陸後は、橋頭堡を起点にした首都攻略の支援地点（橋頭堡・前線拠点・敵優勢のNode）も
-    // 砲撃で支援する。上陸部隊が戦っている・前進する先の守りを先に削る。
-    let operation_anchors =
-        crate::ai::v4::capital_route::beachhead_support_anchors(world, player_id);
-    // 揚陸作戦（浜の守りの排除）か上陸後の作戦があれば、撃てない戦艦をその支援位置へ集める。
-    let supports_landing = !operation_anchors.is_empty() || !beach.is_empty();
+    // 揚陸作戦（浜の守りの排除）があれば、撃てない戦艦をその支援位置へ集める。
+    let supports_landing = !beach.is_empty();
     let mut beach = beach;
-    beach.extend(
-        operation_anchors
-            .into_iter()
-            .map(|anchor| (anchor.x, anchor.y)),
-    );
     beach.sort_unstable();
     beach.dedup();
     let mut naval = NavalBoard::new(&board, &chart, &occupancy, player_id, cargo_costs);
@@ -486,7 +477,7 @@ impl<'a> NavalBoard<'a> {
             self.escort_cells()
         } else if !self.front.is_empty() {
             self.front_support_cells(&rearmed)
-        } else if self.supports_landing || super::sealift::assault_tuning().battleship_support {
+        } else if self.supports_landing {
             self.beach_support_cells(&rearmed)
         } else {
             HashSet::default()

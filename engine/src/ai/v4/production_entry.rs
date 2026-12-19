@@ -213,11 +213,7 @@ fn remember_route_posture(
 /// 生産を固定した側（調査用）の手番の終わりに、進軍路の配分案だけを生産の判断と同じ走査で
 /// 求めて記録する。生産の判断を飛ばすと配分案が作られず、部隊（進軍路作戦・占領先）と砲台
 /// （攻め・守りの割り当て）が方面を持たなくなるため。購入は変えない。
-/// `OPENWARS_FORCED_ROUTE_POSTURE=0` で無効（固定した側は配分案を持たない、従来の評価条件）。
 pub fn refresh_route_posture_for_forced_production(world: &mut World, player_id: PlayerId) {
-    if std::env::var("OPENWARS_FORCED_ROUTE_POSTURE").is_ok_and(|value| value == "0") {
-        return;
-    }
     if !crate::ai::resolve_player_ai_version(world, player_id).uses_operation_driven_production() {
         return;
     }

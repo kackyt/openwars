@@ -1,4 +1,4 @@
-//! 前衛の足元を行き先にする砲台の運搬（`OPENWARS_FERRY_FOOT_PLAN=1` で有効。既定は無効）。
+//! 前衛の足元を行き先にする砲台の運搬。
 //!
 //! 人間ログ（map_20）の砲台の運び方を、ユーザーの判断基準から組み立てたもの
 //! （`scripts/artillery_destination/rollout_criteria.py` の 1 段目の試験で 15 回中 14 回、
@@ -134,18 +134,6 @@ const SECTOR_DISTANCE: u32 = 5;
 /// 方面の帯の幅: 方面の起点（最初に選んだ迎え撃つ要衝）から敵の首都への道に対する迂回の上限
 /// （輸送車の移動コスト）。`rollout_oracle.py` の `ROUTE_DETOUR` と同じ値（1 段目の試験で 15 回中 14 回）。
 const ROUTE_BAND_DETOUR: u32 = 3;
-
-/// 前衛の足元を行き先にする運搬の切り替え（入れれば環境変数より優先する。テスト用）。
-#[derive(Resource, Clone, Copy)]
-pub(crate) struct FerryFootPlanSwitch(pub bool);
-
-/// 前衛の足元を行き先にする運搬を使うか（`OPENWARS_FERRY_FOOT_PLAN`、既定は無効）。
-pub(super) fn foot_plan_enabled(world: &World) -> bool {
-    world.get_resource::<FerryFootPlanSwitch>().map_or_else(
-        || std::env::var("OPENWARS_FERRY_FOOT_PLAN").is_ok_and(|value| value != "0"),
-        |switch| switch.0,
-    )
-}
 
 /// 輸送車ごとに決めた行き先（手番をまたいで持ち続ける）。
 #[derive(Resource, Default)]
@@ -363,9 +351,6 @@ impl ArtilleryFerry<'_> {
     /// [`ROUTE_BAND_DETOUR`] 以内。起点がまだ無い（迎え撃つ要衝を選んでいない）・コストが求まらないときは
     /// 絞らない。
     pub(super) fn in_route_band(&self, cell: Cell) -> bool {
-        if !self.route_band {
-            return true;
-        }
         let Some(anchor) = self.route_anchor.get() else {
             return true;
         };
@@ -1821,15 +1806,4 @@ impl ArtilleryFerry<'_> {
             cargo_entity: gun.entity,
         }
     }
-}
-
-/// 方面の帯で前衛と行き先を絞るか（`OPENWARS_FERRY_ROUTE_BAND`、既定は有効。"0" で無効）。
-pub(super) fn route_band_enabled() -> bool {
-    std::env::var("OPENWARS_FERRY_ROUTE_BAND").map_or(true, |value| value != "0")
-}
-
-/// 守りの要衝を射程に収めて据わった砲台を守りに残すか（`OPENWARS_FERRY_DEFENSE_GUNS`、既定は有効。
-/// "0" で無効）。
-pub(super) fn defense_guns_enabled() -> bool {
-    std::env::var("OPENWARS_FERRY_DEFENSE_GUNS").map_or(true, |value| value != "0")
 }

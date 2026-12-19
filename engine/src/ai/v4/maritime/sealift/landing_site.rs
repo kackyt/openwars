@@ -53,8 +53,6 @@ pub(crate) struct LandingSite {
     pub(crate) stops: Vec<Cell>,
     /// 停泊セルから降ろせる陸塊上のセル。
     pub(crate) drop_cells: Vec<GridPosition>,
-    /// 首都攻略DAGの起点（降車セルのうち敵首都へ最も近いセル）。
-    pub(crate) origin: Option<GridPosition>,
     /// 敵に塞がれていない停泊セルの数。
     pub(crate) free_stops: usize,
     /// 敵に塞がれていない降車セルの数。
@@ -381,7 +379,6 @@ impl SealiftContext {
                 LandingSite {
                     stops,
                     drop_cells,
-                    origin,
                     free_stops,
                     free_drop_cells,
                     counterattack,
@@ -513,7 +510,6 @@ mod tests {
         // 首都までの道のりは長いが、反撃を受けない西の浜を選ぶ。
         assert!(west.route_steps > east.route_steps);
         assert!(west.score() > east.score(), "west={west:?} east={east:?}");
-        assert_eq!(west.origin, Some(GridPosition { x: 2, y: 0 }));
     }
 
     #[test]

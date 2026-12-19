@@ -193,6 +193,7 @@ fn only_one_truck_is_sent_for_one_distant_gun() {
     let spare = spawn(&mut world, 1, UnitType::SupplyTruck, 2, 0);
     let assigned = spawn(&mut world, 1, UnitType::SupplyTruck, 3, 0);
     spawn(&mut world, 1, UnitType::Artillery, 14, 0);
+    spawn(&mut world, 2, UnitType::HeavySpGun, 1, 0);
     let (entity, command) = decide(&mut world).unwrap();
     assert_eq!(entity, assigned);
     let AiCommand::Wait { target_pos } = command else {
@@ -616,7 +617,12 @@ fn carried_gun_heads_for_the_site_on_its_own_front_rather_than_a_distant_city() 
 
 #[test]
 fn second_truck_next_to_an_engaged_gun_fetches_an_idle_gun() {
-    let mut world = line_world();
+    let mut world = naval_world(&["H..............H", "................"]);
+    property(&mut world, 2, 0, 0);
+    property(&mut world, 1, 15, 0);
+    let mut chart = DamageChart::new();
+    chart.insert_damage(UnitType::Artillery, UnitType::Infantry, 88);
+    world.insert_resource(chart);
     // 交戦中の砲台(x=8)の両隣に輸送車が2両(x=7, x=9)。補給は1両で足りるので、もう1両は
     // 後方の撃てない砲台(x=14)を迎えに行く。
     let gun = spawn(&mut world, 1, UnitType::Artillery, 8, 0);
@@ -624,7 +630,7 @@ fn second_truck_next_to_an_engaged_gun_fetches_an_idle_gun() {
     spawn(&mut world, 1, UnitType::SupplyTruck, 7, 0);
     let second = spawn(&mut world, 1, UnitType::SupplyTruck, 9, 0);
     spawn(&mut world, 1, UnitType::Artillery, 14, 0);
-    spawn(&mut world, 2, UnitType::HeavySpGun, 2, 0);
+    spawn(&mut world, 2, UnitType::Infantry, 2, 0);
 
     let (entity, command) = decide(&mut world).unwrap();
     assert_eq!(entity, second);
@@ -674,38 +680,6 @@ fn set_previous_guns(world: &mut World, seen: &[Entity]) {
         },
     );
     world.insert_resource(memory);
-}
-
-#[test]
-fn gun_away_from_its_attack_route_boards_even_with_a_target_in_range() {
-    let mut world = naval_world(&["H.............................H"]);
-    property(&mut world, 2, 0, 0);
-    property(&mut world, 1, 30, 0);
-    let mut chart = DamageChart::new();
-    chart.insert_damage(UnitType::Artillery, UnitType::HeavySpGun, 88);
-    world.insert_resource(chart);
-    // 攻めの進軍路の要衝は x=3、守りの進軍路の要衝は x=29。新しく作った砲台(x=16)は
-    // 攻めの進軍路へ割り当てられ、目の前の重自走砲(x=21)を撃てても、積んで攻めの側へ運ぶ。
-    set_route_posture(
-        &mut world,
-        GridPosition { x: 3, y: 0 },
-        GridPosition { x: 29, y: 0 },
-    );
-    set_previous_guns(&mut world, &[]);
-    let gun = spawn(&mut world, 1, UnitType::Artillery, 16, 0);
-    let truck = spawn(&mut world, 1, UnitType::SupplyTruck, 15, 0);
-    spawn(&mut world, 2, UnitType::HeavySpGun, 21, 0);
-    spawn(&mut world, 2, UnitType::HeavySpGun, 0, 0);
-
-    let (entity, command) = decide(&mut world).unwrap();
-    assert_eq!(entity, gun);
-    assert!(
-        matches!(
-            command,
-            AiCommand::Load { transport_entity, .. } if transport_entity == truck
-        ),
-        "攻めの進軍路へ運ぶために輸送車へ乗るはず: {command:?}"
-    );
 }
 
 #[test]
@@ -840,37 +814,6 @@ fn gun_assigned_to_a_route_that_turned_defensive_keeps_its_post() {
 }
 
 #[test]
-fn defending_gun_beyond_range_of_its_post_returns() {
-    let mut world = naval_world(&["H.............................H"]);
-    property(&mut world, 2, 0, 0);
-    property(&mut world, 1, 30, 0);
-    let mut chart = DamageChart::new();
-    chart.insert_damage(UnitType::Artillery, UnitType::HeavySpGun, 88);
-    world.insert_resource(chart);
-    // 守りの要衝(x=25)から射程(6)より前(x=17)へ出た守りの砲台は、撃てる敵(x=12)が居ても
-    // 追わずに積んで守り場所へ戻す。
-    set_route_posture(
-        &mut world,
-        GridPosition { x: 3, y: 0 },
-        GridPosition { x: 25, y: 0 },
-    );
-    let gun = spawn(&mut world, 1, UnitType::Artillery, 17, 0);
-    let truck = spawn(&mut world, 1, UnitType::SupplyTruck, 18, 0);
-    spawn(&mut world, 2, UnitType::HeavySpGun, 12, 0);
-    set_previous_guns(&mut world, &[gun]);
-
-    let (entity, command) = decide(&mut world).unwrap();
-    assert_eq!(entity, gun);
-    assert!(
-        matches!(
-            command,
-            AiCommand::Load { transport_entity, .. } if transport_entity == truck
-        ),
-        "守り場所へ戻るために輸送車へ乗るはず: {command:?}"
-    );
-}
-
-#[test]
 fn truck_does_not_drop_the_gun_on_an_own_factory() {
     let mut world = line_world();
     // x=8 は自軍の工場（x=9 の自軍の首都から生産範囲の内側）。重自走砲(x=2)を射程の端から撃てる
@@ -992,11 +935,13 @@ fn loaded_truck_unable_to_drop_or_move_holds_position() {
     chart.insert_damage(UnitType::TankZ, UnitType::Artillery, 120);
     world.insert_resource(chart);
     // 自軍首都の隣(x=4)に積載済み輸送車が居て、x=1..=3 は敵の重戦車(x=0, 移動力5)の脅威で即死し、
-    // 後ろ(x=5)は施設、x=3 には味方が居て降車も安全な前進もできない状況では、
+    // 後ろ(x=5)は行動済みの味方が塞ぎ、x=3 にも味方が居て降車も安全な前進もできない状況では、
     // None で通常戦術へ逃がさず現在地に留める。
     let truck = spawn(&mut world, 1, UnitType::SupplyTruck, 4, 0);
     load(&mut world, truck, UnitType::Artillery, 1);
     spawn(&mut world, 1, UnitType::Infantry, 3, 0);
+    let rear_guard = spawn(&mut world, 1, UnitType::Infantry, 5, 0);
+    world.get_mut::<ActionCompleted>(rear_guard).unwrap().0 = true;
     spawn(&mut world, 2, UnitType::TankZ, 0, 0);
 
     let (entity, command) = decide(&mut world).unwrap();
@@ -1168,9 +1113,13 @@ fn low_fuel_carrier_does_not_detour_to_lethal_city() {
 #[test]
 fn unreachable_truck_on_another_island_does_not_steal_meet_role() {
     let mut world = naval_world(&["..~~............"]);
+    let mut chart = DamageChart::new();
+    chart.insert_damage(UnitType::Artillery, UnitType::HeavySpGun, 88);
+    world.insert_resource(chart);
     let island_truck = spawn(&mut world, 1, UnitType::SupplyTruck, 1, 0);
     spawn(&mut world, 1, UnitType::Artillery, 6, 0);
     let same_land_truck = spawn(&mut world, 1, UnitType::SupplyTruck, 14, 0);
+    spawn(&mut world, 2, UnitType::HeavySpGun, 15, 0);
 
     let roles = carrier_roles(&mut world, PlayerId(1), &HashSet::default());
     assert_eq!(roles.get(&island_truck), None);
@@ -1429,7 +1378,6 @@ fn loaded_truck_passes_a_weak_straggler_to_head_for_the_screened_front() {
 /// 敵の戦車 (2,1) の 2 マス手前 (4,1) に自軍の戦車（前衛）、砲台を積んだ輸送車は (8,1)。
 fn foot_plan_world() -> (World, Entity, Entity, Entity) {
     let mut world = naval_world(&["...............", "H.............H", "..............."]);
-    world.insert_resource(foot_plan::FerryFootPlanSwitch(true));
     property(&mut world, 2, 0, 1);
     property(&mut world, 1, 14, 1);
     spawn(&mut world, 2, UnitType::Tank, 2, 1);
@@ -1522,7 +1470,6 @@ fn foot_plan_drops_at_once_when_the_vanguard_has_already_acted() {
 #[test]
 fn foot_plan_ignores_infantry_on_a_mountain_as_a_front() {
     let mut world = naval_world(&["...............", "H.^...........H", "..............."]);
-    world.insert_resource(foot_plan::FerryFootPlanSwitch(true));
     property(&mut world, 2, 0, 1);
     property(&mut world, 1, 14, 1);
     // 山の上の歩兵だけでは前線にならない（前衛が居ない）ので、従来の運び方で判断する。
@@ -1561,7 +1508,6 @@ fn foot_plan_follows_the_nearest_vanguard_when_the_front_runs_ahead() {
         "H..................H",
         "....................",
     ]);
-    world.insert_resource(foot_plan::FerryFootPlanSwitch(true));
     property(&mut world, 2, 0, 1);
     property(&mut world, 1, 19, 1);
     spawn(&mut world, 2, UnitType::Tank, 2, 1);
@@ -1579,7 +1525,6 @@ fn foot_plan_follows_the_nearest_vanguard_when_the_front_runs_ahead() {
 #[test]
 fn foot_plan_keeps_the_gun_loaded_when_the_front_has_no_room() {
     let mut world = naval_world(&["H..................H"]);
-    world.insert_resource(foot_plan::FerryFootPlanSwitch(true));
     property(&mut world, 2, 0, 0);
     property(&mut world, 1, 19, 0);
     spawn(&mut world, 2, UnitType::Tank, 2, 0);
@@ -1643,7 +1588,6 @@ fn foot_plan_abandons_a_plan_next_to_a_front_enemy() {
 #[test]
 fn foot_plan_approaches_the_vanguard_loaded_when_the_front_has_no_site() {
     let mut world = naval_world(&["H..................H"]);
-    world.insert_resource(foot_plan::FerryFootPlanSwitch(true));
     property(&mut world, 2, 0, 0);
     property(&mut world, 1, 19, 0);
     spawn(&mut world, 2, UnitType::Tank, 2, 0);
@@ -1672,7 +1616,6 @@ fn foot_plan_approaches_as_close_as_the_truck_can_reach() {
         "H.^^^..............H",
         "...^................",
     ]);
-    world.insert_resource(foot_plan::FerryFootPlanSwitch(true));
     property(&mut world, 2, 0, 1);
     property(&mut world, 1, 19, 1);
     spawn(&mut world, 2, UnitType::Tank, 1, 1);
@@ -1706,7 +1649,6 @@ fn foot_plan_truck_steps_closer_even_when_only_one_cell_closer_is_open() {
         "H.^^^..............H",
         "...^................",
     ]);
-    world.insert_resource(foot_plan::FerryFootPlanSwitch(true));
     property(&mut world, 2, 0, 1);
     property(&mut world, 1, 19, 1);
     spawn(&mut world, 2, UnitType::Tank, 1, 1);
@@ -1747,7 +1689,6 @@ fn alongside_world(enemy: UnitType) -> (World, Entity) {
     let mut chart = DamageChart::new();
     chart.insert_damage(UnitType::Artillery, UnitType::HeavySpGun, 88);
     world.insert_resource(chart);
-    world.insert_resource(foot_plan::FerryFootPlanSwitch(true));
     spawn(&mut world, 2, enemy, 1, 0);
     spawn(&mut world, 1, UnitType::Infantry, 3, 0);
     let blocker = spawn(&mut world, 1, UnitType::Artillery, 5, 0);
@@ -1813,7 +1754,6 @@ fn foot_plan_truck_that_cannot_approach_holds_instead_of_following_the_old_rule(
         "H.^^^..............H",
         "...^................",
     ]);
-    world.insert_resource(foot_plan::FerryFootPlanSwitch(true));
     property(&mut world, 2, 0, 1);
     property(&mut world, 1, 19, 1);
     spawn(&mut world, 2, UnitType::Tank, 1, 1);
@@ -1837,7 +1777,6 @@ fn foot_plan_truck_that_cannot_approach_holds_instead_of_following_the_old_rule(
 #[test]
 fn foot_plan_gun_outside_its_route_fires_instead_of_boarding() {
     let mut world = naval_world(&["H.............................H"]);
-    world.insert_resource(foot_plan::FerryFootPlanSwitch(true));
     property(&mut world, 2, 0, 0);
     property(&mut world, 1, 30, 0);
     let mut chart = DamageChart::new();
@@ -1886,7 +1825,6 @@ fn post_and_zone(
 #[test]
 fn foot_plan_post_is_the_front_behind_the_vanguard() {
     let mut world = naval_world(&["...............", "H.............H", "..............."]);
-    world.insert_resource(foot_plan::FerryFootPlanSwitch(true));
     property(&mut world, 2, 0, 1);
     property(&mut world, 1, 14, 1);
     spawn(&mut world, 2, UnitType::Tank, 2, 1);
@@ -1913,7 +1851,6 @@ fn foot_plan_post_of_a_loaded_gun_is_its_carrier_destination() {
 #[test]
 fn foot_plan_gun_left_behind_the_front_boards_to_move_up() {
     let mut world = naval_world(&["...............", "H.............H", "..............."]);
-    world.insert_resource(foot_plan::FerryFootPlanSwitch(true));
     property(&mut world, 2, 0, 1);
     property(&mut world, 1, 14, 1);
     spawn(&mut world, 2, UnitType::Tank, 2, 1);
@@ -1987,7 +1924,6 @@ fn two_road_world() -> (World, Entity) {
         "..~~~~~~~~~~~..",
         "...............",
     ]);
-    world.insert_resource(foot_plan::FerryFootPlanSwitch(true));
     property(&mut world, 2, 0, 2);
     property(&mut world, 1, 14, 2);
     spawn(&mut world, 2, UnitType::Tank, 4, 0);
@@ -2036,7 +1972,6 @@ fn foot_plan_does_not_carry_the_gun_to_a_front_off_its_sector() {
 fn first_intercept_site_becomes_the_sector_anchor() {
     // 前線ができる前（前衛が居ない）に選んだ迎え撃つ要衝を、方面の起点として持ち続ける。
     let mut world = naval_world(&["...............", "H.............H", "..............."]);
-    world.insert_resource(foot_plan::FerryFootPlanSwitch(true));
     property(&mut world, 2, 0, 1);
     property(&mut world, 1, 14, 1);
     spawn(&mut world, 2, UnitType::Tank, 2, 1);
@@ -2077,7 +2012,6 @@ fn defense_gun_world(defend: GridPosition) -> (World, Entity) {
         "..~~~~~~~~~~~..",
         "...............",
     ]);
-    world.insert_resource(foot_plan::FerryFootPlanSwitch(true));
     property(&mut world, 2, 0, 2);
     property(&mut world, 1, 14, 2);
     spawn(&mut world, 2, UnitType::Tank, 2, 4);
@@ -2294,7 +2228,6 @@ fn does_not_drop_gun_onto_bridge_even_when_only_option() {
 #[test]
 fn foot_plan_does_not_drop_gun_onto_bridge() {
     let mut world = line_world();
-    world.insert_resource(foot_plan::FerryFootPlanSwitch(true));
     let mut map = crate::ai::v4::test_support::flat_map(16, 3);
     for x in 0..16 {
         map.set_terrain(x, 0, Terrain::Sea).unwrap();
