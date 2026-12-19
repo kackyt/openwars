@@ -40,14 +40,6 @@ const CARRIER_SLOT_PERCENT: u32 = 50;
 /// 同時に保有する輸送部隊（輸送船・輸送ヘリ）の上限。
 const MAX_SEALIFT_TRANSPORTS: u32 = 6;
 
-/// 調整中の上限（TODO: 調整後に定数へ戻す）。
-fn tuned(key: &str, default: u32) -> u32 {
-    std::env::var(key)
-        .ok()
-        .and_then(|value| value.parse().ok())
-        .unwrap_or(default)
-}
-
 /// 島嶼間輸送の需給。
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct SealiftStatus {
@@ -176,8 +168,7 @@ pub(crate) fn rejects_ground_purchase(
         // 港は戦艦と輸送船で取り合う。輸送船が揃った後も買い足すと戦艦を出せない。
         // 制海権を失っている間は、港の沖の敵の戦艦に沈められるので買わない。
         return MaritimeTheater::observe(&board, player_id).sea_contested()
-            || SealiftStatus::observe(&board, &landmasses, player_id).landers
-                >= tuned("OPENWARS_MAX_LANDERS", MAX_LANDERS);
+            || SealiftStatus::observe(&board, &landmasses, player_id).landers >= MAX_LANDERS;
     }
     let site = GridPosition {
         x: command.target_x,
@@ -210,32 +201,8 @@ pub(crate) fn rejects_ground_purchase(
     if theater.sea_contested() {
         return true;
     }
-    // 揚陸作戦の間は、浜を確保する戦闘部隊を運ぶ分だけ買う。
-    let assault_active = world
-        .get_resource::<super::sealift::AssaultPlans>()
-        .is_some_and(|plans| plans.0.contains_key(&player_id));
-    let heavy_percent = match super::sealift::assault_tuning().heavy_backlog_percent {
-        Some(percent) if assault_active => percent,
-        _ => tuned("OPENWARS_HEAVY_BACKLOG_PERCENT", 100),
-    };
     let stranded = status.stranded_capturers + status.stranded_others;
     let total_cap = (STRANDED_PER_TRANSPORT_SLOT * status.capturer_slots).max(MIN_STRANDED_BACKLOG);
-    if tuned("OPENWARS_ASSAULT_SPLIT", 0) != 0 {
-        // 待機させる地上部隊は合計で輸送部隊の積載枠まで。揚陸作戦の間は、積載枠を
-        // 戦闘部隊と占領役へ決まった割合で分ける（歩兵だけで本拠島を埋めない）。
-        let heavy_cap = (status.heavy_slots * heavy_percent / 100).max(MIN_STRANDED_BACKLOG / 2);
-        if stranded >= total_cap {
-            return true;
-        }
-        return if stats.can_capture {
-            assault_active
-                && heavy_percent > 0
-                && !theater.own_ports.is_empty()
-                && status.stranded_capturers >= total_cap.saturating_sub(heavy_cap)
-        } else {
-            theater.own_ports.is_empty() || status.stranded_others >= heavy_cap
-        };
-    }
     if stats.can_capture {
         // 揚陸作戦で戦闘役（戦車）が要る間は、積載枠の半分を戦闘役のために空けておく。
         let combat_needed = super::force_balance::LandingForceBalance::observe(
@@ -255,8 +222,7 @@ pub(crate) fn rejects_ground_purchase(
         // 輸送船を持てない盤面では、占領役以外の地上部隊は本拠島から出られない。
         true
     } else {
-        status.stranded_others
-            >= (status.heavy_slots * heavy_percent / 100).max(MIN_STRANDED_BACKLOG / 2)
+        status.stranded_others >= status.heavy_slots.max(MIN_STRANDED_BACKLOG / 2)
     }
 }
 
@@ -307,7 +273,7 @@ pub(crate) fn decide_supplementary_production(
     let mut wishes = Vec::new();
     // 戦艦が役立つ盤面で資金が大きく余っている場合は、余剰に応じて上限を引き上げる。
     // 使い道の無い資金は戦局に寄与しないため、射程へ捉えられる敵がいる限り艦隊へ回す。
-    let surplus_per_battleship = tuned("OPENWARS_BS_SURPLUS", SURPLUS_PER_EXTRA_BATTLESHIP)
+    let surplus_per_battleship = SURPLUS_PER_EXTRA_BATTLESHIP
         .saturating_mul(cost_of(UnitType::Battleship))
         .max(1);
     // 戦艦は港でしか補給できない。港の数で回せる補給の量を超えて持っても撃てない。
@@ -463,9 +429,7 @@ fn transport_wish(
     theater: &MaritimeTheater,
     surplus_transports: u32,
 ) -> Option<UnitType> {
-    if !status.overseas_demand
-        || status.transports()
-            >= tuned("OPENWARS_MAX_SEALIFT", MAX_SEALIFT_TRANSPORTS) + surplus_transports
+    if !status.overseas_demand || status.transports() >= MAX_SEALIFT_TRANSPORTS + surplus_transports
     {
         return None;
     }

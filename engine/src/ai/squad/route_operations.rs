@@ -12,7 +12,7 @@
 use super::{CampaignResponsibility, MissionType, SquadManager};
 use crate::ai::v4::capital_route::force_demand::RouteOrder;
 use crate::components::{Faction, GridPosition, Health, PlayerId, Property, UnitStats};
-use crate::resources::Map;
+use crate::resources::{Map, Terrain};
 use bevy_ecs::prelude::*;
 
 /// 攻めの作戦で、要衝の周りの敵とみなす距離（移動ターン）。
@@ -754,6 +754,10 @@ fn firing_position(
             } else {
                 2
             };
+            let blocks_corridor = matches!(
+                map.get_terrain(cell.x, cell.y),
+                Some(Terrain::Road | Terrain::Bridge)
+            );
             (
                 class,
                 std::cmp::Reverse(target_value),
@@ -763,6 +767,8 @@ fn firing_position(
                 } else {
                     0
                 },
+                // 狭路の道路・橋上に間接ユニットが居座って後続の戦車等を塞がないよう、同条件なら脇のマスを優先する。
+                blocks_corridor,
                 !own_properties.contains(cell),
                 std::cmp::Reverse(threat(*cell).unwrap_or(u32::MAX)),
                 map.distance(cell.x, cell.y, at.x, at.y),
@@ -934,5 +940,97 @@ mod tests {
         assert_eq!(plan.members[0], vec![unit]);
         assert!(plan.members[1].is_empty());
         assert!(plan.free.is_empty());
+    }
+
+    #[test]
+    fn firing_position_avoids_road_and_bridge_when_offroad_tile_can_fire() {
+        let mut world = World::new();
+        let registry = crate::resources::master_data::MasterDataRegistry::load().unwrap();
+        world.insert_resource(registry);
+
+        let mut map = Map::new(
+            10,
+            4,
+            Terrain::Plains,
+            crate::resources::GridTopology::Square,
+        );
+        // y=1 を道路・橋の狭路にし、y=2 を平地にする。
+        for x in 0..10 {
+            map.set_terrain(
+                x,
+                1,
+                if x == 4 {
+                    Terrain::Bridge
+                } else {
+                    Terrain::Road
+                },
+            )
+            .unwrap();
+        }
+
+        let player = PlayerId(1);
+        let enemy = PlayerId(2);
+        let mut gun_stats = UnitStats::mock();
+        gun_stats.movement_type = crate::resources::MovementType::Tank;
+        gun_stats.min_range = 2;
+        gun_stats.max_range = 5;
+        gun_stats.cost = 12_000;
+
+        let mut tank_stats = UnitStats::mock();
+        tank_stats.movement_type = crate::resources::MovementType::Tank;
+        tank_stats.max_movement = 6;
+        tank_stats.cost = 7_000;
+
+        let gun = world
+            .spawn((
+                Faction(player),
+                GridPosition { x: 2, y: 1 },
+                Health {
+                    current: 100,
+                    max: 100,
+                },
+                gun_stats,
+            ))
+            .id();
+        // 前面を支える味方戦車を敵の手前に配置し、周囲の射撃候補マスを安全にする。
+        world.spawn((
+            Faction(player),
+            GridPosition { x: 6, y: 1 },
+            Health {
+                current: 100,
+                max: 100,
+            },
+            tank_stats.clone(),
+        ));
+        let enemy_pos = GridPosition { x: 7, y: 1 };
+        world.spawn((
+            Faction(enemy),
+            enemy_pos,
+            Health {
+                current: 100,
+                max: 100,
+            },
+            tank_stats,
+        ));
+
+        let chosen = firing_position(
+            &world,
+            &map,
+            player,
+            &[(enemy_pos, 6)],
+            gun,
+            enemy_pos,
+            GridPosition { x: 6, y: 1 },
+            &crate::collections::HashSet::default(),
+        )
+        .expect("安全な射撃陣地が見つかる");
+
+        assert!(
+            !matches!(
+                map.get_terrain(chosen.x, chosen.y),
+                Some(Terrain::Road | Terrain::Bridge)
+            ),
+            "同条件で射撃できるなら道路・橋以外のマスを優先すべき (chosen={chosen:?})"
+        );
     }
 }

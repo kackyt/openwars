@@ -41,10 +41,13 @@ mod assault_tests;
 mod capture_blockade_tests;
 #[cfg(test)]
 mod detour_tests;
+mod indirect_diag;
 #[cfg(test)]
 mod probe_tests;
 #[cfg(test)]
 mod reference_point_tests;
+#[cfg(test)]
+mod sweep_tests;
 #[cfg(test)]
 mod terrain_tests;
 
@@ -59,6 +62,7 @@ pub(crate) fn decide_action(
     if movable_units.is_empty() {
         return None;
     }
+    indirect_diag::begin();
     let squads = SquadRoles::from_manager(
         world
             .get_resource::<SquadManager>()
@@ -80,6 +84,9 @@ pub(crate) fn decide_action(
     // 前衛と間接火力で同じ突破対象を共有する。命令を適用するたびに選び直す。
     let assault_target = assault_objective
         .and_then(|objective| assault_support::select_target(world, &board, objective));
+    // 掃討の局面か（V4）。
+    let sweeping =
+        executes_capture && crate::ai::v4::capital_route::force_demand::sweeping(world, player_id);
     let mut probe_call = ProbeCall::start(world, player_id);
     let best = with_turn_distances(world, &board, |world, distances| {
         let mut best = BestUnitAction::default();
@@ -116,6 +123,10 @@ pub(crate) fn decide_action(
                 distances,
             );
             unit.assault_target = assault_target.map(|(target, _)| target);
+            // 掃討の局面では、攻めの任務の部隊は敵の砲の射程の手前で止まらない。
+            if sweeping && board.squads.mission(entity) == Some(&MissionType::Attack) {
+                unit.accepts_exposure = true;
+            }
             if unit.assault_objective.is_some()
                 && unit.state.stats.min_range > 1
                 && let Some((_, position)) = assault_target
@@ -174,6 +185,21 @@ pub(crate) fn decide_action(
     if let (Some(call), Some((rank, entity, command))) = (probe_call, best.evaluated_choice()) {
         call.finish(world, entity, command, rank);
     }
+    indirect_diag::report(world, best.evaluated_choice());
+    if crate::ai::runtime::action_log::enabled()
+        && let Some(((priority, score), entity, _)) = best.evaluated_choice()
+    {
+        // 診断: 選んだ手の優先度・score・任務・分隊の目標を、発行時の行動ログに添える
+        crate::ai::runtime::action_log::note_tactics_choice(
+            entity,
+            serde_json::json!({
+                "priority": format!("{priority:?}"),
+                "score": score,
+                "mission": format!("{:?}", board.squads.mission(entity)),
+                "squad_target": board.squads.target(entity).map(|target| [target.x, target.y]),
+            }),
+        );
+    }
     if std::env::var_os("OPENWARS_PRIORITY_DIAG").is_some()
         && let Some((rank, entity, command)) = best.evaluated_choice()
     {
@@ -231,6 +257,8 @@ struct UnitTactics {
     assault_objective: Option<GridPosition>,
     /// 前衛と間接火力が共有する突破対象。
     assault_target: Option<Entity>,
+    /// 敵の間接攻撃の射程へ踏み込むことを許すか（攻勢（GO）中、または掃討の局面で攻めの任務）。
+    accepts_exposure: bool,
 }
 
 impl UnitTactics {
@@ -275,6 +303,7 @@ impl UnitTactics {
             is_solo,
             assault_objective,
             assault_target: None,
+            accepts_exposure: assault_objective.is_some(),
         })
     }
 
@@ -337,6 +366,7 @@ fn best_action_for_unit(
     let state = &unit.state;
     let mut best = BestAction::default();
     let mut tiles = unit.candidate_tiles(board);
+    vacate_reserved_gun_sites(world, board, &mut tiles, probe.as_deref_mut());
     if unit.treats_target_as_reference() {
         // 敵の生産口は、占領役の予約より占位（補充の遮断）を優先して候補に残す。
         // 予約で外すと、占領役が着くまで敵が空いた生産口で補充を続ける。
@@ -447,6 +477,30 @@ fn best_action_for_unit(
     best
 }
 
+/// 砲台の輸送車が予約した砲台の置き場（降ろすマスと止まるマス）を移動先から外す（V4）。
+/// 置き場に立っている部隊は、ほかへ動いて置き場を空ける。
+/// 他に行き先が無いときは外さない（その場に残る）。
+fn vacate_reserved_gun_sites(
+    world: &World,
+    board: &TacticalBoard,
+    tiles: &mut std::collections::BTreeSet<(usize, usize)>,
+    mut probe: Option<&mut UnitProbe>,
+) {
+    let reserved = crate::ai::v4::artillery_ferry::reserved_gun_sites(world, board.player_id);
+    if reserved.is_empty() || tiles.iter().all(|tile| reserved.contains(tile)) {
+        return;
+    }
+    for (x, y) in reserved {
+        if tiles.remove(&(x, y))
+            && let Some(trace) = probe.as_deref_mut()
+        {
+            trace.reject("tile_reserved_for_gun_site", GridPosition { x, y }, || {
+                json!({})
+            });
+        }
+    }
+}
+
 /// 非占領unitが、友軍の占領予定の未所有施設を踏んで占領を物理的に塞がないようにする。
 /// 小規模経路の同じ規則（`small_map.rs` の候補生成）と同じ予約判定を使う。
 /// 他に行き先が無い（燃料切れ等）ときは塞いだまま残し、退避済みとは扱わない。
@@ -500,9 +554,20 @@ fn tile_score(
     let defense_bonus = unit_terrain_defense_bonus(board, position, state.stats.movement_type);
     let terrain = defense_bonus as i32 * 10;
     let mut score = terrain;
+    const INDIRECT_CORRIDOR_TILE_PENALTY: i32 = 40;
+    // 間接ユニットが狭路の道路・橋上に留まって後続の直接部隊を塞がないよう、
+    // 同条件なら脇の地形へ退避させる軽微なペナルティを課す。
+    if state.stats.min_range > 1
+        && matches!(
+            board.map.get_terrain(position.x, position.y),
+            Some(crate::resources::Terrain::Road | crate::resources::Terrain::Bridge)
+        )
+    {
+        score -= INDIRECT_CORRIDOR_TILE_PENALTY;
+    }
     let positioning = if board.uses_v3_tactics {
         // 攻勢中の直接攻撃unitは、敵の脅威圏への露出を理由に前進を止めない。
-        let positioning = if unit.assault_objective.is_some() && state.stats.min_range <= 1 {
+        let positioning = if unit.accepts_exposure && state.stats.min_range <= 1 {
             v3_positioning_score_accepting_exposure(board, state, position, defense_bonus)
         } else {
             v3_positioning_score(board, state, position, defense_bonus)
@@ -663,8 +728,17 @@ fn consider_attacks(
     best: &mut BestAction,
     mut probe: Option<&mut UnitProbe>,
 ) {
+    // 診断: 間接部隊がその場から撃つ候補の扱いを記録する（既定では無効）
+    let diag = indirect_diag::enabled() && unit.state.stats.min_range > 1 && tile.is_stationary;
+    let note =
+        |target: Entity, outcome: Result<crate::ai::tactics::scoring::Rank, &str>, damage| {
+            if diag {
+                indirect_diag::record(world, unit.state.entity, target, outcome, damage);
+            }
+        };
     for target in tile.actions.attackable_targets.iter().copied() {
         if !assault_capture::needs_attack(world, board, unit, target) {
+            note(target, Err("needs_attack"), None);
             continue;
         }
         // 攻勢中のunitは作戦の標的に限らず、盤面の敵を攻撃できる。
@@ -676,6 +750,7 @@ fn consider_attacks(
                 target,
             )
         {
+            note(target, Err("campaign_constraint"), None);
             if let Some(trace) = probe.as_deref_mut() {
                 trace.reject(
                     "attack_campaign_constraint",
@@ -692,6 +767,7 @@ fn consider_attacks(
             tile.position,
             &board.damage_chart,
         ) else {
+            note(target, Err("exchange_unavailable"), None);
             if let Some(trace) = probe.as_deref_mut() {
                 trace.reject(
                     "attack_exchange_unavailable",
@@ -702,6 +778,11 @@ fn consider_attacks(
             continue;
         };
         let Some(attack) = assess_attack(world, board, &unit.state, target, &exchange) else {
+            note(
+                target,
+                Err("assessment_rejected"),
+                Some(exchange.expected_damage),
+            );
             if let Some(trace) = probe.as_deref_mut() {
                 trace.reject("attack_assessment_rejected",tile.position,||json!({"target_id":target.to_bits(),"damage":exchange.expected_damage,"counter_damage":exchange.expected_counter_damage}));
             }
@@ -721,12 +802,22 @@ fn consider_attacks(
                 priority
             }
         }) else {
+            note(
+                target,
+                Err("priority_rejected"),
+                Some(exchange.expected_damage),
+            );
             if let Some(trace) = probe.as_deref_mut() {
                 trace.reject("attack_priority_rejected",tile.position,||json!({"target_id":target.to_bits(),"damage":exchange.expected_damage,"counter_damage":exchange.expected_counter_damage,"favorable":exchange.is_favorable_matchup()}));
             }
             continue;
         };
         let attack_score = attack.score;
+        note(
+            target,
+            Ok((priority, tile.base_score + attack_score)),
+            Some(exchange.expected_damage),
+        );
         observe_offer(
             probe.as_deref_mut(),
             unit,
@@ -948,6 +1039,42 @@ fn consider_merges(
                 target_pos: tile.position,
                 target_entity: target,
             },
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::probe_tests::{pos, spawn, world};
+    use super::*;
+    use crate::resources::{Map, Terrain, UnitType};
+
+    #[test]
+    fn indirect_unit_tile_score_prefers_offroad_over_road_or_bridge() {
+        let mut world = world(false);
+        let mut map = world.remove_resource::<Map>().unwrap();
+        map.set_terrain(2, 1, Terrain::Road).unwrap();
+        map.set_terrain(3, 1, Terrain::Bridge).unwrap();
+        world.insert_resource(map);
+
+        let gun = spawn(&mut world, PlayerId(1), UnitType::Rockets, pos(2, 1));
+        let (_, occupancy) =
+            movable_units_and_occupancy(&mut world, PlayerId(1), &HashSet::default(), None);
+        let squads = SquadRoles::from_manager(SquadManager::default());
+        let board = TacticalBoard::observe(&mut world, PlayerId(1), occupancy, squads);
+        let unit = UnitTactics::observe(&world, &board, gun, None).unwrap();
+        // 敵都市(3,2)から同距離(2)の Road(2,1) と Plains(2,3)、および Bridge(3,1) を比べる。
+        let (road_score, bridge_score, plain_score) =
+            with_turn_distances(&mut world, &board, |w, distances| {
+                let (road, _) = tile_score(w, &board, &unit, pos(2, 1), distances, false);
+                let (bridge, _) = tile_score(w, &board, &unit, pos(3, 1), distances, false);
+                let (plain, _) = tile_score(w, &board, &unit, pos(2, 3), distances, false);
+                (road, bridge, plain)
+            });
+
+        assert!(
+            plain_score > road_score && plain_score > bridge_score,
+            "間接ユニットは道路・橋の上より平地を高く評価するべき (plain={plain_score}, road={road_score}, bridge={bridge_score})"
         );
     }
 }

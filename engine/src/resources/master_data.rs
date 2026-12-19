@@ -346,8 +346,9 @@ impl MapData {
     }
 }
 
-#[derive(Resource, Debug, Clone, Default)]
-pub struct MasterDataRegistry {
+/// マスターデータ全体の不変テーブル実体。`MasterDataRegistry` が `Arc` で共有保持する。
+#[derive(Debug, Clone, Default)]
+pub struct MasterDataInner {
     pub landscapes: HashMap<LandscapeId, LandscapeRecord>,
     pub landscapes_by_name: HashMap<String, LandscapeId>,
     pub units: HashMap<UnitName, UnitRecord>,
@@ -361,12 +362,41 @@ pub struct MasterDataRegistry {
     pub rom_scenarios: HashMap<String, RomScenarioRecord>,
 }
 
+/// マスターデータレジストリ。`Arc` で共有しているため `clone()` は O(1) となる。
+#[derive(Resource, Debug, Clone, Default)]
+pub struct MasterDataRegistry(std::sync::Arc<MasterDataInner>);
+
+impl std::ops::Deref for MasterDataRegistry {
+    type Target = MasterDataInner;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for MasterDataRegistry {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        std::sync::Arc::make_mut(&mut self.0)
+    }
+}
+
 impl MasterDataRegistry {
     pub fn new() -> Self {
         Self::default()
     }
 
+    /// 組み込みマスターデータを読み込む（初回以外はプロセス内で共有されたデータを返す）。
     pub fn load() -> Result<Self, MasterDataError> {
+        static CACHED_MASTER_DATA: std::sync::OnceLock<MasterDataRegistry> =
+            std::sync::OnceLock::new();
+        if let Some(cached) = CACHED_MASTER_DATA.get() {
+            return Ok(cached.clone());
+        }
+        let loaded = Self::load_uncached()?;
+        Ok(CACHED_MASTER_DATA.get_or_init(|| loaded).clone())
+    }
+
+    fn load_uncached() -> Result<Self, MasterDataError> {
         let mut registry = Self::default();
 
         // 1. 地形(Landscape)データ読み込み

@@ -48,11 +48,50 @@ struct TransportInfo {
     loadable: Vec<crate::resources::UnitType>,
 }
 
+/// 同一拠点評価内で再利用する移動条件別の到達ターンマップエントリ。
+type PropTurnMapEntry = (
+    (crate::resources::MovementType, u32, u32, PlayerId),
+    std::sync::Arc<HashMap<GridPosition, crate::ai::turn_distance::TurnDistance>>,
+);
+
+/// 同一拠点に対する同じ移動条件の SSSP 結果を小容量ベクタから再利用する。
+#[allow(clippy::too_many_arguments)]
+fn cached_prop_turn_map<'a>(
+    prop_maps: &'a mut Vec<PropTurnMapEntry>,
+    map: &Map,
+    registry: &MasterDataRegistry,
+    unit_positions: &HashMap<(usize, usize), crate::systems::movement::OccupantInfo>,
+    prop_pos: (usize, usize),
+    movement_type: crate::resources::MovementType,
+    max_movement: u32,
+    interaction_max_range: u32,
+    faction: PlayerId,
+    turn_cache: &mut crate::ai::turn_distance::AiTurnCache,
+) -> &'a HashMap<GridPosition, crate::ai::turn_distance::TurnDistance> {
+    let key = (movement_type, max_movement, interaction_max_range, faction);
+    if let Some(pos) = prop_maps.iter().position(|(k, _)| *k == key) {
+        return &prop_maps[pos].1;
+    }
+    let resolved = crate::ai::turn_distance::calculate_all_turn_distances_cached(
+        map,
+        registry,
+        unit_positions,
+        prop_pos,
+        movement_type,
+        max_movement,
+        interaction_max_range,
+        faction,
+        turn_cache,
+    );
+    prop_maps.push((key, resolved));
+    &prop_maps.last().expect("just pushed").1
+}
+
 /// 占領可能ユニット1体が拠点へ到達する最短ターン数。
 /// 徒歩に加え、輸送ユニットを使う場合の区間分解近似
 /// (迎え + 運搬 + 降車1T + 降車後徒歩) を比較して最小を返す。
 #[allow(clippy::too_many_arguments)]
-fn capture_eta(
+fn capture_eta_with_prop_maps(
     map: &Map,
     registry: &MasterDataRegistry,
     unit_positions: &HashMap<(usize, usize), crate::systems::movement::OccupantInfo>,
@@ -60,9 +99,11 @@ fn capture_eta(
     transports: &[TransportInfo],
     prop_pos: (usize, usize),
     turn_cache: &mut crate::ai::turn_distance::AiTurnCache,
+    prop_maps: &mut Vec<PropTurnMapEntry>,
 ) -> Option<u32> {
-    // 徒歩 ETA
-    let inf_map = crate::ai::turn_distance::calculate_all_turn_distances_cached(
+    // 徒歩 ETA（同一拠点・同一移動諸元の部隊間では prop_maps でハッシュ照合自体を省略）
+    let inf_map = cached_prop_turn_map(
+        prop_maps,
         map,
         registry,
         unit_positions,
@@ -100,8 +141,14 @@ fn capture_eta(
         // マンハッタン距離 / 移動力 の近似で済ませる（思考時間 200ms 制約対策）
         let pickup_dist = unit.pos.x.abs_diff(t.pos.x) + unit.pos.y.abs_diff(t.pos.y);
         let pickup_turns = (pickup_dist.saturating_sub(1) as u32).div_ceil(t.max_movement);
+        // 運搬ターン下界 >= 0 より、迎え+積載降車だけで現在の best 以上なら輸送は改善不能。
+        let min_possible_eta = pickup_turns.saturating_add(1).saturating_add(drop_walk);
+        if best.is_some_and(|b| min_possible_eta >= b) {
+            continue;
+        }
         // 運搬: ユニット位置 → 拠点近傍 (drop_range 以内)。拠点起点なのでキャッシュが効く
-        let carry_map = crate::ai::turn_distance::calculate_all_turn_distances_cached(
+        let carry_map = cached_prop_turn_map(
+            prop_maps,
             map,
             registry,
             unit_positions,
@@ -121,6 +168,29 @@ fn capture_eta(
         }
     }
     best
+}
+
+#[cfg(test)]
+fn capture_eta(
+    map: &Map,
+    registry: &MasterDataRegistry,
+    unit_positions: &HashMap<(usize, usize), crate::systems::movement::OccupantInfo>,
+    unit: &CaptureUnitInfo,
+    transports: &[TransportInfo],
+    prop_pos: (usize, usize),
+    turn_cache: &mut crate::ai::turn_distance::AiTurnCache,
+) -> Option<u32> {
+    let mut prop_maps = Vec::new();
+    capture_eta_with_prop_maps(
+        map,
+        registry,
+        unit_positions,
+        unit,
+        transports,
+        prop_pos,
+        turn_cache,
+        &mut prop_maps,
+    )
 }
 
 /// 片陣営の NPV 合計。
@@ -143,6 +213,7 @@ fn side_npv(
     best_etas: &mut HashMap<GridPosition, u32>,
 ) -> i32 {
     let mut total = 0i32;
+    let mut prop_maps = Vec::new();
     for (p_pos, prop) in properties {
         if prop.owner_id == Some(exclude_owner) {
             continue;
@@ -151,9 +222,10 @@ fn side_npv(
         if income == 0 {
             continue;
         }
+        prop_maps.clear();
         let mut best_eta: Option<u32> = None;
         for u in units {
-            if let Some(eta) = capture_eta(
+            if let Some(eta) = capture_eta_with_prop_maps(
                 map,
                 registry,
                 unit_positions,
@@ -161,6 +233,7 @@ fn side_npv(
                 transports,
                 (p_pos.x, p_pos.y),
                 turn_cache,
+                &mut prop_maps,
             ) {
                 if best_eta.is_none_or(|b| eta < b) {
                     best_eta = Some(eta);
@@ -811,6 +884,9 @@ fn evaluate_board_v2(
                 Terrain::City => 1000,
                 _ => 0,
             };
+            if base_prop_value == 0 {
+                continue;
+            }
 
             // 拠点から MovementType::Infantry (基準の歩兵) で 2ターン以内の周辺の他の拠点を調査。
             // これも拠点 pos を始点とする SSSP 1回で $O(1)$ 判定可能。

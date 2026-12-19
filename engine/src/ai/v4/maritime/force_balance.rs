@@ -81,7 +81,7 @@ impl LandingForceBalance {
     ) -> Option<Self> {
         let plan = world.get_resource::<AssaultPlans>()?.0.get(&player_id)?;
         let map = &board.map;
-        let mut anchors: Vec<GridPosition> = plan
+        let anchors: Vec<GridPosition> = plan
             .stops
             .iter()
             .map(|stop| GridPosition {
@@ -89,9 +89,6 @@ impl LandingForceBalance {
                 y: stop.1,
             })
             .collect();
-        anchors.extend(crate::ai::v4::capital_route::beachhead_support_anchors(
-            world, player_id,
-        ));
         let in_zone = |position: GridPosition| {
             landmasses.land.at(position) == Some(plan.landmass)
                 && anchors.iter().any(|anchor| {

@@ -919,20 +919,18 @@ mod tests {
     #[test]
     fn test_update_mission_phase_transitions() {
         let (mut world, transport, cargo) = setup_test_world();
-        let island_map = IslandMap {
-            islands: vec![
-                Island {
-                    id: IslandId(0),
-                    tiles: vec![GridPosition { x: 0, y: 0 }, GridPosition { x: 1, y: 0 }]
-                        .into_iter()
-                        .collect(),
-                },
-                Island {
-                    id: IslandId(1),
-                    tiles: vec![GridPosition { x: 5, y: 5 }].into_iter().collect(),
-                },
-            ],
-        };
+        let island_map = IslandMap::from_islands(vec![
+            Island {
+                id: IslandId(0),
+                tiles: vec![GridPosition { x: 0, y: 0 }, GridPosition { x: 1, y: 0 }]
+                    .into_iter()
+                    .collect(),
+            },
+            Island {
+                id: IslandId(1),
+                tiles: vec![GridPosition { x: 5, y: 5 }].into_iter().collect(),
+            },
+        ]);
         world.insert_resource(island_map);
 
         let mut mission = TransportMission {
@@ -1013,12 +1011,10 @@ mod tests {
     #[test]
     fn test_execute_mission_step_transit() {
         let (mut world, transport, cargo) = setup_test_world();
-        let island_map = IslandMap {
-            islands: vec![Island {
-                id: IslandId(1),
-                tiles: vec![GridPosition { x: 5, y: 5 }].into_iter().collect(),
-            }],
-        };
+        let island_map = IslandMap::from_islands(vec![Island {
+            id: IslandId(1),
+            tiles: vec![GridPosition { x: 5, y: 5 }].into_iter().collect(),
+        }]);
         world.insert_resource(island_map);
 
         let mission = TransportMission {
@@ -1225,14 +1221,12 @@ mod tests {
             .id();
 
         // ターゲットの島は (3,0) と (4,0)
-        let island_map = IslandMap {
-            islands: vec![Island {
-                id: IslandId(1),
-                tiles: vec![GridPosition { x: 3, y: 0 }, GridPosition { x: 4, y: 0 }]
-                    .into_iter()
-                    .collect(),
-            }],
-        };
+        let island_map = IslandMap::from_islands(vec![Island {
+            id: IslandId(1),
+            tiles: vec![GridPosition { x: 3, y: 0 }, GridPosition { x: 4, y: 0 }]
+                .into_iter()
+                .collect(),
+        }]);
         world.insert_resource(island_map);
 
         let mission = TransportMission {
@@ -1268,12 +1262,10 @@ mod tests {
         world.entity_mut(cargo).insert(Transporting(transport));
 
         // ターゲットの島は (5,5)
-        let island_map = IslandMap {
-            islands: vec![Island {
-                id: IslandId(1),
-                tiles: vec![GridPosition { x: 5, y: 5 }].into_iter().collect(),
-            }],
-        };
+        let island_map = IslandMap::from_islands(vec![Island {
+            id: IslandId(1),
+            tiles: vec![GridPosition { x: 5, y: 5 }].into_iter().collect(),
+        }]);
         world.insert_resource(island_map);
 
         // ヘリを (0,0) に配置

@@ -70,6 +70,15 @@ pub(super) fn allocate_surplus_mobilization(
                     .is_some_and(|entity| !resolved_by_rolling_plan.contains(&entity))
         });
 
+        let planned_capturers = commands
+            .iter()
+            .filter(|planned| {
+                scan.available_types
+                    .iter()
+                    .find(|(unit_type, _)| *unit_type == planned.command.unit_type)
+                    .is_some_and(|(_, stats)| stats.can_capture)
+            })
+            .count();
         let best_mobilization = select_mobilization_candidate(
             input,
             ctx,
@@ -78,6 +87,7 @@ pub(super) fn allocate_surplus_mobilization(
             has_unresolved_live_threat,
             immediate_reinforcement_funds,
             free_slots,
+            planned_capturers,
         );
         let Some(candidate) = best_mobilization else {
             break;
@@ -134,11 +144,17 @@ fn select_mobilization_candidate(
     has_unresolved_live_threat: bool,
     immediate_reinforcement_funds: u32,
     free_slots: usize,
+    planned_capturers: usize,
 ) -> Option<SlotCandidate> {
     let scan = input.scan;
     let is_small_map = scan.opening_policy == Some(OpeningProductionPolicy::SmallMapExpansion);
     let per_slot_budget = immediate_reinforcement_funds / free_slots as u32;
-    let own_capturers = scan.my_units.iter().filter(|u| u.stats.can_capture).count();
+    let own_capturers = scan
+        .my_units
+        .iter()
+        .filter(|u| u.stats.can_capture)
+        .count()
+        .saturating_add(planned_capturers);
     let unowned_properties = scan.open_properties.len();
     // 敵首都への進撃作戦、または占領役が十分（未所有物件数以上、または4体以上）いる場合は
     // 前線進軍・包囲のための戦闘部隊の動員を許可する。
@@ -155,10 +171,12 @@ fn select_mobilization_candidate(
             continue;
         }
         for (unit_type, stats) in &scan.available_types {
+            // 既に盤面＋当手番予約で十分な歩兵系がいる場合は、交戦中でも余剰動員枠で
+            // さらに軽歩兵を空き工場へ詰め込まず、資金を戦車・装甲車や次手番へ回す。
             if stats.cost == 0
                 || stats.cost > immediate_reinforcement_funds
                 || (!allow_combat_unit && !stats.can_capture)
-                || (capturers_saturated && stats.can_capture && !has_unresolved_live_threat)
+                || (capturers_saturated && stats.can_capture)
                 || !scan.can_produce(*terrain, *unit_type)
                 || !can_join_operation(
                     scan,

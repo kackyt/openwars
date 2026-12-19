@@ -10,19 +10,18 @@
 //! 3. 出撃: 今手番に浜へ届く輸送船（波）がそろい、上陸戦力が浜の守りを上回ったら、
 //!    同じ手番に一斉に降ろす。戦艦は手番の初めに浜の守りを優先して撃つ。
 //!
-//! 出撃の条件は [`AssaultTuning`] にまとめる（評価で調整するため環境変数で上書きできる）。
+//! 出撃の条件は [`ASSAULT_TUNING`] にまとめる。
 
 use super::landing_site::{LandingSite, strength};
 use super::{Cell, SealiftContext};
 use crate::ai::context::board::BoardUnit;
 use crate::ai::v4::maritime::theater::sea_distances;
 use crate::collections::{HashMap, HashSet};
-use crate::components::{GridPosition, PlayerId};
+use crate::components::PlayerId;
 use crate::resources::MovementType;
 use crate::systems::combat::get_expected_damage;
 use bevy_ecs::prelude::*;
 use std::rc::Rc;
-use std::sync::OnceLock;
 
 /// 浜へ降ろした1体を、次の敵手番に同時に攻撃できる敵の数の見込み。
 const ATTACKERS_PER_LANDED_UNIT: usize = 3;
@@ -30,10 +29,8 @@ const ATTACKERS_PER_LANDED_UNIT: usize = 3;
 const LANDER_MOVEMENT: u32 = 5;
 
 /// 揚陸作戦の調整値。
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Copy)]
 pub(crate) struct AssaultTuning {
-    /// 揚陸作戦を使うか。
-    pub(crate) enabled: bool,
     /// 出撃に必要な、上陸戦力の浜の守りに対する比（%）。
     pub(crate) ratio_percent: i64,
     /// 浜に守りがあるときの、1回の出撃の最少輸送船数。
@@ -46,46 +43,21 @@ pub(crate) struct AssaultTuning {
     pub(crate) switch_percent: i64,
     /// 戦艦が浜の守りを撃つときの、損害価値の上乗せ（%）。
     pub(crate) beach_fire_bonus_percent: u32,
-    /// 味方が上陸済みの浜（橋頭堡）を、他の浜の評価に関わらず続けて使うか。
-    pub(crate) keep_beachhead: bool,
-    /// 撃てない戦艦を浜の支援位置へ集めるか。
-    pub(crate) battleship_support: bool,
-    /// 揚陸作戦の間、占領役より戦闘部隊（重戦闘部隊が最優先）を先に積むか。
-    pub(crate) combat_first: bool,
-    /// 揚陸作戦の間、運ぶ戦闘部隊の購入を許す積載枠の割合（%）。None なら常の基準。
-    pub(crate) heavy_backlog_percent: Option<u32>,
 }
 
-impl AssaultTuning {
-    fn from_env() -> Self {
-        fn read<T: std::str::FromStr>(key: &str, default: T) -> T {
-            std::env::var(key)
-                .ok()
-                .and_then(|value| value.parse().ok())
-                .unwrap_or(default)
-        }
-        Self {
-            enabled: read("OPENWARS_ASSAULT_ENABLED", 1u32) != 0,
-            ratio_percent: read("OPENWARS_ASSAULT_RATIO", 150),
-            min_wave: read("OPENWARS_ASSAULT_MIN_WAVE", 2),
-            max_wait: read("OPENWARS_ASSAULT_MAX_WAIT", 3),
-            defense_radius: read("OPENWARS_ASSAULT_DEFENSE_RADIUS", 3),
-            switch_percent: read("OPENWARS_ASSAULT_SWITCH", 150),
-            beach_fire_bonus_percent: read("OPENWARS_ASSAULT_FIRE_BONUS", 100),
-            keep_beachhead: read("OPENWARS_ASSAULT_KEEP_BEACHHEAD", 0u32) != 0,
-            battleship_support: read("OPENWARS_ASSAULT_BS_SUPPORT", 0u32) != 0,
-            combat_first: read("OPENWARS_ASSAULT_COMBAT_FIRST", 1u32) != 0,
-            heavy_backlog_percent: std::env::var("OPENWARS_ASSAULT_HEAVY_PERCENT")
-                .ok()
-                .and_then(|value| value.parse().ok()),
-        }
-    }
-}
+/// 揚陸作戦の既定の調整値。
+const ASSAULT_TUNING: AssaultTuning = AssaultTuning {
+    ratio_percent: 150,
+    min_wave: 2,
+    max_wait: 3,
+    defense_radius: 3,
+    switch_percent: 150,
+    beach_fire_bonus_percent: 100,
+};
 
-/// 揚陸作戦の調整値（プロセスで1回だけ読む）。
+/// 揚陸作戦の調整値。
 pub(crate) fn tuning() -> &'static AssaultTuning {
-    static TUNING: OnceLock<AssaultTuning> = OnceLock::new();
-    TUNING.get_or_init(AssaultTuning::from_env)
+    &ASSAULT_TUNING
 }
 
 /// プレイヤーごとの揚陸作戦。戦艦の射撃（手番の初め）が浜の守りを優先するために残す。
@@ -99,8 +71,6 @@ pub(crate) struct AssaultPlan {
     pub(crate) landmass: u32,
     /// 浜の停泊セル（輸送船が止まって降ろすセル）。
     pub(crate) stops: Vec<Cell>,
-    /// 浜を起点にした島内の首都攻略DAGの起点（降車セルのうち敵首都へ最も近いセル）。
-    pub(crate) origin: Option<GridPosition>,
     /// この判断をした手番。
     decided_turn: u32,
     /// この浜で集結を始めた手番（出撃したら次の集結の始まりに戻す）。
@@ -117,9 +87,6 @@ impl SealiftContext {
         turn: u32,
     ) -> Option<AssaultPlan> {
         let tuning = tuning();
-        if !tuning.enabled {
-            return None;
-        }
         // 同じ手番の中では、最初の判断（輸送船が動く前の波の構成）を保つ。
         if let Some(previous) = previous
             && previous.decided_turn == turn
@@ -206,7 +173,6 @@ impl SealiftContext {
         Some(AssaultPlan {
             landmass,
             stops: site.stops.clone(),
-            origin: site.origin,
             decided_turn: turn,
             // 出撃したら、次の波の集結はこの手番から数え直す。
             since_turn: if launch { turn } else { since_turn },
@@ -349,26 +315,12 @@ impl SealiftContext {
         turn: u32,
     ) -> Option<(&'a LandingSite, u32)> {
         let tuning = tuning();
-        let map = &self.board.map;
         let continuing = |site: &LandingSite| {
             previous
                 .filter(|previous| site.stops.iter().any(|stop| previous.stops.contains(stop)))
                 .map_or(turn, |previous| previous.since_turn)
         };
-        // 1. 橋頭堡（首都攻略DAGの起点）。
-        if let Some(origin) = self.beachhead_origins.first().copied() {
-            let site = sites.iter().min_by_key(|site| {
-                let distance = site
-                    .drop_cells
-                    .iter()
-                    .map(|cell| map.distance(cell.x, cell.y, origin.x, origin.y))
-                    .min()
-                    .unwrap_or(u32::MAX);
-                (distance, site.stops.clone())
-            })?;
-            return Some((site, continuing(site)));
-        }
-        // 2. 前の手番の浜を続けるか、より良い浜へ移る。
+        // 前の手番の浜を続けるか、より良い浜へ移る。
         let best = sites
             .iter()
             .max_by_key(|site| (site.score(), std::cmp::Reverse(site.stops.clone())))?;
@@ -384,12 +336,7 @@ impl SealiftContext {
                 })
         });
         let site = match kept {
-            Some(kept)
-                if (tuning.keep_beachhead && kept.friendly > 0)
-                    || best.score() * 100 <= kept.score() * tuning.switch_percent =>
-            {
-                kept
-            }
+            Some(kept) if best.score() * 100 <= kept.score() * tuning.switch_percent => kept,
             _ => best,
         };
         Some((site, continuing(site)))

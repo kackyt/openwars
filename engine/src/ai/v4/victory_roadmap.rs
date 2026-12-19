@@ -2880,21 +2880,19 @@ mod tests {
             Some(island),
             "Roadmap監査でもEntityの作戦bindingを保持する"
         );
-        let island_map = IslandMap {
-            islands: vec![
-                crate::ai::islands::Island {
-                    id: IslandId(1),
-                    tiles: HashSet::from_iter([
-                        GridPosition { x: 0, y: 0 },
-                        GridPosition { x: 1, y: 0 },
-                    ]),
-                },
-                crate::ai::islands::Island {
-                    id: island,
-                    tiles: HashSet::from_iter([GridPosition { x: 3, y: 4 }]),
-                },
-            ],
-        };
+        let island_map = IslandMap::from_islands(vec![
+            crate::ai::islands::Island {
+                id: IslandId(1),
+                tiles: HashSet::from_iter([
+                    GridPosition { x: 0, y: 0 },
+                    GridPosition { x: 1, y: 0 },
+                ]),
+            },
+            crate::ai::islands::Island {
+                id: island,
+                tiles: HashSet::from_iter([GridPosition { x: 3, y: 4 }]),
+            },
+        ]);
         registry.record_move(
             entity,
             GridPosition { x: 0, y: 0 },
@@ -2930,18 +2928,16 @@ mod tests {
         let target_island = IslandId(2);
         let mut world = World::new();
         let capturer = world.spawn(GridPosition { x: 0, y: 0 }).id();
-        let island_map = IslandMap {
-            islands: vec![
-                crate::ai::islands::Island {
-                    id: IslandId(1),
-                    tiles: HashSet::from_iter([GridPosition { x: 0, y: 0 }]),
-                },
-                crate::ai::islands::Island {
-                    id: target_island,
-                    tiles: HashSet::from_iter([GridPosition { x: 3, y: 4 }]),
-                },
-            ],
-        };
+        let island_map = IslandMap::from_islands(vec![
+            crate::ai::islands::Island {
+                id: IslandId(1),
+                tiles: HashSet::from_iter([GridPosition { x: 0, y: 0 }]),
+            },
+            crate::ai::islands::Island {
+                id: target_island,
+                tiles: HashSet::from_iter([GridPosition { x: 3, y: 4 }]),
+            },
+        ]);
         let assignment = IslandCampaignAssignment {
             island_id: target_island,
             decision: IslandCampaignDecision::Expand,

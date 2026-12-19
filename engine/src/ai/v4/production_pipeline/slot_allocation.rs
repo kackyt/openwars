@@ -64,6 +64,55 @@ pub(super) fn allocate_operation_slots(
     }
 }
 
+/// 作戦の占領枠だけを、最も不足している作戦から順に埋める（前線の編成で使う）。
+///
+/// 戦闘枠は前線の編成が受け持つので、部隊計画は評価しない。占領役の選び方・送り先・充足の
+/// 記録は [`allocate_operation_slots`] の占領枠と同じ [`purchase_operation_slot`] を使う。
+/// 空き施設は `kept_facilities` 個を残す（前線へ送る部隊の分）。
+pub(super) fn allocate_capture_slots(
+    input: &ProductionInputs<'_>,
+    state: &mut ProductionState,
+    plan_registry: &mut V4RollingPlanRegistry,
+    contract_registry: &mut plan_contract::PlanContractRegistry,
+    kept_facilities: usize,
+) {
+    loop {
+        let scan = input.scan;
+        let free_slots = state
+            .allocation
+            .free_facility_count(scan.free_facilities.iter().map(|(pos, _)| pos));
+        if free_slots <= kept_facilities {
+            break;
+        }
+        let Some((op_index, slot_kind)) = most_starved_slot_of(
+            &state.operations,
+            &state.ledger,
+            input.policy,
+            &[SlotKind::Capture],
+        ) else {
+            break;
+        };
+        let operation = &state.operations[op_index];
+        let spendable_funds = state.allocation.remaining_funds();
+        let request = SlotRequest {
+            op_index,
+            slot_kind,
+            spendable_funds,
+            per_slot_budget: spendable_funds / free_slots as u32,
+            operation_kind: operation.kind,
+            operation_anchor: operation.anchor,
+            deficit_before: input
+                .policy
+                .allocation_slots(operation, op_index, &state.ledger)
+                .deficit_ratio(slot_kind, &operation.filled),
+            remaining_funds_before: spendable_funds,
+        };
+        if !purchase_operation_slot(input, state, plan_registry, contract_registry, request) {
+            break;
+        }
+    }
+}
+
 pub(super) fn evaluate_rolling_plan(
     input: &ProductionInputs<'_>,
     state: &mut ProductionState,
@@ -145,25 +194,9 @@ pub(super) fn evaluate_rolling_plan(
         player_id,
         input.policy,
     );
-    let Some(mut combat_input) = rolling_input else {
+    let Some(combat_input) = rolling_input else {
         return false;
     };
-    if input.policy == ProductionPolicy::Standard
-        && std::env::var("OPENWARS_COMMIT").is_ok()
-        && let Some(previous) = continuation.as_ref()
-    {
-        // 前の手番の計画が、1手番の収入では買えない購入を今手番に予定して資金を
-        // 残していたなら、その購入を今手番に必ず行う。計画を毎手番作り直すと、
-        // 貯めた目的の購入が来手番へ送られ続け、資金が永久に使われないためである。
-        combat_input.committed_purchases = previous
-            .purchases
-            .iter()
-            .copied()
-            .filter(|purchase| {
-                purchase.build_turn == 0 && purchase.cost > combat_input.income_per_turn
-            })
-            .collect();
-    }
     if input.policy == ProductionPolicy::Standard {
         super::production_ablation::record(&combat_input, turn, player_id, operation_anchor);
     }
@@ -259,6 +292,7 @@ pub(super) fn purchase_operation_slot(
         plan_trace,
         allocation,
         rolling_plans,
+        commands,
         ..
     } = state;
     let SlotRequest {
@@ -272,12 +306,21 @@ pub(super) fn purchase_operation_slot(
         ..
     } = request;
     let rolling_plan = rolling_plans.get(&op_index);
+    let planned_capturers = commands
+        .iter()
+        .filter(|planned| {
+            scan.available_types.iter().any(|(unit_type, stats)| {
+                *unit_type == planned.command.unit_type && stats.can_capture
+            })
+        })
+        .count();
     let (candidate, planned_purchase) = select_slot_purchase(
         input,
         ctx,
         &operations[op_index],
         allocation,
         rolling_plan,
+        planned_capturers,
         request,
     );
     let Some(candidate) = candidate else {
@@ -802,6 +845,7 @@ fn select_slot_purchase(
     operation: &Operation,
     allocation: &AllocationState,
     rolling_plan: Option<&SelectedPlan>,
+    planned_capturers: usize,
     request: SlotRequest,
 ) -> (Option<SlotCandidate>, Option<rolling_plan::PlannedPurchase>) {
     let ProductionInputs {
@@ -832,6 +876,34 @@ fn select_slot_purchase(
                     }
                 })
         })
+    } else if input.policy == ProductionPolicy::Standard
+        && slot_kind == SlotKind::Capture
+        && !operation.facts.requires_transport
+    {
+        // 標準経路の陸続き作戦で自軍の占領可能ユニットが既に十分いる場合、
+        // 遠方の目標に対して HQ 工場から歩兵を増産し続けると首都周辺が渋滞する。
+        const MAX_STANDARD_CAPTURE_SLOT_UNITS: usize = 16;
+        let own_capturers = scan
+            .my_units
+            .iter()
+            .filter(|unit| unit.stats.can_capture)
+            .count();
+        if own_capturers.saturating_add(planned_capturers) >= MAX_STANDARD_CAPTURE_SLOT_UNITS {
+            None
+        } else {
+            input.policy.select_candidate(
+                scan,
+                ctx,
+                operation,
+                slot_kind,
+                allocation.used_facilities(),
+                CandidateConstraints {
+                    remaining_funds: spendable_funds,
+                    per_slot_budget,
+                },
+                player_id,
+            )
+        }
     } else {
         input.policy.select_candidate(
             scan,
@@ -946,6 +1018,18 @@ fn choose_rolling_plan(
         .as_ref()
         .map(|(previous, evaluated)| {
             if evaluated.is_ok() {
+                return HashSet::default();
+            }
+            // ポリシー変更（占領役飽和による歩兵除外など）で計画内の兵種自体が候補から
+            // 外れた場合、施設競合として繰延べ（ProductionSlotDeferred）すると古い歩兵計画が
+            // 延命してしまうため、空集合を返して計画の再構築へ進める。
+            let all_types_still_producible = previous.purchases.iter().all(|purchase| {
+                combat_input
+                    .production_options
+                    .iter()
+                    .any(|option| option.purchase.unit_type == purchase.unit_type)
+            });
+            if !all_types_still_producible {
                 return HashSet::default();
             }
             conflicted_facilities_for_plan(

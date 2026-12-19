@@ -92,6 +92,10 @@ pub(crate) fn execute_turn_step(world: &mut World, player_id: PlayerId) -> Optio
     let path = code_path::for_player(world, player_id);
     let _code_path = code_path::enter(path);
     let step = TurnStep::begin(world, player_id, path);
+    // 診断（`OPENWARS_GUN_TURN_DIAG`、既定では無効）: 手番の初めの砲台の状態を記録する
+    if step.is_v4 {
+        crate::ai::v4::gun_turn_diag::begin(world, player_id);
+    }
     // 診断（`OPENWARS_TRACE_FIELD_RESUPPLY`、既定では無効）: 手番開始時の部隊の補給状態を出す。
     if step.is_v4 && step.tactics == TurnTactics::Standard {
         crate::ai::v4::field_resupply::trace::turn_start(world, player_id);
@@ -141,6 +145,18 @@ pub(crate) fn execute_turn_step(world: &mut World, player_id: PlayerId) -> Optio
     {
         return Some(issue_unit_command(world, entity, command));
     }
+    // 間接部隊（砲台・重自走砲・ロケット砲）がその場から撃つ1発を、運搬や直接攻撃より先に決める
+    // （V4）。間接攻撃には反撃がなく、先に削れば後の直接攻撃が受ける
+    // 反撃も小さくなる。標的は、後の直接攻撃で倒しやすくなる分も含めた1発の価値で選ぶ。
+    // 運搬が範囲の外として運び直す砲台と、補給を受けられる間接部隊（補給が先）は撃たせない。
+    if step.is_v4
+        && step.tactics == TurnTactics::Standard
+        && let Some((entity, command)) = decide_indirect_first(world, &step)
+    {
+        crate::ai::v4::gun_turn_diag::record(world, entity, "indirect_first", &command);
+        super::action_log::note_layer(entity, "indirect_first");
+        return Some(issue_unit_command(world, entity, command));
+    }
     // 補給輸送車が砲台を撃てる位置へ運び、撃つ敵が居なくなれば積み直して前へ運ぶ（V4）。
     if step.is_v4
         && step.tactics == TurnTactics::Standard
@@ -148,8 +164,58 @@ pub(crate) fn execute_turn_step(world: &mut World, player_id: PlayerId) -> Optio
             crate::ai::v4::artillery_ferry::decide_artillery_ferry(world, player_id, &step.acted)
     {
         trace_loaded_carrier_command(world, entity, "ferry", &format!("{command:?}"));
+        super::action_log::note_layer(entity, "ferry");
         crate::ai::v4::field_resupply::trace::command(world, "ferry", entity, &command);
         return Some(issue_transport_command(world, entity, command));
+    }
+    // 砲台の置き場（降ろすマスと輸送車が止まるマス）に立っている味方を、通常の戦術より先に
+    // 動かして置き場を空ける（V4）。置き場は通常の戦術の移動先から外れるので、どくことになる。
+    if step.is_v4 && step.tactics == TurnTactics::Standard {
+        let base_skip = decision_skip_entities(world, &step);
+        for blocker in
+            crate::ai::v4::artillery_ferry::gun_site_blockers(world, player_id, &base_skip)
+        {
+            crate::ai::v4::artillery_ferry::mark_gun_site_blocker_tried(world, blocker);
+            // その部隊だけを通常の戦術で動かす（ほかの自軍の部隊は今は外す）
+            let mut only = base_skip.clone();
+            only.extend(
+                world
+                    .query::<(Entity, &crate::components::Faction)>()
+                    .iter(world)
+                    .filter(|(entity, faction)| faction.0 == player_id && *entity != blocker)
+                    .map(|(entity, _)| entity),
+            );
+            if let Some((entity, command)) = decide_ai_action_v2(world, player_id, &only) {
+                if crate::ai::v4::artillery_ferry::drop_diagnostics_enabled() {
+                    eprintln!("FERRY-VACATE e={} cmd={command:?}", entity.to_bits());
+                }
+                super::action_log::note_layer(entity, "gun_site_blocker");
+                return Some(issue_unit_command(world, entity, command));
+            }
+        }
+    }
+    // 重い敵が次の手番に砲台の隣へ入れるマスを、攻撃も占領もない味方で塞ぐ（V4）。
+    // 通常の戦術より先に決め、砲台が直接攻撃を受けないようにする。
+    if step.is_v4 && step.tactics == TurnTactics::Standard {
+        let skip = decision_skip_entities(world, &step);
+        if let Some((entity, command)) =
+            crate::ai::v4::gun_guard::decide_gun_guard(world, player_id, &skip)
+        {
+            super::action_log::note_layer(entity, "gun_guard");
+            return Some(issue_unit_command(world, entity, command));
+        }
+    }
+    // 直近の防衛を優先した上で、通常の進軍より先に砲台の予定地へ前衛を送る。
+    if step.is_v4
+        && step.tactics == TurnTactics::Standard
+        && let Some((entity, command)) = crate::ai::v4::artillery_ferry::decide_screen(
+            world,
+            player_id,
+            &decision_skip_entities(world, &step),
+        )
+    {
+        super::action_log::note_layer(entity, "gun_screen");
+        return Some(issue_unit_command(world, entity, command));
     }
     // 砲台運搬の担当外の補給輸送車を、消耗した味方へ派遣する（V4）。
     if step.is_v4
@@ -160,14 +226,15 @@ pub(crate) fn execute_turn_step(world: &mut World, player_id: PlayerId) -> Optio
         crate::ai::v4::field_resupply::trace::command(world, "field", entity, &command);
         return Some(issue_transport_command(world, entity, command));
     }
-    // 両首都が同じ陸塊の盤面では、装甲車が後方の重歩兵を前線の奥の敵の近くまで運ぶ（V4）。
+    // 砲台の運搬にも野戦補給にも就いていない補給輸送車は、通常の戦術（攻撃・占領の部隊）に渡さず、
+    // 敵の攻撃が届かない所から味方へ補給するか、補給の要る味方の近くで控える（V4）。
     if step.is_v4
         && step.tactics == TurnTactics::Standard
-        && crate::ai::v4::ground_lift::ground_lift_enabled()
         && let Some((entity, command)) =
-            crate::ai::v4::ground_lift::decide_ground_lift(world, player_id, &step.acted)
+            crate::ai::v4::field_resupply::decide_supply_standby(world, player_id, &step.acted)
     {
-        return Some(issue_transport_command(world, entity, command));
+        super::action_log::note_layer(entity, "supply_standby");
+        return Some(issue_unit_command(world, entity, command));
     }
     // 揚陸した装甲車は、載せてきた歩兵を拠点の近くへ運んで降ろす（V4）。
     if step.is_v4
@@ -211,7 +278,46 @@ pub(crate) fn execute_turn_step(world: &mut World, player_id: PlayerId) -> Optio
             return Some(issue_unit_command(world, entity, command));
         }
     }
+    // 前衛が行き先を空けるのを待って判断を保留した砲台の輸送車は、手番の終わりにもう一度判断させる（V4）。
+    if step.is_v4
+        && step.tactics == TurnTactics::Standard
+        && let Some((entity, command)) =
+            crate::ai::v4::artillery_ferry::final_ferry_pass(world, player_id, &step.acted)
+    {
+        trace_loaded_carrier_command(world, entity, "ferry", &format!("{command:?}"));
+        crate::ai::v4::field_resupply::trace::command(world, "ferry", entity, &command);
+        return Some(issue_transport_command(world, entity, command));
+    }
     issue_production_or_end_turn(world, &step)
+}
+
+/// 通常経路のV4で、その場から撃てる間接部隊の1発を選ぶ。運搬が撃たせない砲台と、この手番に
+/// 補給を受けられる間接部隊（補給は未行動の部隊にしかできない）は撃ち手から外す。
+fn decide_indirect_first(world: &mut World, step: &TurnStep) -> Option<(Entity, AiCommand)> {
+    // 撃てる間接部隊が無い場合でも、手番の最初の砲台進軍路割当（GunRouteAssignment）の確定時刻を保つ。
+    crate::ai::v4::artillery_ferry::ensure_gun_routes(world, step.player_id, step.turn);
+    if !crate::ai::v4::capture_completion::has_available_indirect_shot_candidate(
+        world,
+        step.player_id,
+        &step.acted,
+    ) {
+        return None;
+    }
+    let mut skip = step.acted.clone();
+    skip.extend(crate::ai::v4::artillery_ferry::indirect_fire_holds(
+        world,
+        step.player_id,
+        &step.acted,
+    ));
+    crate::ai::v4::capture_completion::decide_indirect_shot(
+        world,
+        step.player_id,
+        &skip,
+        &crate::collections::HashMap::default(),
+        // 1発の価値だけで比べる（撃破の成立を先に比べると、砲台が中戦車より倒せる歩兵を撃って
+        // 与える損害が減った。人間の盤面からの分岐、生産固定、4 seed）
+        crate::ai::v4::capture_completion::indirect_value::ShotRanking::ValueOnly,
+    )
 }
 
 /// 生産施設からの退避で動かさないunit。行動済みに加え、運ぶ砲台と補給輸送車を含む。
@@ -334,6 +440,12 @@ fn select_transport_step(world: &mut World, step: &TurnStep) -> Option<(Entity, 
 /// 残りが通常行動へ漏れ、空荷で前線へ進んでしまう。
 fn decision_skip_entities(world: &World, step: &TurnStep) -> HashSet<Entity> {
     let mut skip = step.acted.clone();
+    // 前衛が行き先を空けるのを待っている砲台の輸送車は、通常の戦術で動かさない。
+    skip.extend(crate::ai::v4::artillery_ferry::deferred_carriers(
+        world,
+        step.player_id,
+        step.turn,
+    ));
     if let Some(manager) = world.get_resource::<SquadManager>() {
         for squad in manager
             .squads
@@ -358,16 +470,7 @@ fn decide_normal_action(
     skip: &HashSet<Entity>,
 ) -> Option<(Entity, AiCommand)> {
     match step.tactics {
-        TurnTactics::Standard => {
-            // 揚陸後の敵首都島では、橋頭堡を起点にした首都攻略DAGのSquad指令
-            // （Nodeの制圧・占領、前衛と待機線、敵生産口の占位）に従って動かす（V4）。
-            if step.is_v4
-                && let Some(action) = decide_beachhead_route_action(world, step.player_id, skip)
-            {
-                return Some(action);
-            }
-            decide_ai_action_v2(world, step.player_id, skip)
-        }
+        TurnTactics::Standard => decide_ai_action_v2(world, step.player_id, skip),
         TurnTactics::SmallMapSquads => {
             // 確定撃破の2体の組で、削り役の後に仕上げ役を撃つ
             if let Some(action) = crate::ai::v4::capture_completion::sure_kill::continue_finish(
@@ -501,55 +604,19 @@ fn trace_indirect_source(world: &World, action: Option<&(Entity, AiCommand)>, so
     );
 }
 
-/// 橋頭堡DAGの島に居る戦闘役だけを、DAGを読むSquad executorで動かす。
-///
-/// 戦闘役はDAGの前線Nodeを制圧しながら敵首都・敵生産口へ進む。占領役はDAGの順序で
-/// 拠点を待たせると確保が遅れるため、通常の行動選択で橋頭堡の近くの拠点を並行して占領する。
-fn decide_beachhead_route_action(
-    world: &mut World,
-    player_id: PlayerId,
-    skip: &HashSet<Entity>,
-) -> Option<(Entity, AiCommand)> {
-    let mut landed = crate::ai::v4::capital_route::beachhead_route_units(world, player_id);
-    landed.retain(|entity| {
-        world
-            .get::<crate::components::UnitStats>(*entity)
-            .is_some_and(|stats| !stats.can_capture)
-    });
-    if landed.iter().all(|entity| skip.contains(entity)) {
-        return None;
-    }
-    // 他の島のunitは通常の行動選択に残す。
-    let mut others = skip.clone();
-    let mut query = world.query::<(Entity, &crate::components::Faction)>();
-    others.extend(
-        query
-            .iter(world)
-            .filter(|(entity, faction)| faction.0 == player_id && !landed.contains(entity))
-            .map(|(entity, _)| entity),
-    );
-    let action = decide_squad_action_v4(world, player_id, &others);
-    if std::env::var("OPENWARS_ASSAULT_TRACE").is_ok() && action.is_none() {
-        let left: Vec<String> = landed
-            .iter()
-            .filter(|entity| !skip.contains(entity))
-            .map(|entity| crate::ai::v4::capital_route::describe_route_order(world, *entity))
-            .collect();
-        eprintln!("BEACHHEAD_NONE {}", left.join(" | "));
-    }
-    if std::env::var("OPENWARS_ASSAULT_TRACE").is_ok()
-        && let Some((entity, command)) = &action
-    {
-        let route = crate::ai::v4::capital_route::describe_route_order(world, *entity);
-        eprintln!("BEACHHEAD_ACT {entity:?} {command:?} {route}");
-    }
-    action
-}
-
 /// 再接続後の通常行動。輸送Squadのunitも対象に含める（行動済みだけを除外する）。
 fn decide_reassigned_action(world: &mut World, step: &TurnStep) -> Option<(Entity, AiCommand)> {
     match step.tactics {
-        TurnTactics::Standard => decide_ai_action_v2(world, step.player_id, &step.acted),
+        TurnTactics::Standard => {
+            // 前衛が行き先を空けるのを待っている砲台の輸送車は動かさない。
+            let mut skip = step.acted.clone();
+            skip.extend(crate::ai::v4::artillery_ferry::deferred_carriers(
+                world,
+                step.player_id,
+                step.turn,
+            ));
+            decide_ai_action_v2(world, step.player_id, &skip)
+        }
         TurnTactics::SmallMapSquads => decide_squad_action_v4(world, step.player_id, &step.acted),
     }
 }
@@ -567,6 +634,8 @@ fn mark_acted(world: &mut World, entities: impl IntoIterator<Item = Entity>) {
 fn issue_unit_command(world: &mut World, entity: Entity, command: AiCommand) -> String {
     let command_text = format!("{:?}", command);
     trace_loaded_carrier_command(world, entity, "unit", &command_text);
+    crate::ai::v4::gun_turn_diag::record(world, entity, "unit", &command);
+    super::action_log::record(world, entity, "unit", &command);
 
     execute_ai_command(world, entity, command);
     mark_acted(world, [entity]);
@@ -578,6 +647,8 @@ fn issue_unit_command(world: &mut World, entity: Entity, command: AiCommand) -> 
 /// 残る間は輸送役を行動完了にしないため、最後のcargoを降ろすまで輸送役は行動済みにしない。
 fn issue_transport_command(world: &mut World, entity: Entity, command: AiCommand) -> String {
     trace_loaded_carrier_command(world, entity, "transport", &format!("{:?}", command));
+    crate::ai::v4::gun_turn_diag::record(world, entity, "transport", &command);
+    super::action_log::record(world, entity, "transport", &command);
     let (dropped_cargo, transport_keeps_dropping) = match &command {
         AiCommand::Drop { cargo_entity, .. } => (
             Some(*cargo_entity),
@@ -596,6 +667,16 @@ fn issue_transport_command(world: &mut World, entity: Entity, command: AiCommand
 /// 敵が行動しない同一生産フェーズでは全施設分を一度だけ計画し、残りを列に積む。
 /// 発行できる命令が無ければ手番を終える。
 fn issue_production_or_end_turn(world: &mut World, step: &TurnStep) -> Option<String> {
+    // 生産を固定した側（調査用）は、指定の購入だけを出す
+    if let Some(forced) = crate::ai::production::forced::next_command(world, step.player_id) {
+        if let Some(command) = forced {
+            return issue_production_command(world, command);
+        }
+        // 生産の判断を飛ばしても、方面（進軍路の配分案）は決める
+        crate::ai::v4::refresh_route_posture_for_forced_production(world, step.player_id);
+        end_turn(world, step.player_id);
+        return None;
+    }
     let produced_sites = world
         .get_resource::<AiProductionCooldown>()
         .map(|cooldown| cooldown.0.clone())
@@ -665,6 +746,8 @@ fn issue_production_or_end_turn(world: &mut World, step: &TurnStep) -> Option<St
 /// 手番を終える。終了直前は「この手番に結局何が動かなかったか」が確定する唯一の点で、
 /// 行動済みcooldownは手番境界で破棄されるため、ここで遊兵を計上する。
 fn end_turn(world: &mut World, player_id: PlayerId) {
+    // 診断（`OPENWARS_GUN_TURN_DIAG`、既定では無効）: 砲台ごとの手番の記録を出す
+    crate::ai::v4::gun_turn_diag::finish(world, player_id);
     let acted_entities = world
         .get_resource::<AiActionCooldown>()
         .map(|cooldown| cooldown.0.clone())

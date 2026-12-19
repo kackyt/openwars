@@ -87,35 +87,6 @@ fn collect_combat_targets(input: &CombatInputs<'_>, ctx: &mut ReachCtx) -> Optio
     let hold_window = (input.policy == ProductionPolicy::Standard
         && matches!(op.kind, OperationKind::Capture | OperationKind::Defense))
     .then(|| capture_hold_window(op, capture_completion_turn));
-    if hold_window.is_some() && std::env::var("OPENWARS_THEATRE").is_ok() {
-        // 実験: 同じ陸塊の残りの敵も計画へ加える。保持の判定には使わず、保持できる案の
-        // 中で戦域全体をどれだけ削れるかを比べるのに使う。
-        let island_map = crate::ai::islands::IslandMap::analyze(&scan.map);
-        let anchor_island = island_map.get_island_at(&op.anchor).map(|island| island.id);
-        let known = enemies
-            .iter()
-            .filter_map(|enemy| enemy.entity)
-            .collect::<HashSet<_>>();
-        for unit in &scan.enemy_units {
-            if unit.entity.is_some_and(|entity| known.contains(&entity))
-                || island_map.get_island_at(&unit.pos).map(|island| island.id) != anchor_island
-            {
-                continue;
-            }
-            let terrain = scan
-                .map
-                .get_terrain(unit.pos.x, unit.pos.y)
-                .unwrap_or(Terrain::Plains);
-            enemies.push(EnemyPlanUnit {
-                entity: unit.entity,
-                stats: unit.stats.clone(),
-                position: unit.pos,
-                hp: unit.hp,
-                defense_bonus: scan.master_data.get_terrain_defense_bonus(terrain),
-                available_turn: 0,
-            });
-        }
-    }
     // 標準経路のCaptureは「到達できる敵の全滅」ではなく「取って保持する」作戦である。
     // 占領完了から保持期間までに作戦地点へ届く敵だけを、保持の判定に使う相手にする。
     // 届かない敵も計画からは外さない。保持できる案の中で、前線全体をどれだけ削れるかを
@@ -165,7 +136,9 @@ fn collect_existing_force(input: &CombatInputs<'_>, ctx: &mut ReachCtx, draft: &
     let required_capture_survivors = draft.required_capture_survivors;
     let mut existing_units = Vec::new();
     for unit in scan.my_units.iter().chain(&scan.ferried_units) {
-        if input.policy == ProductionPolicy::Standard && unit.stats.max_cargo > 0 {
+        if input.policy == ProductionPolicy::Standard
+            && crate::ai::v4::rolling_plan::is_non_combat_transport(&unit.stats)
+        {
             continue;
         }
         let Some(entity) = unit.entity else {
@@ -276,7 +249,7 @@ fn collect_production_options(
         |facility, stats| {
             // 計画内のどの敵にも損害を与えられない兵種（地上敵しかいない盤面の対空戦車等）は、
             // 作戦地点へ合流できても戦闘に寄与せず、敵の攻撃を吸うだけの駒になる。
-            if stats.max_cargo == 0
+            if !crate::ai::v4::rolling_plan::is_non_combat_transport(stats)
                 && !enemies.iter().any(|enemy| {
                     best_damage(&scan.damage_chart, stats.unit_type, enemy.stats.unit_type) > 0
                 })
@@ -319,17 +292,80 @@ fn collect_production_options(
     });
     // 運ぶ砲台は補給輸送車と組で使うので、計画は組の値段で評価して資金も組の分だけ確保する。
     // 補給輸送車は生産の段で、同じ手番に砲台の隣の施設へ確保した資金で買う。
-    if input.policy == ProductionPolicy::Standard
-        && let Some((_, carrier)) = scan
+    // ただし牽引砲だけでなく自走砲・ロケット砲を含む地上間接ユニット全体の比率を制限し、
+    // 狭路が間接砲で埋まって後続の戦車等を塞ぐことや前線崩壊を防ぐ。
+    const MAX_UNDEPLOYED_FERRIED_GUNS: usize = 2;
+    const MIN_GROUND_INDIRECT_BEFORE_RATIO_CAP: usize = 2;
+    const MIN_DIRECT_UNITS_PER_GROUND_INDIRECT: usize = 3;
+    let is_ground_indirect = |stats: &UnitStats| -> bool {
+        stats.min_range > 1
+            && !matches!(stats.movement_type, MovementType::Air | MovementType::Ship)
+    };
+    if input.policy == ProductionPolicy::Standard {
+        let undeployed_ferried_guns = scan.ferried_units.len();
+        let deployed_ground_indirect = scan
+            .my_units
+            .iter()
+            .filter(|unit| is_ground_indirect(&unit.stats))
+            .count();
+        let total_ground_indirect =
+            deployed_ground_indirect.saturating_add(undeployed_ferried_guns);
+        let direct_ground_units = scan
+            .my_units
+            .iter()
+            .filter(|unit| {
+                unit.stats.min_range <= 1
+                    && !crate::ai::v4::rolling_plan::is_non_combat_transport(&unit.stats)
+                    && !matches!(
+                        unit.stats.movement_type,
+                        MovementType::Air | MovementType::Ship
+                    )
+            })
+            .count();
+        let has_non_indirect_option = options
+            .iter()
+            .any(|option| !is_ground_indirect(&option.stats));
+        let suppress_ground_indirect = has_non_indirect_option
+            && total_ground_indirect >= MIN_GROUND_INDIRECT_BEFORE_RATIO_CAP
+            && direct_ground_units
+                < total_ground_indirect
+                    .saturating_add(1)
+                    .saturating_mul(MIN_DIRECT_UNITS_PER_GROUND_INDIRECT);
+        let suppress_ferried_gun =
+            undeployed_ferried_guns >= MAX_UNDEPLOYED_FERRIED_GUNS || suppress_ground_indirect;
+        if suppress_ground_indirect {
+            options.retain(|option| !is_ground_indirect(&option.stats));
+        } else if suppress_ferried_gun {
+            options.retain(|option| !crate::ai::v4::artillery_ferry::is_ferried_gun(&option.stats));
+        } else if let Some((_, carrier)) = scan
             .available_types
             .iter()
             .find(|(_, stats)| crate::ai::v4::artillery_ferry::is_artillery_carrier(stats))
-    {
-        for option in options
-            .iter_mut()
-            .filter(|option| crate::ai::v4::artillery_ferry::is_ferried_gun(&option.stats))
         {
-            option.purchase.cost = option.stats.cost.saturating_add(carrier.cost);
+            for option in options
+                .iter_mut()
+                .filter(|option| crate::ai::v4::artillery_ferry::is_ferried_gun(&option.stats))
+            {
+                option.purchase.cost = option.stats.cost.saturating_add(carrier.cost);
+            }
+        }
+        // 占領用の歩兵は Capture 枠・合同占領枠で賄い、盤面に十分な歩兵系がいる状態で
+        // Combat 純粋戦闘枠の工場を安価な歩兵系で埋めて首都周辺が渋滞するのを防ぐ。
+        const MAX_COMBAT_SLOT_CAPTURER_UNITS: usize = 16;
+        let capturer_units = scan
+            .my_units
+            .iter()
+            .filter(|unit| unit.stats.can_capture)
+            .count();
+        let has_affordable_armored_direct = options.iter().any(|option| {
+            option.capture_target.is_none()
+                && !option.stats.can_capture
+                && option.stats.min_range <= 1
+                && !crate::ai::v4::rolling_plan::is_non_combat_transport(&option.stats)
+                && (option.purchase.build_turn > 0 || option.purchase.cost <= input.remaining_funds)
+        });
+        if capturer_units >= MAX_COMBAT_SLOT_CAPTURER_UNITS && has_affordable_armored_direct {
+            options.retain(|option| option.capture_target.is_some() || !option.stats.can_capture);
         }
     }
     for option in &mut options {
@@ -428,7 +464,12 @@ fn finish_combat_input(input: &CombatInputs<'_>, draft: CombatDraft) -> Option<R
         interdiction_deadlines,
         // 戦力節約の守りは、評価で割り振った互角分までしか使わない。
         current_funds: economy_budget.map_or(remaining_funds, |budget| remaining_funds.min(budget)),
-        income_per_turn: scan.my_income,
+        // 戦力節約予算は複数ターン分の配分総額なので、通常収入を重ねて将来予約させない。
+        income_per_turn: if economy_budget.is_some() {
+            0
+        } else {
+            scan.my_income
+        },
         hard_deadline,
         capture_completion_turn,
         required_capture_survivors,

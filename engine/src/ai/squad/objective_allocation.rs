@@ -14,7 +14,8 @@ use super::{
 use crate::ai::engagement::{Combatant, expected_exchange};
 use crate::ai::islands::{IslandId, IslandMap};
 use crate::ai::turn_distance::{
-    ActionTurnDistanceCache, TerrainConnectivity, calculate_action_distance_to_range,
+    ActionTurnDistanceCache, NormalizedOccupancy, TerrainConnectivity,
+    calculate_action_distance_to_range_prepared, prepare_action_occupancy,
 };
 use crate::ai::v4::property_control::{capture_actions_needed, capture_power_from_hp};
 use crate::collections::{HashMap, HashSet};
@@ -92,19 +93,26 @@ struct Board<'w> {
     islands: &'w IslandMap,
 }
 
+/// 行動距離計算に渡す盤面占有と事前正規化キャッシュキーの組。
+struct OccupiedBoard<'a> {
+    raw: &'a HashMap<(usize, usize), OccupantInfo>,
+    norm: NormalizedOccupancy,
+}
+
 #[allow(clippy::too_many_arguments)]
 fn turns_to_range(
     board: &Board<'_>,
-    occupied: &HashMap<(usize, usize), OccupantInfo>,
+    occupied: &OccupiedBoard<'_>,
     unit: &UnitView<'_>,
     target: GridPosition,
     range: (u32, u32),
     cache: &mut ActionTurnDistanceCache,
 ) -> Option<crate::ai::turn_distance::ActionTurnDistance> {
-    calculate_action_distance_to_range(
+    calculate_action_distance_to_range_prepared(
         board.map,
         board.data,
-        occupied,
+        occupied.raw,
+        &occupied.norm,
         (unit.position.x, unit.position.y),
         (target.x, target.y),
         unit.stats.movement_type,
@@ -129,7 +137,7 @@ fn base_damage(chart: &DamageChart, attacker: UnitType, defender: UnitType) -> u
 fn capture_deadlines(
     world: &World,
     board: &Board<'_>,
-    occupied: &HashMap<(usize, usize), OccupantInfo>,
+    occupied: &OccupiedBoard<'_>,
     capturers: &[UnitView<'_>],
     fighters: &[UnitView<'_>],
     objectives: &[GridPosition],
@@ -182,7 +190,11 @@ fn objective_threats(
     deadlines: &[u32],
     cache: &mut ActionTurnDistanceCache,
 ) -> Vec<Threat> {
-    let empty = HashMap::default();
+    let empty_raw = HashMap::default();
+    let empty = OccupiedBoard {
+        raw: &empty_raw,
+        norm: NormalizedOccupancy::empty(),
+    };
     let mut threats = enemies
         .iter()
         .filter(|enemy| {
@@ -244,7 +256,7 @@ impl Allocation {
     #[allow(clippy::too_many_arguments)]
     fn candidate(
         board: &Board<'_>,
-        occupied: &HashMap<(usize, usize), OccupantInfo>,
+        occupied: &OccupiedBoard<'_>,
         member: usize,
         unit: &UnitView<'_>,
         group: &[&UnitView<'_>],
@@ -296,7 +308,11 @@ impl Allocation {
         target: &'a UnitView<'w>,
         cache: &mut ActionTurnDistanceCache,
     ) -> Vec<&'a UnitView<'w>> {
-        let empty = HashMap::default();
+        let empty_raw = HashMap::default();
+        let empty = OccupiedBoard {
+            raw: &empty_raw,
+            norm: NormalizedOccupancy::empty(),
+        };
         let mut group = vec![target];
         group.extend(enemies.iter().copied().filter(|enemy| {
             enemy.entity != target.entity
@@ -320,7 +336,7 @@ impl Allocation {
     fn assign(
         &mut self,
         board: &Board<'_>,
-        occupied: &HashMap<(usize, usize), OccupantInfo>,
+        occupied: &OccupiedBoard<'_>,
         fighters: &[UnitView<'_>],
         enemies: &[&UnitView<'_>],
         threats: &[Threat],
@@ -879,8 +895,18 @@ fn combat_responsibilities_for_objectives(
         })
         .collect::<HashMap<_, _>>();
     let mut cache = ActionTurnDistanceCache::default();
+    let occupied_board = OccupiedBoard {
+        raw: &occupied,
+        norm: prepare_action_occupancy(&occupied),
+    };
     let deadlines = capture_deadlines(
-        world, &board, &occupied, &capturers, &fighters, objectives, &mut cache,
+        world,
+        &board,
+        &occupied_board,
+        &capturers,
+        &fighters,
+        objectives,
+        &mut cache,
     );
     let capturer_type = capturers
         .first()
@@ -906,7 +932,14 @@ fn combat_responsibilities_for_objectives(
         responsibilities: Vec::new(),
     };
     // 1. 目的施設の占領を今すぐ妨げる敵。
-    allocation.assign(&board, &occupied, &fighters, &enemies, &threats, &mut cache);
+    allocation.assign(
+        &board,
+        &occupied_board,
+        &fighters,
+        &enemies,
+        &threats,
+        &mut cache,
+    );
 
     // 2. 余った戦力は、島内に残る未確保施設（敵の工場・首都を含む）を守る敵へ回す。
     //    施設から離れて動く敵は対象外にし、島中の敵を追い回さない。
@@ -964,7 +997,14 @@ fn combat_responsibilities_for_objectives(
             .unwrap_or(u32::MAX);
         (front, threat.enemy.to_bits())
     });
-    allocation.assign(&board, &occupied, &fighters, &enemies, &guards, &mut cache);
+    allocation.assign(
+        &board,
+        &occupied_board,
+        &fighters,
+        &enemies,
+        &guards,
+        &mut cache,
+    );
 
     let Allocation {
         assigned,

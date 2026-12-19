@@ -1,9 +1,11 @@
 use crate::ai::v4::ProductionPolicy;
 use crate::ai::v4::capital_route::commitment::{
     capital_route_capture_joins_active_node, capital_route_controls_active_node,
-    capital_route_dominant_capture_escort_node, capital_route_execution_phase,
+    capital_route_dominant_capture_escort_node, capital_route_effective_frontline_capacity,
+    capital_route_effective_role_frontline_capacity, capital_route_execution_phase,
     capital_route_frontline_sort_key, capital_route_node_frontline_capacity,
-    capital_route_role_frontline_capacity, capital_route_uses_capture_lane,
+    capital_route_role_frontline_capacity, capital_route_staging_target,
+    capital_route_uses_capture_lane, refresh_capital_route_path_commitments,
     route_target_node_anchor, squad_target_route,
 };
 use crate::ai::v4::capital_route::force_demand::split_bridge_route_objectives;
@@ -2012,5 +2014,398 @@ fn squad_route_follows_the_branch_of_its_own_target() {
     assert_eq!(
         squad_target_route(topology, map, &MissionType::Defense, Some(south), &closed),
         None
+    );
+}
+
+#[test]
+fn effective_frontline_capacity_expands_contested_point_node_within_terrain_cap() {
+    let _code_path = crate::ai::code_path::enter(crate::ai::code_path::CodePath::Extended);
+    let player = PlayerId(1);
+    let island = crate::ai::islands::IslandId(0);
+    let make_op = |scope, objective| CapitalRouteNodeOperation {
+        id: CapitalRouteNodeOperationId {
+            topology: CapitalRouteTopologyKey {
+                player_id: player,
+                island_id: island,
+            },
+            anchor: pos(3, 1),
+        },
+        anchor: pos(3, 1),
+        predecessors: Vec::new(),
+        successors: Vec::new(),
+        objective,
+        scope,
+        control_area: vec![pos(2, 1), pos(3, 1)],
+        capture_targets: if objective == CapitalRouteNodeObjective::Capture {
+            vec![pos(3, 1)]
+        } else {
+            Vec::new()
+        },
+        crossing_exit: None,
+        crossed: false,
+        state: victory_roadmap::RoadmapNodeState::Contested,
+        assigned_squads: HashSet::default(),
+    };
+
+    let point_control = make_op(
+        CapitalRouteNodeScope::Point,
+        CapitalRouteNodeObjective::Control,
+    );
+    assert_eq!(
+        capital_route_effective_frontline_capacity(&point_control, 0, 10),
+        1,
+        "敵がいないPoint Nodeは従来どおり1枠"
+    );
+    assert_eq!(
+        capital_route_effective_frontline_capacity(&point_control, 1, 10),
+        3,
+        "敵1体なら最小3枠へ拡大"
+    );
+    assert_eq!(
+        capital_route_effective_frontline_capacity(&point_control, 2, 10),
+        4,
+        "敵2体なら敵数+2の4枠へ拡大"
+    );
+    assert_eq!(
+        capital_route_effective_frontline_capacity(&point_control, 5, 5),
+        5,
+        "周辺地形の装甲通行セル数でクランプされる"
+    );
+    assert_eq!(
+        capital_route_effective_frontline_capacity(&point_control, 10, 20),
+        6,
+        "最大6枠を上限とする"
+    );
+
+    let point_capture = make_op(
+        CapitalRouteNodeScope::Point,
+        CapitalRouteNodeObjective::Capture,
+    );
+    assert_eq!(
+        capital_route_effective_role_frontline_capacity(&point_capture, true, 2, 10),
+        1,
+        "Capture役の前衛枠は増やさない"
+    );
+    assert_eq!(
+        capital_route_effective_role_frontline_capacity(&point_capture, false, 2, 10),
+        3,
+        "Control護衛役の前衛枠だけ接敵時に拡大する"
+    );
+
+    let area_control = make_op(
+        CapitalRouteNodeScope::Area,
+        CapitalRouteNodeObjective::Control,
+    );
+    assert_eq!(
+        capital_route_effective_frontline_capacity(&area_control, 4, 10),
+        2,
+        "Area Nodeは従来どおりの地形容量を使う"
+    );
+}
+
+#[test]
+fn staging_target_places_first_wave_near_frontline_with_buffer() {
+    let _code_path = crate::ai::code_path::enter(crate::ai::code_path::CodePath::Extended);
+    let mut world = World::new();
+    let master_data = MasterDataRegistry::load().unwrap();
+    world.insert_resource(master_data);
+    let player = PlayerId(1);
+    let path = vec![pos(0, 1), pos(1, 1), pos(2, 1), pos(3, 1), pos(4, 1)];
+    let target = pos(4, 1);
+
+    // 末尾(3,1)を交代バッファとして1マス空け、(2,1) -> (1,1) -> (0,1) の順に並べる。
+    assert_eq!(
+        capital_route_staging_target(&world, player, &path, target, 0),
+        pos(2, 1)
+    );
+    assert_eq!(
+        capital_route_staging_target(&world, player, &path, target, 1),
+        pos(1, 1)
+    );
+    assert_eq!(
+        capital_route_staging_target(&world, player, &path, target, 2),
+        pos(0, 1)
+    );
+}
+
+#[test]
+fn recovering_frontline_squad_yields_advance_slot_to_healthy_staged_squad() {
+    let _code_path = crate::ai::code_path::enter(crate::ai::code_path::CodePath::Extended);
+    let master_data = MasterDataRegistry::load().unwrap();
+    let mut map = flat_map(6, 3);
+    map.set_terrain(0, 1, Terrain::Capital).unwrap();
+    map.set_terrain(5, 1, Terrain::Capital).unwrap();
+    map.set_terrain(4, 1, Terrain::City).unwrap();
+
+    let mut world = World::new();
+    let player = PlayerId(1);
+    let enemy = PlayerId(2);
+    world.insert_resource(crate::ai::islands::IslandMap::analyze(&map));
+    world.insert_resource(map);
+    world.insert_resource(master_data.clone());
+    world.spawn((
+        GridPosition { x: 0, y: 1 },
+        Property {
+            owner_id: Some(player),
+            terrain: Terrain::Capital,
+            capture_points: 20,
+            max_capture_points: 20,
+        },
+    ));
+    world.spawn((
+        GridPosition { x: 5, y: 1 },
+        Property {
+            owner_id: Some(enemy),
+            terrain: Terrain::Capital,
+            capture_points: 20,
+            max_capture_points: 20,
+        },
+    ));
+    world.spawn((
+        GridPosition { x: 4, y: 1 },
+        Property {
+            owner_id: None,
+            terrain: Terrain::City,
+            capture_points: 20,
+            max_capture_points: 20,
+        },
+    ));
+
+    let tank_stats = UnitStats {
+        unit_type: UnitType::Tank,
+        movement_type: MovementType::Tank,
+        max_movement: 6,
+        min_range: 1,
+        max_range: 1,
+        cost: 7000,
+        can_capture: false,
+        ..UnitStats::mock()
+    };
+    let recovering_tank = world
+        .spawn((
+            Faction(player),
+            GridPosition { x: 3, y: 1 },
+            Health {
+                current: 40,
+                max: 100,
+            },
+            tank_stats.clone(),
+        ))
+        .id();
+    let healthy_tank = world
+        .spawn((
+            Faction(player),
+            GridPosition { x: 2, y: 1 },
+            Health {
+                current: 100,
+                max: 100,
+            },
+            tank_stats,
+        ))
+        .id();
+
+    let _recovering_squad_id =
+        assign_route_squad(&mut world, player, MissionType::Attack, &[recovering_tank]);
+    let healthy_squad_id =
+        assign_route_squad(&mut world, player, MissionType::Attack, &[healthy_tank]);
+    let mut manager = world
+        .remove_resource::<crate::ai::squad::SquadManager>()
+        .unwrap();
+    for mut squad in manager.edit_each() {
+        squad.plan_mut().target = Some(pos(4, 1));
+    }
+
+    prepare_capital_route_topologies(&mut world, player);
+    refresh_capital_route_path_commitments(&mut world, player, &mut manager);
+
+    let registry = world.resource::<CapitalRoutePathRegistry>();
+    let healthy_commitment = registry
+        .commitments
+        .get(&healthy_squad_id)
+        .expect("健全SquadにDAG指令が付く");
+    assert_eq!(
+        healthy_commitment.phase,
+        CapitalRouteExecutionPhase::Advance,
+        "消耗した前衛Squadは枠を占有せず、後続の健全SquadがAdvanceに昇格する"
+    );
+}
+
+#[test]
+fn small_map_allows_flanking_and_attack_tiles_near_contested_point_node() {
+    let _code_path = crate::ai::code_path::enter(crate::ai::code_path::CodePath::Extended);
+    let master_data = MasterDataRegistry::load().unwrap();
+    let mut map = flat_map(6, 3);
+    map.set_terrain(0, 1, Terrain::Capital).unwrap();
+    map.set_terrain(5, 1, Terrain::Capital).unwrap();
+
+    let mut world = World::new();
+    let player = PlayerId(1);
+    let enemy = PlayerId(2);
+    world.insert_resource(crate::ai::islands::IslandMap::analyze(&map));
+    world.insert_resource(map);
+    world.insert_resource(master_data.clone());
+    let mut damage_chart = crate::resources::DamageChart::new();
+    damage_chart.insert_damage(UnitType::Tank, UnitType::Recon, 85);
+    world.insert_resource(damage_chart);
+    world.spawn((
+        GridPosition { x: 0, y: 1 },
+        Property {
+            owner_id: Some(player),
+            terrain: Terrain::Capital,
+            capture_points: 20,
+            max_capture_points: 20,
+        },
+    ));
+    world.spawn((
+        GridPosition { x: 5, y: 1 },
+        Property {
+            owner_id: Some(enemy),
+            terrain: Terrain::Capital,
+            capture_points: 20,
+            max_capture_points: 20,
+        },
+    ));
+
+    let tank_stats = UnitStats {
+        unit_type: UnitType::Tank,
+        movement_type: MovementType::Tank,
+        max_movement: 6,
+        min_range: 1,
+        max_range: 1,
+        cost: 7000,
+        can_capture: false,
+        ..UnitStats::mock()
+    };
+    let recon_stats = UnitStats {
+        unit_type: UnitType::Recon,
+        movement_type: MovementType::Tank,
+        max_movement: 8,
+        min_range: 1,
+        max_range: 1,
+        cost: 4000,
+        can_capture: false,
+        ..UnitStats::mock()
+    };
+    // 焦点(3,1)が味方で塞がれているとき、(2,1)の後続戦車は(2,0)へ脇展開して(3,0)の敵を攻撃できる。
+    let blocker = world
+        .spawn((
+            Faction(player),
+            GridPosition { x: 3, y: 1 },
+            crate::components::HasMoved(true),
+            crate::components::ActionCompleted(true),
+            Health {
+                current: 100,
+                max: 100,
+            },
+            crate::components::Fuel {
+                current: 70,
+                max: 70,
+            },
+            crate::components::Ammo {
+                ammo1: 9,
+                max_ammo1: 9,
+                ammo2: 9,
+                max_ammo2: 9,
+            },
+            tank_stats.clone(),
+        ))
+        .id();
+    let follower = world
+        .spawn((
+            Faction(player),
+            GridPosition { x: 2, y: 1 },
+            crate::components::HasMoved(false),
+            crate::components::ActionCompleted(false),
+            Health {
+                current: 100,
+                max: 100,
+            },
+            crate::components::Fuel {
+                current: 70,
+                max: 70,
+            },
+            crate::components::Ammo {
+                ammo1: 9,
+                max_ammo1: 9,
+                ammo2: 9,
+                max_ammo2: 9,
+            },
+            tank_stats,
+        ))
+        .id();
+    let enemy_unit = world
+        .spawn((
+            Faction(enemy),
+            GridPosition { x: 3, y: 0 },
+            Health {
+                current: 100,
+                max: 100,
+            },
+            crate::components::Fuel {
+                current: 70,
+                max: 70,
+            },
+            crate::components::Ammo {
+                ammo1: 9,
+                max_ammo1: 9,
+                ammo2: 9,
+                max_ammo2: 9,
+            },
+            recon_stats,
+        ))
+        .id();
+
+    let squad_id = assign_route_squad(
+        &mut world,
+        player,
+        MissionType::Attack,
+        &[blocker, follower],
+    );
+    world
+        .resource_mut::<crate::ai::squad::SquadManager>()
+        .edit_each()
+        .for_each(|mut squad| {
+            squad.plan_mut().target = Some(pos(5, 1));
+        });
+    world.insert_resource(CapitalRoutePathRegistry {
+        commitments: HashMap::from_iter([(
+            squad_id,
+            CapitalRouteCommitment {
+                player_id: player,
+                island_id: crate::ai::islands::IslandId(0),
+                route: CapitalRouteId(0),
+                target: pos(5, 1),
+                target_anchor: pos(3, 1),
+                objective: CapitalRouteNodeObjective::Control,
+                scope: CapitalRouteNodeScope::Point,
+                control_area: vec![pos(3, 1)],
+                capture_targets: Vec::new(),
+                crossing_exit: None,
+                crossed: false,
+                execution_target: pos(3, 1),
+                frontline_capacity: 3,
+                path: vec![pos(0, 1), pos(1, 1), pos(2, 1), pos(3, 1)],
+                phase: CapitalRouteExecutionPhase::Advance,
+            },
+        )]),
+        ..CapitalRoutePathRegistry::default()
+    });
+    prepare_capital_route_topologies(&mut world, player);
+
+    let mut skip = HashSet::default();
+    skip.insert(blocker);
+    let permitted = HashSet::from_iter([follower]);
+    let (_, command) =
+        crate::ai::tactics::small_map::decide_action(&mut world, player, &skip, Some(&permitted))
+            .expect("後続戦車が行動できる");
+    assert!(
+        matches!(
+            command,
+            crate::ai::command::AiCommand::Attack {
+                target_pos,
+                target_entity,
+            } if target_pos == pos(2, 0) && target_entity == enemy_unit
+        ),
+        "一本道の先が味方で塞がれていても、前線近傍の脇セルへ展開して敵を攻撃できる: got {command:?}"
     );
 }

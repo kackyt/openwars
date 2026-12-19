@@ -4,22 +4,33 @@ use crate::ai::v4::capital_route::force_demand::{
     apportion_route_force_slots, same_land_route_force_demands,
 };
 use crate::ai::v4::capital_route::model::{
-    CapitalRouteAssignmentDiagnostics, CapitalRouteCommitment, CapitalRouteExecutionPhase,
-    CapitalRouteId, CapitalRouteNodeId, CapitalRouteNodeObjective, CapitalRouteNodeOperation,
-    CapitalRouteNodeOperationId, CapitalRouteNodeOperationRegistry, CapitalRouteNodeScope,
-    CapitalRoutePathRegistry, CapitalRouteTopologyKey, CapitalRouteTopologyRegistry,
+    CAPITAL_ROUTE_REGION_RADIUS, CapitalRouteAssignmentDiagnostics, CapitalRouteCommitment,
+    CapitalRouteExecutionPhase, CapitalRouteId, CapitalRouteNodeId, CapitalRouteNodeObjective,
+    CapitalRouteNodeOperation, CapitalRouteNodeOperationId, CapitalRouteNodeOperationRegistry,
+    CapitalRouteNodeScope, CapitalRoutePathRegistry, CapitalRouteTopologyKey,
+    CapitalRouteTopologyRegistry,
 };
 use crate::ai::v4::capital_route::model::{CapitalRouteTopology, RouteForceDemand};
 use crate::ai::v4::capital_route::node_operation::{
     capital_route_dag_frontier_properties, capital_route_node_exit_satisfied,
     refresh_capital_route_node_operations,
 };
+use crate::ai::v4::capital_route::tactical::CAPITAL_ROUTE_RECOVERY_HP_THRESHOLD;
 use crate::ai::v4::capital_route::topology::{capital_route_topology_for, progress_order};
 use crate::ai::v4::{
     BTreeMap, Entity, Faction, GridPosition, HashMap, HashSet, Health, Map, MasterDataRegistry,
     MissionType, MovementType, PlayerId, Property, SquadId, Transporting, UnitStats, UnitType,
-    World, assignment, deployment, operation, victory_roadmap,
+    World, assignment, deployment, get_valid_movement_cost, operation, victory_roadmap,
 };
+
+/// 狭路（Point Node）で敵と接触した際、飽和攻撃や交代用に上乗せする前衛枠数。
+const POINT_CONTESTED_OVERMATCH_SLOTS: usize = 2;
+/// 狭路（Point Node）で敵と接触した際に最低限開放する前衛枠数。
+const POINT_CONTESTED_MIN_CAPACITY: usize = 3;
+/// 狭路（Point Node）で敵と接触した際に開放する前衛枠の上限数。
+const POINT_CONTESTED_MAX_CAPACITY: usize = 6;
+/// 待機帯（Stage）で前線直前の交代スペースとして空けておく末尾セル数。
+const STAGING_FRONT_BUFFER_CELLS: usize = 1;
 
 /// Squadの局地任務とDAG区間の役割を合成する。
 pub(in crate::ai::v4) fn capital_route_execution_phase(
@@ -102,6 +113,125 @@ pub(in crate::ai::v4) fn capital_route_role_frontline_capacity(
     }
 }
 
+/// 接敵状況と周辺の通行可能セル数を踏まえた、Nodeの実効前衛枠を返す。
+///
+/// 平時やArea Nodeでは `capital_route_node_frontline_capacity` と同じ値を返す。
+/// Point Nodeで前線に敵がいる場合のみ、周辺の展開可能セル数を上限として
+/// 同時攻撃・交代ができる前衛枠を動的に開放する。
+pub(in crate::ai::v4) fn capital_route_effective_frontline_capacity(
+    operation: &CapitalRouteNodeOperation,
+    local_enemy_count: usize,
+    local_maneuver_cells: usize,
+) -> usize {
+    let base = capital_route_node_frontline_capacity(operation);
+    if operation.scope != CapitalRouteNodeScope::Point || local_enemy_count == 0 {
+        return base;
+    }
+    local_enemy_count
+        .saturating_add(POINT_CONTESTED_OVERMATCH_SLOTS)
+        .max(POINT_CONTESTED_MIN_CAPACITY)
+        .min(local_maneuver_cells.clamp(POINT_CONTESTED_MIN_CAPACITY, POINT_CONTESTED_MAX_CAPACITY))
+}
+
+/// 接敵状況を踏まえた、Capture/Control役割別の実効前衛枠を返す。
+///
+/// Capture役は占領対象数に応じた枠を維持して歩兵の過剰流入を防ぎ、
+/// Control（護衛・戦闘）役は接敵時に動的に拡大された枠を使って突破を図る。
+pub(in crate::ai::v4) fn capital_route_effective_role_frontline_capacity(
+    operation: &CapitalRouteNodeOperation,
+    capture_role: bool,
+    local_enemy_count: usize,
+    local_maneuver_cells: usize,
+) -> usize {
+    let effective_total = capital_route_effective_frontline_capacity(
+        operation,
+        local_enemy_count,
+        local_maneuver_cells,
+    );
+    if operation.objective != CapitalRouteNodeObjective::Capture {
+        return effective_total;
+    }
+    let capture_capacity = operation.capture_targets.len().max(1);
+    if capture_role {
+        capture_capacity
+    } else {
+        effective_total.saturating_sub(capture_capacity).max(1)
+    }
+}
+
+/// Point Nodeの焦点周辺における敵ユニット数と装甲通行可能セル数を観測する。
+fn point_node_local_pressure(
+    world: &World,
+    player_id: PlayerId,
+    island_id: crate::ai::islands::IslandId,
+    operation: &CapitalRouteNodeOperation,
+) -> (usize, usize) {
+    if operation.scope != CapitalRouteNodeScope::Point {
+        return (0, 0);
+    }
+    let Some(map) = world.get_resource::<Map>() else {
+        return (0, 0);
+    };
+    let island_map = world.get_resource::<crate::ai::islands::IslandMap>();
+    let master_data = world.get_resource::<MasterDataRegistry>();
+    let focus = operation.crossing_exit.unwrap_or(operation.anchor);
+    let radius = CAPITAL_ROUTE_REGION_RADIUS;
+
+    let local_enemy_count = world
+        .iter_entities()
+        .filter(|entity| {
+            let Some(faction) = entity.get::<Faction>() else {
+                return false;
+            };
+            let Some(position) = entity.get::<GridPosition>() else {
+                return false;
+            };
+            let Some(health) = entity.get::<Health>() else {
+                return false;
+            };
+            faction.0 != player_id
+                && health.current > 0
+                && entity.get::<Transporting>().is_none()
+                && map.distance(focus.x, focus.y, position.x, position.y) <= radius
+                && island_map.is_none_or(|islands| {
+                    islands
+                        .get_island_at(position)
+                        .is_some_and(|island| island.id == island_id)
+                })
+        })
+        .count();
+
+    let local_maneuver_cells = if let Some(master_data) = master_data {
+        let min_x = focus.x.saturating_sub(radius as usize);
+        let max_x = (focus.x + radius as usize).min(map.width.saturating_sub(1));
+        let min_y = focus.y.saturating_sub(radius as usize);
+        let max_y = (focus.y + radius as usize).min(map.height.saturating_sub(1));
+        let mut count = 0_usize;
+        for y in min_y..=max_y {
+            for x in min_x..=max_x {
+                let pos = GridPosition { x, y };
+                if map.distance(focus.x, focus.y, x, y) <= radius
+                    && island_map.is_none_or(|islands| {
+                        islands
+                            .get_island_at(&pos)
+                            .is_some_and(|island| island.id == island_id)
+                    })
+                    && map.get_terrain(x, y).is_some_and(|terrain| {
+                        get_valid_movement_cost(master_data, MovementType::Tank, terrain).is_some()
+                    })
+                {
+                    count = count.saturating_add(1);
+                }
+            }
+        }
+        count.max(1)
+    } else {
+        1
+    };
+
+    (local_enemy_count, local_maneuver_cells)
+}
+
 /// Capture Nodeの専用枠を使うSquadかを返す。
 ///
 /// 汎用plannerのmission名だけで決めると、遠方で新設されたCapture Squadが唯一の枠を
@@ -182,11 +312,18 @@ pub(in crate::ai::v4) fn capital_route_staging_target(
         .copied()
         .filter(|cell| !production_sites.contains(cell))
         .collect::<Vec<_>>();
-    staging_cells
-        .get(stage_index % staging_cells.len().max(1))
-        .copied()
-        .or_else(|| path.first().copied())
-        .unwrap_or(execution_target)
+    if staging_cells.is_empty() {
+        return path.first().copied().unwrap_or(execution_target);
+    }
+    // 先頭（自首都側）から詰めると前線から遠く離れた後方へ溜まり、交代・増援が遅れる。
+    // 前線直前の交代スペース（末尾 STAGING_FRONT_BUFFER_CELLS マス）を空けた位置から
+    // 後方へ向かって順に割り当てることで、交代即応性を高める。
+    let usable_len = staging_cells
+        .len()
+        .saturating_sub(STAGING_FRONT_BUFFER_CELLS)
+        .max(1);
+    let rev_idx = stage_index % usable_len;
+    staging_cells[usable_len - 1 - rev_idx]
 }
 
 /// 同じ論理作戦のDAG指令だけを参照する。memberの重なりから旧命令を推測しない。
@@ -429,6 +566,7 @@ struct RouteSquad {
     target: Option<GridPosition>,
     forward_progress: u32,
     ground_member_count: usize,
+    combat_ready_member_count: usize,
     capture_member_count: usize,
     frontline_control_value: u64,
 }
@@ -496,6 +634,7 @@ fn route_squad(
     let player_id = context.player_id;
     let mut island_id = None;
     let mut ground_member_count = 0_usize;
+    let mut combat_ready_member_count = 0_usize;
     let mut capture_member_count = 0_usize;
     let mut frontline_control_value = 0_u64;
     let mut crosses_island_boundary = false;
@@ -510,6 +649,9 @@ fn route_squad(
         }
         island_id = Some(member.island_id);
         ground_member_count = ground_member_count.saturating_add(1);
+        if member.is_combat_ready {
+            combat_ready_member_count = combat_ready_member_count.saturating_add(1);
+        }
         if member.can_capture {
             capture_member_count = capture_member_count.saturating_add(1);
         }
@@ -540,6 +682,7 @@ fn route_squad(
                 target: squad.plan.target,
                 forward_progress,
                 ground_member_count,
+                combat_ready_member_count,
                 capture_member_count,
                 frontline_control_value,
             },
@@ -829,12 +972,16 @@ fn assign_island_routes(
         return;
     };
     squads.sort_unstable_by_key(|squad| {
-        capital_route_frontline_sort_key(
-            squad.forward_progress,
-            &squad.mission,
-            squad.capture_member_count,
-            squad.frontline_control_value,
-            squad.id,
+        (
+            // 回復専用Squad（戦闘可能memberが0）は後続の健全なSquadへ前衛枠を譲るため後ろへ並べる。
+            squad.combat_ready_member_count == 0,
+            capital_route_frontline_sort_key(
+                squad.forward_progress,
+                &squad.mission,
+                squad.capture_member_count,
+                squad.frontline_control_value,
+                squad.id,
+            ),
         )
     });
     let ground_member_count = squads
@@ -1205,6 +1352,7 @@ fn allocate_frontline_phase(
     context: &AssignmentContext<'_>,
     squad: &RouteSquad,
     node_operation: &CapitalRouteNodeOperation,
+    local_pressure: (usize, usize),
     path: &[GridPosition],
     role: &SquadRouteRole,
     state: &mut IslandAssignment,
@@ -1226,15 +1374,25 @@ fn allocate_frontline_phase(
         squad.capture_member_count,
         assigned_capture_members,
     );
-    let role_capacity = capital_route_role_frontline_capacity(node_operation, uses_capture_lane);
+    let (local_enemy_count, local_maneuver_cells) = local_pressure;
+    let role_capacity = capital_route_effective_role_frontline_capacity(
+        node_operation,
+        uses_capture_lane,
+        local_enemy_count,
+        local_maneuver_cells,
+    );
     let (phase, execution_target) = if requested_phase != CapitalRouteExecutionPhase::Advance {
         (requested_phase, forward_target)
+    } else if squad.combat_ready_member_count == 0 {
+        // 消耗して回復が必要なSquadは前衛枠を消費しない（tactical側で修理拠点へ退避し、
+        // 枠を後続の健全なStage部隊へ明け渡す）。
+        (CapitalRouteExecutionPhase::Advance, forward_target)
     } else {
         let assigned = frontline_members
             .entry((operation_id, uses_capture_lane))
             .or_default();
         if *assigned < role_capacity {
-            *assigned = assigned.saturating_add(squad.ground_member_count);
+            *assigned = assigned.saturating_add(squad.combat_ready_member_count);
             (CapitalRouteExecutionPhase::Advance, forward_target)
         } else {
             let stage_index = staged_squads.entry(operation_id).or_default();
@@ -1332,11 +1490,17 @@ fn assign_route_squad(
     ) else {
         return;
     };
-    let frontline_capacity = capital_route_node_frontline_capacity(&node_operation);
+    let local_pressure = point_node_local_pressure(world, player_id, island_id, &node_operation);
+    let frontline_capacity = capital_route_effective_frontline_capacity(
+        &node_operation,
+        local_pressure.0,
+        local_pressure.1,
+    );
     let (phase, execution_target, uses_capture_lane) = allocate_frontline_phase(
         context,
         squad,
         &node_operation,
+        local_pressure,
         &route_path.path,
         &role,
         state,
@@ -1793,6 +1957,7 @@ pub fn capital_route_diagnostics_for_player(
 struct GroundRouteMember {
     island_id: crate::ai::islands::IslandId,
     can_capture: bool,
+    is_combat_ready: bool,
     control_value: u64,
 }
 
@@ -1820,8 +1985,9 @@ fn ground_route_member(
     }
     // 兵種名には依存せず、前線で損害を受け止められる現在価値を護衛選定に使う。
     // 間接兵器より直接交戦できる高価・健全な部隊を同じ前進度で先に割り当てる。
-    let health_ratio = world
-        .get::<Health>(entity)
+    let health = world.get::<Health>(entity);
+    let is_combat_ready = health.is_none_or(|h| h.current >= CAPITAL_ROUTE_RECOVERY_HP_THRESHOLD);
+    let health_ratio = health
         .map(|health| u64::from(health.current).saturating_mul(100) / u64::from(health.max.max(1)))
         .unwrap_or(100);
     let direct_fire_weight = if stats.min_range <= 1 { 2_u64 } else { 1_u64 };
@@ -1831,6 +1997,7 @@ fn ground_route_member(
     Some(GroundRouteMember {
         island_id: member_island,
         can_capture: stats.can_capture,
+        is_combat_ready,
         control_value: frontline_control_value,
     })
 }

@@ -194,10 +194,35 @@ pub(in crate::ai::v4) fn most_starved_in_tier(
     tier: SlotTier,
     policy: ProductionPolicy,
 ) -> Option<(usize, SlotKind)> {
+    most_starved_in_tier_of(operations, ledger, tier, policy, &SLOT_PRIORITY)
+}
+
+/// `kinds` の枠だけを対象に、[`most_starved_slot`] と同じ順で次に埋める枠を返す。
+pub(in crate::ai::v4) fn most_starved_slot_of(
+    operations: &[Operation],
+    ledger: &SlotLedger,
+    policy: ProductionPolicy,
+    kinds: &[SlotKind],
+) -> Option<(usize, SlotKind)> {
+    most_starved_in_tier_of(operations, ledger, SlotTier::Prerequisite, policy, kinds)
+        .or_else(|| most_starved_in_tier_of(operations, ledger, SlotTier::Residual, policy, kinds))
+}
+
+/// 指定した段階・種類の中で最も飢えた枠を返す。種類の優先順は [`SLOT_PRIORITY`] に従う。
+fn most_starved_in_tier_of(
+    operations: &[Operation],
+    ledger: &SlotLedger,
+    tier: SlotTier,
+    policy: ProductionPolicy,
+    kinds: &[SlotKind],
+) -> Option<(usize, SlotKind)> {
     let mut best: Option<(usize, SlotKind, u32, f32, usize)> = None;
     for (index, op) in operations.iter().enumerate() {
         let slots = allocation_slots(op, index, ledger);
         for (priority, kind) in SLOT_PRIORITY.iter().enumerate() {
+            if !kinds.contains(kind) {
+                continue;
+            }
             // 未充足で決着した枠は、要求が残っていても当手番の配分対象にしない。
             if !ledger.is_open(index, *kind) {
                 continue;

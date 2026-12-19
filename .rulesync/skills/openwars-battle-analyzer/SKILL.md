@@ -1,6 +1,6 @@
 ---
 name: openwars-battle-analyzer
-description: OpenWars の人間対局JSONL・AI対戦のseed JSONから、敗因、人間との勝ち筋の差、占領・生産・行動の見逃しを調べる。特定手番の判断理由のトレースや、代替手の成立性を検証するときに使う。対戦・分岐の実行は openwars-mcp-ai-eval を使う。
+description: OpenWars の人間対局JSONL・AI対戦のseed JSONから、敗因、人間との勝ち筋の差、占領・生産・行動の見逃しを調べる。特定手番の判断理由のトレース、代替手の成立性の検証、main とブランチの比較集計（勝敗・決着種別・T10刻みの拠点数と部隊数の平均と標準偏差）、砲台と前衛の配置や実生産の集計、生産か行動かの切り分けに使う。対戦・分岐の実行は openwars-mcp-ai-eval を使う。
 ---
 # 結果から判断まで遡る
 
@@ -30,3 +30,19 @@ description: OpenWars の人間対局JSONL・AI対戦のseed JSONから、敗因
 - 代替手は `engine/src/resources/master_data/` の武器・移動・搭載・価格とエンジンの合法手で確認する。間接射撃は移動後にできない。生産強制は指定施設での成功を保証しない。予測ダメージと実際にその敵を撃ったかも別である。
 - 効果を問われたら `openwars-mcp-ai-eval` の同一盤面A/Bへ進む。行動順を調べるならウォームアップや直前の相手の手まで変わっていないか確認する。分岐で元の失敗が起きなければ「非再現」。単なる相関や乱順の最良値から、探索の必要性・改善上限を断定しない。
 - 結論→元ログの根拠→対照結果→未確認事項の順に報告する。局所で直ったこと、多局で改善したこと、他マップへの影響は別々に扱う。分析の依頼なら実装せず、次に切り分ける一問で止める。
+
+## 集計スクリプトと参照資料
+
+結果を読む前に、盤面の時点（ラウンド末か手番途中か）と指標の定義を確かめる。集計は使い捨てのコードを書く前に、まず次のスクリプトを使う（リポジトリ直下から実行。`--input 名前=<sweepの--out-dir>@変種`）。
+
+- [aggregate_sweep.py](./scripts/aggregate_sweep.py): マップ×先後の勝敗・決着種別・終局ターン・思考時間と、T10刻みの拠点数・個体数（平均±母標準偏差、n併記）。局数や seed の欠けを検証して止まる。
+- [gun_screen_audit.py](./scripts/gun_screen_audit.py): 運ぶ砲の降車ごとの前衛の有無・直後の被弾。
+- [production_timeline.py](./scripts/production_timeline.py): 手番×兵種の実生産。全局同一の購入を印で示す。
+- [first_divergence.py](./scripts/first_divergence.py): 2変種で最初に分かれた命令。
+
+読む資料:
+
+- [result-data.md](./references/result-data.md): seed JSON・分岐結果・人間ログの項目、盤面の時点、積載・距離・兵種の扱い、よくある誤読。結果ファイルを読む前に必ず読む。
+- [metrics.md](./references/metrics.md): 指標の定義と、平均±母標準偏差・n・先後の分け方などの報告の作法。
+- [scripts-catalog.md](./references/scripts-catalog.md): リポジトリの評価・分析スクリプト、診断用の環境変数、分岐シミュレーターの環境変数。
+- [analysis-recipes.md](./references/analysis-recipes.md): main とブランチの比較、生産か行動かの切り分け、判断理由の追い方、手番途中の盤面、購入固定の落とし穴、過去の実例。

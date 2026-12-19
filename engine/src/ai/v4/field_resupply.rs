@@ -10,7 +10,7 @@ use crate::collections::{HashMap, HashSet};
 use crate::components::{
     ActionCompleted, Ammo, Faction, Fuel, GridPosition, Health, PlayerId, Transporting, UnitStats,
 };
-use crate::resources::{DamageChart, MatchState};
+use crate::resources::{DamageChart, MatchState, Terrain};
 use crate::systems::movement::{OccupantInfo, calculate_reachable_tile_costs_and_fuel};
 use bevy_ecs::prelude::*;
 
@@ -330,9 +330,32 @@ pub(crate) fn action_for(
     target: &BoardUnit,
 ) -> Option<(u32, AiCommand)> {
     let occupancy = board.occupancy();
+    action_for_with_occupancy(board, &occupancy, threat, truck, target)
+}
+
+/// 呼び出し側で構築済みの `occupancy` を使って補給経路と候補手を求める。
+pub(crate) fn action_for_with_occupancy(
+    board: &PlayerBoard,
+    occupancy: &HashMap<(usize, usize), OccupantInfo>,
+    threat: &ThreatMap<'_>,
+    truck: &BoardUnit,
+    target: &BoardUnit,
+) -> Option<(u32, AiCommand)> {
+    // 自力で動ける対象は今手番に隣接補給できるときのみ候補とする。
+    // どの passable 地形も移動コスト 1 以上のため、距離 max_movement + 1 超なら届かない。
+    if target.fuel != Some(0)
+        && board.map.distance(
+            truck.position.x,
+            truck.position.y,
+            target.position.x,
+            target.position.y,
+        ) > truck.stats.max_movement.saturating_add(1)
+    {
+        return None;
+    }
     let current = (truck.position.x, truck.position.y);
     let hp = truck.health.unwrap_or(0);
-    let safe = stop_costs(board, &occupancy, truck)
+    let safe = stop_costs(board, occupancy, truck)
         .into_iter()
         .filter_map(|(cell, _, step_fuel)| {
             let damage = threat.damage_hp(truck, cell);
@@ -365,7 +388,7 @@ pub(crate) fn action_for(
         return None;
     }
     let truck_fuel = truck.fuel.unwrap_or(truck.stats.max_fuel);
-    let costs = resupply_route_costs(board, &occupancy, truck, target);
+    let costs = resupply_route_costs(board, occupancy, truck, target);
     let (previous_cost, _) = costs.get(&current).copied()?;
     let (cell, remaining, _) = safe
         .into_iter()
@@ -480,7 +503,7 @@ pub(crate) fn decide_field_resupply(
             }) else {
                 continue;
             };
-            if action_for(&board, &threat, truck, target).is_some()
+            if action_for_with_occupancy(&board, &occupancy, &threat, truck, target).is_some()
                 && !targets.contains_key(&truck.entity)
                 && assigned_targets.insert(target.entity)
             {
@@ -506,7 +529,9 @@ pub(crate) fn decide_field_resupply(
                     && unit.entity != target.entity
                     && !targets.contains_key(&unit.entity)
             }) {
-                if let Some((arrival, _)) = action_for(&board, &threat, truck, target) {
+                if let Some((arrival, _)) =
+                    action_for_with_occupancy(&board, &occupancy, &threat, truck, target)
+                {
                     pairs.push((priority, arrival, target.entity, truck.entity));
                 }
             }
@@ -563,13 +588,300 @@ pub(crate) fn decide_field_resupply(
     pairs.into_iter().find_map(|(truck, target)| {
         let truck = board.units.iter().find(|unit| unit.entity == truck)?;
         let target = board.units.iter().find(|unit| unit.entity == target)?;
-        action_for(&board, &threat, truck, target).map(|(_, command)| {
+        action_for_with_occupancy(&board, &occupancy, &threat, truck, target).map(|(_, command)| {
             (
                 truck.entity,
                 ride_along_supply(&board, skip, truck.entity, command),
             )
         })
     })
+}
+
+/// 砲台の運搬にも野戦補給の割当にも就いていない補給輸送車の行動（V4）。
+///
+/// 補給輸送車は攻撃手段を持たないので、通常の戦術（攻撃・占領の部隊）には渡さない。渡すと
+/// 戦闘部隊と同じように前へ出され、敵の隣で撃たれる（map_20 の基準 16 局で、輸送車の被弾 89 回の
+/// うち 61 回は、直前の手番に通常の戦術が Attack 任務として動かしたものだった）。代わりに補給に回す。
+///
+/// どちらの場合も、砲台の迎えが要ればすぐ向かえるよう、次の手番に輸送車の移動（地形・敵の ZOC・
+/// 占有を含む）1手番分で砲台の乗り込めるマスへ着けるマスに置く。
+///
+/// 1. 敵の攻撃が届かず砲台の近くのマスから、燃料か弾が減った未行動の味方の隣へ行けるなら、そこで
+///    補給する（減った割合の大きい味方、同じなら価値の大きい味方を先に）。
+/// 2. 補給できなければ、燃料か弾が減った味方（居なければ直接攻撃の味方）に最も近づけるマスで待つ。
+///    敵の攻撃が届かないマスを先に、その中で砲台の近くのマスを先に選ぶ。届かないマスが無ければ
+///    撃破されないマスのうち被弾の少ない所を選ぶ。
+///
+/// 砲台は運搬が補給を決める（弾が尽きてから）ので、ここでは補給しない。自軍の生産施設の上には
+/// 止まらない（後続の生産を塞ぐ）。
+/// 燃料・HP があり未行動で配置済みの自軍補給輸送車（砲台運搬・補給兼用）が1両でも居るか。
+/// 全車が行動済みのステップで重い `carrier_roles` / `PlayerBoard::observe` を避けるために先に調べる。
+fn has_unacted_supply_carrier(world: &mut World, player: PlayerId, skip: &HashSet<Entity>) -> bool {
+    let mut query = world.query::<(
+        Entity,
+        &Faction,
+        &GridPosition,
+        &UnitStats,
+        Option<&Transporting>,
+        Option<&crate::components::CargoCapacity>,
+        &Health,
+        &Fuel,
+        &ActionCompleted,
+    )>();
+    query.iter(world).any(
+        |(entity, faction, position, stats, transporting, cargo, health, fuel, done)| {
+            faction.0 == player
+                && position.x < 9999
+                && transporting.is_none()
+                // 積載中は `carrier_roles` で必ず Loaded に入り、`decide_supply_standby` が除外する。
+                && cargo.is_none_or(|capacity| capacity.loaded.is_empty())
+                && is_artillery_carrier(stats)
+                && stats.can_supply
+                && !done.0
+                && fuel.current > 0
+                && health.current > 0
+                && !skip.contains(&entity)
+        },
+    )
+}
+
+pub(crate) fn decide_supply_standby(
+    world: &mut World,
+    player: PlayerId,
+    skip: &HashSet<Entity>,
+) -> Option<(Entity, AiCommand)> {
+    if !has_unacted_supply_carrier(world, player, skip) {
+        let turn = world
+            .get_resource::<MatchState>()
+            .map_or(0, |state| state.current_turn_number.0);
+        crate::ai::v4::artillery_ferry::ensure_gun_routes(world, player, turn);
+        return None;
+    }
+    let artillery_roles = carrier_roles(world, player, skip);
+    let board = PlayerBoard::observe(world, player);
+    let idle_trucks = {
+        let mut trucks = board
+            .units
+            .iter()
+            .filter(|unit| {
+                unit.owner == player
+                    && unit.is_deployed()
+                    && is_artillery_carrier(&unit.stats)
+                    && unit.stats.can_supply
+                    && unit.action_completed == Some(false)
+                    && unit.fuel.is_some_and(|fuel| fuel > 0)
+                    && unit.health.is_some_and(|hp| hp > 0)
+                    && !skip.contains(&unit.entity)
+                    && !artillery_roles.contains_key(&unit.entity)
+            })
+            .collect::<Vec<_>>();
+        trucks.sort_unstable_by_key(|unit| unit.entity);
+        trucks
+    };
+    if idle_trucks.is_empty() {
+        return None;
+    }
+    let chart = world
+        .get_resource::<DamageChart>()
+        .cloned()
+        .unwrap_or_default();
+    let occupancy = board.occupancy();
+    let threat = ThreatMap::new(&board, &chart, &occupancy, player);
+    // 補給を受けたい味方: 燃料か弾が最大より減った、補給できる兵種の部隊（砲台・補給輸送車は除く）。
+    let needy = board
+        .units
+        .iter()
+        .filter(|unit| {
+            unit.owner == player
+                && unit.is_deployed()
+                && !is_ferried_gun(&unit.stats)
+                && !is_artillery_carrier(&unit.stats)
+                && crate::systems::supply::is_suppliable_unit_type(unit.stats.unit_type)
+                && supply_deficit(unit) > 0
+        })
+        .collect::<Vec<_>>();
+    // 補給が要らないときに寄り添う直接攻撃の味方。
+    let direct = board
+        .units
+        .iter()
+        .filter(|unit| {
+            unit.owner == player
+                && unit.is_deployed()
+                && unit.stats.min_range <= 1
+                && !crate::ai::v4::rolling_plan::is_non_combat_transport(&unit.stats)
+        })
+        .collect::<Vec<_>>();
+    let on_own_facility = |cell: (usize, usize)| {
+        board.properties.iter().any(|property| {
+            property.position.x == cell.0
+                && property.position.y == cell.1
+                && property.owner == Some(player)
+                && matches!(
+                    property.terrain,
+                    Terrain::Factory | Terrain::Capital | Terrain::Airport | Terrain::Port
+                )
+        })
+    };
+    let map = &board.map;
+    // 地図上に居る自軍の砲台が乗り込めるマス（砲台の隣の、砲台が入れる空きマス）。控えている輸送車は、
+    // 迎えが要ればすぐ向かえるよう、次の手番にこのどれかへ着ける所に置く。
+    let guns = board
+        .units
+        .iter()
+        .filter(|unit| unit.owner == player && unit.is_deployed() && is_ferried_gun(&unit.stats))
+        .collect::<Vec<_>>();
+    let boarding_cells = guns
+        .iter()
+        .flat_map(|gun| {
+            map.get_adjacent(gun.position.x, gun.position.y)
+                .into_iter()
+                .filter(|cell| {
+                    !occupancy.contains_key(cell)
+                        && map.get_terrain(cell.0, cell.1).is_some_and(|terrain| {
+                            terrain != Terrain::Sea
+                                && crate::systems::movement::get_valid_movement_cost(
+                                    &board.registry,
+                                    gun.stats.movement_type,
+                                    terrain,
+                                )
+                                .is_some()
+                        })
+                })
+        })
+        .collect::<HashSet<_>>();
+    for truck in idle_trucks {
+        let current = (truck.position.x, truck.position.y);
+        let hp = truck.health.unwrap_or(0);
+        let stops = stop_costs(&board, &occupancy, truck)
+            .into_iter()
+            .map(|(cell, ..)| (cell, threat.damage_hp(truck, cell)))
+            .filter(|(cell, damage)| *damage < hp && (*cell == current || !on_own_facility(*cell)))
+            .collect::<Vec<_>>();
+        // 次の手番に、輸送車の移動（地形・敵の ZOC・占有を含む）1手番分で砲台の乗り込めるマスへ
+        // 着けるマスの集合。砲台が居なければどこでもよい。
+        let near_gun_stops = stops
+            .iter()
+            .filter(|(stop, _)| {
+                if guns.is_empty() {
+                    return true;
+                }
+                if boarding_cells.is_empty() {
+                    return false;
+                }
+                if boarding_cells.contains(stop) {
+                    return true;
+                }
+                if boarding_cells.iter().all(|&(bx, by)| {
+                    map.distance(stop.0, stop.1, bx, by) > truck.stats.max_movement
+                }) {
+                    return false;
+                }
+                calculate_reachable_tile_costs_and_fuel(
+                    map,
+                    &occupancy,
+                    *stop,
+                    truck.stats.movement_type,
+                    truck.stats.max_movement,
+                    truck.fuel.unwrap_or(truck.stats.max_fuel),
+                    player,
+                    truck.stats.unit_type,
+                    &board.registry,
+                )
+                .keys()
+                .any(|cell| boarding_cells.contains(cell))
+            })
+            .map(|(stop, _)| *stop)
+            .collect::<HashSet<_>>();
+        let near_gun = |cell: (usize, usize)| near_gun_stops.contains(&cell);
+        // 1. 敵の攻撃が届かず、砲台の迎えにすぐ向かえるマスから、隣の未行動の味方へ補給する。
+        let supply = stops
+            .iter()
+            .filter(|(cell, damage)| *damage == 0 && near_gun(*cell))
+            .flat_map(|&(stop, _)| {
+                needy
+                    .iter()
+                    .filter(move |unit| {
+                        unit.entity != truck.entity
+                            && unit.action_completed == Some(false)
+                            && !skip.contains(&unit.entity)
+                            && map.distance(stop.0, stop.1, unit.position.x, unit.position.y) == 1
+                    })
+                    .map(move |unit| (stop, *unit))
+            })
+            .max_by_key(|(stop, unit)| {
+                (
+                    supply_deficit(unit),
+                    u64::from(unit.stats.cost) * u64::from(unit.health.unwrap_or(0)),
+                    *stop == current,
+                    std::cmp::Reverse(*stop),
+                )
+            });
+        if let Some((stop, unit)) = supply {
+            return Some((
+                truck.entity,
+                AiCommand::Supply {
+                    target_pos: GridPosition {
+                        x: stop.0,
+                        y: stop.1,
+                    },
+                    target_entity: unit.entity,
+                },
+            ));
+        }
+        // 2. 補給を受けたい味方（居なければ直接攻撃の味方）へ近づいて待つ。
+        let goals = if needy.is_empty() { &direct } else { &needy };
+        let to_goal = |cell: (usize, usize)| {
+            goals
+                .iter()
+                .filter(|unit| unit.entity != truck.entity)
+                .map(|unit| {
+                    board
+                        .map
+                        .distance(cell.0, cell.1, unit.position.x, unit.position.y)
+                })
+                .min()
+                .unwrap_or(0)
+        };
+        let Some(&(stop, _)) = stops.iter().min_by_key(|(cell, damage)| {
+            (
+                *damage > 0,
+                !near_gun(*cell),
+                to_goal(*cell),
+                *damage,
+                *cell != current,
+                *cell,
+            )
+        }) else {
+            continue;
+        };
+        return Some((
+            truck.entity,
+            AiCommand::Wait {
+                target_pos: GridPosition {
+                    x: stop.0,
+                    y: stop.1,
+                },
+            },
+        ));
+    }
+    None
+}
+
+/// 燃料・主武器の弾の、最大からの減り具合（千分率の和）。0 なら補給は要らない。
+fn supply_deficit(unit: &BoardUnit) -> u32 {
+    let fuel = unit
+        .fuel
+        .filter(|_| unit.stats.max_fuel > 0)
+        .map_or(0, |fuel| {
+            unit.stats.max_fuel.saturating_sub(fuel) * 1000 / unit.stats.max_fuel
+        });
+    let ammo = unit
+        .ammo
+        .filter(|_| unit.stats.max_ammo1 > 0)
+        .map_or(0, |(primary, _)| {
+            unit.stats.max_ammo1.saturating_sub(primary) * 1000 / unit.stats.max_ammo1
+        });
+    fuel + ammo
 }
 
 pub(crate) mod trace;

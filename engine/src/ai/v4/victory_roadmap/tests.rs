@@ -139,12 +139,10 @@ fn post_formation_observation_keeps_adoption_and_refreshes_squad_directives() {
             crate::ai::strategy_profile::V4StrategyProfile::SmallMapExpansion,
         ),
     );
-    world.insert_resource(IslandMap {
-        islands: vec![crate::ai::islands::Island {
-            id: island,
-            tiles: HashSet::from_iter([position]),
-        }],
-    });
+    world.insert_resource(IslandMap::from_islands(vec![crate::ai::islands::Island {
+        id: island,
+        tiles: HashSet::from_iter([position]),
+    }]));
     let entity = world.spawn((Faction(player), position)).id();
     let mut assignment = strategic_assignment(island, IslandCampaignDecision::Expand, 0, true);
     assignment.capture_entities.push(entity);
