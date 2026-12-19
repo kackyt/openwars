@@ -32,4 +32,3 @@ scratch/
 .tmp/
 
 # 人間プレイログ（Google ドライブに置く。解析の実行前に配置する）
-scripts/artillery_destination/data/

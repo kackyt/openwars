@@ -28,8 +28,6 @@
 | `scripts/compare_branch_sim.py` | 分岐結果と実対局を指定ラウンド・地域の指標で比べる | 追跡 |
 | `scripts/convert_human_log.py` | 人間 JSONL を分岐シミュレーター入力の `seed0.json` に変換（最終ランのみ、積載・破壊を反映） | 追跡 |
 | `scripts/analyze_battle_log.py` | 人間 JSONL の概観 | 追跡 |
-| `scripts/artillery_destination/` | map_20 人間ログの砲台運搬の解析（降ろし先の当たり、分岐での比較、`heavy_hits.py` で中戦車・重自走砲への射撃数）。`README.md` に手順 | 追跡 |
-| `scripts/route_posture/` | 進軍路判断・生産分割の解析と、人間の購入を固定する分岐の一括実行（`runs.sh`、`make_forced_purchases.py`）。`README.md` に手順 | 追跡 |
 | `scripts/compare_action_histories.py` | 2変種の全行動履歴・状態契約の厳密な同一性検査 | 未追跡 |
 | `scripts/summarize_artillery_logistics.py` | 砲台の生産・降車・射撃と前線の進み具合（マスターデータで兵種分類） | 未追跡 |
 | `scripts/analyze_capital_route_trace.py` | 首都攻略DAGの手番別スナップショットの表示 | 未追跡 |
