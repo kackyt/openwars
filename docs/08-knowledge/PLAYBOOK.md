@@ -1,11 +1,11 @@
 ---
 title: "PLAYBOOK"
-version: "1.23.0"
+version: "1.24.0"
 status: "approved"
 created: "2026-06-06"
-updated: "2026-11-08"
+updated: "2026-12-19"
 owner: "@t_kak"
-ace_entry_count: 53
+ace_entry_count: 56
 tags: [ace, playbook, knowledge-management]
 references:
   - docs/ACE_FRAMEWORK.md
@@ -232,10 +232,20 @@ Playbook が 800 行を超えた場合、以下のように分割する：
 | [ACE-108-1](./playbook/testing.md#ace-108-1) | 対局ログの特定局面からの分岐シミュレーション（Branch Sim）による局所AI判断の高速A/B検証 | `testing` | PR #108 | `active` | [詳細](./playbook/testing.md#ace-108-1) |
 | [ACE-108-2](./playbook/performance.md#ace-108-2) | Bevy ECS 不変参照（&World）下での複数エンティティ走査の単一イテレーション集約とアロケーション排除 | `performance` | PR #108 | `active` | [詳細](./playbook/performance.md#ace-108-2) |
 | [ACE-108-3](./playbook/architecture.md#ace-108-3) | 隘路・狭隘地形における実経路コストと前線攻撃枠数に基づく兵力生産制約 | `architecture` | PR #108 | `active` | [詳細](./playbook/architecture.md#ace-108-3) |
+| [ACE-118-1](./playbook/architecture.md#ace-118-1) | 排他的な資源予約は「予約の目的となる行動が実際に可能か」を確認してから確保する（単一生産施設の開幕デッドロック防止） | `architecture` | PR #118 | `active` | [詳細](./playbook/architecture.md#ace-118-1) |
+| [ACE-118-2](./playbook/testing.md#ace-118-2) | 対局ログからの局面復元では記録時点（手番開始処理の前後）を明示し、収入・修理・占領進捗の二重適用を防ぐ | `testing` | PR #118 | `active` | [詳細](./playbook/testing.md#ace-118-2) |
+| [ACE-118-3](./playbook/architecture.md#ace-118-3) | Entity をキーに持つ永続リソースは毎手番に生存 Entity で刈り込み、撃破済み・ID再利用のエントリを残さない | `architecture` | PR #118 | `active` | [詳細](./playbook/architecture.md#ace-118-3) |
 
 ---
 
 ## Changelog
+
+### [1.24.0] - 2026-12-19
+
+#### 追加
+
+- PR #118 より知見抽出: ACE-118-1 (architecture), ACE-118-2 (testing), ACE-118-3 (architecture)
+- カウンター更新: ACE-103-3 (process) helpful+1
 
 ### [1.23.0] - 2026-11-08
 
