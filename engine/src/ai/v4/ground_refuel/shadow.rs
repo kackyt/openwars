@@ -1014,9 +1014,8 @@ pub(crate) fn apply_decision(
         }
         _ => Rewrite::none(),
     };
-    // 使わなかった代替通常移動先は残さない（Cで差し替えなかった・保護Wait・無効化など）。
-    // 残すと、実行されない終点が他部隊の候補・給油枠を除外してしまう。
-    if policy.rewrites() && rewrite.kind != "alt_normal" {
+    // 実行モードBでは代替通常移動を使わないため、提案済みの代替先は残さない。
+    if policy.rewrites() {
         plan.alternatives.remove(&chosen_entity);
     }
     // 保護された発行元のWaitなど、差し替えずに給油先へ入らない命令は、今手番の給油枠を解放して

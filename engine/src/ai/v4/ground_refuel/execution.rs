@@ -1,8 +1,7 @@
-//! #117 Gate 1: 通常Waitを給油行動へ差し替える実行層（実行モードA/B/C）。
+//! #117: 通常Waitを給油行動へ差し替える実行層（実行モードA/B、既定B）。
 //!
-//! - A（既定）: 給油の自主行動なし。命令は一切変えない。
-//! - B: 通常Waitのうち、本人に手番計画の給油予約がある部隊だけを給油先（または給油先への前進）へ差し替える。
-//! - C: B に加えて、任務維持のために見つかった代替通常移動先へ通常Waitを差し替える。
+//! - A: 給油の自主行動なし（無効化用）。命令は一切変えない。
+//! - B（既定）: 通常Waitのうち、本人に手番計画の給油予約がある部隊だけを給油先（または給油先への前進）へ差し替える。
 //!
 //! 差し替えは「実際の命令発行元が通常行動（[`CommandSource::Normal`]）」で、命令が `Wait` のときだけ行う。
 //! Attack・Capture・輸送・搭載・降車・専任任務・緊急防衛などの命令は変更しない。
@@ -26,24 +25,21 @@ use crate::systems::turn_management::can_resupply_on_terrain;
 use bevy_ecs::prelude::{Entity, World};
 use std::sync::OnceLock;
 
-/// 実行モード（同一バイナリで環境変数 `OPENWARS_GROUND_REFUEL` により切り替える）。
+/// 実行モード（環境変数 `OPENWARS_GROUND_REFUEL` により切り替える。既定は `B`）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ExecMode {
-    /// 既定。給油の自主行動なし。
+    /// 無効。給油の自主行動なし。
     A,
-    /// 通常Waitの自主給油のみ。
+    /// 既定・有効。通常Waitの自主給油のみ。
     B,
-    /// B に加えて、通常Waitの代替通常移動。
-    C,
 }
 
 impl ExecMode {
-    /// 環境変数の値から実行モードを決める（未設定・不明値はA）。
+    /// 環境変数の値から実行モードを決める（`A`/`0`/`off`/`false` で無効、それ以外は既定の `B`）。
     pub(crate) fn parse(value: Option<&str>) -> Self {
         match value.map(|v| v.trim().to_ascii_uppercase()).as_deref() {
-            Some("B") => Self::B,
-            Some("C") => Self::C,
-            _ => Self::A,
+            Some("A" | "0" | "OFF" | "FALSE") => Self::A,
+            _ => Self::B,
         }
     }
 
@@ -51,7 +47,6 @@ impl ExecMode {
         match self {
             Self::A => "A",
             Self::B => "B",
-            Self::C => "C",
         }
     }
 }
@@ -94,13 +89,12 @@ pub(crate) struct Policy {
 
 impl Policy {
     /// 実行モードと影実行モードから設定を決める。
-    /// 代替提案で需要を抑えるのは、モードCと旧影実行（A + trace=1/silent）だけ。
-    /// モードBと、A + gate1 の計測は抑えない（B と同じ需要を比較する）。
+    /// 代替提案で需要を抑えるのは旧影実行（A + trace=1/silent/off）だけ。
+    /// モードBと、A + gate1 の計測は抑えない。
     pub(crate) fn new(exec: ExecMode, shadow: ShadowMode) -> Self {
         Self {
             exec,
-            alt_suppresses_need: exec == ExecMode::C
-                || (exec == ExecMode::A && shadow != ShadowMode::Gate1),
+            alt_suppresses_need: exec == ExecMode::A && shadow != ShadowMode::Gate1,
         }
     }
 
@@ -345,42 +339,9 @@ fn refuel_destination(
     best.map(|(_, cell)| cell).ok_or("no_safe_progress")
 }
 
-/// 代替通常移動先が実行直前の盤面でも有効か確認する。
-fn alternative_is_valid(
-    scene: &Scene<'_>,
-    plan: &TurnRefuelPlan,
-    unit: &BoardUnit,
-    cell: Cell,
-    reachable: &std::collections::BTreeMap<Cell, (u32, u32)>,
-) -> Result<(), &'static str> {
-    let fuel = unit.fuel.unwrap_or(0);
-    let Some(&(_, used)) = reachable.get(&cell) else {
-        return Err("alt_unreachable_now");
-    };
-    if used > fuel {
-        return Err("alt_unreachable_now");
-    }
-    if scene.occupied_by_other(unit, cell) {
-        return Err("alt_occupied");
-    }
-    if scene.is_excluded_stop(unit, cell) {
-        return Err("alt_reserved_or_production_site");
-    }
-    if reserved_by_other_today(plan, unit.entity, cell) {
-        return Err("alt_slot_conflict");
-    }
-    if !scene.is_safe(unit, cell) {
-        return Err("alt_lethal_threat");
-    }
-    if !scene.is_mobile_at(unit, cell, fuel - used) {
-        return Err("alt_immobile");
-    }
-    Ok(())
-}
-
-/// 通常Waitを給油行動（B/C）または代替通常移動（C）へ差し替えるか決める。
+/// 通常Waitを給油行動（B）へ差し替えるか決める。
 ///
-/// 本人の予約・代替提案は直前の `revalidate_and_evaluate_chosen` で更新済みであること。
+/// 本人の予約は直前の `revalidate_and_evaluate_chosen` で更新済みであること。
 /// 今手番の給油枠を実行できないときは、枠を解放して未行動の落選者へ局所再配分する。
 pub(super) fn plan_wait_rewrite(
     world: &mut World,
@@ -398,11 +359,9 @@ pub(super) fn plan_wait_rewrite(
     {
         return Rewrite::blocked("protected_mission", "hold_role_mission");
     }
-    let reservation = plan.reservations.get(&entity).cloned();
-    let alternative = plan.alternatives.get(&entity).copied();
-    if reservation.is_none() && (plan.policy.exec != ExecMode::C || alternative.is_none()) {
+    let Some(res) = plan.reservations.get(&entity).cloned() else {
         return Rewrite::none();
-    }
+    };
 
     let board = PlayerBoard::observe(world, player);
     let occupancy = board.occupancy();
@@ -444,42 +403,26 @@ pub(super) fn plan_wait_rewrite(
         &board.registry,
     );
 
-    if let Some(res) = reservation {
-        let now = res.arrival_turn_offset <= 1;
-        return match refuel_destination(&scene, plan, unit, &res, &reachable) {
-            Ok(cell) if cell == orig_dest => Rewrite {
-                dest: None,
-                kind: "refuel_same_as_normal",
-                blocked: None,
-            },
-            Ok(cell) => Rewrite {
-                dest: Some(cell),
-                kind: if now { "refuel_now" } else { "refuel_advance" },
-                blocked: None,
-            },
-            Err(reason) => {
-                // 今手番の枠を実行できない: 枠を解放して未行動の落選者へ回す。
-                if now {
-                    super::shadow::release_today_slot(world, player, entity, plan);
-                    Rewrite::blocked("refuel_released", reason)
-                } else {
-                    Rewrite::blocked("refuel_blocked", reason)
-                }
-            }
-        };
-    }
-
-    // 代替通常移動（モードCのみ）。
-    let Some(cell) = alternative else {
-        return Rewrite::none();
-    };
-    match alternative_is_valid(&scene, plan, unit, cell, &reachable) {
-        Ok(()) if cell == orig_dest => Rewrite::none(),
-        Ok(()) => Rewrite {
-            dest: Some(cell),
-            kind: "alt_normal",
+    let now = res.arrival_turn_offset <= 1;
+    match refuel_destination(&scene, plan, unit, &res, &reachable) {
+        Ok(cell) if cell == orig_dest => Rewrite {
+            dest: None,
+            kind: "refuel_same_as_normal",
             blocked: None,
         },
-        Err(reason) => Rewrite::blocked("alt_blocked", reason),
+        Ok(cell) => Rewrite {
+            dest: Some(cell),
+            kind: if now { "refuel_now" } else { "refuel_advance" },
+            blocked: None,
+        },
+        Err(reason) => {
+            // 今手番の枠を実行できない: 枠を解放して未行動の落選者へ回す。
+            if now {
+                super::shadow::release_today_slot(world, player, entity, plan);
+                Rewrite::blocked("refuel_released", reason)
+            } else {
+                Rewrite::blocked("refuel_blocked", reason)
+            }
+        }
     }
 }

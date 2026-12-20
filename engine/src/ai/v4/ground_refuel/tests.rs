@@ -2353,12 +2353,8 @@ fn decide_as(
 
 /// A は何も変えず、B は予約を持つ部隊の通常Waitだけを給油先へ差し替える（落選者は変えない）。
 #[test]
-fn gate1_modes_a_b_c_rewrite_only_the_reservation_holder() {
-    for (exec, rewritten) in [
-        (ExecMode::A, false),
-        (ExecMode::B, true),
-        (ExecMode::C, true),
-    ] {
+fn gate1_modes_a_b_rewrite_only_the_reservation_holder() {
+    for (exec, rewritten) in [(ExecMode::A, false), (ExecMode::B, true)] {
         clear_state_for_test();
         let (mut world, a, b) = waiting_pair();
         let out_a = decide_as(&mut world, a, wait_at(12, 1), CommandSource::Normal, exec);
@@ -2375,6 +2371,22 @@ fn gate1_modes_a_b_c_rewrite_only_the_reservation_holder() {
     }
 }
 
+/// `OPENWARS_GROUND_REFUEL` の解析は既定で `B`（有効）とし、`A`/`0`/`off`/`false` で無効化する。
+#[test]
+fn exec_mode_defaults_to_b_and_disables_on_a_or_off() {
+    assert_eq!(ExecMode::parse(None), ExecMode::B);
+    assert_eq!(ExecMode::parse(Some("")), ExecMode::B);
+    assert_eq!(ExecMode::parse(Some("B")), ExecMode::B);
+    assert_eq!(ExecMode::parse(Some("b")), ExecMode::B);
+    assert_eq!(ExecMode::parse(Some("1")), ExecMode::B);
+    assert_eq!(ExecMode::parse(Some("unknown")), ExecMode::B);
+    assert_eq!(ExecMode::parse(Some("A")), ExecMode::A);
+    assert_eq!(ExecMode::parse(Some(" a ")), ExecMode::A);
+    assert_eq!(ExecMode::parse(Some("0")), ExecMode::A);
+    assert_eq!(ExecMode::parse(Some("off")), ExecMode::A);
+    assert_eq!(ExecMode::parse(Some("false")), ExecMode::A);
+}
+
 /// 専任・優先命令（保護された発行元のWait、攻撃、占領）は予約があっても書き換えない。
 #[test]
 fn gate1_protected_and_non_wait_commands_are_never_rewritten() {
@@ -2385,7 +2397,7 @@ fn gate1_protected_and_non_wait_commands_are_never_rewritten() {
         a,
         wait_at(12, 1),
         CommandSource::Protected,
-        ExecMode::C,
+        ExecMode::B,
     );
     assert_eq!(wait_dest(&protected), Some((12, 1)));
     for command in [
@@ -2400,7 +2412,7 @@ fn gate1_protected_and_non_wait_commands_are_never_rewritten() {
         clear_state_for_test();
         let (mut world, a, _) = waiting_pair();
         let expected = format!("{command:?}");
-        let out = decide_as(&mut world, a, command, CommandSource::Normal, ExecMode::C);
+        let out = decide_as(&mut world, a, command, CommandSource::Normal, ExecMode::B);
         assert_eq!(format!("{out:?}"), expected);
     }
 }
@@ -2505,26 +2517,6 @@ fn gate1_multi_turn_reservation_advances_toward_the_base() {
     assert_eq!(wait_dest(&out_a), Some((14, 1)));
 }
 
-/// 代替通常移動はモードCだけが差し替える（Bは代替提案で需要を抑えない）。
-#[test]
-fn gate1_alternative_normal_move_only_in_mode_c() {
-    let run = |exec| {
-        clear_state_for_test();
-        let (mut world, a, _) = alternate_pair(9);
-        wait_dest(&decide_as(
-            &mut world,
-            a,
-            wait_at(16, 1),
-            CommandSource::Normal,
-            exec,
-        ))
-    };
-    assert_eq!(run(ExecMode::A), Some((16, 1)));
-    assert_eq!(run(ExecMode::C), Some((6, 1)));
-    // B は代替を提案せず、給油需要は抑えられない（Cの代替先とは別の動きになる）。
-    assert_ne!(run(ExecMode::B), Some((6, 1)));
-}
-
 /// 同じDAG・同じ実行先でも占領目標集合が変われば、任務キーと距離場が別になる。
 #[test]
 fn gate1_capture_targets_change_mission_key_and_distance_field() {
@@ -2611,14 +2603,13 @@ fn gate1_capture_targets_change_mission_key_and_distance_field() {
     assert_ne!(d_near, d_far);
 }
 
-/// A + gate1 は予約・差分・割当の計画を動かさない（B/C・旧影実行は動かす）。
+/// A + gate1 は予約・差分・割当の計画を動かさない（B・旧影実行は動かす）。
 #[test]
 fn gate1_mode_a_with_gate1_log_does_not_run_the_plan() {
     for (exec, shadow, active) in [
         (ExecMode::A, ShadowMode::Gate1, false),
         (ExecMode::A, ShadowMode::Off, false),
         (ExecMode::B, ShadowMode::Gate1, true),
-        (ExecMode::C, ShadowMode::Gate1, true),
         (ExecMode::A, ShadowMode::Trace, true),
         (ExecMode::A, ShadowMode::Silent, true),
     ] {
@@ -2810,7 +2801,7 @@ fn gate1_unused_alternative_does_not_linger_and_affect_others() {
         a,
         wait_at(16, 1),
         CommandSource::Protected,
-        ExecMode::C,
+        ExecMode::B,
     );
     assert_eq!(wait_dest(&out), Some((16, 1)));
     // 続く別部隊の通常Waitは、使われなかった代替先(6,1)や都市枠を理由に除外されない。
@@ -2825,7 +2816,7 @@ fn gate1_unused_alternative_does_not_linger_and_affect_others() {
         b,
         wait_at(16, 1),
         CommandSource::Normal,
-        ExecMode::C,
+        ExecMode::B,
     );
     clear_state_for_test();
     let (mut world2, _a2, b2) = alternate_pair(9);
@@ -2834,7 +2825,7 @@ fn gate1_unused_alternative_does_not_linger_and_affect_others() {
         b2,
         wait_at(16, 1),
         CommandSource::Normal,
-        ExecMode::C,
+        ExecMode::B,
     );
     // aが保護Waitで終わったあとのbは、bだけの場合と異なる制約を受けない。
     assert_eq!(wait_dest(&out_b), wait_dest(&alone));
@@ -2850,7 +2841,7 @@ fn gate1_following_unit_never_takes_a_cell_already_occupied_by_the_previous_move
         a,
         wait_at(16, 1),
         CommandSource::Normal,
-        ExecMode::C,
+        ExecMode::B,
     );
     let first_dest = wait_dest(&first).unwrap();
     // 先行の移動が反映されたとして、aを実際にその位置へ動かし行動済みにする。
@@ -2866,7 +2857,7 @@ fn gate1_following_unit_never_takes_a_cell_already_occupied_by_the_previous_move
         b,
         wait_at(16, 1),
         CommandSource::Normal,
-        ExecMode::C,
+        ExecMode::B,
     );
     assert_ne!(wait_dest(&second), Some(first_dest));
 }
@@ -2885,7 +2876,7 @@ fn gate1_hold_role_mission_is_protected_inside_the_normal_path() {
         a,
         wait_at(12, 1),
         CommandSource::Normal,
-        ExecMode::C,
+        ExecMode::B,
     );
     assert_eq!(wait_dest(&out_a), Some((12, 1)));
 }
@@ -2909,7 +2900,7 @@ fn gate1_hold_role_mission_unreached_allows_refuel_rewrite() {
     assert_eq!(wait_dest(&out), Some((0, 1)));
 }
 
-/// 計画側でも、実行モードB/Cは生産口へ新たに入る給油先を予約しない（旧影実行は従来どおり予約する）。
+/// 計画側でも、実行モードBは生産口へ新たに入る給油先を予約しない（旧影実行は従来どおり予約する）。
 /// 既にその生産口の上にいる部隊は新たな閉塞とはみなさない。
 #[test]
 fn gate1_plan_does_not_reserve_a_production_site_in_exec_modes() {
@@ -2936,25 +2927,23 @@ fn gate1_plan_does_not_reserve_a_production_site_in_exec_modes() {
     };
     let (legacy, _) = build(Policy::new(ExecMode::A, ShadowMode::Off));
     assert!(legacy, "旧影実行は従来どおり生産口も給油先にする");
-    for exec in [ExecMode::B, ExecMode::C] {
-        let (reserved, world) = build(Policy::new(exec, ShadowMode::Off));
-        assert!(!reserved, "{exec:?}: 予約→前進→到着時解放の無駄を作らない");
-        // 既にその上にいる場合は新たな閉塞ではない。
-        let mut state = world;
-        let board = crate::ai::context::board::PlayerBoard::observe(&mut state, PlayerId(1));
-        assert!(!super::execution::newly_blocks_production(
-            &board,
-            PlayerId(1),
-            (0, 1),
-            (0, 1)
-        ));
-        assert!(super::execution::newly_blocks_production(
-            &board,
-            PlayerId(1),
-            (4, 1),
-            (0, 1)
-        ));
-    }
+    let (reserved, world) = build(Policy::new(ExecMode::B, ShadowMode::Off));
+    assert!(!reserved, "B: 予約→前進→到着時解放の無駄を作らない");
+    // 既にその上にいる場合は新たな閉塞ではない。
+    let mut state = world;
+    let board = crate::ai::context::board::PlayerBoard::observe(&mut state, PlayerId(1));
+    assert!(!super::execution::newly_blocks_production(
+        &board,
+        PlayerId(1),
+        (0, 1),
+        (0, 1)
+    ));
+    assert!(super::execution::newly_blocks_production(
+        &board,
+        PlayerId(1),
+        (4, 1),
+        (0, 1)
+    ));
 }
 
 /// 元のWaitの終点がすでに補給を受けられる自軍拠点なら、予約先と異なる拠点でも差し替えない。
@@ -2979,15 +2968,4 @@ fn gate1_wait_already_on_own_supply_base_is_not_rewritten() {
         ExecMode::B,
     );
     assert_eq!(wait_dest(&out), Some((8, 1)));
-    let out_c = {
-        clear_state_for_test();
-        decide_as(
-            &mut world,
-            a,
-            wait_at(8, 1),
-            CommandSource::Normal,
-            ExecMode::C,
-        )
-    };
-    assert_eq!(wait_dest(&out_c), Some((8, 1)));
 }
