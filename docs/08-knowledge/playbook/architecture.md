@@ -1,12 +1,12 @@
 ---
 title: "PLAYBOOK - Architecture"
 category: "architecture"
-version: "1.4.0"
+version: "1.5.0"
 status: "approved"
 created: "2026-08-15"
-updated: "2026-11-08"
+updated: "2026-12-21"
 owner: "@t_kak"
-ace_entry_count: 26
+ace_entry_count: 27
 tags: [ace, playbook, architecture]
 references:
   - docs/08-knowledge/PLAYBOOK.md
@@ -337,7 +337,7 @@ references:
 | Category   | architecture |
 | Origin     | PR #93 |
 | Date       | 2026-08-02 |
-| Helpful    | 0 |
+| Helpful    | 1 |
 | Harmful    | 0 |
 | Status     | active |
 
@@ -451,7 +451,7 @@ references:
 | Category   | architecture |
 | Origin     | PR #103 |
 | Date       | 2026-10-17 |
-| Helpful    | 0 |
+| Helpful    | 1 |
 | Harmful    | 0 |
 | Status     | active |
 
@@ -557,3 +557,22 @@ references:
 **Context**: PR #118 で `FerryFootPlans`（輸送車ごとの足元基準の運搬計画）が撃破済みの輸送車のデータを保持し続ける点が指摘され、`board.units` の生存ユニット集合で `foot_plans.retain(...)` して除外するよう修正した（c3841eb）。ACE-57-2（全滅時の解散漏れによる予約残り）と同系統の問題である。
 
 **Action**: Entity をキーとする永続リソースを追加するときは、読み出し時（または手番開始時）に生存集合で `retain` する処理を同時に入れ、「撃破後にエントリが消える」テストを書く。
+
+<a id="ace-123-1"></a>
+
+### ACE-123-1: 手番単位の計画キャッシュ（thread_local 等）は World 識別子をキーに含め、別対局への流用を防ぐ
+
+| フィールド | 値 |
+| ---------- | --- |
+| Category   | architecture |
+| Origin     | PR #123 |
+| Date       | 2026-12-21 |
+| Helpful    | 0 |
+| Harmful    | 0 |
+| Status     | active |
+
+**Insight**: 「プレイヤー＋ターン番号」だけを再利用条件にしたスレッドローカルな手番計画は、同じ手番のセーブを読み込み直す等で World が替わると前の対局の予約・距離場を再利用し、実行履歴によって AI の行動が変わる。キャッシュキーは「どの World か」まで含める。
+
+**Context**: PR #123 の V4 給油計画（`ground_refuel/shadow.rs` の `PLAN`）で Codex が指摘。`cli` の `load_game_from_file` は World を置き換えるがキャッシュを初期化しない。手番計画に `WorldId` を持たせ、再利用条件を「同じ World・陣営・手番」へ変更し、回帰テスト `turn_plan_is_not_reused_across_worlds_with_the_same_turn` を追加した（30f342d）。診断ログの記録待ち・ログ済みマークも World 単位に分けた。
+
+**Action**: スレッドローカル／static のキャッシュを足すときは、キーに World 識別子を含めるか Resource として World に持たせる。テストには「同じ手番番号で World だけ替えたとき再計算される」ケースを入れる。関連: [ACE-83-3](./testing.md#ace-83-3), [ACE-99-3](./performance.md#ace-99-3)。

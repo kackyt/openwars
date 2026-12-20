@@ -1,12 +1,12 @@
 ---
 title: "PLAYBOOK - Process"
 category: "process"
-version: "1.1.0"
+version: "1.2.0"
 status: "approved"
 created: "2026-08-15"
-updated: "2026-10-17"
+updated: "2026-12-21"
 owner: "@t_kak"
-ace_entry_count: 1
+ace_entry_count: 2
 tags: [ace, playbook, process]
 references:
   - docs/08-knowledge/PLAYBOOK.md
@@ -42,3 +42,22 @@ references:
 **Context**: PR #103 の段階6bにおいて、当初計画に含まれていた「兵種バランス改善（段階6b④）」を試みたところ回帰検証で差分が生じたため、即座にスコープ外として除外・分離（`chore: stage6b-4(失敗)`）。28条件50Tの全 `action_history` 本文・勝敗・終了turnが完全一致する状態を維持したまま、extended.rsの全廃と状態整合化（D-5、占有モデル統一）のみを確実にマージした。
 
 **Action**: 大規模な構造リファクタリングを実施する際は、「構造整理・責務分割・状態整合化」と「機能追加・パラメータ調整」を厳密に別PRに分離する。リファクタリングPRでは行動ログ・テストの完全一致（差分ゼロ）を完了条件とし、途中で挙動変化が生じた場合はパラメータ調整側を即座に切り離す。
+
+<a id="ace-123-3"></a>
+
+### ACE-123-3: 評価で不採用になった試行モードは既定化の時点で実行コード・専用テスト・切替値ごと削除する
+
+| フィールド | 値 |
+| ---------- | --- |
+| Category   | process |
+| Origin     | PR #123 |
+| Date       | 2026-12-21 |
+| Helpful    | 0 |
+| Harmful    | 0 |
+| Status     | active |
+
+**Insight**: 環境変数で切替できる試行モード（A/B/C）は、評価で不採用が確定した案を残すと実行経路・テスト・設定値が増え続ける。採用案を既定化する同じ PR で不採用案を削除し、切替は「無効化（A/off）」だけに絞る。
+
+**Context**: PR #123 では給油の代替通常移動（モードC）が前線で誤後退を起こし不採用となったため、既定有効化コミット（4bb4898）で実行コードと専用テストを削除し、`OPENWARS_GROUND_REFUEL` は B 既定＋A/0/off/false で無効化のみとした。生産時の航続判定は別ブランチ（#119）へ分離してスコープを保った。
+
+**Action**: 試行モードを導入するときは PR 本文に「採用しなかったもの」の節を設け、評価結果が出た時点で不採用案を削除する。無関係な改善（別 Issue 分）は分離ブランチへ移す。関連: [ACE-103-3](./process.md#ace-103-3)。

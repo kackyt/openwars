@@ -1,11 +1,11 @@
 ---
 title: "PLAYBOOK"
-version: "1.24.0"
+version: "1.25.0"
 status: "approved"
 created: "2026-06-06"
-updated: "2026-12-19"
+updated: "2026-12-21"
 owner: "@t_kak"
-ace_entry_count: 56
+ace_entry_count: 59
 tags: [ace, playbook, knowledge-management]
 references:
   - docs/ACE_FRAMEWORK.md
@@ -164,14 +164,14 @@ Playbook が 800 行を超えた場合、以下のように分割する：
 
 | カテゴリ | サブファイル | エントリ数 | 主な内容 |
 | -------- | ------------ | ---------- | -------- |
-| `architecture` | [Architecture](./playbook/architecture.md) | 26 件 | 設計判断、構造上の決定事項、状態管理 |
+| `architecture` | [Architecture](./playbook/architecture.md) | 27 件 | 設計判断、構造上の決定事項、状態管理 |
 | `performance` | [Performance](./playbook/performance.md) | 11 件 | パフォーマンス最適化、キャッシュ、計算量削減 |
 | `coding` | [Coding](./playbook/coding.md) | 5 件 | コーディングパターン、言語固有・型安全のベストプラクティス |
-| `testing` | [Testing](./playbook/testing.md) | 6 件 | テスト戦略、テストパターン、モック・シミュレーション設計 |
+| `testing` | [Testing](./playbook/testing.md) | 7 件 | テスト戦略、テストパターン、モック・シミュレーション設計 |
 | `tooling` | [Tooling](./playbook/tooling.md) | 4 件 | ツール設定、ログ出力・可視化、開発環境・スキル |
 | `security` | [Security](./playbook/security.md) | 0 件 | セキュリティ対策、脆弱性防止、入力検証 |
 | `devops` | [Devops](./playbook/devops.md) | 0 件 | CI/CD、デプロイ、ビルドパイプライン |
-| `process` | [Process](./playbook/process.md) | 1 件 | 開発プロセス、ワークフロー改善、タスク管理 |
+| `process` | [Process](./playbook/process.md) | 2 件 | 開発プロセス、ワークフロー改善、タスク管理 |
 
 ---
 
@@ -235,10 +235,20 @@ Playbook が 800 行を超えた場合、以下のように分割する：
 | [ACE-118-1](./playbook/architecture.md#ace-118-1) | 排他的な資源予約は「予約の目的となる行動が実際に可能か」を確認してから確保する（単一生産施設の開幕デッドロック防止） | `architecture` | PR #118 | `active` | [詳細](./playbook/architecture.md#ace-118-1) |
 | [ACE-118-2](./playbook/testing.md#ace-118-2) | 対局ログからの局面復元では記録時点（手番開始処理の前後）を明示し、収入・修理・占領進捗の二重適用を防ぐ | `testing` | PR #118 | `active` | [詳細](./playbook/testing.md#ace-118-2) |
 | [ACE-118-3](./playbook/architecture.md#ace-118-3) | Entity をキーに持つ永続リソースは毎手番に生存 Entity で刈り込み、撃破済み・ID再利用のエントリを残さない | `architecture` | PR #118 | `active` | [詳細](./playbook/architecture.md#ace-118-3) |
+| [ACE-123-1](./playbook/architecture.md#ace-123-1) | 手番単位の計画キャッシュ（thread_local 等）は World 識別子をキーに含め、別対局への流用を防ぐ | `architecture` | PR #123 | `active` | [詳細](./playbook/architecture.md#ace-123-1) |
+| [ACE-123-2](./playbook/testing.md#ace-123-2) | 診断ログの有無で action_history が一致することを機械検証し、観測が判断を変えないことを担保する | `testing` | PR #123 | `active` | [詳細](./playbook/testing.md#ace-123-2) |
+| [ACE-123-3](./playbook/process.md#ace-123-3) | 評価で不採用になった試行モードは既定化の時点で実行コード・専用テスト・切替値ごと削除する | `process` | PR #123 | `active` | [詳細](./playbook/process.md#ace-123-3) |
 
 ---
 
 ## Changelog
+
+### [1.25.0] - 2026-12-21
+
+#### 追加
+
+- PR #123 より知見抽出: ACE-123-1 (architecture), ACE-123-2 (testing), ACE-123-3 (process)
+- カウンター更新: ACE-93-1 (architecture) helpful+1, ACE-103-2 (architecture) helpful+1
 
 ### [1.24.0] - 2026-12-19
 

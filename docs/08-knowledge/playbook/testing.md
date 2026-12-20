@@ -1,12 +1,12 @@
 ---
 title: "PLAYBOOK - Testing"
 category: "testing"
-version: "1.2.0"
+version: "1.3.0"
 status: "approved"
 created: "2026-08-15"
-updated: "2026-11-08"
+updated: "2026-12-21"
 owner: "@t_kak"
-ace_entry_count: 6
+ace_entry_count: 7
 tags: [ace, playbook, testing]
 references:
   - docs/08-knowledge/PLAYBOOK.md
@@ -156,3 +156,22 @@ references:
 **Context**: PR #118 で `scripts/convert_human_log.py`（人間ログ→Branch Sim 入力変換）に対し、(1) P1資金が手番開始後の値で収入が二重加算される、(2) 修理済みHPが再度修理される、(3) 占領進捗が常に200に固定され途中の進捗が失われる、(4) 追記モードのログに複数対局が混在し古い対局が混ざる、という指摘が続いた。`TurnSnapshot(turn=r, player=2)` 時点の資金・HPを記録し、P2手番中の `UnitAttacked` を反映した値をラウンド終了値とする、`PropertyCaptureProgressed` を追跡する、`TurnSnapshot(turn=1, player=1)` の再出現で最後の対局のみ切り出す、といった修正を行った（c3841eb, 7cd39db）。
 
 **Action**: ログ変換・局面復元スクリプトを書くときは、(a) スナップショットがどのフェーズ境界で記録されるか、(b) 復元後にエンジンが再適用する処理は何か、(c) 追記モードで複数対局が混在しないか、を最初に表にして確認する。復元した局面を `advance_next_phase` した直後の資金・HPが元ログの次ラウンド開始値と一致することを検証テストにする。
+
+<a id="ace-123-2"></a>
+
+### ACE-123-2: 診断ログの有無で action_history が一致することを機械検証し、観測が判断を変えないことを担保する
+
+| フィールド | 値 |
+| ---------- | --- |
+| Category   | testing |
+| Origin     | PR #123 |
+| Date       | 2026-12-21 |
+| Helpful    | 0 |
+| Harmful    | 0 |
+| Status     | active |
+
+**Insight**: AI 判断の診断トレース（影実行・Gate 評価用の集計）を追加すると、取得処理そのものが乱数消費や状態を介して判断を変えるリスクがある。診断あり／なしで同一 seed の `action_history` が完全一致することを評価の合格条件にすれば、評価指標を信頼できる。
+
+**Context**: PR #123 の Gate 3 では 6 マップ×先後×seed1〜12（288 局）、A/B 同時開始・`jobs=8` で比較し、診断あり／なしの `action_history` 不一致 0/96 を確認した上で燃料0個体数・給油成功率などの指標を採用した。実行時間はA/B同時開始で測り（平均ms +2.1%等）、Must 閾値と照合した。
+
+**Action**: 診断・トレース機能を追加したら、評価バッチに「診断 on/off の action_history 一致」検査を含める。不一致が出たら指標比較より先に観測コードを疑う。計測は A/B を同時開始して思考時間の順序バイアスを避ける。
