@@ -100,6 +100,10 @@ pub(crate) fn execute_turn_step(world: &mut World, player_id: PlayerId) -> Optio
     if step.is_v4 && step.tactics == TurnTactics::Standard {
         crate::ai::v4::field_resupply::trace::turn_start(world, player_id);
     }
+    // 影実行（`OPENWARS_TRACE_GROUND_REFUEL=1`、既定では無効）: 補給処理後の対象地上部隊を記録する。
+    if step.is_v4 {
+        crate::ai::v4::ground_refuel::shadow::observe_turn_start(world, player_id);
+    }
 
     if has_queued_production(world, &step)
         && let Some(command) = take_next_queued_production_command(world, player_id, step.turn)
@@ -636,6 +640,7 @@ fn issue_unit_command(world: &mut World, entity: Entity, command: AiCommand) -> 
     trace_loaded_carrier_command(world, entity, "unit", &command_text);
     crate::ai::v4::gun_turn_diag::record(world, entity, "unit", &command);
     super::action_log::record(world, entity, "unit", &command);
+    crate::ai::v4::ground_refuel::shadow::observe_decision(world, entity, &command, "unit");
 
     execute_ai_command(world, entity, command);
     mark_acted(world, [entity]);
@@ -649,6 +654,7 @@ fn issue_transport_command(world: &mut World, entity: Entity, command: AiCommand
     trace_loaded_carrier_command(world, entity, "transport", &format!("{:?}", command));
     crate::ai::v4::gun_turn_diag::record(world, entity, "transport", &command);
     super::action_log::record(world, entity, "transport", &command);
+    crate::ai::v4::ground_refuel::shadow::observe_decision(world, entity, &command, "transport");
     let (dropped_cargo, transport_keeps_dropping) = match &command {
         AiCommand::Drop { cargo_entity, .. } => (
             Some(*cargo_entity),

@@ -24,6 +24,7 @@ mod combat_profile;
 pub mod deployment;
 pub(crate) mod field_resupply;
 pub(crate) mod forming_capture;
+pub(crate) mod ground_refuel;
 pub(crate) mod gun_guard;
 pub(crate) mod gun_turn_diag;
 pub(crate) mod hold_line;
