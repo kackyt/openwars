@@ -232,11 +232,26 @@ pub(crate) fn coordinated_support_destination(
 /// 先にRoadmap/Reconcilerが確定した唯一所属Squadを優先順に取り出し、そのmemberだけを
 /// 既存の戦術採点器へ渡す。従ってこの層は別の島・別NodeへEntityを再配分せず、
 /// `AiCommand` がEntity指定であるというエンジン境界だけを最後に解決する。
+#[cfg(test)]
 pub(crate) fn decide_squad_action_v4(
     world: &mut World,
     player_id: PlayerId,
     skip_entities: &HashSet<Entity>,
 ) -> Option<(Entity, AiCommand)> {
+    decide_squad_action_v4_ranked(world, player_id, skip_entities)
+        .map(|(entity, command, _)| (entity, command))
+}
+
+/// [`decide_squad_action_v4`] と同じ選択に、選ばれた手の優先度を添えて返す。
+pub(crate) fn decide_squad_action_v4_ranked(
+    world: &mut World,
+    player_id: PlayerId,
+    skip_entities: &HashSet<Entity>,
+) -> Option<(
+    Entity,
+    AiCommand,
+    crate::ai::tactics::scoring::ActionPriority,
+)> {
     let squads = collect_executable_squads(world, player_id);
     let start = world
         .get_resource::<V4SquadExecutionCursor>()
@@ -292,7 +307,7 @@ pub(crate) fn decide_squad_action_v4(
     if root == selected {
         update_v4_squad_execution_cursor(world, player_id, owners[&selected]);
     }
-    Some(batch.choose(world, selected))
+    Some(batch.choose_ranked(world, selected))
 }
 
 /// 行動候補ごとの（敵の首都までの距離, 行, 列）。敵の首都がなければ距離は最大。

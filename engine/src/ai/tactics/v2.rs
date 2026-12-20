@@ -57,6 +57,17 @@ pub(crate) fn decide_action(
     player_id: PlayerId,
     skip_entities: &HashSet<Entity>,
 ) -> Option<(Entity, AiCommand)> {
+    decide_action_ranked(world, player_id, skip_entities)
+        .map(|(entity, command, _)| (entity, command))
+}
+
+/// [`decide_action`] と同じ選択に、選ばれた手の優先度を添えて返す。
+/// 発行側が「通常の優先度の手」と専任・緊急の優先行動を区別するために使う。
+pub(crate) fn decide_action_ranked(
+    world: &mut World,
+    player_id: PlayerId,
+    skip_entities: &HashSet<Entity>,
+) -> Option<(Entity, AiCommand, ActionPriority)> {
     let (movable_units, occupancy) =
         movable_units_and_occupancy(world, player_id, skip_entities, None);
     if movable_units.is_empty() {
@@ -239,7 +250,7 @@ pub(crate) fn decide_action(
             target_to_capital
         );
     }
-    best.choose(world, &board)
+    best.choose_ranked(world, &board)
 }
 
 /// 行動選択で使う1体のunitの事実。

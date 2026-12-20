@@ -175,7 +175,7 @@ fn needed_among(
                         && map.get_adjacent(p.0, p.1).into_iter().any(|q| {
                             q != key && occupied.get(&q).is_some_and(|occ| occ.player_id == player)
                         });
-                    !stops && cost + step <= enemy.stats.max_movement && fuel < enemy.fuel
+                    !stops && cost + step <= enemy.stats.max_movement && fuel + step <= enemy.fuel
                 })
             }),
         };
@@ -231,7 +231,7 @@ fn costs(
             }) else {
                 continue;
             };
-            let (next_cost, next_fuel) = (cost + step, fuel + 1);
+            let (next_cost, next_fuel) = (cost + step, fuel + step);
             if next_cost <= unit.stats.max_movement
                 && next_fuel <= unit.fuel
                 && best.get(&next).is_none_or(|&(c, _)| next_cost < c)
@@ -271,34 +271,36 @@ mod tests {
         world
     }
 
-    fn unit(world: &mut World, player: u32, kind: UnitType, (x, y): (usize, usize)) {
+    fn unit(world: &mut World, player: u32, kind: UnitType, (x, y): (usize, usize)) -> Entity {
         let stats: UnitStats = world
             .resource::<MasterDataRegistry>()
             .create_unit_stats(&UnitName(kind.as_str().to_owned()))
             .unwrap();
         let id = UnitId(uuid::Uuid::from_u128(world.entities().len() as u128 + 1000));
-        world.spawn((
-            id,
-            Faction(PlayerId(player)),
-            GridPosition { x, y },
-            Fuel {
-                current: stats.max_fuel,
-                max: stats.max_fuel,
-            },
-            Ammo {
-                ammo1: stats.max_ammo1,
-                max_ammo1: stats.max_ammo1,
-                ammo2: stats.max_ammo2,
-                max_ammo2: stats.max_ammo2,
-            },
-            stats,
-            Health {
-                current: 100,
-                max: 100,
-            },
-            HasMoved(false),
-            ActionCompleted(false),
-        ));
+        world
+            .spawn((
+                id,
+                Faction(PlayerId(player)),
+                GridPosition { x, y },
+                Fuel {
+                    current: stats.max_fuel,
+                    max: stats.max_fuel,
+                },
+                Ammo {
+                    ammo1: stats.max_ammo1,
+                    max_ammo1: stats.max_ammo1,
+                    ammo2: stats.max_ammo2,
+                    max_ammo2: stats.max_ammo2,
+                },
+                stats,
+                Health {
+                    current: 100,
+                    max: 100,
+                },
+                HasMoved(false),
+                ActionCompleted(false),
+            ))
+            .id()
     }
 
     fn cell(x: usize, y: usize) -> GridPosition {
@@ -357,5 +359,32 @@ mod tests {
             .contains(&cell(2, 6))
         );
         assert!(needed_among(map, registry, &all, PlayerId(2), &cells, &capturing).is_empty());
+    }
+
+    /// 燃料1の敵軽戦車は、進入コスト2の森を通って陣地線に到達できない（移動コスト消費への追従）。
+    #[test]
+    fn enemy_with_fuel_1_cannot_enter_cost_2_forest() {
+        let mut world = fixture();
+        let tank = unit(&mut world, 1, UnitType::Tank, (2, 7));
+        world.get_mut::<Fuel>(tank).unwrap().current = 1;
+        world
+            .resource_mut::<Map>()
+            .set_terrain(2, 6, Terrain::Forest)
+            .unwrap();
+        let all = units(&world, &HashSet::default());
+        let map = world.resource::<Map>();
+        let registry = world.resource::<MasterDataRegistry>();
+        let cells = [cell(2, 6)];
+        assert!(
+            needed_among(
+                map,
+                registry,
+                &all,
+                PlayerId(2),
+                &cells,
+                &HashSet::default()
+            )
+            .is_empty()
+        );
     }
 }

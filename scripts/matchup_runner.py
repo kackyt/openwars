@@ -178,9 +178,15 @@ class McpServerClient:
         env = os.environ.copy()
         env["RUST_LOG"] = "info"
         env.update(self.env_overrides)
-        # AIの手順トレース・砲台の手番の診断を有効にした場合だけstderrを残す。並列時はサーバーごとの
+        # AIの手順トレース・各種診断を有効にした場合だけstderrを残す。並列時はサーバーごとの
         # ファイルへ分け、コンソール上で複数サーバーの出力が混ざらないようにする。
-        if env.get("OPENWARS_TRACE_AI_STEPS") or env.get("OPENWARS_GUN_TURN_DIAG"):
+        if (
+            env.get("OPENWARS_TRACE_AI_STEPS")
+            or env.get("OPENWARS_GUN_TURN_DIAG")
+            or env.get("OPENWARS_TRACE_GROUND_REFUEL")
+            or env.get("OPENWARS_TRACE_FIELD_RESUPPLY")
+            or env.get("OPENWARS_ACTION_LOG")
+        ):
             if self.stderr_path is not None:
                 self.stderr_path.parent.mkdir(parents=True, exist_ok=True)
                 self._stderr_file = open(self.stderr_path, "w", encoding="utf-8")

@@ -79,14 +79,15 @@ impl BestUnitAction {
     }
 
     /// 最良の1手を確定し、その評価をEventで通知する。
-    pub(crate) fn choose(
+    /// [`Self::choose`] と同じ選択に、選ばれた手の優先度を添えて返す。選択・採点は変えない。
+    pub(crate) fn choose_ranked(
         self,
         world: &mut World,
         board: &TacticalBoard,
-    ) -> Option<(Entity, AiCommand)> {
+    ) -> Option<(Entity, AiCommand, ActionPriority)> {
         let (rank, entity, command) = self.0?;
         report_evaluated_action(world, board, entity, &command, rank.1);
-        Some((entity, command))
+        Some((entity, command, rank.0))
     }
 }
 

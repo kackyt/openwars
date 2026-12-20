@@ -179,6 +179,24 @@ pub(crate) fn reserved_gun_sites(world: &World, player_id: PlayerId) -> HashSet<
         .unwrap_or_default()
 }
 
+/// テスト用: この手番の砲台の置き場を予約済みにする。
+#[cfg(test)]
+pub(crate) fn reserve_gun_sites_for_test(
+    world: &mut World,
+    player_id: PlayerId,
+    sites: impl IntoIterator<Item = Cell>,
+) {
+    let turn = world
+        .get_resource::<crate::resources::MatchState>()
+        .map_or(0, |state| state.current_turn_number.0);
+    world.insert_resource(FerryDeferred {
+        player_id: Some(player_id),
+        turn,
+        sites: sites.into_iter().collect(),
+        ..Default::default()
+    });
+}
+
 /// 砲台の置き場に立っていて、まだ動ける自軍の部隊（先にどかす）。まだ試していないものだけ。
 pub(crate) fn gun_site_blockers(
     world: &World,

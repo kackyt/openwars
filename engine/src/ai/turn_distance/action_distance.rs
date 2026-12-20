@@ -151,7 +151,8 @@ mod tests {
 
         assert_eq!(distance.turns, 3);
         assert_eq!(distance.used_mp, 10);
-        assert_eq!(distance.used_fuel, 5);
+        // 消費燃料は歩数ではなく使った移動力（進入コストの合計）と一致する
+        assert_eq!(distance.used_fuel, 10);
         assert_eq!(distance.firing_position, GridPosition { x: 5, y: 0 });
     }
 

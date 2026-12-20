@@ -766,7 +766,8 @@ pub(super) fn calculate_action_distance_with_policy(
                 else {
                     continue;
                 };
-                if move_cost > max_mp || state.used_fuel >= max_fuel {
+                let next_fuel = state.used_fuel.saturating_add(move_cost);
+                if move_cost > max_mp || next_fuel > max_fuel {
                     continue;
                 }
 
@@ -783,7 +784,7 @@ pub(super) fn calculate_action_distance_with_policy(
                     turns: next_turns,
                     mp_in_turn: next_mp_in_turn,
                     total_mp: state.total_mp.saturating_add(move_cost),
-                    used_fuel: state.used_fuel + 1,
+                    used_fuel: next_fuel,
                     position: next_position,
                 };
                 let next_cost = (
@@ -1460,11 +1461,12 @@ mod tests {
 
         assert_eq!(distance.turns, 3);
         assert_eq!(distance.used_mp, 10);
-        assert_eq!(distance.used_fuel, 5);
+        // 消費燃料は歩数ではなく使った移動力（進入コストの合計）と一致する
+        assert_eq!(distance.used_fuel, 10);
     }
 
     #[test]
-    fn action_distance_counts_fuel_per_traversed_tile() {
+    fn action_distance_counts_fuel_by_movement_cost() {
         let map = Map::new(
             3,
             1,
@@ -1474,6 +1476,25 @@ mod tests {
         let registry = MasterDataRegistry::load().unwrap_or_default();
         let mut cache = ActionTurnDistanceCache::default();
 
+        // 森2マス（進入コスト2×2=4）は燃料2では到達不可
+        assert!(
+            calculate_action_distance_to_range(
+                &map,
+                &registry,
+                &HashMap::default(),
+                (0, 0),
+                (2, 0),
+                MovementType::Tank,
+                5,
+                2,
+                0,
+                0,
+                PlayerId(1),
+                &mut cache,
+            )
+            .is_none()
+        );
+
         let distance = calculate_action_distance_to_range(
             &map,
             &registry,
@@ -1482,7 +1503,7 @@ mod tests {
             (2, 0),
             MovementType::Tank,
             5,
-            2,
+            4,
             0,
             0,
             PlayerId(1),
@@ -1491,7 +1512,7 @@ mod tests {
         .unwrap();
 
         assert_eq!(distance.used_mp, 4);
-        assert_eq!(distance.used_fuel, 2);
+        assert_eq!(distance.used_fuel, 4);
     }
 
     #[test]

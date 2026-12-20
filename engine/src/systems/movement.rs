@@ -66,14 +66,10 @@ fn is_boardable_shoal_transport(
     })
 }
 
-/// 指定地点から合法的に到達できるタイルと、最小移動コストを返します。
-///
-/// ZOC・燃料・地形・占有の制約を一箇所で適用する。GB版AI移植では、この
-/// コスト付きの候補フィールドを使って後段の行動候補を絞り込む。
 /// 指定された地点から到達可能なすべてのタイルについて `(最小移動コスト, 消費燃料)` を計算します。
 ///
-/// ZOC・燃料・地形・占有の制約を一箇所で適用する。1マスの移動につき燃料を1消費するため、
-/// 地形重み付きコストとは別に消費燃料（タイル数）を返す。
+/// ZOC・燃料・地形・占有の制約を一箇所で適用する。消費燃料は歩数ではなく、
+/// 経路で使った移動力（地形コストの合計）に等しい。そのため消費燃料は常に最小移動コストと一致する。
 #[allow(clippy::too_many_arguments)]
 pub fn calculate_reachable_tile_costs_and_fuel(
     map: &Map,
@@ -194,7 +190,8 @@ pub fn calculate_reachable_tile_costs_and_fuel(
 
             if let Some(terrain_cost) = terrain_cost {
                 let next_cost = cost + terrain_cost;
-                let next_fuel = fuel_used + 1;
+                // 燃料は歩数ではなく、使った移動力（進入コスト）分だけ減る
+                let next_fuel = fuel_used + terrain_cost;
 
                 if next_cost <= max_mp && next_fuel <= max_fuel {
                     let is_better = min_cost.get(&(nx, ny)).is_none_or(|&c| next_cost < c);
@@ -443,7 +440,8 @@ pub fn find_path_a_star(
 
             if let Some(terrain_cost) = terrain_cost {
                 let next_cost = cost + terrain_cost;
-                let next_fuel = fuel_used + 1;
+                // 燃料は歩数ではなく、使った移動力（進入コスト）分だけ減る
+                let next_fuel = fuel_used + terrain_cost;
 
                 if next_cost <= max_mp && next_fuel <= max_fuel {
                     let is_better = g_score.get(&(nx, ny)).is_none_or(|&g| next_cost < g);
@@ -732,6 +730,87 @@ mod tests {
 
         let fuel = world.get::<Fuel>(entity).unwrap();
         assert_eq!(fuel.current, 8); // Moved 2 tiles plains cost 1 each
+    }
+
+    /// 地形コスト2のマス（歩兵の山）を含む移動では、歩数ではなく使った移動力分だけ燃料が減る。
+    #[test]
+    fn test_move_unit_system_consumes_fuel_by_movement_cost() {
+        let mut world = World::new();
+        world.insert_resource(MatchState {
+            current_phase: Phase::Main,
+            ..Default::default()
+        });
+        world.insert_resource(Players(vec![
+            Player::new(1, "P1".to_string()),
+            Player::new(2, "P2".to_string()),
+        ]));
+        let mut map = Map::new(5, 5, Terrain::Plains, GridTopology::Square);
+        // (1,0) は歩兵の移動コストが2の山。(2,0) は平地。
+        map.set_terrain(1, 0, Terrain::Mountain).unwrap();
+        world.insert_resource(map);
+        world.insert_resource(crate::resources::master_data::MasterDataRegistry::load().unwrap());
+        world.insert_resource(Events::<MoveUnitCommand>::default());
+        world.insert_resource(Events::<UnitMovedEvent>::default());
+
+        let entity = world
+            .spawn((
+                GridPosition { x: 0, y: 0 },
+                Fuel {
+                    current: 10,
+                    max: 10,
+                },
+                HasMoved(false),
+                Faction(PlayerId(1)),
+                UnitStats {
+                    max_fuel: 10,
+                    ..create_infantry_stats()
+                },
+                ActionCompleted(false),
+            ))
+            .id();
+
+        // 山(2) + 平地(1) = 移動力3。歩数は2だが燃料は3減る。
+        world.send_event(MoveUnitCommand {
+            unit_entity: entity,
+            target_x: 2,
+            target_y: 0,
+        });
+
+        let mut schedule = Schedule::default();
+        schedule.add_systems(move_unit_system);
+        schedule.run(&mut world);
+
+        assert_eq!(world.get::<GridPosition>(entity).unwrap().x, 2);
+        assert_eq!(world.get::<Fuel>(entity).unwrap().current, 7);
+        let events = world.resource::<Events<UnitMovedEvent>>();
+        let mut cursor = events.get_cursor();
+        let moved: Vec<_> = cursor.read(events).collect();
+        assert_eq!(moved.len(), 1);
+        assert_eq!(moved[0].fuel_used, 3);
+    }
+
+    /// 歩数では足りても、地形コスト分の燃料が足りなければ到達できない。
+    #[test]
+    fn test_reachable_tiles_limited_by_fuel_in_movement_cost() {
+        let mut map = Map::new(5, 1, Terrain::Plains, GridTopology::Square);
+        map.set_terrain(1, 0, Terrain::Mountain).unwrap();
+        let master_data = crate::resources::master_data::MasterDataRegistry::load().unwrap();
+        let positions = HashMap::default();
+
+        // 残り燃料2: 山(2)に入れるが、その先の平地(+1)へは燃料が足りない
+        let reachable = calculate_reachable_tile_costs_and_fuel(
+            &map,
+            &positions,
+            (0, 0),
+            MovementType::Infantry,
+            3,
+            2,
+            PlayerId(1),
+            UnitType::Infantry,
+            &master_data,
+        );
+        assert_eq!(reachable.get(&(1, 0)), Some(&(2, 2)));
+        assert!(!reachable.contains_key(&(2, 0)));
     }
 
     #[test]
