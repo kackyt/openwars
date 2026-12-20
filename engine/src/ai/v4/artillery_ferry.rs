@@ -67,6 +67,8 @@ use std::cmp::Reverse;
 mod foot_plan;
 mod post;
 pub(super) mod screen;
+#[cfg(test)]
+pub(crate) use foot_plan::reserve_gun_sites_for_test;
 pub(crate) use foot_plan::{
     FerryDeferred, FerryFootPlans, deferred_carriers, final_ferry_pass, gun_site_blockers,
     mark_gun_site_blocker_tried, reserved_gun_sites,

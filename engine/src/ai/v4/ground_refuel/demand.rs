@@ -304,6 +304,11 @@ pub(crate) struct RefuelEvalContext<'a> {
     mission_field_cache: &'a mut MissionFieldCache,
     /// `UnitType` ごとの適合自軍補給拠点リストキャッシュ。
     compatible_bases_cache: HashMap<UnitType, Vec<Cell>>,
+    /// 代替通常移動の提案が見つかったとき、その部隊の給油需要を抑えるか。
+    /// 旧影実行と実行モードCは抑える。実行モードBは代替を提案しないため抑えない。
+    pub(crate) alt_suppresses_need: bool,
+    /// 自軍の生産口へ新たに入る給油先・代替先を候補から外すか（実行モードB/Cのみ。旧影実行は外さない）。
+    pub(crate) exclude_production_sites: bool,
 }
 
 impl<'a> RefuelEvalContext<'a> {
@@ -392,6 +397,8 @@ impl<'a> RefuelEvalContext<'a> {
             enemy_cells,
             mission_field_cache,
             compatible_bases_cache: HashMap::default(),
+            alt_suppresses_need: true,
+            exclude_production_sites: false,
         }
     }
 
@@ -1256,6 +1263,11 @@ fn evaluate_single_unit(
             {
                 continue;
             }
+            if ctx.exclude_production_sites
+                && super::execution::newly_blocks_production(ctx.board, ctx.player, pos, cand)
+            {
+                continue;
+            }
             if ctx.threat_damage_hp(&unit, cand) >= hp {
                 continue;
             }
@@ -1293,7 +1305,7 @@ fn evaluate_single_unit(
     // 移動前到達可→移動後到達不可で代替通常終点がある場合も、後方都市枠を奪わない。
     let mission_reachable_without_refuel = mission_margin_from_here.is_some_and(|m| m.0 >= 0)
         && (mission_margin_after_dest.is_none_or(|m| m.0 >= 0)
-            || alternative_normal_dest.is_some());
+            || (ctx.alt_suppresses_need && alternative_normal_dest.is_some()));
 
     let needs_detailed_base_eval = !already_on_own_base
         && !is_fuel_immobilized
@@ -1321,6 +1333,12 @@ fn evaluate_single_unit(
             &ctx.enemy_cells,
         );
         for base_cell in compatible_bases {
+            // 実行側と同じ判定で、生産口へ新たに入る給油先は予約しない（既にその上なら維持）。
+            if ctx.exclude_production_sites
+                && super::execution::newly_blocks_production(ctx.board, ctx.player, pos, base_cell)
+            {
+                continue;
+            }
             let occ_at_base = ctx.occupancy.get(&base_cell);
             let occupied_by_enemy = occ_at_base.is_some_and(|occ| occ.player_id != ctx.player);
             let occupied_by_ally =
@@ -1613,7 +1631,7 @@ fn evaluate_single_unit(
         (None, false, Some(SkipReason::MissionUnknown), 0)
     } else if mission.goals.contains(&pos) && mission.is_hold_role {
         (None, false, Some(SkipReason::AlreadyAtMission), 0)
-    } else if alternative_normal_dest.is_some() {
+    } else if ctx.alt_suppresses_need && alternative_normal_dest.is_some() {
         (
             None,
             false,

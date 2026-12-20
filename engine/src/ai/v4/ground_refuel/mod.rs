@@ -1,14 +1,17 @@
 //! #117 V4 地上戦闘部隊の給油優先順位と通路確保。
 //!
-//! 現状（CP0）は影実行のみを提供し、選択命令・乱数・既存AI状態を一切変更しない。
+//! 影実行（`OPENWARS_TRACE_GROUND_REFUEL`）は選択命令・乱数・既存AI状態を一切変更しない。
+//! Gate 1 の実行モード（`OPENWARS_GROUND_REFUEL`=A/B/C、既定A）だけが通常Waitを差し替える（`execution`）。
 //! 責務は以下のように分離する:
 //! - `fuel_path`: 地形ベースの最少燃料経路探索と合法停止先の算出
 //! - `demand`: 任務特定、移動前後の燃料余裕、代替戦力・閉塞・野戦補給の評価
 //! - `allocator`: 候補拠点の実行可能性判定、優先順位比較、拠点×到着手番の割当
-//! - `shadow`: `OPENWARS_TRACE_GROUND_REFUEL=1` 時の読み取り専用ログ出力
+//! - `shadow`: `OPENWARS_TRACE_GROUND_REFUEL` 時の手番計画・ログ出力
+//! - `execution`: 実行モードB/Cの通常Wait差し替え
 
 pub(crate) mod allocator;
 pub(crate) mod demand;
+pub(crate) mod execution;
 pub(crate) mod fuel_path;
 pub(crate) mod shadow;
 

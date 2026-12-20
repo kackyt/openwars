@@ -13,6 +13,7 @@ use super::demand::{
     MissionFieldCache, MobilityState, RefuelEvalContext, SkipReason, UnitRefuelEvaluation,
     evaluate_all_ground_units, evaluate_single_ground_unit,
 };
+use super::execution::{CommandSource, Policy, Rewrite, plan_wait_rewrite};
 use super::fuel_path::MovementProfile;
 use super::{
     Cell, is_eligible_ground_combat_stats, is_eligible_ground_combat_unit, transport_squad_entities,
@@ -28,7 +29,7 @@ use crate::systems::movement::calculate_reachable_tile_costs_and_fuel;
 use crate::systems::turn_management::can_resupply_on_terrain;
 use bevy_ecs::prelude::{Entity, World};
 use serde_json::{Value, json};
-use std::cell::RefCell;
+use std::cell::{Cell as StdCell, RefCell};
 use std::sync::OnceLock;
 use std::time::Instant;
 
@@ -40,6 +41,8 @@ pub(crate) enum ShadowMode {
     Silent,
     /// 判断処理＋JSON ログ出力。
     Trace,
+    /// Gate 1 計測用の軽量ログ（`GRF_TURN_START` と `GRF_GATE1`）のみ出力。全影評価JSONは出さない。
+    Gate1,
 }
 
 /// 影実行モードを取得する（環境変数は1回だけ読む）。
@@ -49,6 +52,7 @@ pub(crate) fn mode() -> ShadowMode {
         || match std::env::var("OPENWARS_TRACE_GROUND_REFUEL").as_deref() {
             Ok("1") => ShadowMode::Trace,
             Ok("silent") => ShadowMode::Silent,
+            Ok("gate1") => ShadowMode::Gate1,
             _ => ShadowMode::Off,
         },
     )
@@ -114,7 +118,11 @@ pub(crate) struct TurnRefuelPlan {
     /// 同手番で保持している仮予約（行動済みになっても消さない）。
     pub(crate) reservations: HashMap<Entity, RefuelReservation>,
     // 影実行の代替終点は実盤面に現れないため、手番内で別途確保する。
-    alternatives: HashMap<Entity, Cell>,
+    pub(super) alternatives: HashMap<Entity, Cell>,
+    /// 実行する命令と両立しないため、今手番の給油枠を再取得させない部隊。
+    no_today_slot: HashSet<Entity>,
+    /// 実行モードと代替提案の扱い。
+    pub(super) policy: Policy,
     /// 処理別プロファイル計測値。
     profile: TurnProfile,
 }
@@ -133,8 +141,15 @@ impl TurnRefuelPlan {
             allocation: AllocationPlan::default(),
             reservations: HashMap::default(),
             alternatives: HashMap::default(),
+            no_today_slot: HashSet::default(),
+            policy: Policy::from_env(),
             profile: TurnProfile::default(),
         }
+    }
+
+    pub(crate) fn with_policy(mut self, policy: Policy) -> Self {
+        self.policy = policy;
+        self
     }
 }
 
@@ -188,6 +203,14 @@ fn check_reservation_invalidation(
 
 /// 代替移動を先に提案したマスには後から今手番の給油枠も重ねない。
 fn allocate_available(plan: &TurnRefuelPlan, evals: &mut [UnitRefuelEvaluation]) -> AllocationPlan {
+    // 実行する命令と両立しない部隊には、今手番に入る給油枠を再び割り当てない。
+    if !plan.no_today_slot.is_empty() {
+        for ev in evals.iter_mut() {
+            if plan.no_today_slot.contains(&ev.entity) {
+                ev.base_candidates.retain(|b| b.est_turns != Some(1));
+            }
+        }
+    }
     if !plan.alternatives.is_empty() {
         for ev in evals.iter_mut() {
             ev.base_candidates.retain(|b| {
@@ -294,6 +317,19 @@ pub(crate) fn revalidate_and_evaluate_chosen(
         .get::<GridPosition>(chosen_entity)
         .map_or(prev.position, |p| (p.x, p.y));
     let dest = command.and_then(command_target_cell).unwrap_or(pos);
+    // 実行モードB/Cでは、Wait以外の命令（攻撃・占領等）は今手番に給油先へ入らない。
+    // 本人は今手番の給油枠を再取得させず、すでに持つ今手番の枠は解放して他部隊へ回す。
+    let non_wait_command = command.is_some_and(|c| !matches!(c, AiCommand::Wait { .. }));
+    let rewrites = plan.policy.rewrites();
+    let invalid = invalid.or_else(|| {
+        (rewrites
+            && non_wait_command
+            && existing.is_some_and(|r| r.arrival_turn_offset <= 1 && r.base_cell != dest))
+        .then_some("released_command_incompatible")
+    });
+    if rewrites && non_wait_command {
+        plan.no_today_slot.insert(chosen_entity);
+    }
     let fuel = world
         .get::<Fuel>(chosen_entity)
         .map_or(prev.fuel, |f| f.current);
@@ -389,6 +425,8 @@ pub(crate) fn revalidate_and_evaluate_chosen(
     } else {
         reachable = None;
     }
+    let suppress = plan.policy.alt_suppresses_need;
+    let exclude = plan.policy.rewrites();
     let mut ctx = RefuelEvalContext::new_lazy_threat(
         world,
         &board,
@@ -398,6 +436,8 @@ pub(crate) fn revalidate_and_evaluate_chosen(
         field_resupply::committed_assignments(world, player),
         &mut plan.mission_fields,
     );
+    ctx.alt_suppresses_need = suppress;
+    ctx.exclude_production_sites = exclude;
     let mut evals = Vec::new();
     if unit.is_some()
         && invalid != Some("invalidated_unit_destroyed")
@@ -409,6 +449,7 @@ pub(crate) fn revalidate_and_evaluate_chosen(
         )
     {
         if ev.need_kind.is_none()
+            && suppress
             && let Some(cell) = ev.alternative_normal_dest
         {
             plan.alternatives.insert(chosen_entity, cell);
@@ -441,17 +482,74 @@ pub(crate) fn revalidate_and_evaluate_chosen(
     if reassign {
         plan.profile.revalidated_invalid += 1;
     }
+    merge_allocation(plan, alloc, evals);
+
+    if let Some(start) = t_post {
+        plan.profile.post_move_us += start.elapsed().as_micros() as u64;
+    }
+    (status, step_fuel_out)
+}
+
+/// 割当結果と評価結果を手番計画へ取り込む（予約の登録は呼び出し側で済ませる）。
+fn merge_allocation(
+    plan: &mut TurnRefuelPlan,
+    alloc: AllocationPlan,
+    evals: Vec<UnitRefuelEvaluation>,
+) {
     plan.allocation.winners.extend(alloc.winners);
     plan.allocation.rejected.extend(alloc.rejected);
     plan.allocation.swapped.extend(alloc.swapped);
     for ev in evals {
         plan.evals_by_entity.insert(ev.entity, ev);
     }
+}
 
-    if let Some(start) = t_post {
-        plan.profile.post_move_us += start.elapsed().as_micros() as u64;
+/// 実行できない今手番の給油枠を解放し、本人（今手番枠なし）とまだ行動できる落選者だけを再比較する。
+pub(super) fn release_today_slot(
+    world: &mut World,
+    player: PlayerId,
+    entity: Entity,
+    plan: &mut TurnRefuelPlan,
+) {
+    plan.reservations.remove(&entity);
+    plan.allocation
+        .winners
+        .retain(|w| w.unit_id != entity.to_bits());
+    plan.alternatives.remove(&entity);
+    plan.no_today_slot.insert(entity);
+    let board = PlayerBoard::observe(world, player);
+    let occupancy = board.occupancy();
+    let default_chart = DamageChart::default();
+    let chart = world
+        .get_resource::<DamageChart>()
+        .unwrap_or(&default_chart);
+    let suppress = plan.policy.alt_suppresses_need;
+    let exclude = plan.policy.rewrites();
+    let mut ctx = RefuelEvalContext::new_lazy_threat(
+        world,
+        &board,
+        &occupancy,
+        chart,
+        player,
+        field_resupply::committed_assignments(world, player),
+        &mut plan.mission_fields,
+    );
+    ctx.alt_suppresses_need = suppress;
+    ctx.exclude_production_sites = exclude;
+    let mut evals = Vec::new();
+    if board
+        .units
+        .iter()
+        .any(|u| u.entity == entity && u.action_completed == Some(false))
+        && let Some(ev) = evaluate_single_ground_unit(&mut ctx, entity, None, None)
+    {
+        evals.push(ev);
     }
-    (status, step_fuel_out)
+    local_reallocate_waiting(&mut ctx, &plan.allocation.rejected, entity, &mut evals);
+    plan.allocation.rejected.clear();
+    let alloc = allocate_available(plan, &mut evals);
+    reserve_winners(plan, &alloc);
+    merge_allocation(plan, alloc, evals);
 }
 
 /// 現在の World 上で自軍が所有する拠点数を軽量カウントする。
@@ -465,6 +563,172 @@ fn count_owned_properties(world: &mut World, player: PlayerId) -> usize {
 
 thread_local! {
     static PLAN: RefCell<Option<TurnRefuelPlan>> = const { RefCell::new(None) };
+    /// A + gate1 で手番開始ログを出した (player, turn)。
+    static GATE1_LOGGED: StdCell<Option<(u32, u32)>> = const { StdCell::new(None) };
+    /// Gate 1: 命令を発行したが、実行後の到着・燃料をまだ記録していない部隊と発行手番。
+    static EXECUTED: RefCell<Vec<(Entity, u32)>> = const { RefCell::new(Vec::new()) };
+}
+
+/// テスト用: スレッドに残った手番計画と記録待ちを捨てる。
+#[cfg(test)]
+pub(crate) fn clear_state_for_test() {
+    PLAN.with(|slot| *slot.borrow_mut() = None);
+    EXECUTED.with(|r| r.borrow_mut().clear());
+}
+
+/// テスト用: 手番計画が作られているか。
+#[cfg(test)]
+pub(crate) fn plan_exists_for_test() -> bool {
+    PLAN.with(|slot| slot.borrow().is_some())
+}
+
+/// 手番計画が保持している予約（部隊 → 給油先と到着手番オフセット）。
+fn reservation_slots(plan: &TurnRefuelPlan) -> HashMap<Entity, (Cell, u32)> {
+    plan.reservations
+        .iter()
+        .map(|(e, r)| (*e, (r.base_cell, r.arrival_turn_offset)))
+        .collect()
+}
+
+/// Gate 1 の1命令ぶんの記録内容。
+struct Gate1Entry<'a> {
+    turn: u32,
+    player: PlayerId,
+    entity: Entity,
+    via: &'a str,
+    source: CommandSource,
+    original: &'a AiCommand,
+    executed: &'a AiCommand,
+    rewrite: Rewrite,
+    status: &'a str,
+    slots_before: &'a HashMap<Entity, (Cell, u32)>,
+}
+
+/// 予約の差分（`from` にあって `to` に同じ内容で無いもの）をID順のJSON配列にする。
+fn slot_diff(from: &HashMap<Entity, (Cell, u32)>, to: &HashMap<Entity, (Cell, u32)>) -> Vec<Value> {
+    let mut rows: Vec<(u64, Cell, u32)> = from
+        .iter()
+        .filter(|(e, slot)| to.get(e) != Some(slot))
+        .map(|(e, &(cell, offset))| (e.to_bits(), cell, offset))
+        .collect();
+    rows.sort_unstable();
+    rows.into_iter()
+        .map(|(id, cell, offset)| json!({"id": id, "city": [cell.0, cell.1], "arrival": offset}))
+        .collect()
+}
+
+/// Gate 1 の軽量ログ（A/B/C共通）を1行出力する。全影評価JSONは含めない。
+fn emit_gate1(plan: &TurnRefuelPlan, e: &Gate1Entry<'_>) {
+    let after = reservation_slots(plan);
+    let eval = plan.evals_by_entity.get(&e.entity);
+    let change = if e.rewrite.kind != "none" {
+        e.rewrite.kind
+    } else if e.status == "released_command_incompatible" {
+        "released_incompatible"
+    } else {
+        "none"
+    };
+    let line = json!({
+        "turn": e.turn,
+        "player": e.player.0,
+        "mode": plan.policy.exec.as_str(),
+        "step": plan.step,
+        "id": e.entity.to_bits(),
+        "type": eval.map(|ev| ev.unit_type.clone()),
+        "pos": eval.map(|ev| [ev.position.0, ev.position.1]),
+        "fuel": eval.map(|ev| ev.fuel),
+        "max_fuel": eval.map(|ev| ev.max_fuel),
+        "via": e.via,
+        "source": if e.source == CommandSource::Normal { "normal" } else { "protected" },
+        "orig_cmd": format!("{:?}", e.original),
+        "orig_dest": command_target_cell(e.original).map(|(x, y)| [x, y]),
+        "cmd": format!("{:?}", e.executed),
+        "dest": command_target_cell(e.executed).map(|(x, y)| [x, y]),
+        "change": change,
+        "blocked": e.rewrite.blocked,
+        "status": e.status,
+        "reservation": after.get(&e.entity).map(|&(cell, offset)| json!({
+            "city": [cell.0, cell.1],
+            "arrival": offset,
+            "need": plan.reservations.get(&e.entity).map(|r| r.need_kind),
+        })),
+        "alternative": plan.alternatives.get(&e.entity).map(|&(x, y)| [x, y]),
+        "released": slot_diff(e.slots_before, &after),
+        "reallocated": slot_diff(&after, e.slots_before),
+        "need_kind": eval.and_then(|ev| ev.need_kind),
+        "skip_reason": eval.and_then(|ev| ev.skip_reason),
+        "mission_source": eval.map(|ev| ev.mission.source.clone()),
+        "mission_goal": eval.and_then(|ev| ev.mission.representative).map(|(x, y)| [x, y]),
+    });
+    eprintln!("GRF_GATE1 {line}");
+}
+
+/// A + gate1 の最小ログ。手番計画を使わず、世界から位置・燃料を読むだけで性能への影響を抑える。
+pub(super) fn emit_gate1_minimal(
+    world: &mut World,
+    player: PlayerId,
+    entity: Entity,
+    command: &AiCommand,
+    via: &str,
+    source: CommandSource,
+) {
+    flush_executed_records(world, ShadowMode::Gate1);
+    let turn = current_turn(world);
+    let pos = world.get::<GridPosition>(entity).map(|p| [p.x, p.y]);
+    let fuel = world.get::<Fuel>(entity).map(|f| (f.current, f.max));
+    let line = json!({
+        "turn": turn,
+        "player": player.0,
+        "mode": "A",
+        "id": entity.to_bits(),
+        "pos": pos,
+        "fuel": fuel.map(|f| f.0),
+        "max_fuel": fuel.map(|f| f.1),
+        "via": via,
+        "source": if source == CommandSource::Normal { "normal" } else { "protected" },
+        "orig_cmd": format!("{command:?}"),
+        "orig_dest": command_target_cell(command).map(|(x, y)| [x, y]),
+        "cmd": format!("{command:?}"),
+        "dest": command_target_cell(command).map(|(x, y)| [x, y]),
+        "change": "none",
+    });
+    eprintln!("GRF_GATE1 {line}");
+    EXECUTED.with(|r| r.borrow_mut().push((entity, turn)));
+}
+
+/// Gate 1: 直前に発行した命令の実行後の位置・燃料を記録する（記録機会ごとに現在の盤面から読む）。
+fn flush_executed_records(world: &World, m: ShadowMode) {
+    if m != ShadowMode::Gate1 {
+        return;
+    }
+    for line in drain_executed(world) {
+        eprintln!("GRF_GATE1_POST {line}");
+    }
+}
+
+/// 記録待ちの部隊について、現在の盤面（実行反映後・翌手番の補給前）から到着位置・燃料を読む。
+/// 次のAIステップの冒頭でイベントが反映済みの状態に呼ばれるため、最後の部隊も翌手番の補給前に読める。
+pub(super) fn drain_executed(world: &World) -> Vec<Value> {
+    let records = EXECUTED.with(|r| std::mem::take(&mut *r.borrow_mut()));
+    let now = current_turn(world);
+    records
+        .into_iter()
+        .map(|(entity, turn)| {
+            let pos = world.get::<GridPosition>(entity).map(|p| [p.x, p.y]);
+            let fuel = world.get::<Fuel>(entity).map(|f| (f.current, f.max));
+            json!({
+                "turn": turn,
+                "at_turn": now,
+                // 発行手番と同じ手番内で読めたか（false なら翌手番以降の補給後の値の可能性がある）。
+                "same_turn": now == turn,
+                "id": entity.to_bits(),
+                "pos": pos,
+                "fuel": fuel.map(|f| f.0),
+                "max_fuel": fuel.map(|f| f.1),
+                "acted": world.get::<crate::components::ActionCompleted>(entity).map(|a| a.0),
+            })
+        })
+        .collect()
 }
 
 fn current_turn(world: &World) -> u32 {
@@ -516,6 +780,8 @@ pub(crate) fn build_turn_plan(world: &mut World, player: PlayerId, plan: &mut Tu
     let empty_planned: HashMap<Entity, (Cell, Option<u32>)> = HashMap::default();
     // 所有拠点が変わった再計画では帰還距離を再構築する。
     plan.mission_fields.base_fields.clear();
+    let suppress = plan.policy.alt_suppresses_need;
+    let exclude = plan.policy.rewrites();
     let mut evals = {
         let mut ctx = RefuelEvalContext::new_lazy_threat(
             world,
@@ -526,6 +792,8 @@ pub(crate) fn build_turn_plan(world: &mut World, player: PlayerId, plan: &mut Tu
             field_records,
             &mut plan.mission_fields,
         );
+        ctx.alt_suppresses_need = suppress;
+        ctx.exclude_production_sites = exclude;
         evaluate_all_ground_units(&mut ctx, &empty_planned)
     };
 
@@ -547,22 +815,29 @@ pub(crate) fn build_turn_plan(world: &mut World, player: PlayerId, plan: &mut Tu
 /// 手番開始時（補給処理後）の盤上・存命・対象地上戦闘部隊の状態を記録する。
 pub(crate) fn observe_turn_start(world: &mut World, player: PlayerId) {
     let m = mode();
-    if m == ShadowMode::Off {
+    let plan_active = Policy::from_env().plan_active(m);
+    // A + gate1 は計画を作らず、手番開始ログだけを出す。
+    if !plan_active && m != ShadowMode::Gate1 {
         return;
     }
     let turn = current_turn(world);
-    let already_logged = PLAN.with(|slot| {
-        let mut guard = slot.borrow_mut();
-        if let Some(prev) = guard.as_ref() {
-            if prev.player_id == player.0 && prev.turn == turn {
-                return true;
+    flush_executed_records(world, m);
+    let already_logged = if plan_active {
+        PLAN.with(|slot| {
+            let mut guard = slot.borrow_mut();
+            if let Some(prev) = guard.as_ref() {
+                if prev.player_id == player.0 && prev.turn == turn {
+                    return true;
+                }
+                prev.profile.emit(prev.player_id, prev.turn);
             }
-            prev.profile.emit(prev.player_id, prev.turn);
-        }
-        *guard = Some(TurnRefuelPlan::new(player.0, turn));
-        false
-    });
-    if already_logged || m == ShadowMode::Silent {
+            *guard = Some(TurnRefuelPlan::new(player.0, turn));
+            false
+        })
+    } else {
+        GATE1_LOGGED.with(|c| c.replace(Some((player.0, turn))) == Some((player.0, turn)))
+    };
+    if already_logged || !matches!(m, ShadowMode::Trace | ShadowMode::Gate1) {
         return;
     }
 
@@ -621,6 +896,7 @@ pub(crate) fn observe_turn_start(world: &mut World, player: PlayerId) {
     let line = json!({
         "turn": turn,
         "player": player.0,
+        "mode": super::execution::exec_mode().as_str(),
         "eligible_count": units_json.len(),
         "units": units_json,
     });
@@ -628,29 +904,61 @@ pub(crate) fn observe_turn_start(world: &mut World, player: PlayerId) {
 }
 
 /// 命令決定直後・発行直前に、手番計画の仮予約を参照して記録する（全軍再評価はしない）。
+///
+/// 実行モードB/Cでは、発行元が通常行動（[`CommandSource::Normal`]）の `Wait` だけを
+/// 給油行動・代替通常移動へ差し替えて返す。それ以外の命令はそのまま返す。
 pub(crate) fn observe_decision(
     world: &mut World,
     chosen_entity: Entity,
-    command: &AiCommand,
+    command: AiCommand,
     via: &str,
-) {
+    source: CommandSource,
+) -> AiCommand {
     let m = mode();
-    if m == ShadowMode::Off {
-        return;
+    let policy = Policy::from_env();
+    if !policy.plan_active(m) && m != ShadowMode::Gate1 {
+        return command;
     }
     let Some(player) = world.get::<Faction>(chosen_entity).map(|f| f.0) else {
-        return;
+        return command;
     };
     if crate::ai::resolve_player_ai_version(world, player) != crate::ai::ai_version::AiVersion::V4 {
-        return;
+        return command;
     }
     let is_target_command = world
         .get::<UnitStats>(chosen_entity)
         .is_some_and(is_eligible_ground_combat_stats);
     if !is_target_command {
-        return;
+        return command;
     }
+    if !policy.plan_active(m) {
+        // A + gate1: 予約・差分・割当を一切動かさず、元命令と実行命令（同一）だけを記録する。
+        emit_gate1_minimal(world, player, chosen_entity, &command, via, source);
+        return command;
+    }
+    let env = DecisionEnv { policy, shadow: m };
+    apply_decision(world, player, chosen_entity, command, via, source, env)
+}
 
+/// 命令処理の設定（実行モードと影実行モード）。テストでは環境変数に依らず指定する。
+#[derive(Clone, Copy)]
+pub(crate) struct DecisionEnv {
+    pub policy: Policy,
+    pub shadow: ShadowMode,
+}
+
+/// 対象部隊の命令に手番計画を適用し、通常Waitなら差し替えた命令を返す。
+pub(crate) fn apply_decision(
+    world: &mut World,
+    player: PlayerId,
+    chosen_entity: Entity,
+    command: AiCommand,
+    via: &str,
+    source: CommandSource,
+    env: DecisionEnv,
+) -> AiCommand {
+    let DecisionEnv { policy, shadow: m } = env;
+    flush_executed_records(world, m);
     let turn = current_turn(world);
     let is_capture_cmd = matches!(command, AiCommand::Capture { .. });
     let prof_on = profile_enabled();
@@ -662,9 +970,9 @@ pub(crate) fn observe_decision(
             Some(p) if p.player_id == player.0 && p.turn == turn => p,
             Some(prev) => {
                 prev.profile.emit(prev.player_id, prev.turn);
-                TurnRefuelPlan::new(player.0, turn)
+                TurnRefuelPlan::new(player.0, turn).with_policy(policy)
             }
-            None => TurnRefuelPlan::new(player.0, turn),
+            None => TurnRefuelPlan::new(player.0, turn).with_policy(policy),
         }
     });
 
@@ -684,14 +992,45 @@ pub(crate) fn observe_decision(
     }
 
     let t_lookup = prof_on.then(Instant::now);
-    let planned_dest = command_target_cell(command);
+    let planned_dest = command_target_cell(&command);
     if let Some(start) = t_lookup {
         plan.profile.step_lookup_us += start.elapsed().as_micros() as u64;
     }
 
     // silent / trace 共通で、予約有効性再検証（Must 3）と本人通常移動後差分評価（Must 1）を実行。
-    let (reservation_status, post_move_step_fuel) =
-        revalidate_and_evaluate_chosen(world, player, chosen_entity, Some(command), &mut plan);
+    let slots_before = reservation_slots(&plan);
+    let (mut reservation_status, post_move_step_fuel) =
+        revalidate_and_evaluate_chosen(world, player, chosen_entity, Some(&command), &mut plan);
+    // 通常Waitだけを給油行動・代替通常移動へ差し替える。実行直前の盤面で占有・到達・安全性を確認する。
+    let rewrite = match &command {
+        AiCommand::Wait { target_pos } if policy.rewrites() && source == CommandSource::Normal => {
+            plan_wait_rewrite(
+                world,
+                player,
+                chosen_entity,
+                (target_pos.x, target_pos.y),
+                &mut plan,
+            )
+        }
+        _ => Rewrite::none(),
+    };
+    // 使わなかった代替通常移動先は残さない（Cで差し替えなかった・保護Wait・無効化など）。
+    // 残すと、実行されない終点が他部隊の候補・給油枠を除外してしまう。
+    if policy.rewrites() && rewrite.kind != "alt_normal" {
+        plan.alternatives.remove(&chosen_entity);
+    }
+    // 保護された発行元のWaitなど、差し替えずに給油先へ入らない命令は、今手番の給油枠を解放して
+    // まだ行動できる落選者へ回す（Wait以外の命令は再検証側で解放済み）。
+    if policy.rewrites()
+        && rewrite.dest.is_none()
+        && let AiCommand::Wait { target_pos } = &command
+        && plan.reservations.get(&chosen_entity).is_some_and(|r| {
+            r.arrival_turn_offset <= 1 && r.base_cell != (target_pos.x, target_pos.y)
+        })
+    {
+        release_today_slot(world, player, chosen_entity, &mut plan);
+        reservation_status = "released_command_incompatible";
+    }
 
     let reservation = plan.reservations.get(&chosen_entity).cloned();
     let eval_opt = plan.evals_by_entity.get(&chosen_entity).cloned();
@@ -718,10 +1057,40 @@ pub(crate) fn observe_decision(
         plan.check_capture_dirty = true;
     }
 
+    let final_command = match rewrite.dest {
+        Some((x, y)) => AiCommand::Wait {
+            target_pos: GridPosition { x, y },
+        },
+        None => command.clone(),
+    };
+    if m == ShadowMode::Gate1 {
+        // 実行直後の到着位置・燃料は、次の記録機会に現在の盤面から読む。
+        EXECUTED.with(|r| r.borrow_mut().push((chosen_entity, turn)));
+    }
+
     // Silent モードでは JSON 生成・stderr 出力せず、判断更新済みの計画を戻して終了する。
-    if m == ShadowMode::Silent {
+    if m == ShadowMode::Silent || m == ShadowMode::Off {
         PLAN.with(|slot| *slot.borrow_mut() = Some(plan));
-        return;
+        return final_command;
+    }
+    if m == ShadowMode::Gate1 {
+        emit_gate1(
+            &plan,
+            &Gate1Entry {
+                turn,
+                player,
+                entity: chosen_entity,
+                via,
+                source,
+                original: &command,
+                executed: &final_command,
+                rewrite,
+                status: reservation_status,
+                slots_before: &slots_before,
+            },
+        );
+        PLAN.with(|slot| *slot.borrow_mut() = Some(plan));
+        return final_command;
     }
 
     // Trace モードでまだ実経路燃料が未計算の場合のみ計算してログ出力する。
@@ -831,6 +1200,7 @@ pub(crate) fn observe_decision(
     eprintln!("GRF_STEP {line}");
 
     PLAN.with(|slot| *slot.borrow_mut() = Some(plan));
+    final_command
 }
 
 fn command_target_cell(command: &AiCommand) -> Option<Cell> {

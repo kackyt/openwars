@@ -79,7 +79,18 @@ struct EvaluatedActions {
 }
 
 impl EvaluatedActions {
-    pub fn choose(mut self, world: &mut World, index: usize) -> (Entity, AiCommand) {
+    #[cfg(test)]
+    pub fn choose(self, world: &mut World, index: usize) -> (Entity, AiCommand) {
+        let (entity, command, _) = self.choose_ranked(world, index);
+        (entity, command)
+    }
+
+    /// [`Self::choose`] と同じ選択に、選ばれた手の優先度を添えて返す。
+    pub fn choose_ranked(
+        mut self,
+        world: &mut World,
+        index: usize,
+    ) -> (Entity, AiCommand, ActionPriority) {
         let action = self.actions.swap_remove(index);
         super::scoring::report_evaluated_action(
             world,
@@ -88,7 +99,7 @@ impl EvaluatedActions {
             &action.command,
             action.rank.1,
         );
-        (action.entity, action.command)
+        (action.entity, action.command, action.rank.0)
     }
 }
 

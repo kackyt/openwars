@@ -28,8 +28,10 @@ use crate::ai::runtime::state::AiTurnProgress;
 use crate::ai::tactics::relief::{
     decide_early_campaign_site_relief, decide_forming_campaign_site_relief,
 };
-use crate::ai::tactics::small_map::squad_executor::decide_squad_action_v4;
+use crate::ai::tactics::small_map::squad_executor::decide_squad_action_v4_ranked;
 use crate::ai::tactics::v2::decide_action as decide_ai_action_v2;
+use crate::ai::tactics::v2::decide_action_ranked as decide_ai_action_v2_ranked;
+use crate::ai::v4::ground_refuel::execution::CommandSource;
 
 use crate::ai::squad::{MissionPhase, MissionType, SquadManager, TransportPhase};
 use crate::collections::HashSet;
@@ -261,8 +263,8 @@ pub(crate) fn execute_turn_step(world: &mut World, player_id: PlayerId) -> Optio
     }
     let decision_skip = decision_skip_entities(world, &step);
     crate::ai::wait_probe::stage(world, "normal_tactics");
-    if let Some((entity, command)) = decide_normal_action(world, &step, &decision_skip) {
-        return Some(issue_unit_command(world, entity, command));
+    if let Some((entity, command, source)) = decide_normal_action(world, &step, &decision_skip) {
+        return Some(issue_unit_command_from(world, entity, command, source));
     }
     if step.is_v4 {
         // Drop/Capture/作戦完了で手番途中にSquadを失ったEntityを、全通常行動が尽きた
@@ -270,8 +272,8 @@ pub(crate) fn execute_turn_step(world: &mut World, player_id: PlayerId) -> Optio
         // 通常行動が尽きるたびに取り直す。行動候補が無ければ生産へ進む。
         crate::ai::squad::reconcile_v4_end_turn_reserves(world, player_id);
         crate::ai::wait_probe::stage(world, "reassigned_tactics");
-        if let Some((entity, command)) = decide_reassigned_action(world, &step) {
-            return Some(issue_unit_command(world, entity, command));
+        if let Some((entity, command, source)) = decide_reassigned_action(world, &step) {
+            return Some(issue_unit_command_from(world, entity, command, source));
         }
         // 通常の作戦行動で進めなかった任務所属unitも、生産施設だけは塞ぎ続けない。
         // 先に通常行動を試した後のfallbackなので、前線へ進めるunitの移動距離は奪わない。
@@ -472,9 +474,13 @@ fn decide_normal_action(
     world: &mut World,
     step: &TurnStep,
     skip: &HashSet<Entity>,
-) -> Option<(Entity, AiCommand)> {
+) -> Option<(Entity, AiCommand, CommandSource)> {
+    // 通常の戦術行動だけを通常発行元とし、占領計画・保持役・本拠防衛など専任の層は保護する。
+    let protected = |(entity, command)| (entity, command, CommandSource::Protected);
     match step.tactics {
-        TurnTactics::Standard => decide_ai_action_v2(world, step.player_id, skip),
+        TurnTactics::Standard => decide_ai_action_v2_ranked(world, step.player_id, skip).map(
+            |(entity, command, priority)| (entity, command, CommandSource::from_priority(priority)),
+        ),
         TurnTactics::SmallMapSquads => {
             // 確定撃破の2体の組で、削り役の後に仕上げ役を撃つ
             if let Some(action) = crate::ai::v4::capture_completion::sure_kill::continue_finish(
@@ -482,7 +488,7 @@ fn decide_normal_action(
                 step.player_id,
                 skip,
             ) {
-                return traced(world, "sure_kill_finish", action);
+                return traced(world, "sure_kill_finish", action).map(protected);
             }
             // 陣地線のマスを守る必要があるかを、この 1 手の盤面で 1 回だけ求めて保存する
             crate::ai::v4::capture_completion::line_need::refresh(world, step.player_id);
@@ -493,13 +499,13 @@ fn decide_normal_action(
                 step.player_id,
                 skip,
             ) {
-                return traced(world, "clear_blockers", action);
+                return traced(world, "clear_blockers", action).map(protected);
             }
             // 占領役の割当はこの 1 手で 1 回だけ解き、行動・保持役・入線役をそこから使う
             let mut line_plan =
                 crate::ai::v4::capture_completion::plan(world, step.player_id, skip);
             if let Some(action) = line_plan.action.take() {
-                return traced(world, "capture_plan", action);
+                return traced(world, "capture_plan", action).map(protected);
             }
             // 航空部隊の進路上の ZOC ブロッカーを陸・間接部隊で先に排除する
             if let Some(action) = crate::ai::v4::capture_completion::air_corridor::decide(
@@ -509,7 +515,7 @@ fn decide_normal_action(
                 &line_plan.holders,
                 &line_plan.entrants,
             ) {
-                return traced(world, "air_corridor", action);
+                return traced(world, "air_corridor", action).map(protected);
             }
             // 保持役がとどめを刺せるように、間接部隊が先に削る
             if let Some(action) = crate::ai::v4::capture_completion::decide_softening_shot(
@@ -518,7 +524,7 @@ fn decide_normal_action(
                 skip,
                 &line_plan,
             ) {
-                return traced(world, "softening", action);
+                return traced(world, "softening", action).map(protected);
             }
             // 陣地線の保持役は、ほかの部隊（間接部隊など）が動き終えるまで他の層に渡さない
             let holders = std::mem::take(&mut line_plan.holders);
@@ -531,11 +537,11 @@ fn decide_normal_action(
                 &holders,
                 &entrants,
             ) {
-                return traced(world, "sure_kill", action);
+                return traced(world, "sure_kill", action).map(protected);
             }
             // 後回しにした陣地線への入線（入線先から確定撃破できれば攻撃）
             if let Some(action) = line_plan.entry.take() {
-                return traced(world, "line_entry", action);
+                return traced(world, "line_entry", action).map(protected);
             }
             let others = skip.union(&holders).copied().collect::<HashSet<_>>();
             let defense =
@@ -545,20 +551,22 @@ fn decide_normal_action(
             } else {
                 "squad_v4"
             };
-            let action = defense.or_else(|| decide_squad_action_v4(world, step.player_id, &others));
-            trace_indirect_source(world, action.as_ref(), source);
-            if let Some(action) = action {
-                return traced(world, source, action);
+            // 本拠防衛は保護。Squad通常行動は、選ばれた手の優先度が通常のときだけ通常発行元にする
+            // （敵生産口封鎖・専任占領・生産口退避・DAG前進などの優先行動は保護）。
+            let action = defense
+                .map(|(e, c)| (e, c, CommandSource::Protected))
+                .or_else(|| {
+                    decide_squad_action_v4_ranked(world, step.player_id, &others)
+                        .map(|(e, c, p)| (e, c, CommandSource::from_priority(p)))
+                });
+            if let Some((entity, command, origin)) = action {
+                trace_indirect_source(world, Some(&(entity, command.clone())), source);
+                return traced(world, source, (entity, command))
+                    .map(|(entity, command)| (entity, command, origin));
             }
-            if action.is_none() {
-                return crate::ai::v4::capture_completion::decide_holder_action(
-                    world,
-                    step.player_id,
-                    &holders,
-                )
-                .and_then(|action| traced(world, "holder", action));
-            }
-            None
+            crate::ai::v4::capture_completion::decide_holder_action(world, step.player_id, &holders)
+                .and_then(|action| traced(world, "holder", action))
+                .map(protected)
         }
     }
 }
@@ -609,7 +617,10 @@ fn trace_indirect_source(world: &World, action: Option<&(Entity, AiCommand)>, so
 }
 
 /// 再接続後の通常行動。輸送Squadのunitも対象に含める（行動済みだけを除外する）。
-fn decide_reassigned_action(world: &mut World, step: &TurnStep) -> Option<(Entity, AiCommand)> {
+fn decide_reassigned_action(
+    world: &mut World,
+    step: &TurnStep,
+) -> Option<(Entity, AiCommand, CommandSource)> {
     match step.tactics {
         TurnTactics::Standard => {
             // 前衛が行き先を空けるのを待っている砲台の輸送車は動かさない。
@@ -619,10 +630,13 @@ fn decide_reassigned_action(world: &mut World, step: &TurnStep) -> Option<(Entit
                 step.player_id,
                 step.turn,
             ));
-            decide_ai_action_v2(world, step.player_id, &skip)
+            decide_ai_action_v2_ranked(world, step.player_id, &skip)
         }
-        TurnTactics::SmallMapSquads => decide_squad_action_v4(world, step.player_id, &step.acted),
+        TurnTactics::SmallMapSquads => {
+            decide_squad_action_v4_ranked(world, step.player_id, &step.acted)
+        }
     }
+    .map(|(entity, command, priority)| (entity, command, CommandSource::from_priority(priority)))
 }
 
 /// 同じ手番で再選択しないEntityを行動済みcooldownへ登録する。
@@ -636,11 +650,24 @@ fn mark_acted(world: &mut World, entities: impl IntoIterator<Item = Entity>) {
 
 /// unit命令を適用して行動済みにし、ログ用の命令文字列を返す。
 fn issue_unit_command(world: &mut World, entity: Entity, command: AiCommand) -> String {
+    issue_unit_command_from(world, entity, command, CommandSource::Protected)
+}
+
+/// 発行元を指定してunit命令を適用する。通常行動（[`CommandSource::Normal`]）のWaitだけは、
+/// #117 の実行モードB/Cで給油行動へ差し替わり、差し替え後の命令が履歴・実行へ渡る。
+fn issue_unit_command_from(
+    world: &mut World,
+    entity: Entity,
+    command: AiCommand,
+    source: CommandSource,
+) -> String {
+    let command = crate::ai::v4::ground_refuel::shadow::observe_decision(
+        world, entity, command, "unit", source,
+    );
     let command_text = format!("{:?}", command);
     trace_loaded_carrier_command(world, entity, "unit", &command_text);
     crate::ai::v4::gun_turn_diag::record(world, entity, "unit", &command);
     super::action_log::record(world, entity, "unit", &command);
-    crate::ai::v4::ground_refuel::shadow::observe_decision(world, entity, &command, "unit");
 
     execute_ai_command(world, entity, command);
     mark_acted(world, [entity]);
@@ -654,7 +681,13 @@ fn issue_transport_command(world: &mut World, entity: Entity, command: AiCommand
     trace_loaded_carrier_command(world, entity, "transport", &format!("{:?}", command));
     crate::ai::v4::gun_turn_diag::record(world, entity, "transport", &command);
     super::action_log::record(world, entity, "transport", &command);
-    crate::ai::v4::ground_refuel::shadow::observe_decision(world, entity, &command, "transport");
+    let command = crate::ai::v4::ground_refuel::shadow::observe_decision(
+        world,
+        entity,
+        command,
+        "transport",
+        CommandSource::Protected,
+    );
     let (dropped_cargo, transport_keeps_dropping) = match &command {
         AiCommand::Drop { cargo_entity, .. } => (
             Some(*cargo_entity),

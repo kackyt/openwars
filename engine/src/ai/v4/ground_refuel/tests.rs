@@ -1887,7 +1887,8 @@ use super::shadow::{TurnRefuelPlan, build_turn_plan, revalidate_and_evaluate_cho
 use crate::components::{ActionCompleted, Fuel, Health, Property};
 
 fn initial_plan(world: &mut World) -> TurnRefuelPlan {
-    let mut plan = TurnRefuelPlan::new(1, 1);
+    // 環境変数に依らず旧影実行の設定（代替提案で需要を抑える）で固定する。
+    let mut plan = TurnRefuelPlan::new(1, 1).with_policy(Policy::new(ExecMode::A, ShadowMode::Off));
     build_turn_plan(world, PlayerId(1), &mut plan);
     plan
 }
@@ -2303,4 +2304,690 @@ fn cp07r_m1_alternative_normal_dest_avoids_taking_rear_base_slot() {
         post_ev.skip_reason,
         Some(SkipReason::AlternativeNormalMoveAvailable)
     );
+}
+
+// ===== Gate 1: 実行モード A/B/C と通常Waitの差し替え =====
+
+use super::execution::{CommandSource, ExecMode, Policy};
+use super::shadow::{DecisionEnv, ShadowMode, apply_decision, clear_state_for_test};
+use crate::ai::command::AiCommand;
+
+fn gate_env(exec: ExecMode) -> DecisionEnv {
+    DecisionEnv {
+        policy: Policy::new(exec, ShadowMode::Silent),
+        shadow: ShadowMode::Silent,
+    }
+}
+
+fn wait_at(x: usize, y: usize) -> AiCommand {
+    AiCommand::Wait {
+        target_pos: GridPosition { x, y },
+    }
+}
+
+fn wait_dest(command: &AiCommand) -> Option<(usize, usize)> {
+    match command {
+        AiCommand::Wait { target_pos } => Some((target_pos.x, target_pos.y)),
+        _ => None,
+    }
+}
+
+/// 1命令を実行モード `exec` の通常行動として処理し、差し替え後の命令を返す。
+fn decide_as(
+    world: &mut World,
+    entity: Entity,
+    command: AiCommand,
+    source: CommandSource,
+    exec: ExecMode,
+) -> AiCommand {
+    apply_decision(
+        world,
+        PlayerId(1),
+        entity,
+        command,
+        "unit",
+        source,
+        gate_env(exec),
+    )
+}
+
+/// A は何も変えず、B は予約を持つ部隊の通常Waitだけを給油先へ差し替える（落選者は変えない）。
+#[test]
+fn gate1_modes_a_b_c_rewrite_only_the_reservation_holder() {
+    for (exec, rewritten) in [
+        (ExecMode::A, false),
+        (ExecMode::B, true),
+        (ExecMode::C, true),
+    ] {
+        clear_state_for_test();
+        let (mut world, a, b) = waiting_pair();
+        let out_a = decide_as(&mut world, a, wait_at(12, 1), CommandSource::Normal, exec);
+        let out_b = decide_as(&mut world, b, wait_at(12, 1), CommandSource::Normal, exec);
+        assert_eq!(
+            wait_dest(&out_a),
+            Some(if rewritten { (0, 1) } else { (12, 1) })
+        );
+        assert_eq!(
+            wait_dest(&out_b),
+            Some((12, 1)),
+            "{exec:?}: 落選者は変えない"
+        );
+    }
+}
+
+/// 専任・優先命令（保護された発行元のWait、攻撃、占領）は予約があっても書き換えない。
+#[test]
+fn gate1_protected_and_non_wait_commands_are_never_rewritten() {
+    clear_state_for_test();
+    let (mut world, a, b) = waiting_pair();
+    let protected = decide_as(
+        &mut world,
+        a,
+        wait_at(12, 1),
+        CommandSource::Protected,
+        ExecMode::C,
+    );
+    assert_eq!(wait_dest(&protected), Some((12, 1)));
+    for command in [
+        AiCommand::Attack {
+            target_pos: GridPosition { x: 6, y: 1 },
+            target_entity: b,
+        },
+        AiCommand::Capture {
+            target_pos: GridPosition { x: 6, y: 1 },
+        },
+    ] {
+        clear_state_for_test();
+        let (mut world, a, _) = waiting_pair();
+        let expected = format!("{command:?}");
+        let out = decide_as(&mut world, a, command, CommandSource::Normal, ExecMode::C);
+        assert_eq!(format!("{out:?}"), expected);
+    }
+}
+
+/// 攻撃を維持した部隊の今手番の給油枠は解放され、別の部隊が同じ枠を取得して通常Waitを差し替えられる。
+#[test]
+fn gate1_attack_releases_today_slot_and_another_unit_takes_it() {
+    for first in [
+        |_b| wait_at(12, 1),
+        |b| AiCommand::Attack {
+            target_pos: GridPosition { x: 6, y: 1 },
+            target_entity: b,
+        },
+    ] {
+        clear_state_for_test();
+        let (mut world, a, b) = waiting_pair();
+        let attacks = matches!(first(b), AiCommand::Attack { .. });
+        let source = if attacks {
+            CommandSource::Normal
+        } else {
+            CommandSource::Protected
+        };
+        let out_a = decide_as(&mut world, a, first(b), source, ExecMode::B);
+        assert_eq!(format!("{out_a:?}"), format!("{:?}", first(b)));
+        // 本人の枠が解放されたので、もう一方が（0,1）の枠を取って給油へ向かう。
+        let out_b = decide_as(
+            &mut world,
+            b,
+            wait_at(12, 1),
+            CommandSource::Normal,
+            ExecMode::B,
+        );
+        assert_eq!(wait_dest(&out_b), Some((0, 1)), "attack={attacks}");
+    }
+}
+
+/// 給油先が実行直前に他部隊に占有されたときは、通常Waitを変えず（不正終点にせず）枠を使わない。
+#[test]
+fn gate1_occupied_base_keeps_the_normal_wait() {
+    clear_state_for_test();
+    let (mut world, a, b) = waiting_pair();
+    // 計画を作らせた後で、給油先を他部隊（行動済み）が占有する。
+    decide_as(
+        &mut world,
+        b,
+        wait_at(12, 1),
+        CommandSource::Normal,
+        ExecMode::B,
+    );
+    world.spawn((
+        GridPosition { x: 0, y: 1 },
+        Health {
+            current: 100,
+            max: 100,
+        },
+        crate::components::Faction(PlayerId(1)),
+        world.get::<UnitStats>(a).unwrap().clone(),
+        ActionCompleted(true),
+    ));
+    let out = decide_as(
+        &mut world,
+        a,
+        wait_at(12, 1),
+        CommandSource::Normal,
+        ExecMode::B,
+    );
+    assert_eq!(wait_dest(&out), Some((12, 1)));
+}
+
+/// 給油先まで複数手番かかる予約は、今手番に到達できる安全なマスのうち給油先へ近づく所へ前進する。
+#[test]
+fn gate1_multi_turn_reservation_advances_toward_the_base() {
+    clear_state_for_test();
+    let (mut world, a, _) = waiting_pair();
+    let max_fuel = world.get::<UnitStats>(a).unwrap().max_fuel;
+    // 任務先(24,1)へは燃料が足りず、給油先(0,1)へは複数手番で届く位置。
+    world.entity_mut(a).insert((
+        GridPosition { x: 10, y: 1 },
+        Fuel {
+            current: 12,
+            max: max_fuel,
+        },
+    ));
+    world.resource_mut::<SquadManager>().squads[0].plan.target = Some(GridPosition { x: 24, y: 1 });
+    let out = decide_as(
+        &mut world,
+        a,
+        wait_at(14, 1),
+        CommandSource::Normal,
+        ExecMode::B,
+    );
+    let dest = wait_dest(&out).unwrap();
+    assert!(dest.0 < 10, "給油先（0,1）へ近づく前進であること: {dest:?}");
+    clear_state_for_test();
+    let out_a = decide_as(
+        &mut world,
+        a,
+        wait_at(14, 1),
+        CommandSource::Normal,
+        ExecMode::A,
+    );
+    assert_eq!(wait_dest(&out_a), Some((14, 1)));
+}
+
+/// 代替通常移動はモードCだけが差し替える（Bは代替提案で需要を抑えない）。
+#[test]
+fn gate1_alternative_normal_move_only_in_mode_c() {
+    let run = |exec| {
+        clear_state_for_test();
+        let (mut world, a, _) = alternate_pair(9);
+        wait_dest(&decide_as(
+            &mut world,
+            a,
+            wait_at(16, 1),
+            CommandSource::Normal,
+            exec,
+        ))
+    };
+    assert_eq!(run(ExecMode::A), Some((16, 1)));
+    assert_eq!(run(ExecMode::C), Some((6, 1)));
+    // B は代替を提案せず、給油需要は抑えられない（Cの代替先とは別の動きになる）。
+    assert_ne!(run(ExecMode::B), Some((6, 1)));
+}
+
+/// 同じDAG・同じ実行先でも占領目標集合が変われば、任務キーと距離場が別になる。
+#[test]
+fn gate1_capture_targets_change_mission_key_and_distance_field() {
+    use crate::ai::v4::capital_route::model::*;
+    let (reg, units) = registry_and_units();
+    let chart = load_damage_chart(&reg);
+    let p1 = PlayerId(1);
+    let map = Map::new(25, 3, Terrain::Plains, GridTopology::Hex);
+    let mut board = make_board(map, reg, p1);
+    let infantry = Entity::from_raw(5);
+    let stats = make_stats(&units, UnitType::Infantry);
+    board
+        .units
+        .push(make_unit(infantry, p1, (10, 1), stats.clone(), 20, 100));
+    let target = GridPosition { x: 20, y: 1 };
+    let mut world = World::new();
+    let mut sm = SquadManager::default();
+    let mut sq = sm.create_owned_squad(MissionType::Attack, p1);
+    sq.members.insert(infantry);
+    let id = sq.id;
+    world.insert_resource(sm);
+    let commitment = |capture_targets: Vec<GridPosition>| CapitalRouteCommitment {
+        player_id: p1,
+        island_id: crate::ai::islands::IslandId(0),
+        route: CapitalRouteId(0),
+        target,
+        target_anchor: target,
+        objective: CapitalRouteNodeObjective::Control,
+        scope: CapitalRouteNodeScope::Point,
+        control_area: vec![target],
+        capture_targets,
+        crossing_exit: None,
+        crossed: false,
+        execution_target: target,
+        frontline_capacity: 1,
+        path: vec![target],
+        phase: CapitalRouteExecutionPhase::Advance,
+    };
+    let mut routes = CapitalRoutePathRegistry::default();
+    let mission_with =
+        |routes: &mut CapitalRoutePathRegistry, world: &World, targets: Vec<GridPosition>| {
+            routes.commitments.insert(id, commitment(targets));
+            super::demand::resolve_unit_mission(
+                infantry,
+                &stats,
+                p1,
+                world.get_resource::<SquadManager>(),
+                Some(routes),
+                None,
+            )
+        };
+    let near = mission_with(&mut routes, &world, vec![GridPosition { x: 12, y: 1 }]);
+    let far = mission_with(&mut routes, &world, vec![GridPosition { x: 2, y: 1 }]);
+    assert_ne!(near.goals, far.goals);
+    assert_ne!(
+        near.mission_key, far.mission_key,
+        "目標集合が違えば任務キーも違う"
+    );
+
+    // 同じ手番内キャッシュを共有しても、目標集合ごとに別の距離場が使われる。
+    let occ = board.occupancy();
+    let threat = ThreatMap::new(&board, &chart, &occ, p1);
+    let mut cache = MissionFieldCache::default();
+    let mut ctx = RefuelEvalContext::new(
+        &world,
+        &board,
+        &occ,
+        &threat,
+        p1,
+        HashMap::default(),
+        &mut cache,
+    );
+    let profile = super::fuel_path::MovementProfile::from_unit(&board.units[0]);
+    let here = (10, 1);
+    let d_near = ctx
+        .mission_distance_field(near.mission_key.as_ref().unwrap(), &near.goals, profile)
+        .get(&here)
+        .map(|(f, _)| f.0);
+    let d_far = ctx
+        .mission_distance_field(far.mission_key.as_ref().unwrap(), &far.goals, profile)
+        .get(&here)
+        .map(|(f, _)| f.0);
+    assert!(d_near.is_some() && d_far.is_some());
+    assert_ne!(d_near, d_far);
+}
+
+/// A + gate1 は予約・差分・割当の計画を動かさない（B/C・旧影実行は動かす）。
+#[test]
+fn gate1_mode_a_with_gate1_log_does_not_run_the_plan() {
+    for (exec, shadow, active) in [
+        (ExecMode::A, ShadowMode::Gate1, false),
+        (ExecMode::A, ShadowMode::Off, false),
+        (ExecMode::B, ShadowMode::Gate1, true),
+        (ExecMode::C, ShadowMode::Gate1, true),
+        (ExecMode::A, ShadowMode::Trace, true),
+        (ExecMode::A, ShadowMode::Silent, true),
+    ] {
+        assert_eq!(
+            Policy::new(exec, shadow).plan_active(shadow),
+            active,
+            "{exec:?} {shadow:?}"
+        );
+    }
+    // 最小ログの経路は計画を作らない。
+    clear_state_for_test();
+    let (mut world, a, _) = waiting_pair();
+    super::shadow::emit_gate1_minimal(
+        &mut world,
+        PlayerId(1),
+        a,
+        &wait_at(12, 1),
+        "unit",
+        CommandSource::Normal,
+    );
+    assert!(!super::shadow::plan_exists_for_test());
+}
+
+/// 実行後の到着・燃料は、イベント反映後の盤面を次のステップ冒頭で読むため、同じ手番内で確実に得られる。
+#[test]
+fn gate1_post_record_reads_the_board_after_execution_in_the_same_turn() {
+    clear_state_for_test();
+    let (mut world, a, _) = waiting_pair();
+    super::shadow::emit_gate1_minimal(
+        &mut world,
+        PlayerId(1),
+        a,
+        &wait_at(0, 1),
+        "unit",
+        CommandSource::Normal,
+    );
+    // 命令の実行反映（移動と燃料消費）を模す。
+    world.entity_mut(a).insert(GridPosition { x: 0, y: 1 });
+    world.get_mut::<Fuel>(a).unwrap().current = 2;
+    let rows = super::shadow::drain_executed(&world);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["pos"], serde_json::json!([0, 1]));
+    assert_eq!(rows[0]["fuel"], 2);
+    assert_eq!(rows[0]["same_turn"], true);
+    assert!(super::shadow::drain_executed(&world).is_empty());
+}
+
+/// 戦術が選んだ手の優先度が通常のときだけ通常発行元になり、優先行動（専任・緊急等）はすべて保護される。
+#[test]
+fn gate1_only_normal_priority_is_a_normal_command_source() {
+    use crate::ai::tactics::scoring::ActionPriority as P;
+    for priority in [
+        P::SupportAdvance,
+        P::RouteAdvance,
+        P::CaptureAdvance,
+        P::StrategicTargetFallback,
+        P::TacticalMerge,
+        P::FavorableLocalTarget,
+        P::FavorableStrategicTarget,
+        P::AssaultStrike,
+        P::AssaultSupportFire,
+        P::EnemyProductionBlockade,
+        P::CaptureExecution,
+        P::ProductionSiteRelief,
+    ] {
+        assert_eq!(
+            CommandSource::from_priority(priority),
+            CommandSource::Protected,
+            "{priority:?}"
+        );
+    }
+    assert_eq!(
+        CommandSource::from_priority(P::Normal),
+        CommandSource::Normal
+    );
+}
+
+/// 多手番前進（B）の終点を返す。`setup` で盤面に手を加えられる。
+fn advance_dest(setup: impl FnOnce(&mut World, Entity)) -> (usize, usize) {
+    clear_state_for_test();
+    let (mut world, a, _) = waiting_pair();
+    let max_fuel = world.get::<UnitStats>(a).unwrap().max_fuel;
+    world.entity_mut(a).insert((
+        GridPosition { x: 10, y: 1 },
+        Fuel {
+            current: 12,
+            max: max_fuel,
+        },
+    ));
+    world.resource_mut::<SquadManager>().squads[0].plan.target = Some(GridPosition { x: 24, y: 1 });
+    setup(&mut world, a);
+    let out = decide_as(
+        &mut world,
+        a,
+        wait_at(14, 1),
+        CommandSource::Normal,
+        ExecMode::B,
+    );
+    wait_dest(&out).unwrap()
+}
+
+/// 砲台の置き場・占領予約マスは給油前進の終点にしない。
+#[test]
+fn gate1_reserved_gun_site_and_capture_site_are_excluded_from_advance() {
+    let free = advance_dest(|_, _| {});
+    assert!(free.0 < 10);
+    // 砲台の置き場として予約された終点は避ける。
+    let gun = advance_dest(|world, _| {
+        crate::ai::v4::artillery_ferry::reserve_gun_sites_for_test(world, PlayerId(1), [free]);
+    });
+    assert_ne!(gun, free);
+    assert!(gun.0 < 10, "別の安全なマスへ前進する: {gun:?}");
+    // 友軍の占領予定の未所有施設は避ける。
+    let capture = advance_dest(|world, _| {
+        world.spawn((
+            GridPosition {
+                x: free.0,
+                y: free.1,
+            },
+            Property {
+                owner_id: None,
+                terrain: Terrain::City,
+                capture_points: 20,
+                max_capture_points: 20,
+            },
+        ));
+        let mut manager = world.resource_mut::<SquadManager>();
+        let mut squad = manager.create_owned_squad(MissionType::Capture, PlayerId(1));
+        squad.plan.target = Some(GridPosition {
+            x: free.0,
+            y: free.1,
+        });
+        squad.members.insert(Entity::from_raw(9999));
+    });
+    assert_ne!(capture, free);
+}
+
+/// 自軍の生産施設（工場・首都等）を新たに塞ぐ給油終点は使わず、都市での給油は維持する。
+#[test]
+fn gate1_refuel_does_not_newly_block_a_production_site_but_keeps_cities() {
+    // 首都の生産圏内の工場は塞がない。圏外（首都なし）の施設・都市は従来どおり給油先にできる。
+    for (terrain, with_capital, rewritten) in [
+        (Terrain::City, false, true),
+        (Terrain::Factory, false, true),
+        (Terrain::Factory, true, false),
+    ] {
+        clear_state_for_test();
+        let (mut world, a, _) = waiting_pair();
+        world
+            .query::<&mut Property>()
+            .iter_mut(&mut world)
+            .next()
+            .unwrap()
+            .terrain = terrain;
+        if with_capital {
+            world.spawn((
+                GridPosition { x: 1, y: 1 },
+                Property {
+                    owner_id: Some(PlayerId(1)),
+                    terrain: Terrain::Capital,
+                    capture_points: 0,
+                    max_capture_points: 20,
+                },
+            ));
+        }
+        let out = decide_as(
+            &mut world,
+            a,
+            wait_at(12, 1),
+            CommandSource::Normal,
+            ExecMode::B,
+        );
+        assert_eq!(
+            wait_dest(&out),
+            Some(if rewritten { (0, 1) } else { (12, 1) }),
+            "{terrain:?}"
+        );
+    }
+}
+
+/// Cで使わなかった代替終点（保護Wait・保護任務）は残らず、他部隊の給油枠を除外しない。
+#[test]
+fn gate1_unused_alternative_does_not_linger_and_affect_others() {
+    // 保護された発行元のWaitでは代替先へ差し替えない。
+    clear_state_for_test();
+    let (mut world, a, _) = alternate_pair(9);
+    let out = decide_as(
+        &mut world,
+        a,
+        wait_at(16, 1),
+        CommandSource::Protected,
+        ExecMode::C,
+    );
+    assert_eq!(wait_dest(&out), Some((16, 1)));
+    // 続く別部隊の通常Waitは、使われなかった代替先(6,1)や都市枠を理由に除外されない。
+    let b = world
+        .query::<(Entity, &GridPosition)>()
+        .iter(&world)
+        .find(|(_, p)| p.x == 11 && p.y == 1)
+        .map(|(e, _)| e)
+        .unwrap();
+    let out_b = decide_as(
+        &mut world,
+        b,
+        wait_at(16, 1),
+        CommandSource::Normal,
+        ExecMode::C,
+    );
+    clear_state_for_test();
+    let (mut world2, _a2, b2) = alternate_pair(9);
+    let alone = decide_as(
+        &mut world2,
+        b2,
+        wait_at(16, 1),
+        CommandSource::Normal,
+        ExecMode::C,
+    );
+    // aが保護Waitで終わったあとのbは、bだけの場合と異なる制約を受けない。
+    assert_eq!(wait_dest(&out_b), wait_dest(&alone));
+}
+
+/// 先行の移動が反映された盤面でも、後続の終点は占有・合法性を満たす（先行の終点を後続が選ばない）。
+#[test]
+fn gate1_following_unit_never_takes_a_cell_already_occupied_by_the_previous_move() {
+    clear_state_for_test();
+    let (mut world, a, b) = alternate_pair(9);
+    let first = decide_as(
+        &mut world,
+        a,
+        wait_at(16, 1),
+        CommandSource::Normal,
+        ExecMode::C,
+    );
+    let first_dest = wait_dest(&first).unwrap();
+    // 先行の移動が反映されたとして、aを実際にその位置へ動かし行動済みにする。
+    world.entity_mut(a).insert((
+        GridPosition {
+            x: first_dest.0,
+            y: first_dest.1,
+        },
+        ActionCompleted(true),
+    ));
+    let second = decide_as(
+        &mut world,
+        b,
+        wait_at(16, 1),
+        CommandSource::Normal,
+        ExecMode::C,
+    );
+    assert_ne!(wait_dest(&second), Some(first_dest));
+}
+
+/// 任務先に到達済みで守備・保持・予備任務を実行中の部隊の通常Waitは、給油行動へ差し替えない。
+#[test]
+fn gate1_hold_role_mission_is_protected_inside_the_normal_path() {
+    clear_state_for_test();
+    let (mut world, a, _) = waiting_pair();
+    let mut sm = world.resource_mut::<SquadManager>();
+    sm.squads[0].plan.mission_type = MissionType::Defense;
+    sm.squads[0].plan.target = Some(GridPosition { x: 4, y: 1 });
+    // unit_a は任務先 (4, 1) に到達済みなので保護される。
+    let out_a = decide_as(
+        &mut world,
+        a,
+        wait_at(12, 1),
+        CommandSource::Normal,
+        ExecMode::C,
+    );
+    assert_eq!(wait_dest(&out_a), Some((12, 1)));
+}
+
+/// 守備・保持任務でも任務先に未到達の部隊は、最後の給油機会を奪わないよう差し替え対象に含める。
+#[test]
+fn gate1_hold_role_mission_unreached_allows_refuel_rewrite() {
+    clear_state_for_test();
+    let (mut world, a, _) = waiting_pair();
+    world.resource_mut::<SquadManager>().squads[0]
+        .plan
+        .mission_type = MissionType::Defense;
+    // unit_a は (4, 1)、target は (20, 1) で未到達。
+    let out = decide_as(
+        &mut world,
+        a,
+        wait_at(12, 1),
+        CommandSource::Normal,
+        ExecMode::B,
+    );
+    assert_eq!(wait_dest(&out), Some((0, 1)));
+}
+
+/// 計画側でも、実行モードB/Cは生産口へ新たに入る給油先を予約しない（旧影実行は従来どおり予約する）。
+/// 既にその生産口の上にいる部隊は新たな閉塞とはみなさない。
+#[test]
+fn gate1_plan_does_not_reserve_a_production_site_in_exec_modes() {
+    let build = |policy: Policy| {
+        let (mut world, a, _) = waiting_pair();
+        world
+            .query::<&mut Property>()
+            .iter_mut(&mut world)
+            .next()
+            .unwrap()
+            .terrain = Terrain::Factory;
+        world.spawn((
+            GridPosition { x: 1, y: 1 },
+            Property {
+                owner_id: Some(PlayerId(1)),
+                terrain: Terrain::Capital,
+                capture_points: 0,
+                max_capture_points: 20,
+            },
+        ));
+        let mut plan = TurnRefuelPlan::new(1, 1).with_policy(policy);
+        build_turn_plan(&mut world, PlayerId(1), &mut plan);
+        (plan.reservations.contains_key(&a), world)
+    };
+    let (legacy, _) = build(Policy::new(ExecMode::A, ShadowMode::Off));
+    assert!(legacy, "旧影実行は従来どおり生産口も給油先にする");
+    for exec in [ExecMode::B, ExecMode::C] {
+        let (reserved, world) = build(Policy::new(exec, ShadowMode::Off));
+        assert!(!reserved, "{exec:?}: 予約→前進→到着時解放の無駄を作らない");
+        // 既にその上にいる場合は新たな閉塞ではない。
+        let mut state = world;
+        let board = crate::ai::context::board::PlayerBoard::observe(&mut state, PlayerId(1));
+        assert!(!super::execution::newly_blocks_production(
+            &board,
+            PlayerId(1),
+            (0, 1),
+            (0, 1)
+        ));
+        assert!(super::execution::newly_blocks_production(
+            &board,
+            PlayerId(1),
+            (4, 1),
+            (0, 1)
+        ));
+    }
+}
+
+/// 元のWaitの終点がすでに補給を受けられる自軍拠点なら、予約先と異なる拠点でも差し替えない。
+#[test]
+fn gate1_wait_already_on_own_supply_base_is_not_rewritten() {
+    clear_state_for_test();
+    let (mut world, a, _) = waiting_pair();
+    world.spawn((
+        GridPosition { x: 8, y: 1 },
+        Property {
+            owner_id: Some(PlayerId(1)),
+            terrain: Terrain::City,
+            capture_points: 0,
+            max_capture_points: 20,
+        },
+    ));
+    let out = decide_as(
+        &mut world,
+        a,
+        wait_at(8, 1),
+        CommandSource::Normal,
+        ExecMode::B,
+    );
+    assert_eq!(wait_dest(&out), Some((8, 1)));
+    let out_c = {
+        clear_state_for_test();
+        decide_as(
+            &mut world,
+            a,
+            wait_at(8, 1),
+            CommandSource::Normal,
+            ExecMode::C,
+        )
+    };
+    assert_eq!(wait_dest(&out_c), Some((8, 1)));
 }
