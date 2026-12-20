@@ -9,7 +9,7 @@ use super::demand::{
     UnitRefuelEvaluation, evaluate_all_ground_units, evaluate_field_resupply,
 };
 use super::fuel_path::{FuelPathResult, min_fuel_to_any};
-use super::{FuelCost, FuelMargin, is_eligible_ground_combat_stats};
+use super::{FuelCost, FuelMargin, TurnCount, is_eligible_ground_combat_stats};
 use crate::ai::context::board::{BoardProperty, BoardUnit, PlayerBoard};
 use crate::ai::islands::IslandMap;
 use crate::ai::squad::{MissionType, SquadManager};
@@ -97,15 +97,15 @@ fn synthetic_eval(
         .into_iter()
         .map(|(cell, est_turns, return_turns)| BaseCandidate {
             cell,
-            terrain: "City".to_owned(),
-            fuel_cost: Some(est_turns * 3),
-            est_turns: Some(est_turns),
-            fuel_to_mission: Some(15),
+            terrain: Terrain::City,
+            fuel_cost: Some(FuelCost(est_turns * 3)),
+            est_turns: Some(TurnCount(est_turns)),
+            fuel_to_mission: Some(FuelCost(15)),
             feasible_for_mission: true,
             feasible_for_blockage: false,
             feasible: true,
             reject_reason: None,
-            mission_return_turns: Some(return_turns),
+            mission_return_turns: Some(TurnCount(return_turns)),
         })
         .collect();
     UnitRefuelEvaluation {
@@ -858,7 +858,7 @@ fn m2_two_leg_fuel_verification_rejects_far_base_accepts_forward_base() {
             .find(|b| b.cell == (10, 1))
             .unwrap();
         assert!(base.feasible);
-        assert_eq!(base.fuel_to_mission, Some(30));
+        assert_eq!(base.fuel_to_mission, Some(FuelCost(30)));
     }
 }
 
@@ -1596,10 +1596,10 @@ fn cp07_r8_blockage_only_base_does_not_create_mission_reach_1000() {
     let mut ev = synthetic_eval(1, "対空戦車", 1000, true, vec![]);
     ev.base_candidates.push(BaseCandidate {
         cell: (2, 2),
-        terrain: "City".to_owned(),
-        fuel_cost: Some(2),
-        est_turns: Some(1),
-        fuel_to_mission: Some(60),
+        terrain: Terrain::City,
+        fuel_cost: Some(FuelCost(2)),
+        est_turns: Some(TurnCount(1)),
+        fuel_to_mission: Some(FuelCost(60)),
         feasible_for_mission: false,
         feasible_for_blockage: true,
         feasible: true,
@@ -2655,6 +2655,52 @@ fn gate1_post_record_reads_the_board_after_execution_in_the_same_turn() {
     assert_eq!(rows[0]["fuel"], 2);
     assert_eq!(rows[0]["same_turn"], true);
     assert!(super::shadow::drain_executed(&world).is_empty());
+}
+
+/// 同じ陣営・手番でも別の World（読み込み直した対局など）の計画・記録は再利用しない。
+#[test]
+fn turn_plan_is_not_reused_across_worlds_with_the_same_turn() {
+    clear_state_for_test();
+    let env = gate_env(ExecMode::B);
+    let (mut first, a, _) = waiting_pair();
+    let first_command = apply_decision(
+        &mut first,
+        PlayerId(1),
+        a,
+        wait_at(12, 1),
+        "unit",
+        CommandSource::Normal,
+        env,
+    );
+    assert_eq!(wait_dest(&first_command), Some((0, 1)));
+    assert_eq!(super::shadow::plan_world_for_test(), Some(first.id()));
+
+    // 同じ陣営・手番・Entity番号を持つ別の盤面では、新しく計画を作り直す。
+    let (mut second, second_a, _) = waiting_pair();
+    assert_eq!(second_a, a);
+    let second_command = apply_decision(
+        &mut second,
+        PlayerId(1),
+        second_a,
+        wait_at(12, 1),
+        "unit",
+        CommandSource::Normal,
+        env,
+    );
+    assert_eq!(wait_dest(&second_command), Some((0, 1)));
+    assert_eq!(super::shadow::plan_world_for_test(), Some(second.id()));
+
+    // 別の World で発行した実行後記録は、新しい盤面の部隊として出力しない。
+    clear_state_for_test();
+    super::shadow::emit_gate1_minimal(
+        &mut first,
+        PlayerId(1),
+        a,
+        &wait_at(12, 1),
+        "unit",
+        CommandSource::Normal,
+    );
+    assert!(super::shadow::drain_executed(&second).is_empty());
 }
 
 /// 戦術が選んだ手の優先度が通常のときだけ通常発行元になり、優先行動（専任・緊急等）はすべて保護される。

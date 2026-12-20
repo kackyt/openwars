@@ -16,7 +16,8 @@ use super::demand::{
 use super::execution::{CommandSource, Policy, Rewrite, plan_wait_rewrite};
 use super::fuel_path::MovementProfile;
 use super::{
-    Cell, is_eligible_ground_combat_stats, is_eligible_ground_combat_unit, transport_squad_entities,
+    Cell, TurnCount, is_eligible_ground_combat_stats, is_eligible_ground_combat_unit,
+    transport_squad_entities,
 };
 use crate::ai::command::AiCommand;
 use crate::ai::context::board::PlayerBoard;
@@ -28,6 +29,7 @@ use crate::resources::{DamageChart, MatchState};
 use crate::systems::movement::calculate_reachable_tile_costs_and_fuel;
 use crate::systems::turn_management::can_resupply_on_terrain;
 use bevy_ecs::prelude::{Entity, World};
+use bevy_ecs::world::WorldId;
 use serde_json::{Value, json};
 use std::cell::{Cell as StdCell, RefCell};
 use std::sync::OnceLock;
@@ -101,6 +103,8 @@ impl TurnProfile {
 /// 手番単位で保持する給油計画と仮予約（World にリソースを挿入しない）。
 #[cfg_attr(test, allow(dead_code))]
 pub(crate) struct TurnRefuelPlan {
+    /// 計画を作った World。対局の読み込み等で World が替わったら同じ手番でも再利用しない。
+    world_id: Option<WorldId>,
     player_id: u32,
     turn: u32,
     step: u32,
@@ -130,6 +134,7 @@ pub(crate) struct TurnRefuelPlan {
 impl TurnRefuelPlan {
     pub(crate) fn new(player_id: u32, turn: u32) -> Self {
         Self {
+            world_id: None,
             player_id,
             turn,
             step: 0,
@@ -145,6 +150,16 @@ impl TurnRefuelPlan {
             policy: Policy::from_env(),
             profile: TurnProfile::default(),
         }
+    }
+
+    fn in_world(mut self, world_id: WorldId) -> Self {
+        self.world_id = Some(world_id);
+        self
+    }
+
+    /// 同じ World・陣営・手番の計画か。
+    fn is_for(&self, world_id: WorldId, player: u32, turn: u32) -> bool {
+        self.world_id == Some(world_id) && self.player_id == player && self.turn == turn
     }
 
     pub(crate) fn with_policy(mut self, policy: Policy) -> Self {
@@ -207,14 +222,16 @@ fn allocate_available(plan: &TurnRefuelPlan, evals: &mut [UnitRefuelEvaluation])
     if !plan.no_today_slot.is_empty() {
         for ev in evals.iter_mut() {
             if plan.no_today_slot.contains(&ev.entity) {
-                ev.base_candidates.retain(|b| b.est_turns != Some(1));
+                ev.base_candidates
+                    .retain(|b| b.est_turns != Some(TurnCount(1)));
             }
         }
     }
     if !plan.alternatives.is_empty() {
         for ev in evals.iter_mut() {
             ev.base_candidates.retain(|b| {
-                b.est_turns != Some(1) || !plan.alternatives.values().any(|&c| c == b.cell)
+                b.est_turns != Some(TurnCount(1))
+                    || !plan.alternatives.values().any(|&c| c == b.cell)
             });
         }
     }
@@ -564,16 +581,23 @@ fn count_owned_properties(world: &mut World, player: PlayerId) -> usize {
 thread_local! {
     static PLAN: RefCell<Option<TurnRefuelPlan>> = const { RefCell::new(None) };
     /// A + gate1 で手番開始ログを出した (player, turn)。
-    static GATE1_LOGGED: StdCell<Option<(u32, u32)>> = const { StdCell::new(None) };
+    static GATE1_LOGGED: StdCell<Option<(WorldId, u32, u32)>> = const { StdCell::new(None) };
     /// Gate 1: 命令を発行したが、実行後の到着・燃料をまだ記録していない部隊と発行手番。
-    static EXECUTED: RefCell<Vec<(Entity, u32)>> = const { RefCell::new(Vec::new()) };
+    static EXECUTED: RefCell<Vec<(WorldId, Entity, u32)>> = const { RefCell::new(Vec::new()) };
 }
 
 /// テスト用: スレッドに残った手番計画と記録待ちを捨てる。
 #[cfg(test)]
 pub(crate) fn clear_state_for_test() {
     PLAN.with(|slot| *slot.borrow_mut() = None);
+    GATE1_LOGGED.with(|c| c.set(None));
     EXECUTED.with(|r| r.borrow_mut().clear());
+}
+
+/// テスト用: 保持している手番計画を作った World。
+#[cfg(test)]
+pub(crate) fn plan_world_for_test() -> Option<WorldId> {
+    PLAN.with(|slot| slot.borrow().as_ref().and_then(|plan| plan.world_id))
 }
 
 /// テスト用: 手番計画が作られているか。
@@ -693,7 +717,7 @@ pub(super) fn emit_gate1_minimal(
         "change": "none",
     });
     eprintln!("GRF_GATE1 {line}");
-    EXECUTED.with(|r| r.borrow_mut().push((entity, turn)));
+    EXECUTED.with(|r| r.borrow_mut().push((world.id(), entity, turn)));
 }
 
 /// Gate 1: 直前に発行した命令の実行後の位置・燃料を記録する（記録機会ごとに現在の盤面から読む）。
@@ -711,9 +735,12 @@ fn flush_executed_records(world: &World, m: ShadowMode) {
 pub(super) fn drain_executed(world: &World) -> Vec<Value> {
     let records = EXECUTED.with(|r| std::mem::take(&mut *r.borrow_mut()));
     let now = current_turn(world);
+    let world_id = world.id();
+    // 別の World で発行した記録は、この盤面の部隊として読まずに捨てる。
     records
         .into_iter()
-        .map(|(entity, turn)| {
+        .filter(|(id, _, _)| *id == world_id)
+        .map(|(_, entity, turn)| {
             let pos = world.get::<GridPosition>(entity).map(|p| [p.x, p.y]);
             let fuel = world.get::<Fuel>(entity).map(|f| (f.current, f.max));
             json!({
@@ -826,16 +853,19 @@ pub(crate) fn observe_turn_start(world: &mut World, player: PlayerId) {
         PLAN.with(|slot| {
             let mut guard = slot.borrow_mut();
             if let Some(prev) = guard.as_ref() {
-                if prev.player_id == player.0 && prev.turn == turn {
+                if prev.is_for(world.id(), player.0, turn) {
                     return true;
                 }
                 prev.profile.emit(prev.player_id, prev.turn);
             }
-            *guard = Some(TurnRefuelPlan::new(player.0, turn));
+            *guard = Some(TurnRefuelPlan::new(player.0, turn).in_world(world.id()));
             false
         })
     } else {
-        GATE1_LOGGED.with(|c| c.replace(Some((player.0, turn))) == Some((player.0, turn)))
+        {
+            let key = Some((world.id(), player.0, turn));
+            GATE1_LOGGED.with(|c| c.replace(key) == key)
+        }
     };
     if already_logged || !matches!(m, ShadowMode::Trace | ShadowMode::Gate1) {
         return;
@@ -967,12 +997,16 @@ pub(crate) fn apply_decision(
     let mut plan = PLAN.with(|slot| {
         let mut guard = slot.borrow_mut();
         match guard.take() {
-            Some(p) if p.player_id == player.0 && p.turn == turn => p,
+            Some(p) if p.is_for(world.id(), player.0, turn) => p,
             Some(prev) => {
                 prev.profile.emit(prev.player_id, prev.turn);
-                TurnRefuelPlan::new(player.0, turn).with_policy(policy)
+                TurnRefuelPlan::new(player.0, turn)
+                    .in_world(world.id())
+                    .with_policy(policy)
             }
-            None => TurnRefuelPlan::new(player.0, turn).with_policy(policy),
+            None => TurnRefuelPlan::new(player.0, turn)
+                .in_world(world.id())
+                .with_policy(policy),
         }
     });
 
@@ -1064,7 +1098,7 @@ pub(crate) fn apply_decision(
     };
     if m == ShadowMode::Gate1 {
         // 実行直後の到着位置・燃料は、次の記録機会に現在の盤面から読む。
-        EXECUTED.with(|r| r.borrow_mut().push((chosen_entity, turn)));
+        EXECUTED.with(|r| r.borrow_mut().push((world.id(), chosen_entity, turn)));
     }
 
     // Silent モードでは JSON 生成・stderr 出力せず、判断更新済みの計画を戻して終了する。

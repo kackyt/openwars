@@ -242,11 +242,11 @@ pub(crate) struct UnitRefuelEvaluation {
 #[derive(Debug, Clone, Serialize)]
 pub(crate) struct BaseCandidate {
     pub cell: (usize, usize),
-    pub terrain: String,
-    pub fuel_cost: Option<u32>,
-    pub est_turns: Option<u32>,
+    pub terrain: Terrain,
+    pub fuel_cost: Option<FuelCost>,
+    pub est_turns: Option<TurnCount>,
     /// 給油後にこの拠点から任務先へ必要な燃料（満タン検証用）。
-    pub fuel_to_mission: Option<u32>,
+    pub fuel_to_mission: Option<FuelCost>,
     /// 任務到達目的で採用可能か（第2区間 <= max_fuel 必須）。
     pub feasible_for_mission: bool,
     /// 閉塞解消目的で採用可能か（第2区間不要）。
@@ -256,7 +256,7 @@ pub(crate) struct BaseCandidate {
     /// 除外理由（採用可能なら None）。
     pub reject_reason: Option<String>,
     /// 給油後に任務復帰までの概算手番（到着翌手番補給後すぐ出発）。
-    pub mission_return_turns: Option<u32>,
+    pub mission_return_turns: Option<TurnCount>,
 }
 
 impl BaseCandidate {
@@ -1001,14 +1001,11 @@ pub(crate) fn evaluate_all_ground_units(
         if !is_unacted && !is_planned {
             continue;
         }
-        let mission = mission_map
-            .get(&unit_entity)
-            .expect("mission precomputed")
-            .clone();
+        let mission = mission_map.get(&unit_entity).expect("mission precomputed");
         let eval = evaluate_single_unit(
             ctx,
             idx,
-            &mission,
+            mission,
             &mission_map,
             planned_moves.get(&unit_entity).copied(),
             None,
@@ -1051,11 +1048,11 @@ pub(crate) fn evaluate_single_ground_unit(
         );
         mission_map.insert(u.entity, m);
     }
-    let mission = mission_map.get(&entity)?.clone();
+    let mission = mission_map.get(&entity)?;
     Some(evaluate_single_unit(
         ctx,
         unit_idx,
-        &mission,
+        mission,
         &mission_map,
         planned,
         reachable_tiles,
@@ -1343,12 +1340,9 @@ fn evaluate_single_unit(
             let occupied_by_enemy = occ_at_base.is_some_and(|occ| occ.player_id != ctx.player);
             let occupied_by_ally =
                 occ_at_base.is_some_and(|occ| base_cell != pos && occ.player_id == ctx.player);
-            let terrain = ctx
-                .board
-                .map
-                .get_terrain(base_cell.0, base_cell.1)
-                .map(|t| format!("{t:?}"))
-                .unwrap_or_else(|| "Unknown".to_owned());
+            let Some(terrain) = ctx.board.map.get_terrain(base_cell.0, base_cell.1) else {
+                continue;
+            };
 
             if occupied_by_enemy {
                 base_candidates.push(BaseCandidate {
@@ -1375,8 +1369,8 @@ fn evaluate_single_unit(
                 base_candidates.push(BaseCandidate {
                     cell: base_cell,
                     terrain,
-                    fuel_cost: Some(fc.0),
-                    est_turns: Some(to_base_turns.0),
+                    fuel_cost: Some(fc),
+                    est_turns: Some(to_base_turns),
                     fuel_to_mission: None,
                     feasible_for_mission: false,
                     feasible_for_blockage: false,
@@ -1390,8 +1384,8 @@ fn evaluate_single_unit(
                 base_candidates.push(BaseCandidate {
                     cell: base_cell,
                     terrain,
-                    fuel_cost: Some(fc.0),
-                    est_turns: Some(to_base_turns.0),
+                    fuel_cost: Some(fc),
+                    est_turns: Some(to_base_turns),
                     fuel_to_mission: None,
                     feasible_for_mission: false,
                     feasible_for_blockage: false,
@@ -1433,11 +1427,11 @@ fn evaluate_single_unit(
                             computed
                         };
                         match res {
-                            Some((exact_f, exact_t)) => (Some(exact_f.0), Some(exact_t.0)),
-                            None => (Some(lb_f.0), None),
+                            Some((exact_f, exact_t)) => (Some(exact_f), Some(exact_t)),
+                            None => (Some(lb_f), None),
                         }
                     }
-                    Some((lb_f, _)) => (Some(lb_f.0), None),
+                    Some((lb_f, _)) => (Some(lb_f), None),
                     None => (None, None),
                 }
             } else {
@@ -1450,7 +1444,7 @@ fn evaluate_single_unit(
             } else {
                 matches!(
                     (fuel_to_mission, mission_from_base_turns),
-                    (Some(fm), Some(_)) if fm <= max_fuel
+                    (Some(fm), Some(_)) if fm.0 <= max_fuel
                 )
             };
             let blockage_ok = blockage.requires_refuel_to_clear;
@@ -1473,15 +1467,15 @@ fn evaluate_single_unit(
             }
             let feasible = feasible_for_mission || feasible_for_blockage;
             let mission_return_turns = if feasible_for_mission {
-                mission_from_base_turns.map(|mt| to_base_turns.0.max(1) + mt)
+                mission_from_base_turns.map(|mt| TurnCount(to_base_turns.0.max(1) + mt.0))
             } else {
                 None
             };
             base_candidates.push(BaseCandidate {
                 cell: base_cell,
                 terrain,
-                fuel_cost: Some(fc.0),
-                est_turns: Some(to_base_turns.0),
+                fuel_cost: Some(fc),
+                est_turns: Some(to_base_turns),
                 fuel_to_mission,
                 feasible_for_mission,
                 feasible_for_blockage,
@@ -1494,7 +1488,7 @@ fn evaluate_single_unit(
             (
                 !b.feasible_for_mission,
                 !b.feasible_for_blockage,
-                b.fuel_cost.unwrap_or(u32::MAX),
+                b.fuel_cost.unwrap_or(FuelCost(u32::MAX)),
                 b.cell,
             )
         });
@@ -1529,8 +1523,7 @@ fn evaluate_single_unit(
         .iter()
         .filter(|b| b.feasible_for_mission)
         .filter_map(|b| b.mission_return_turns)
-        .min()
-        .map(TurnCount);
+        .min();
 
     // 補給輸送車の期限: 最後に安全に補給を受けられる猶予と、自力給油復帰手番の小さい方。
     let safe_resupply_window: Option<u32> = best_safe_base_fuel_mission

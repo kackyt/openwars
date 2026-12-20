@@ -31,11 +31,11 @@ use bevy_ecs::prelude::Entity;
 pub(crate) struct FuelMargin(pub i32);
 
 /// 移動・経路に要する消費燃料（使った移動力＝地形進入コストの合計）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize)]
 pub(crate) struct FuelCost(pub u32);
 
 /// 到着や復帰に要する手番数（0は現在位置で達成/到着済み）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize)]
 pub(crate) struct TurnCount(pub u32);
 
 /// 盤面のセル座標。

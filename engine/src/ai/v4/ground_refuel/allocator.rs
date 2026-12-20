@@ -81,7 +81,7 @@ fn priority_key(
         .base_candidates
         .iter()
         .filter(|b| b.feasible_for_need(eval.need_kind))
-        .filter_map(|b| b.mission_return_turns)
+        .filter_map(|b| b.mission_return_turns.map(|turns| turns.0))
         .min()
         .unwrap_or(u32::MAX);
     (
@@ -125,9 +125,9 @@ pub(crate) fn allocate_refuel_bases_with_existing(
                 .collect();
             bases.sort_by_key(|b| {
                 (
-                    b.mission_return_turns.unwrap_or(u32::MAX),
-                    b.est_turns.unwrap_or(u32::MAX),
-                    b.fuel_cost.unwrap_or(u32::MAX),
+                    b.mission_return_turns.map_or(u32::MAX, |turns| turns.0),
+                    b.est_turns.map_or(u32::MAX, |turns| turns.0),
+                    b.fuel_cost.map_or(u32::MAX, |fuel| fuel.0),
                     b.cell,
                 )
             });
@@ -223,7 +223,7 @@ fn try_augment(
 ) -> bool {
     let (_, ref bases) = candidates[idx];
     for base in bases {
-        let arrival = base.est_turns.unwrap_or(0);
+        let arrival = base.est_turns.map_or(0, |turns| turns.0);
         let slot = (base.cell, arrival);
         if locked_slots.contains(&slot) || !visited_slots.insert(slot) {
             continue;
@@ -231,7 +231,14 @@ fn try_augment(
         match slot_owner.get(&slot).copied() {
             None => {
                 slot_owner.insert(slot, idx);
-                assigned_base.insert(idx, (base.cell, arrival, base.mission_return_turns));
+                assigned_base.insert(
+                    idx,
+                    (
+                        base.cell,
+                        arrival,
+                        base.mission_return_turns.map(|turns| turns.0),
+                    ),
+                );
                 return true;
             }
             Some(existing_idx) => {
@@ -262,7 +269,14 @@ fn try_augment(
                             });
                         }
                         slot_owner.insert(slot, idx);
-                        assigned_base.insert(idx, (base.cell, arrival, base.mission_return_turns));
+                        assigned_base.insert(
+                            idx,
+                            (
+                                base.cell,
+                                arrival,
+                                base.mission_return_turns.map(|turns| turns.0),
+                            ),
+                        );
                         return true;
                     } else {
                         swapped.truncate(swap_checkpoint);
