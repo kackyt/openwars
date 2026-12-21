@@ -2878,7 +2878,10 @@ fn capturers_saturated_scan(neutral_cities: &[GridPosition]) -> BoardScan {
         enemy_production_slots: 1,
         enemy_facilities: Vec::new(),
         my_income: 5_000,
-        campaign_objectives: capture_objective(neutral_cities[0]),
+        // 中立の都市が無い盤面でも組み立てられるよう、先頭が無ければ首都の位置を目標にする
+        campaign_objectives: capture_objective(
+            neutral_cities.first().copied().unwrap_or_else(|| pos(0, 1)),
+        ),
         capital_assault_authorized: false,
         capital_staging_anchor: None,
         enemy_production_forecast: EnemyProductionForecastTrace::default(),
@@ -2919,6 +2922,14 @@ fn standard_land_capture_slot_keeps_producing_while_neutral_race_exceeds_capture
         produces_capture_slot_infantry(&commands),
         "中立拠点が占領役より多い間は陸続きCapture枠で歩兵を生産する: commands={commands:?}"
     );
+}
+
+/// 中立拠点が無い盤面でも盤面データを組み立てられ、必要数は下限（16体）になる。
+#[test]
+fn capture_unit_need_is_the_base_without_neutral_properties() {
+    let scan = capturers_saturated_scan(&[]);
+    assert_eq!(scan.neutral_property_count, 0);
+    assert_eq!(scan.capture_unit_need(), 16);
 }
 
 /// 占領役の必要数は、中立拠点の数と下限（16体）の大きい方。敵の拠点は数えない。
