@@ -423,6 +423,8 @@ fn select_relief_action_for_unit(
         *tile != (position.x, position.y)
             && !occupied.contains(tile)
             && !production_positions.contains(tile)
+            // 自力で先へ進めない兵種は、突破できる占領役の通り道（行き止まりの入口）へ退避しない
+            && !crate::ai::dead_end_passage::is_mouth_for(world, player_id, stats, position, *tile)
     };
     // V4のDAG所属unitは、工場退避でも同じセル列を進む。単なる目標距離で
     // 選ぶと、map_25で敵側Nodeとは逆の旧Squad.targetへ初手だけ逸脱する。

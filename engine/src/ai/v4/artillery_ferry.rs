@@ -417,6 +417,9 @@ fn with_ferry<R>(
             .and_then(|plans| plans.anchors.get(&player_id).copied())
     });
     let final_pass = foot_plan::is_final_pass(world, player_id, turn);
+    let dead_end_mouths = world
+        .get_resource::<crate::ai::dead_end_passage::DeadEndPassages>()
+        .and_then(|passages| passages.carrier_mouths(player_id));
     let ferry = ArtilleryFerry {
         board: &board,
         chart: &chart,
@@ -438,6 +441,7 @@ fn with_ferry<R>(
         intercept: RefCell::new(HashMap::default()),
         terrain_cache: RefCell::new(terrain_cache),
         intercept_shared: OnceCell::new(),
+        dead_end_mouths,
     };
     let result = f(&ferry);
     let ArtilleryFerry {
@@ -929,6 +933,8 @@ struct ArtilleryFerry<'a> {
     terrain_cache: RefCell<foot_plan::FerryTerrainCostCache>,
     /// 迎撃要衝計算で輸送車間・呼出内で共有するデータ。
     intercept_shared: OnceCell<Option<foot_plan::InterceptShared>>,
+    /// 輸送車（砲台の運び手）にとっての行き止まりの入口。砲台を降ろさない。
+    dead_end_mouths: Option<&'a HashSet<Cell>>,
 }
 
 impl ArtilleryFerry<'_> {
@@ -1088,9 +1094,13 @@ impl ArtilleryFerry<'_> {
         )
     }
 
-    /// 橋マスか。移動力の低い砲台が居座ると 1 本道の進軍路を永久封鎖するため降車先から除外する。
+    /// 橋マス、または輸送車にとっての行き止まりの入口か。移動力の低い砲台が居座ると、
+    /// 1 本道の進軍路（橋）や、占領役だけが先へ進める通り道（入口）を永久封鎖するため降車先から除外する。
     fn on_bridge(&self, cell: Cell) -> bool {
         self.board.map.get_terrain(cell.0, cell.1) == Some(Terrain::Bridge)
+            || self
+                .dead_end_mouths
+                .is_some_and(|mouths| mouths.contains(&cell))
     }
 
     /// 砲台を守る味方の直接部隊が存在するか、または敵の脅威が届かない・軽微な位置か。
@@ -1291,9 +1301,15 @@ impl ArtilleryFerry<'_> {
         })
     }
 
-    /// 部隊が止まれるセル（現在地か空きセル）。
+    /// 部隊が止まれるセル（現在地か空きセル）。輸送車は、行き止まりの入口（占領役の通り道）には止まらない。
     fn stops(&self, unit: &BoardUnit) -> Vec<Cell> {
-        stops(self.board, self.occupancy, unit)
+        let mut cells = stops(self.board, self.occupancy, unit);
+        if is_artillery_carrier(&unit.stats)
+            && let Some(mouths) = self.dead_end_mouths
+        {
+            cells.retain(|cell| !mouths.contains(cell));
+        }
+        cells
     }
 
     fn passable(&self, stats: &UnitStats, cell: Cell) -> bool {

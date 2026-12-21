@@ -756,6 +756,16 @@ pub(crate) fn decide_supply_standby(
             .into_iter()
             .map(|(cell, ..)| (cell, threat.damage_hp(truck, cell)))
             .filter(|(cell, damage)| *damage < hp && (*cell == current || !on_own_facility(*cell)))
+            // 自力で先へ進めない輸送車は、突破できる占領役の通り道（行き止まりの入口）で控えない
+            .filter(|(cell, _)| {
+                !crate::ai::dead_end_passage::is_mouth_for(
+                    world,
+                    player,
+                    &truck.stats,
+                    truck.position,
+                    *cell,
+                )
+            })
             .collect::<Vec<_>>();
         // 次の手番に、輸送車の移動（地形・敵の ZOC・占有を含む）1手番分で砲台の乗り込めるマスへ
         // 着けるマスの集合。砲台が居なければどこでもよい。

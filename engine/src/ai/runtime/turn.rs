@@ -112,6 +112,11 @@ pub(crate) fn execute_turn_step(world: &mut World, player_id: PlayerId) -> Optio
     {
         return issue_production_command(world, command);
     }
+    // 地形だけで決まる行き止まりの入口（首都の組が変わったときだけ求め直す）
+    crate::ai::dead_end_passage::refresh(world, player_id);
+    if step.acted.is_empty() {
+        crate::ai::dead_end_passage::trace_turn_start(world, player_id, step.turn);
+    }
     prepare_squads(world, &step);
     crate::ai::wait_probe::stage(world, "early_production_relief");
     // 未完成の島嶼輸送パッケージが生産施設上でFormingすると、不足している次の
@@ -127,6 +132,7 @@ pub(crate) fn execute_turn_step(world: &mut World, player_id: PlayerId) -> Optio
             step.early_relief_includes_active_missions(),
         )
     {
+        super::action_log::note_layer(entity, "early_relief");
         return Some(issue_unit_command(world, entity, command));
     }
     // 戦艦は移動した手番に撃てないため、汎用の戦術評価より先に射撃・位置取りを決める。
@@ -135,6 +141,7 @@ pub(crate) fn execute_turn_step(world: &mut World, player_id: PlayerId) -> Optio
         && let Some((entity, command)) =
             crate::ai::v4::maritime::decide_naval_action(world, player_id, &step.acted)
     {
+        super::action_log::note_layer(entity, "naval");
         return Some(issue_unit_command(world, entity, command));
     }
     // 港・空港に居座る地上部隊を退かせ、艦船・航空機の生産枠を空ける（V4）。
@@ -142,6 +149,7 @@ pub(crate) fn execute_turn_step(world: &mut World, player_id: PlayerId) -> Optio
         && let Some((entity, command)) =
             crate::ai::v4::maritime::decide_port_relief(world, player_id, &step.acted)
     {
+        super::action_log::note_layer(entity, "port_relief");
         return Some(issue_unit_command(world, entity, command));
     }
     // 乗船待ちの占領役は通常行動から外れるため、足元の未所有拠点はここで占領させる（V4）。
@@ -149,6 +157,7 @@ pub(crate) fn execute_turn_step(world: &mut World, player_id: PlayerId) -> Optio
         && let Some((entity, command)) =
             crate::ai::v4::forming_capture::decide_forming_capture(world, player_id, &step.acted)
     {
+        super::action_log::note_layer(entity, "forming_capture");
         return Some(issue_unit_command(world, entity, command));
     }
     // 間接部隊（砲台・重自走砲・ロケット砲）がその場から撃つ1発を、運搬や直接攻撃より先に決める
@@ -230,6 +239,7 @@ pub(crate) fn execute_turn_step(world: &mut World, player_id: PlayerId) -> Optio
             crate::ai::v4::field_resupply::decide_field_resupply(world, player_id, &step.acted)
     {
         crate::ai::v4::field_resupply::trace::command(world, "field", entity, &command);
+        super::action_log::note_layer(entity, "field_resupply");
         return Some(issue_transport_command(world, entity, command));
     }
     // 砲台の運搬にも野戦補給にも就いていない補給輸送車は、通常の戦術（攻撃・占領の部隊）に渡さず、
@@ -247,6 +257,7 @@ pub(crate) fn execute_turn_step(world: &mut World, player_id: PlayerId) -> Optio
         && let Some((entity, command)) =
             crate::ai::v4::maritime::decide_carrier_drop(world, player_id, &step.acted)
     {
+        super::action_log::note_layer(entity, "carrier_drop");
         return Some(issue_transport_command(world, entity, command));
     }
     // 島で隔てられた盤面では、仕事の無い陸塊に取り残された地上部隊を輸送船・輸送ヘリで
@@ -255,15 +266,18 @@ pub(crate) fn execute_turn_step(world: &mut World, player_id: PlayerId) -> Optio
         && let Some((entity, command)) =
             crate::ai::v4::maritime::decide_sealift_action(world, player_id, &step.acted)
     {
+        super::action_log::note_layer(entity, "sealift");
         return Some(issue_transport_command(world, entity, command));
     }
     crate::ai::wait_probe::stage(world, "transport");
     if let Some((entity, command)) = select_transport_step(world, &step) {
+        super::action_log::note_layer(entity, "transport_step");
         return Some(issue_transport_command(world, entity, command));
     }
     let decision_skip = decision_skip_entities(world, &step);
     crate::ai::wait_probe::stage(world, "normal_tactics");
     if let Some((entity, command, source)) = decide_normal_action(world, &step, &decision_skip) {
+        super::action_log::note_layer(entity, "normal");
         return Some(issue_unit_command_from(world, entity, command, source));
     }
     if step.is_v4 {
@@ -273,6 +287,7 @@ pub(crate) fn execute_turn_step(world: &mut World, player_id: PlayerId) -> Optio
         crate::ai::squad::reconcile_v4_end_turn_reserves(world, player_id);
         crate::ai::wait_probe::stage(world, "reassigned_tactics");
         if let Some((entity, command, source)) = decide_reassigned_action(world, &step) {
+            super::action_log::note_layer(entity, "reassigned");
             return Some(issue_unit_command_from(world, entity, command, source));
         }
         // 通常の作戦行動で進めなかった任務所属unitも、生産施設だけは塞ぎ続けない。
@@ -281,6 +296,7 @@ pub(crate) fn execute_turn_step(world: &mut World, player_id: PlayerId) -> Optio
         if let Some((entity, command)) =
             decide_forming_campaign_site_relief(world, player_id, &relief_skip, true)
         {
+            super::action_log::note_layer(entity, "late_relief");
             return Some(issue_unit_command(world, entity, command));
         }
     }
@@ -292,6 +308,7 @@ pub(crate) fn execute_turn_step(world: &mut World, player_id: PlayerId) -> Optio
     {
         trace_loaded_carrier_command(world, entity, "ferry", &format!("{command:?}"));
         crate::ai::v4::field_resupply::trace::command(world, "ferry", entity, &command);
+        super::action_log::note_layer(entity, "final_ferry");
         return Some(issue_transport_command(world, entity, command));
     }
     issue_production_or_end_turn(world, &step)
@@ -314,6 +331,12 @@ fn decide_indirect_first(world: &mut World, step: &TurnStep) -> Option<(Entity, 
         world,
         step.player_id,
         &step.acted,
+    ));
+    // 行き止まりの入口に立つ自走の間接部隊は、その場から撃たせず、通常の戦術で入口を空けさせる
+    // （入口の手前から撃てばよい。入口は突破できる占領役の通り道）。
+    skip.extend(crate::ai::dead_end_passage::units_to_clear_mouths(
+        world,
+        step.player_id,
     ));
     crate::ai::v4::capture_completion::decide_indirect_shot(
         world,
