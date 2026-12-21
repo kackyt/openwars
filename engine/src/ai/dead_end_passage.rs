@@ -1,8 +1,12 @@
 //! 行き止まりの入口（地形と移動タイプだけで決まる狭路）。
 //!
 //! ある兵種が自軍首都から自力では敵首都に着けず、占領役は着けるとき、その兵種が入れるマスの
-//! うち、隣の「その兵種は入れないが占領役は入れるマス」へ進むと敵首都へ近づくマスを入口と呼ぶ。
+//! うち、占領役がそこから隣の「その兵種は入れないマス」へ進むと敵首都へ近づき、しかもその先で
+//! その兵種の入れるマスへ戻らずに敵首都へ着けるマスを入口と呼ぶ（占領役が前へ進む足場）。
 //! 先へ進めない兵種が入口に止まると、突破できる占領役の通り道を塞ぐ。
+//! - 本筋と関係ない山の出っ張りのように、越えてもまたその兵種の入れる側へ戻るだけの所は入口にしない
+//! - 山に接していても、そこから進むと敵首都から遠ざかるマスは入口にしない（入口のすぐ後ろは、
+//!   間接部隊が入口の先を撃つ置き場として残す）
 //!
 //! 道路・橋という地形名で狭路を決めると、山の手前の都市・平地のような狭路を見落とす。
 //! そこで、兵種ごとの通行可否（進入コストが移動力を超える地形には入れない）だけから決める。
@@ -76,12 +80,13 @@ fn costs_from(
     costs
 }
 
-/// 各マスから `goal` へ着くまでの残りの移動コスト（入るマスのコストを足す）。
+/// 各マスから `goal` へ着くまでの残りの移動コスト（入るマスのコストを足す）。`avoid` のマスは通らない。
 fn costs_to(
     map: &Map,
     registry: &MasterDataRegistry,
     mobility: Mobility,
     goal: Cell,
+    avoid: &HashMap<Cell, u32>,
 ) -> HashMap<Cell, u32> {
     let mut costs = HashMap::default();
     costs.insert(goal, 0);
@@ -95,7 +100,9 @@ fn costs_to(
             continue;
         };
         for previous in map.get_adjacent(cell.0, cell.1) {
-            if mobility.entry_cost(map, registry, previous).is_none() {
+            if avoid.contains_key(&previous)
+                || mobility.entry_cost(map, registry, previous).is_none()
+            {
                 continue;
             }
             let total = cost + step;
@@ -125,8 +132,8 @@ impl DeadEnd {
     }
 }
 
-/// `blocked` が `home` から自力では `goal` へ着けず、`crossers` のどれかは着けるときの行き止まり。
-/// 入口が無ければ None。
+/// `blocked` が `home` から自力では `goal` へ着けず、`crossers` のどれかは `blocked` の範囲へ戻らずに
+/// 着けるときの行き止まり。入口が無ければ None。
 pub(crate) fn dead_end(
     map: &Map,
     registry: &MasterDataRegistry,
@@ -141,17 +148,19 @@ pub(crate) fn dead_end(
     }
     let mut mouths = HashSet::default();
     for crosser in crossers {
-        let to_goal = costs_to(map, registry, *crosser, goal);
+        let to_goal = costs_to(map, registry, *crosser, goal, &HashMap::default());
         if !to_goal.contains_key(&home) {
             continue;
         }
+        // 占領役が、この兵種の入れるマスへ戻らずに敵首都へ着けるマス（行き止まりの先）
+        let beyond = costs_to(map, registry, *crosser, goal, &region);
         for cell in region.keys() {
             let Some(here) = to_goal.get(cell) else {
                 continue;
             };
-            // 隣が「この兵種は入れないが占領役は入れて、そこへ進むと敵首都へ近づく」マスなら入口。
+            // 隣の行き止まりの先へ進むと敵首都へ近づくなら入口（占領役が前へ進む足場）
             let leads_on = map.get_adjacent(cell.0, cell.1).into_iter().any(|next| {
-                !region.contains_key(&next) && to_goal.get(&next).is_some_and(|there| there < here)
+                beyond.contains_key(&next) && to_goal.get(&next).is_some_and(|there| there < here)
             });
             if leads_on {
                 mouths.insert(*cell);
@@ -414,6 +423,26 @@ mod tests {
         assert!(found.contains(GridPosition { x: 2, y: 5 }));
     }
 
+    /// 本筋と関係ない山の出っ張り（越えてもまた戦車の入れる側へ戻るだけ）の隣は入口にしない。
+    #[test]
+    fn a_mountain_bump_off_the_pass_is_not_a_mouth() {
+        let mut map = Map::new(7, 7, Terrain::Plains, GridTopology::Square);
+        for x in 0..7 {
+            map.set_terrain(x, 3, Terrain::Mountain).unwrap();
+        }
+        // 自陣側の真ん中にある1マスの山（周りは戦車の入れる平地）
+        map.set_terrain(5, 5, Terrain::Mountain).unwrap();
+        let registry = registry();
+        let tank = Mobility::new(MovementType::Tank, 6);
+        let infantry = Mobility::new(MovementType::Infantry, 3);
+        let found =
+            dead_end(&map, &registry, (3, 6), (3, 0), tank, &[infantry]).expect("入口がある");
+        let mut mouths = found.mouths().iter().copied().collect::<Vec<_>>();
+        mouths.sort_unstable();
+        // 山の帯の手前（y=4）だけが入口。出っ張りの隣（(5,6)・(4,5)・(6,5)）は入口にしない
+        assert_eq!(mouths, (0..7).map(|x| (x, 4)).collect::<Vec<_>>());
+    }
+
     /// 戦車も敵首都へ着ける盤面（山に平地の切れ目がある）では入口を作らない。
     #[test]
     fn no_mouths_when_tanks_can_reach_the_enemy_capital() {
@@ -463,6 +492,8 @@ mod tests {
     }
 
     /// map_38 後攻: 戦車系は山を越えられず、山道の手前の7マスが入口になる（補給輸送車も同じ）。
+    /// (10,17) は山に接するが、そこから山へ進むと敵首都から遠ざかるので入口にしない
+    /// （入口のすぐ後ろの砲台の置き場として残す）。
     #[test]
     fn map38_tank_mouths_are_the_cells_before_the_mountain_pass() {
         let world = real_map_world("map_38");
