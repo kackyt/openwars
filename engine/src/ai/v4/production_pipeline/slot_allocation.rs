@@ -882,13 +882,13 @@ fn select_slot_purchase(
     {
         // 標準経路の陸続き作戦で自軍の占領可能ユニットが既に十分いる場合、
         // 遠方の目標に対して HQ 工場から歩兵を増産し続けると首都周辺が渋滞する。
-        const MAX_STANDARD_CAPTURE_SLOT_UNITS: usize = 16;
+        let capture_need = scan.capture_unit_need();
         let own_capturers = scan
             .my_units
             .iter()
             .filter(|unit| unit.stats.can_capture)
             .count();
-        if own_capturers.saturating_add(planned_capturers) >= MAX_STANDARD_CAPTURE_SLOT_UNITS {
+        if own_capturers.saturating_add(planned_capturers) >= capture_need {
             None
         } else {
             input.policy.select_candidate(
