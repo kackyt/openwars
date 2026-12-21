@@ -378,6 +378,7 @@ fn best_action_for_unit(
     let mut best = BestAction::default();
     let mut tiles = unit.candidate_tiles(board);
     vacate_reserved_gun_sites(world, board, &mut tiles, probe.as_deref_mut());
+    vacate_dead_end_mouths(world, board, state, &mut tiles, probe.as_deref_mut());
     if unit.treats_target_as_reference() {
         // 敵の生産口は、占領役の予約より占位（補充の遮断）を優先して候補に残す。
         // 予約で外すと、占領役が着くまで敵が空いた生産口で補充を続ける。
@@ -486,6 +487,41 @@ fn best_action_for_unit(
         consider_merges(world, unit, &tile, &mut best, probe.as_deref_mut());
     }
     best
+}
+
+/// 自力では敵首都側へ進めない兵種（その兵種にとっての行き止まり）の部隊は、行き止まりの入口に
+/// 止まらない。入口は、先へ進める占領役が通る道なので、居座ると後続の占領役を塞ぐ。
+/// 入口に立っている部隊は、ほかへ動いて入口を空ける。他に行き先が無いときは外さない。
+fn vacate_dead_end_mouths(
+    world: &World,
+    board: &TacticalBoard,
+    state: &UnitState,
+    tiles: &mut std::collections::BTreeSet<(usize, usize)>,
+    mut probe: Option<&mut UnitProbe>,
+) {
+    let Some(mouths) = world
+        .get_resource::<crate::ai::dead_end_passage::DeadEndPassages>()
+        .and_then(|passages| passages.mouths_for(board.player_id, &state.stats, state.position))
+    else {
+        return;
+    };
+    if tiles.iter().all(|tile| mouths.contains(tile)) {
+        return;
+    }
+    tiles.retain(|tile| {
+        let keep = !mouths.contains(tile);
+        if !keep && let Some(trace) = probe.as_deref_mut() {
+            trace.reject(
+                "tile_dead_end_mouth",
+                GridPosition {
+                    x: tile.0,
+                    y: tile.1,
+                },
+                || json!({}),
+            );
+        }
+        keep
+    });
 }
 
 /// 砲台の輸送車が予約した砲台の置き場（降ろすマスと止まるマス）を移動先から外す（V4）。

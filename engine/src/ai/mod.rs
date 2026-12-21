@@ -6,6 +6,7 @@ pub mod assault_probe;
 pub(crate) mod assignment_solver;
 /// main互換実装と拡張実装の経路選択
 pub mod code_path;
+pub(crate) mod dead_end_passage;
 pub mod demand;
 pub(crate) mod deterministic_parallel;
 pub(crate) mod engagement;

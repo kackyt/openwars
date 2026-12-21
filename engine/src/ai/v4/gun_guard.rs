@@ -643,6 +643,16 @@ impl GuardView {
                 let tiles = reach(map, registry, &occupied, piece)
                     .into_iter()
                     .filter(|tile| *tile == piece.cell() || !occupied.contains_key(tile))
+                    // 自力で先へ進めない兵種は、行き止まりの入口を塞ぐ壁にしない（占領役の通り道）
+                    .filter(|tile| {
+                        !crate::ai::dead_end_passage::is_mouth_for(
+                            world,
+                            player,
+                            &piece.stats,
+                            piece.position,
+                            *tile,
+                        )
+                    })
                     .collect::<BTreeSet<_>>();
                 let captures =
                     piece.stats.can_capture && tiles.iter().any(|tile| capturable.contains(tile));
