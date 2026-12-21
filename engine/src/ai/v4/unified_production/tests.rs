@@ -88,6 +88,7 @@ fn empty_scan(
         property_entities: HashMap::default(),
         open_properties: Vec::new(),
         neutral_properties: Vec::new(),
+        neutral_property_count: 0,
         enemy_income: 1000,
         enemy_production_slots: 0,
         enemy_facilities: Vec::new(),

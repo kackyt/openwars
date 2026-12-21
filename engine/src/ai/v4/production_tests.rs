@@ -352,6 +352,7 @@ fn existing_combat_sorties_are_committed_to_only_one_operation() {
         owned_airport_count: 1,
         open_properties: anchors.clone(),
         neutral_properties: anchors.clone(),
+        neutral_property_count: anchors.len(),
         enemy_income: 0,
         enemy_production_slots: 0,
         enemy_facilities: Vec::new(),
@@ -1036,6 +1037,7 @@ fn campaign_surplus_targets_enemy_infantry_without_buying_stranded_tank() {
         owned_airport_count: 1,
         open_properties: vec![pos(7, 1)],
         neutral_properties: vec![pos(7, 1)],
+        neutral_property_count: 1,
         enemy_income: 0,
         enemy_production_slots: 0,
         enemy_facilities: Vec::new(),
@@ -1121,6 +1123,7 @@ fn immediate_reinforcement_targets_a_live_reachable_frontline_enemy() {
         owned_airport_count: 1,
         open_properties: vec![pos(7, 1)],
         neutral_properties: vec![pos(7, 1)],
+        neutral_property_count: 1,
         enemy_income: 0,
         enemy_production_slots: 0,
         enemy_facilities: Vec::new(),
@@ -1418,6 +1421,7 @@ fn immediate_reinforcement_values_factory_slot_over_unit_price() {
         owned_airport_count: 0,
         open_properties: vec![pos(6, 1)],
         neutral_properties: vec![pos(6, 1)],
+        neutral_property_count: 1,
         enemy_income: 0,
         enemy_production_slots: 0,
         enemy_facilities: Vec::new(),
@@ -2447,6 +2451,7 @@ fn undeployed_ferried_guns_suppress_additional_artillery_production() {
         owned_airport_count: 0,
         open_properties: vec![pos(6, 1)],
         neutral_properties: Vec::new(),
+        neutral_property_count: 0,
         enemy_income: 5_000,
         enemy_production_slots: 1,
         enemy_facilities: Vec::new(),
@@ -2575,6 +2580,7 @@ fn excess_ground_indirect_suppresses_self_propelled_indirect_production() {
         owned_airport_count: 0,
         open_properties: vec![pos(7, 1)],
         neutral_properties: Vec::new(),
+        neutral_property_count: 0,
         enemy_income: 5_000,
         enemy_production_slots: 1,
         enemy_facilities: Vec::new(),
@@ -2691,6 +2697,7 @@ fn excess_capturers_suppress_infantry_in_combat_slot_when_armor_is_affordable() 
         owned_airport_count: 0,
         open_properties: vec![pos(7, 1)],
         neutral_properties: Vec::new(),
+        neutral_property_count: 0,
         enemy_income: 5_000,
         enemy_production_slots: 1,
         enemy_facilities: Vec::new(),
@@ -2818,13 +2825,14 @@ fn is_non_combat_transport_excludes_only_unarmed_or_air_sea_transports() {
     );
 }
 
-#[test]
-fn standard_land_capture_slot_stops_producing_when_capturers_are_saturated() {
-    let _code_path = crate::ai::code_path::enter(crate::ai::code_path::CodePath::MainCompatible);
+/// 占領役（歩兵）16体が主拠点にいる陸続きの盤面。`neutral_cities` は中立の都市（最初の1つを占領目標にする）。
+fn capturers_saturated_scan(neutral_cities: &[GridPosition]) -> BoardScan {
     let mut map = flat_map(20, 4);
     map.set_terrain(0, 1, Terrain::Capital).unwrap();
     map.set_terrain(1, 1, Terrain::Factory).unwrap();
-    map.set_terrain(18, 1, Terrain::City).unwrap();
+    for city in neutral_cities {
+        map.set_terrain(city.x, city.y, Terrain::City).unwrap();
+    }
 
     let infantry = UnitStats {
         can_capture: true,
@@ -2844,7 +2852,7 @@ fn standard_land_capture_slot_stops_producing_when_capturers_are_saturated() {
     let my_units = (0..16)
         .map(|i| snapshot(100 + i, pos(0, 1), &infantry))
         .collect::<Vec<_>>();
-    let scan = BoardScan {
+    BoardScan {
         map: map.into(),
         master_data: MasterDataRegistry::load().unwrap().into(),
         damage_chart: DamageChart::new().into(),
@@ -2863,24 +2871,64 @@ fn standard_land_capture_slot_stops_producing_when_capturers_are_saturated() {
         enemy_units: Vec::new(),
         property_entities: HashMap::default(),
         owned_airport_count: 0,
-        open_properties: vec![pos(18, 1)],
-        neutral_properties: vec![pos(18, 1)],
+        open_properties: neutral_cities.to_vec(),
+        neutral_properties: neutral_cities.to_vec(),
+        neutral_property_count: neutral_cities.len(),
         enemy_income: 5_000,
         enemy_production_slots: 1,
         enemy_facilities: Vec::new(),
         my_income: 5_000,
-        campaign_objectives: capture_objective(pos(18, 1)),
+        campaign_objectives: capture_objective(neutral_cities[0]),
         capital_assault_authorized: false,
         capital_staging_anchor: None,
         enemy_production_forecast: EnemyProductionForecastTrace::default(),
-    };
+    }
+}
+
+fn produces_capture_slot_infantry(commands: &[PlannedProduction]) -> bool {
+    commands
+        .iter()
+        .any(|cmd| cmd.role == SlotKind::Capture && cmd.command.unit_type == UnitType::Infantry)
+}
+
+#[test]
+fn standard_land_capture_slot_stops_producing_when_capturers_are_saturated() {
+    let _code_path = crate::ai::code_path::enter(crate::ai::code_path::CodePath::MainCompatible);
+    let scan = capturers_saturated_scan(&[pos(18, 1)]);
 
     let (commands, _) = plan_production(&scan, PlayerId(1), true, &HashMap::default());
     assert!(
-        commands
-            .iter()
-            .all(|cmd| !(cmd.role == SlotKind::Capture
-                && cmd.command.unit_type == UnitType::Infantry)),
+        !produces_capture_slot_infantry(&commands),
         "占領可能ユニットが16体以上のときは陸続きCapture枠で歩兵を追加生産しない: commands={commands:?}"
     );
+}
+
+/// 中立拠点の取り合い（戦わずに取れば収入になる）が占領役の数より多ければ、16体いても占領役を増やす。
+#[test]
+fn standard_land_capture_slot_keeps_producing_while_neutral_race_exceeds_capturers() {
+    let _code_path = crate::ai::code_path::enter(crate::ai::code_path::CodePath::MainCompatible);
+    // 中立の都市 20 個（占領役 16 体より多い）
+    let neutral_cities = (0..20)
+        .map(|i| pos(18 - i % 10, 2 + i / 10))
+        .collect::<Vec<_>>();
+    let scan = capturers_saturated_scan(&neutral_cities);
+    assert_eq!(scan.capture_unit_need(), 20);
+
+    let (commands, _) = plan_production(&scan, PlayerId(1), true, &HashMap::default());
+    assert!(
+        produces_capture_slot_infantry(&commands),
+        "中立拠点が占領役より多い間は陸続きCapture枠で歩兵を生産する: commands={commands:?}"
+    );
+}
+
+/// 占領役の必要数は、中立拠点の数と下限（16体）の大きい方。敵の拠点は数えない。
+#[test]
+fn capture_unit_need_counts_only_neutral_properties_above_the_base() {
+    let mut scan = capturers_saturated_scan(&[pos(18, 1)]);
+    assert_eq!(scan.capture_unit_need(), 16);
+    // 敵の拠点が増えても（未所有の拠点は増えるが中立は増えない）必要数は変わらない
+    scan.open_properties = (0..30).map(|i| pos(i % 20, 3)).collect();
+    assert_eq!(scan.capture_unit_need(), 16);
+    scan.neutral_property_count = 25;
+    assert_eq!(scan.capture_unit_need(), 25);
 }

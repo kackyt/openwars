@@ -411,6 +411,7 @@ impl BoardScan {
             owned_airport_count,
             property_entities,
             open_properties,
+            neutral_property_count: neutral_properties.len(),
             neutral_properties,
             enemy_income,
             enemy_production_slots,
@@ -490,6 +491,9 @@ pub(in crate::ai::v4) struct BoardScan {
     pub(in crate::ai::v4) open_properties: Vec<GridPosition>,
     /// まだどの勢力も所有していない拠点。初動の物件レース対象を敵領から分離する。
     pub(in crate::ai::v4) neutral_properties: Vec<GridPosition>,
+    /// 中立拠点の数。標準経路は `neutral_properties` を空にするので、数だけ別に持つ
+    /// （[`BoardScan::capture_unit_need`] で使う）。
+    pub(in crate::ai::v4) neutral_property_count: usize,
     pub(in crate::ai::v4) enemy_income: u32,
     pub(in crate::ai::v4) enemy_production_slots: u32,
     pub(in crate::ai::v4) enemy_facilities: Vec<EnemyFacilitySnapshot>,
@@ -661,6 +665,7 @@ impl BoardScan {
 
         // --- 拠点の走査 ---
         let mut capital_pos = None;
+        let mut neutral_property_count = 0usize;
         let mut open_properties = Vec::new();
         let mut facilities = Vec::new();
         let mut production_facilities = Vec::new();
@@ -742,7 +747,10 @@ impl BoardScan {
                         }
                         open_properties.push(*pos);
                     }
-                    None => open_properties.push(*pos),
+                    None => {
+                        open_properties.push(*pos);
+                        neutral_property_count += 1;
+                    }
                 }
             }
         }
@@ -1029,6 +1037,7 @@ impl BoardScan {
             capital_position: capital_pos,
             property_entities: HashMap::default(),
             neutral_properties: Vec::new(),
+            neutral_property_count,
             enemy_production_forecast: Default::default(),
             map,
             master_data,
@@ -1173,6 +1182,18 @@ type PropertyQuery =
 pub(in crate::ai::v4) struct BoardScanQueries {
     units: UnitQuery,
     properties: PropertyQuery,
+}
+
+/// 占領役の必要数の下限。これだけ占領役がいれば、戦闘枠・陸続きの占領枠では歩兵を増やさず、
+/// 資金を戦闘部隊へ回す（主拠点付近の渋滞を防ぐ。地上だけの盤面では前線の編成の中心部隊の枠を残す）。
+const BASE_CAPTURE_UNIT_NEED: usize = 16;
+
+impl BoardScan {
+    /// 占領役の必要数。中立拠点は戦わずに取れば収入になる取り合いなので、その数までは占領役を増やす。
+    /// 敵の拠点は先に戦って前線を上げてから取るものなので数えず、下限（16体）に任せる。
+    pub(in crate::ai::v4) fn capture_unit_need(&self) -> usize {
+        BASE_CAPTURE_UNIT_NEED.max(self.neutral_property_count)
+    }
 }
 
 impl BoardScanQueries {

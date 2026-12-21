@@ -351,7 +351,7 @@ fn collect_production_options(
         }
         // 占領用の歩兵は Capture 枠・合同占領枠で賄い、盤面に十分な歩兵系がいる状態で
         // Combat 純粋戦闘枠の工場を安価な歩兵系で埋めて首都周辺が渋滞するのを防ぐ。
-        const MAX_COMBAT_SLOT_CAPTURER_UNITS: usize = 16;
+        let capture_need = scan.capture_unit_need();
         let capturer_units = scan
             .my_units
             .iter()
@@ -364,7 +364,7 @@ fn collect_production_options(
                 && !crate::ai::v4::rolling_plan::is_non_combat_transport(&option.stats)
                 && (option.purchase.build_turn > 0 || option.purchase.cost <= input.remaining_funds)
         });
-        if capturer_units >= MAX_COMBAT_SLOT_CAPTURER_UNITS && has_affordable_armored_direct {
+        if capturer_units >= capture_need && has_affordable_armored_direct {
             options.retain(|option| option.capture_target.is_some() || !option.stats.can_capture);
         }
     }
