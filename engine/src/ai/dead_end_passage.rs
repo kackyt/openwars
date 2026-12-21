@@ -238,24 +238,24 @@ pub(crate) fn is_mouth_for(
 /// 入口に立ったまま撃ち続けると、突破できる占領役の通り道を塞ぎ続けるので、その場から撃たせずに
 /// 先に入口を空けさせる。移動力1の牽引砲は自分では動けないので含めない。
 pub(crate) fn units_to_clear_mouths(world: &mut World, player: PlayerId) -> Vec<Entity> {
-    let units = world
-        .query::<(Entity, &Faction, &GridPosition, &UnitStats)>()
-        .iter(world)
-        .filter(|(_, faction, _, stats)| faction.0 == player && stats.max_movement > 1)
-        .map(|(entity, _, position, stats)| (entity, *position, stats.clone()))
-        .collect::<Vec<_>>();
-    let Some(passages) = world.get_resource::<DeadEndPassages>() else {
+    if !world.contains_resource::<DeadEndPassages>() {
         return Vec::new();
-    };
-    units
-        .into_iter()
-        .filter(|(_, position, stats)| {
-            passages
-                .mouths_for(player, stats, *position)
-                .is_some_and(|mouths| mouths.contains(&(position.x, position.y)))
-        })
-        .map(|(entity, ..)| entity)
-        .collect()
+    }
+    // 入口の表を一時的に借り出し、部隊の問い合わせと重ねずに引く（部隊の情報を複製しない）
+    world.resource_scope(|world, passages: Mut<DeadEndPassages>| {
+        world
+            .query::<(Entity, &Faction, &GridPosition, &UnitStats)>()
+            .iter(world)
+            .filter(|(_, faction, position, stats)| {
+                faction.0 == player
+                    && stats.max_movement > 1
+                    && passages
+                        .mouths_for(player, stats, **position)
+                        .is_some_and(|mouths| mouths.contains(&(position.x, position.y)))
+            })
+            .map(|(entity, ..)| entity)
+            .collect()
+    })
 }
 
 /// 自軍と敵の首都の位置。どちらかが無ければ None。
@@ -275,12 +275,24 @@ fn capitals(world: &mut World, player: PlayerId) -> Option<(Cell, Cell)> {
     Some((own?, enemy?))
 }
 
+/// プレイヤーの行き止まりの登録を消す。
+fn forget(world: &mut World, player: PlayerId) {
+    if let Some(mut passages) = world.get_resource_mut::<DeadEndPassages>() {
+        passages.by_player.remove(&player);
+    }
+}
+
 /// 手番の初めに、首都の組が変わっていれば行き止まりを求め直す。
+///
+/// 入口の除外はV4の手番だけに効かせる。V2/V3は対戦評価の基準線として位置取りを変えないので、
+/// V4以外のプレイヤーには入口を登録しない（途中でV4でなくなったら登録を消す）。
 pub(crate) fn refresh(world: &mut World, player: PlayerId) {
+    if crate::ai::resolve_player_ai_version(world, player) != crate::ai::ai_version::AiVersion::V4 {
+        forget(world, player);
+        return;
+    }
     let Some(capitals) = capitals(world, player) else {
-        if let Some(mut passages) = world.get_resource_mut::<DeadEndPassages>() {
-            passages.by_player.remove(&player);
-        }
+        forget(world, player);
         return;
     };
     if world
@@ -396,6 +408,7 @@ pub(crate) fn trace_turn_start(world: &mut World, player: PlayerId, turn: u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ai::ai_version::{AiVersion, PlayerAiSettings};
     use crate::resources::GridTopology;
 
     fn registry() -> MasterDataRegistry {
@@ -480,9 +493,51 @@ mod tests {
             GridTopology::Hex,
         )
         .expect("マップを初期化できる");
+        let mut settings = PlayerAiSettings::new();
+        settings.set_version(PlayerId(1), AiVersion::V4);
+        settings.set_version(PlayerId(2), AiVersion::V4);
+        world.insert_resource(settings);
         refresh(&mut world, PlayerId(1));
         refresh(&mut world, PlayerId(2));
         world
+    }
+
+    /// V2/V3 のプレイヤーには入口を登録しない（対戦評価の基準線を変えない）。V4でなくなったら消す。
+    #[test]
+    fn only_v4_players_get_dead_ends() {
+        let master_data = registry();
+        let (mut world, _schedule) = crate::setup::initialize_world_from_master_data_with_topology(
+            &master_data,
+            "map_38",
+            GridTopology::Hex,
+        )
+        .expect("マップを初期化できる");
+        let mut settings = PlayerAiSettings::new();
+        settings.set_version(PlayerId(1), AiVersion::V3);
+        settings.set_version(PlayerId(2), AiVersion::V4);
+        world.insert_resource(settings);
+        refresh(&mut world, PlayerId(1));
+        refresh(&mut world, PlayerId(2));
+        let home_side = GridPosition { x: 15, y: 22 };
+        let tank = unit_stats("軽戦車");
+        {
+            let passages = world.resource::<DeadEndPassages>();
+            assert!(!passages.by_player.contains_key(&PlayerId(1)));
+            assert!(passages.mouths_for(PlayerId(2), &tank, home_side).is_some());
+        }
+        // V4 でなくなったプレイヤーの登録は消え、入口の除外は働かなくなる
+        world
+            .resource_mut::<PlayerAiSettings>()
+            .set_version(PlayerId(2), AiVersion::V3);
+        refresh(&mut world, PlayerId(2));
+        assert!(!is_mouth_for(
+            &world,
+            PlayerId(2),
+            &tank,
+            home_side,
+            (12, 16)
+        ));
+        assert!(units_to_clear_mouths(&mut world, PlayerId(2)).is_empty());
     }
 
     fn unit_stats(name: &str) -> UnitStats {

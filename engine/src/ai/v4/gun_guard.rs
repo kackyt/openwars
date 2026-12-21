@@ -622,6 +622,7 @@ impl GuardView {
             .iter()
             .map(|piece| (piece.cell(), piece.occupant()))
             .collect::<HashMap<_, _>>();
+        let passages = world.get_resource::<crate::ai::dead_end_passage::DeadEndPassages>();
         view.candidates = view
             .all
             .iter()
@@ -639,20 +640,14 @@ impl GuardView {
                 })
             })
             .map(|(index, piece)| {
+                // 自力で先へ進めない兵種は、行き止まりの入口を塞ぐ壁にしない（占領役の通り道）
+                let mouths = passages
+                    .and_then(|passages| passages.mouths_for(player, &piece.stats, piece.position));
                 // 止まれるマス: 空きマスと自分の居るマス（到達には味方の居る通り抜けるだけのマスも入る）
                 let tiles = reach(map, registry, &occupied, piece)
                     .into_iter()
                     .filter(|tile| *tile == piece.cell() || !occupied.contains_key(tile))
-                    // 自力で先へ進めない兵種は、行き止まりの入口を塞ぐ壁にしない（占領役の通り道）
-                    .filter(|tile| {
-                        !crate::ai::dead_end_passage::is_mouth_for(
-                            world,
-                            player,
-                            &piece.stats,
-                            piece.position,
-                            *tile,
-                        )
-                    })
+                    .filter(|tile| !mouths.is_some_and(|mouths| mouths.contains(tile)))
                     .collect::<BTreeSet<_>>();
                 let captures =
                     piece.stats.can_capture && tiles.iter().any(|tile| capturable.contains(tile));
