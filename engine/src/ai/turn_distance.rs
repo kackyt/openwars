@@ -1057,6 +1057,14 @@ fn calculate_all_turn_distances_to_range(
         else {
             continue;
         };
+        // 1マスの進入costが移動力を超える地形（例: 移動力4の戦車にとっての川=6）には、
+        // 実移動では入れない。ここを通る経路を最短として数えると、実際に動けるどのマスより
+        // 「目標に近い」見積もりになり、接近の評価が行き止まりへ吸い寄せられる
+        // （実移動・行動距離の `move_cost > max_mp` と同じ規則に合わせる）。
+        // 敵を押し通る加算分は地形の進入可否と無関係なので、加算前に判定する。
+        if move_cost > max_mp {
+            continue;
+        }
         // 押し通る距離では、敵占有マスへ入るときに撃破分のcostを加える。
         if let Some(pass_cost) = enemy_pass_cost
             && position != target
@@ -1659,6 +1667,62 @@ mod tests {
             &mut cache,
         );
         assert_eq!(dist.turns, 51);
+    }
+
+    /// 移動力4の戦車は、進入cost6の川には入れない。川だけの壁なら到達不能（近似値）、
+    /// 橋があれば橋を通る経路の消費移動力で測る。
+    #[test]
+    fn turn_distance_does_not_cross_terrain_costlier_than_max_mp() {
+        let mut map = Map::new(
+            5,
+            3,
+            Terrain::Plains,
+            crate::resources::GridTopology::Square,
+        );
+        for y in 0..3 {
+            map.set_terrain(2, y, Terrain::River).unwrap();
+        }
+        let registry = MasterDataRegistry::load().unwrap_or_default();
+        let river_cost = get_valid_movement_cost(&registry, MovementType::Tank, Terrain::River)
+            .expect("戦車の川costは有限値");
+        assert!(river_cost > 4, "前提: 川costは移動力4を超える");
+
+        let mut cache = TurnDistanceCache::default();
+        let blocked = calculate_turn_distance(
+            &map,
+            &registry,
+            &HashMap::default(),
+            (0, 1),
+            (4, 1),
+            MovementType::Tank,
+            4,
+            0,
+            PlayerId(1),
+            &mut cache,
+        );
+        assert_eq!(
+            blocked.used_mp,
+            u32::MAX,
+            "川だけの壁は移動力4の戦車に到達不能として扱う"
+        );
+
+        // 橋を1か所かけると、橋を通る経路で測れる。
+        map.set_terrain(2, 2, Terrain::Bridge).unwrap();
+        let mut cache = TurnDistanceCache::default();
+        let bridged = calculate_turn_distance(
+            &map,
+            &registry,
+            &HashMap::default(),
+            (0, 1),
+            (4, 1),
+            MovementType::Tank,
+            4,
+            0,
+            PlayerId(1),
+            &mut cache,
+        );
+        assert_ne!(bridged.used_mp, u32::MAX);
+        assert!(bridged.used_mp < river_cost + 4, "川を渡る経路を使わない");
     }
 
     #[test]
