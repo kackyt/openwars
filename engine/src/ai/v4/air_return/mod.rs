@@ -7,6 +7,8 @@ use bevy_ecs::prelude::Entity;
 use serde::Serialize;
 use std::{cmp::Reverse, collections::BinaryHeap};
 
+mod assessment;
+pub(crate) mod execution;
 pub(crate) mod shadow;
 #[cfg(test)]
 mod tests;

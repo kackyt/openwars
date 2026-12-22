@@ -1,4 +1,5 @@
 //! 診断専用。選択済み命令と手番開始時の全機を別々に記録し、無命令の機体も追跡する。
+use super::assessment::Assessment;
 use super::*;
 use crate::ai::{AiVersion, command::AiCommand, resolve_player_ai_version};
 use crate::components::{Faction, PlayerId, UnitStats};
@@ -7,7 +8,7 @@ use bevy_ecs::world::{World, WorldId};
 use serde_json::{Value, json};
 use std::{cell::Cell as Slot, sync::OnceLock};
 
-fn enabled() -> bool {
+pub(super) fn enabled() -> bool {
     static ENABLED: OnceLock<bool> = OnceLock::new();
     *ENABLED.get_or_init(|| std::env::var("OPENWARS_TRACE_AIR_RETURN").as_deref() == Ok("1"))
 }
@@ -29,7 +30,7 @@ pub(super) fn aircraft(board: &PlayerBoard) -> impl Iterator<Item = Entity> + '_
         .map(|u| u.entity)
 }
 
-fn current(b: &ReturnBoard) -> Option<Flight> {
+pub(super) fn current(b: &ReturnBoard) -> Option<Flight> {
     let p = b.plane;
     Some(Flight {
         id: p.entity,
@@ -39,7 +40,7 @@ fn current(b: &ReturnBoard) -> Option<Flight> {
     })
 }
 
-fn write(world: &World, player: PlayerId, mut row: Value) {
+pub(super) fn write(world: &World, player: PlayerId, mut row: Value) {
     row["turn"] = turn(world).into();
     row["player"] = player.0.into();
     eprintln!("AIR_RETURN {row}");
@@ -102,88 +103,16 @@ pub(super) fn command_row(
     entity: Entity,
     command: &AiCommand,
 ) -> Option<Value> {
-    use AiCommand::*;
-    let (id, kind, target) = match command {
-        Drop {
-            transport_target_pos,
-            ..
-        } => (entity, "Drop", transport_target_pos),
-        Load {
-            transport_entity,
-            target_pos,
-        } if aircraft(board).any(|e| e == *transport_entity) => {
-            (*transport_entity, "Board", target_pos)
-        }
-        Load { target_pos, .. } => (entity, "Load", target_pos),
-        Attack { target_pos, .. } => (entity, "Attack", target_pos),
-        Wait { target_pos } => (entity, "Wait", target_pos),
-        // 合流元は消滅するので帰投対象にしない。
-        Merge { .. } | Capture { .. } | Supply { .. } => return None,
-    };
-    let mut b = ReturnBoard::new(board, id)?;
-    let mut before = current(&b)?;
-    // 連続降車中は未完了でも移動済みであり、その手番の帰投はできない。
-    before.spent |= world
-        .get::<crate::components::HasMoved>(id)
-        .is_some_and(|m| m.0);
-    let now = estimate(&b, before);
-    let blocked = b.blocked;
-    if id != entity
-        && let Some(rider) = board.units.iter().find(|u| u.entity == entity)
-    {
-        let from = (rider.position.x, rider.position.y);
-        b.occupied.remove(&from);
-        if board.properties.iter().any(|p| {
-            p.position == rider.position
-                && p.owner == Some(board.player)
-                && p.terrain == Terrain::Airport
-        }) {
-            b.sites.push((from, None));
-        }
-    }
-    let pos = (target.x, target.y);
-    let cost = if pos == before.pos {
-        0
-    } else {
-        b.moves(before.pos, before.fuel).get(&pos)?.1
-    };
-    // 搭載時は乗客と輸送機の双方が行動済み。降車後の歩兵は新たな占有者になる。
-    let after = Flight {
-        id,
-        pos,
-        fuel: before.fuel.checked_sub(cost)?,
-        spent: true,
-    };
-    if let Drop {
-        cargo_drop_pos,
-        cargo_entity,
-        ..
-    } = command
-    {
-        let cell = (cargo_drop_pos.x, cargo_drop_pos.y);
-        if let Some(u) = board.units.iter().find(|u| u.entity == *cargo_entity) {
-            b.occupied.insert(
-                cell,
-                OccupantInfo {
-                    player_id: u.owner,
-                    unit_type: u.stats.unit_type,
-                    is_transport: false,
-                    loadable_types: Vec::new(),
-                    free_slots: 0,
-                },
-            );
-            b.blocked |= b.sites.iter().any(|s| s.0 == cell);
-            b.sites.retain(|s| s.0 != cell);
-        }
-    }
-    let next = estimate(&b, after);
-    let reason = match (&now, &next) {
+    assessment::assess(world, board, entity, command).map(|a| row(&a))
+}
+
+/// 見積りを診断の1行へ変換する。
+pub(super) fn row(a: &Assessment) -> Value {
+    let reason = match (&a.now, &a.next) {
         (_, Ok(_)) => "Continue",
         (_, Err(Failure::Occupied)) => "Coordinate",
         (Ok(_), Err(_)) => "LoseReturn",
         _ => "AlreadyUnavailable",
     };
-    Some(
-        json!({"kind":kind,"unit":id.to_bits(),"before":before,"after":after,"now":now,"next":next,"reason":reason,"blocked":blocked}),
-    )
+    json!({"kind":a.kind,"unit":a.id.to_bits(),"before":a.before,"after":a.after,"now":a.now,"next":a.next,"reason":reason,"blocked":a.blocked})
 }

@@ -168,3 +168,99 @@ fn carrier_requires_compatibility_and_space() {
         .clear();
     assert!(check(&mut w, id, 1, false).is_err());
 }
+
+/// 幅10の地図の右端に自軍空港を置き、V4の輸送ヘリを指定位置・燃料で置く。
+fn wait_world(x: usize, fuel: u32) -> (World, Entity) {
+    use crate::ai::{AiVersion, PlayerAiSettings};
+    let mut w = naval_world(&["..........A"; 1]);
+    property(&mut w, 1, 10, 0);
+    let mut settings = PlayerAiSettings::new();
+    settings.set_version(PlayerId(1), AiVersion::V4);
+    w.insert_resource(settings);
+    let id = spawn(&mut w, 1, Heli, x, 0);
+    w.get_mut::<crate::components::Fuel>(id).unwrap().current = fuel;
+    (w, id)
+}
+
+fn wait_at(x: usize) -> crate::ai::command::AiCommand {
+    crate::ai::command::AiCommand::Wait {
+        target_pos: crate::components::GridPosition { x, y: 0 },
+    }
+}
+
+fn landing(w: &mut World, id: Entity, command: &crate::ai::command::AiCommand) -> Option<Cell> {
+    execution::landing_for_wait(w, id, command).map(|p| (p.x, p.y))
+}
+
+#[test]
+fn wait_that_loses_return_becomes_landing() {
+    // 空港まで5マス、燃料6。待機すると日次2を引かれて4となり届かない。
+    let (mut w, id) = wait_world(5, 6);
+    assert_eq!(landing(&mut w, id, &wait_at(5)), Some((10, 0)));
+    // 遠ざかる移動を伴う待機も同じ。
+    assert_eq!(landing(&mut w, id, &wait_at(4)), Some((10, 0)));
+    // 手前まで近づくだけでは、日次消費の分だけ足りなくなる。
+    assert_eq!(landing(&mut w, id, &wait_at(9)), Some((10, 0)));
+    // 元の命令がすでに着陸なら変えない。
+    assert_eq!(landing(&mut w, id, &wait_at(10)), None);
+    // 発行口でも着陸の待機に替わる。
+    let issued = execution::land_instead_of_waiting(&mut w, id, wait_at(5));
+    assert_eq!(format!("{issued:?}"), format!("{:?}", wait_at(10)));
+}
+
+#[test]
+fn wait_is_kept_when_return_is_safe_far_or_already_spent() {
+    use crate::components::HasMoved;
+    // 余裕があり、待っても帰れる。
+    let (mut w, id) = wait_world(5, 20);
+    assert_eq!(landing(&mut w, id, &wait_at(5)), None);
+    // 帰投に2手番かかる（移動力7に対し10マス）。
+    let (mut w, id) = wait_world(0, 12);
+    assert_eq!(landing(&mut w, id, &wait_at(0)), None);
+    // すでに帰れない。
+    let (mut w, id) = wait_world(5, 4);
+    assert_eq!(landing(&mut w, id, &wait_at(5)), None);
+    // 移動済み。
+    let (mut w, id) = wait_world(5, 6);
+    w.get_mut::<HasMoved>(id).unwrap().0 = true;
+    assert_eq!(landing(&mut w, id, &wait_at(5)), None);
+}
+
+#[test]
+fn only_v4_wait_is_replaced() {
+    use crate::ai::command::AiCommand;
+    use crate::ai::{AiVersion, PlayerAiSettings};
+    use crate::components::GridPosition;
+    let (mut w, id) = wait_world(5, 6);
+    let enemy = spawn(&mut w, 2, UnitType::Infantry, 4, 0);
+    let pos = GridPosition { x: 5, y: 0 };
+    let attack = AiCommand::Attack {
+        target_pos: pos,
+        target_entity: enemy,
+    };
+    let drop = AiCommand::Drop {
+        transport_target_pos: pos,
+        cargo_drop_pos: GridPosition { x: 6, y: 0 },
+        cargo_entity: enemy,
+    };
+    assert_eq!(landing(&mut w, id, &attack), None);
+    assert_eq!(landing(&mut w, id, &drop), None);
+    assert!(landing(&mut w, id, &wait_at(5)).is_some());
+    w.resource_mut::<PlayerAiSettings>()
+        .set_version(PlayerId(1), AiVersion::V200);
+    assert_eq!(landing(&mut w, id, &wait_at(5)), None);
+}
+
+#[test]
+fn one_airport_accepts_only_one_landing() {
+    // 1機目が着陸した後は空港が塞がるので、2機目を同じ空港へ向かわせない。
+    let (mut w, first) = wait_world(5, 6);
+    let second = spawn(&mut w, 1, Heli, 6, 0);
+    w.get_mut::<crate::components::Fuel>(second)
+        .unwrap()
+        .current = 5;
+    assert_eq!(landing(&mut w, second, &wait_at(6)), Some((10, 0)));
+    let mut pos = w.get_mut::<crate::components::GridPosition>(first).unwrap();
+    pos.x = 10;
+    assert_eq!(landing(&mut w, second, &wait_at(6)), None);
+}

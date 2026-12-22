@@ -685,6 +685,8 @@ fn issue_unit_command_from(
     command: AiCommand,
     source: CommandSource,
 ) -> String {
+    let command =
+        crate::ai::v4::air_return::execution::land_instead_of_waiting(world, entity, command);
     let command = crate::ai::v4::ground_refuel::shadow::observe_decision(
         world, entity, command, "unit", source,
     );
@@ -703,6 +705,8 @@ fn issue_unit_command_from(
 /// 両方を記録し、行動済みのcargoを遊兵として数えない。ただしUnload systemは未行動cargoが
 /// 残る間は輸送役を行動完了にしないため、最後のcargoを降ろすまで輸送役は行動済みにしない。
 fn issue_transport_command(world: &mut World, entity: Entity, command: AiCommand) -> String {
+    let command =
+        crate::ai::v4::air_return::execution::land_instead_of_waiting(world, entity, command);
     trace_loaded_carrier_command(world, entity, "transport", &format!("{:?}", command));
     crate::ai::v4::gun_turn_diag::record(world, entity, "transport", &command);
     super::action_log::record(world, entity, "transport", &command);
