@@ -33,6 +33,16 @@ class FakeServerMixin:
 
 
 class McpServerClientTest(FakeServerMixin, unittest.TestCase):
+    def test_air_return_alone_retains_stderr(self):
+        registry = matchup_runner.ServerRegistry()
+        path = Path(self.tmp.name) / 'servers/on-1.stderr.log'
+        client = registry.create(self.command, {'OPENWARS_TRACE_AIR_RETURN': '1'}, path)
+        try:
+            client.call_tool('load_map', {'map_name': 'map_3'})
+        finally:
+            registry.close_all()
+        self.assertTrue(path.exists())
+
     def test_client_starts_lazily_and_close_terminates_the_process(self):
         registry = matchup_runner.ServerRegistry()
         client = registry.create(self.command)

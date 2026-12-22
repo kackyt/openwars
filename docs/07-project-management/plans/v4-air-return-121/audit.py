@@ -68,7 +68,7 @@ def classify(timeline, side, turn, uid, row, counts):
                     counts['full_neighbor'] += 1
                     print('隣接', row['p1'], row['p2'], t, u[:6], a[:6])
                     break
-        return
+        return t
     counts['unknown'] += 1
 
 

@@ -246,6 +246,12 @@ def main() -> int:
         return f"{condition_dir(job, args.games)}/seed{job['seed']}"
 
     def run_one(job: dict, client: matchup_runner.McpServerClient) -> dict:
+        # 帰投診断は同じサーバーが扱う複数局を手番と個体IDで突き合わせるため、処理順も残す。
+        if client.env_overrides.get('OPENWARS_TRACE_AIR_RETURN') == '1' and client.stderr_path:
+            index_path = client.stderr_path.with_suffix('.index')
+            index_path.parent.mkdir(parents=True, exist_ok=True)
+            with index_path.open('w' if client.process is None else 'a', encoding='utf8') as index:
+                print(game_name(job), file=index)
         game_log = matchup_runner.GameLog(out_dir / "logs" / job["variant"] / f"{game_name(job)}.log")
         try:
             result = run_single_game(
