@@ -1,0 +1,48 @@
+--- a/mcp-server/src/main.rs
++++ b/mcp-server/src/main.rs
+@@ -544,7 +544,7 @@
+                     engine::ai::v4::hold_line_diagnostics_for_player(&state.world, active_player_id)
+                 })
+                 .flatten();
+-            let mut actions_taken = vec![];
++            let mut air = vec![]; let mut actions_taken = vec![];
+             let mut invasion_events = vec![];
+             let mut step = 0usize;
+             // 1手番の正常な行動数は、盤上Entityと生産施設数に対して線形である。
+@@ -577,6 +577,19 @@
+                         active_player_id.0, turn, step
+                     );
+                 }
++                // 実行直前の航空機と空港上の全部隊を観測。初回・最終回と変化点を残す。
++                let mut ports = vec![];
++                for (pos,pr) in state.world.query::<(&GridPosition,&Property)>().iter(&state.world) {
++                    if format!("{:?}",pr.terrain)=="Airport" { ports.push((pos.x,pos.y,pr.owner_id.map(|p|p.0))); }
++                }
++                let mut planes=vec![];
++                for (id,pos,side,stats,hp,fuel,tr) in state.world.query::<(Entity,&GridPosition,&Faction,&UnitStats,&Health,&Fuel,Option<&Transporting>)>().iter(&state.world) {
++                    let flies=stats.movement_type==engine::resources::MovementType::Air;
++                    if flies || ports.iter().any(|p| (p.0,p.1)==(pos.x,pos.y)) {
++                        planes.push((id.to_bits(),side.0.0,stats.unit_type.as_str(),pos.x,pos.y,fuel.current,stats.max_fuel,hp.current,flies,tr.is_some()));
++                    }
++                }
++                let obs=serde_json::json!({"type":"air121","turn":turn,"player_id":active_player_id.0,"step":step,"ports":ports,"units":planes});
+                 let units_before = invasion_trace::snapshot_units(&mut state.world);
+                 let decision_started = std::time::Instant::now();
+                 let action_taken = engine::ai::execute_ai_turn(&mut state.world, active_player_id);
+@@ -599,6 +612,7 @@
+                     step,
+                     &units_before,
+                 ));
++                if step==0 || action_taken.is_none() || air.last().is_none_or(|a:&serde_json::Value| a["units"]!=obs["units"] || a["ports"]!=obs["ports"]) {air.push(obs);}
+                 step += 1;
+
+                 if let Some(action) = action_taken {
+@@ -649,7 +663,7 @@
+
+             let mut result = serde_json::json!({
+                 "actions_taken": actions_taken,
+-                "invasion_events": invasion_events,
++                "invasion_events": ({ let mut v=serde_json::to_value(invasion_events).unwrap(); v.as_array_mut().unwrap().extend(air); v }),
+                 "transport_squads": transport_squads,
+                 "island_campaign": island_campaign,
+                 "idle_audit": idle_audit,
