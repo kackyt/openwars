@@ -1,0 +1,523 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index 7d43532..c75f293 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -540,6 +540,7 @@ dependencies = [
+  "getrandom 0.3.4",
+  "hmac",
+  "js-sys",
++ "libc",
+  "rayon",
+  "serde",
+  "serde_json",
+diff --git a/engine/Cargo.toml b/engine/Cargo.toml
+index 1fd2f61..1417a72 100644
+--- a/engine/Cargo.toml
++++ b/engine/Cargo.toml
+@@ -26,4 +26,5 @@ wasm-bindgen-futures = "0.4.42"
+ 
+ [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+ rayon = "1.10"
++libc = "0.2"
+ 
+diff --git a/engine/examples/air_probe.rs b/engine/examples/air_probe.rs
+new file mode 100644
+index 0000000..be351b4
+--- /dev/null
++++ b/engine/examples/air_probe.rs
+@@ -0,0 +1,82 @@
++//! 実験専用ドライバ。引数: map p1 p2 seed 出力 on|off [先まで進める手番(カンマ区切り) 乱数の数 ラウンド数]
++use engine::ai::ai_version::{AiVersion, PlayerAiSettings};
++use engine::ai::v4::air_return::probe::{STATE, State, own, snapshot};
++use engine::components::PlayerId;
++use engine::resources::{master_data::MasterDataRegistry, *};
++use serde_json::json;
++use std::io::Write;
++
++fn main() {
++    let a: Vec<String> = std::env::args().collect();
++    let ver = |s: &str| if s == "V4" { AiVersion::V4 } else { AiVersion::V200 };
++    let registry = MasterDataRegistry::load().unwrap();
++    let (mut world, mut schedule) = engine::setup::initialize_world_from_master_data_with_topology(
++        &registry, &a[1], GridTopology::Hex).unwrap();
++    world.insert_resource(GameRng::new(a[4].parse().unwrap()));
++    let mut s = PlayerAiSettings::new();
++    s.set_version(PlayerId(1), ver(&a[2]));
++    s.set_version(PlayerId(2), ver(&a[3]));
++    world.insert_resource(s);
++    let fwd: Vec<u32> = a.get(7).map(|x| x.split(',').map(|t| t.parse().unwrap()).collect()).unwrap_or_default();
++    let stop = fwd.iter().max().copied();
++    let num = |i: usize| a.get(i).map_or(0, |x| x.parse::<u32>().unwrap());
++    *STATE.lock().unwrap() = Some(State { on: a[6] == "on", fwd, seeds: num(8).into(), horizon: num(9), ..Default::default() });
++    let limit: u32 = std::env::var("LIMIT").ok().map_or(50, |x| x.parse().unwrap());
++    let (mut actions, mut snaps) = (vec![], vec![]);
++    loop {
++        let (turn, player, over) = {
++            let m = world.resource::<MatchState>();
++            (m.current_turn_number.0, world.resource::<Players>().0[m.active_player_index.0].id, m.game_over.clone())
++        };
++        snaps.push(snapshot(&mut world));
++        // 分岐した子なら Some。生産だけを見る子は手番の終わりで終える。
++        let until = STATE.lock().unwrap().as_ref().unwrap().child.as_ref().map(|c| c.until.unwrap());
++        let done = over.is_some() || turn > limit || until.is_some_and(|u| turn > u)
++            || (until.is_none() && stop.is_some_and(|s| turn > s));
++        let mut row = None;
++        if done {
++            let g = STATE.lock().unwrap();
++            let st = g.as_ref().unwrap();
++            row = Some(match &st.child {
++                Some(c) => {
++                    let mut r = c.row.clone();
++                    r["snaps"] = json!(snaps);
++                    r["result"] = format!("{over:?}").into();
++                    r["log"] = json!(st.log);
++                    r
++                }
++                None => json!({"main":true,"result":format!("{over:?}"),"turn":turn,"actions":actions,"log":st.log,
++                    "snaps":snaps,"threads":std::fs::read_dir("/proc/self/task").unwrap().count()}),
++            });
++        } else {
++            let mut list = vec![];
++            loop {
++                let act = engine::ai::execute_ai_turn(&mut world, player);
++                let fresh = until.is_none() && STATE.lock().unwrap().as_ref().unwrap().child.is_some();
++                if act.is_none() && fresh {
++                    // この手番の生産の途中で分岐した子。手番を終える前に、生産した部隊を数える。
++                    let units = own(&mut world, player);
++                    let funds = world.resource::<Players>().0.iter().find(|p| p.id == player).unwrap().funds;
++                    let mut g = STATE.lock().unwrap();
++                    let c = g.as_mut().unwrap().child.as_mut().unwrap();
++                    c.row["made"] = json!(units.into_iter().filter(|u| !c.known.contains(&u.0)).collect::<Vec<_>>());
++                    c.row["funds_left"] = funds.into();
++                    if c.until.is_none() {
++                        row = Some(c.row.clone());
++                        break;
++                    }
++                    snaps.clear();
++                }
++                schedule.run(&mut world);
++                match act { Some(x) => list.push(x), None => break }
++                assert!(list.len() < 3000);
++            }
++            actions.push(json!([turn, player.0, list]));
++        }
++        if let Some(r) = row {
++            std::fs::OpenOptions::new().create(true).append(true).open(&a[5]).unwrap()
++                .write_all(format!("{r}\n").as_bytes()).unwrap();
++            return;
++        }
++    }
++}
+diff --git a/engine/src/ai/deterministic_parallel.rs b/engine/src/ai/deterministic_parallel.rs
+index b4d0811..5ca96e6 100644
+--- a/engine/src/ai/deterministic_parallel.rs
++++ b/engine/src/ai/deterministic_parallel.rs
+@@ -16,7 +16,7 @@ where
+ 
+         // 小さい列はthread poolへ渡す固定費の方が大きい。島が1つだけのmapや
+         // beam初段では直列のままにし、十分な独立候補がある場合だけ並列化する。
+-        if items.len() < 4 {
++        if true || items.len() < 4 {
+             return items.into_iter().map(evaluate).collect();
+         }
+         // 実装経路はスレッドローカルなので、ワーカーへ呼び出し元の経路を引き継ぐ。
+diff --git a/engine/src/ai/runtime/action_log.rs b/engine/src/ai/runtime/action_log.rs
+index 9313d01..50dfc65 100644
+--- a/engine/src/ai/runtime/action_log.rs
++++ b/engine/src/ai/runtime/action_log.rs
+@@ -13,6 +13,7 @@ use serde_json::{Value, json};
+ use std::cell::RefCell;
+ 
+ thread_local! {
++    static NOTED: RefCell<Option<(Entity, &'static str)>> = const { RefCell::new(None) };
+     // 通常の戦術が最後に選んだ手（部隊と、その判断の内訳）
+     static LAST_CHOICE: RefCell<Option<(Entity, Value)>> = const { RefCell::new(None) };
+     // 命令を出す層の名前（発行の直前に控える。先撃ち・運搬など）
+@@ -21,6 +22,7 @@ thread_local! {
+ 
+ /// これから発行する `entity` の命令を決めた層の名前を控える（[`record`] が `layer` として添える）。
+ pub(crate) fn note_layer(entity: Entity, layer: &'static str) {
++    NOTED.with(|n| *n.borrow_mut() = Some((entity, layer)));
+     if enabled() {
+         LAYER.with(|last| *last.borrow_mut() = Some((entity, layer)));
+     }
+@@ -75,3 +77,7 @@ pub(crate) fn record(world: &World, entity: Entity, via: &str, command: &AiComma
+     });
+     eprintln!("ACTION {line}");
+ }
++
++pub(crate) fn layer_of(entity: Entity) -> String {
++    NOTED.with(|n| n.borrow().filter(|x| x.0 == entity).map_or("?", |x| x.1).to_string())
++}
+diff --git a/engine/src/ai/runtime/turn.rs b/engine/src/ai/runtime/turn.rs
+index d6c2acc..9bb1dc5 100644
+--- a/engine/src/ai/runtime/turn.rs
++++ b/engine/src/ai/runtime/turn.rs
+@@ -105,6 +105,7 @@ pub(crate) fn execute_turn_step(world: &mut World, player_id: PlayerId) -> Optio
+     // 影実行（`OPENWARS_TRACE_GROUND_REFUEL=1`、既定では無効）: 補給処理後の対象地上部隊を記録する。
+     if step.is_v4 {
+         crate::ai::v4::air_return::shadow::trace_start(world, player_id);
++        crate::ai::v4::air_return::probe::turn_start(world, player_id);
+         crate::ai::v4::ground_refuel::shadow::observe_turn_start(world, player_id);
+     }
+ 
+@@ -695,6 +696,7 @@ fn issue_unit_command_from(
+     crate::ai::v4::gun_turn_diag::record(world, entity, "unit", &command);
+     super::action_log::record(world, entity, "unit", &command);
+     crate::ai::v4::air_return::shadow::trace_command(world, entity, &command);
++    crate::ai::v4::air_return::probe::command(world, entity, &command, &super::action_log::layer_of(entity));
+ 
+     execute_ai_command(world, entity, command);
+     mark_acted(world, [entity]);
+@@ -718,6 +720,7 @@ fn issue_transport_command(world: &mut World, entity: Entity, command: AiCommand
+         CommandSource::Protected,
+     );
+     crate::ai::v4::air_return::shadow::trace_command(world, entity, &command);
++    crate::ai::v4::air_return::probe::command(world, entity, &command, &super::action_log::layer_of(entity));
+     let (dropped_cargo, transport_keeps_dropping) = match &command {
+         AiCommand::Drop { cargo_entity, .. } => (
+             Some(*cargo_entity),
+@@ -736,6 +739,7 @@ fn issue_transport_command(world: &mut World, entity: Entity, command: AiCommand
+ /// 敵が行動しない同一生産フェーズでは全施設分を一度だけ計画し、残りを列に積む。
+ /// 発行できる命令が無ければ手番を終える。
+ fn issue_production_or_end_turn(world: &mut World, step: &TurnStep) -> Option<String> {
++    crate::ai::v4::air_return::probe::before_production(world, step.player_id);
+     // 生産を固定した側（調査用）は、指定の購入だけを出す
+     if let Some(forced) = crate::ai::production::forced::next_command(world, step.player_id) {
+         if let Some(command) = forced {
+diff --git a/engine/src/ai/v4/air_return/mod.rs b/engine/src/ai/v4/air_return/mod.rs
+index 5bbe771..20772da 100644
+--- a/engine/src/ai/v4/air_return/mod.rs
++++ b/engine/src/ai/v4/air_return/mod.rs
+@@ -10,6 +10,7 @@ use std::{cmp::Reverse, collections::BinaryHeap};
+ mod assessment;
+ pub(crate) mod execution;
+ pub(crate) mod outlook;
++pub mod probe;
+ pub(crate) mod shadow;
+ #[cfg(test)]
+ mod tests;
+diff --git a/engine/src/ai/v4/air_return/probe.rs b/engine/src/ai/v4/air_return/probe.rs
+new file mode 100644
+index 0000000..2778b75
+--- /dev/null
++++ b/engine/src/ai/v4/air_return/probe.rs
+@@ -0,0 +1,305 @@
++//! 実験専用（コミットしない）。生産の直前で fork し、生産圏内の空港を塞ぐ航空機を
++//! 圏外の空港へ降ろした場合の生産を比べる。元の対局の命令は変えない。
++use super::*;
++use crate::ai::command::AiCommand;
++use crate::ai::v4::maritime::threat::ThreatMap;
++use crate::components::{Ammo, Faction, Fuel, GridPosition, HasMoved, Health, PlayerId, UnitStats};
++use crate::resources::{DamageChart, GameRng, MatchState, Players};
++use crate::systems::production::is_within_production_range;
++use bevy_ecs::prelude::World;
++use serde_json::{Value, json};
++use std::sync::Mutex;
++
++pub struct Child {
++    pub row: Value,
++    /// 生産だけを見る子は手番の終わりで、先まで進める子は until を過ぎたら終える。
++    pub until: Option<u32>,
++    pub known: Vec<u64>,
++}
++#[derive(Default)]
++pub struct State {
++    pub on: bool,
++    pub fwd: Vec<u32>,
++    pub seeds: u64,
++    pub horizon: u32,
++    pub child: Option<Child>,
++    pub log: Vec<Value>,
++    pub key: (u32, u32),
++    pub probed: (u32, u32),
++    pub start: HashMap<u64, Value>,
++    pub last: HashMap<u64, Vec<Value>>,
++    pub boarded: HashMap<u64, u32>,
++    /// 輸送機ごとの、この手番に乗った部隊（乗る前の位置・移動の種類・移動力・燃料・兵種）。
++    pub riders: HashMap<u64, Vec<(Cell, MovementType, u32, u32, crate::resources::UnitType)>>,
++}
++pub static STATE: Mutex<Option<State>> = Mutex::new(None);
++
++pub fn turn(world: &World) -> u32 {
++    world.resource::<MatchState>().current_turn_number.0
++}
++
++fn v4(world: &World, player: PlayerId) -> bool {
++    crate::ai::resolve_player_ai_version(world, player) == crate::ai::AiVersion::V4
++}
++
++pub fn own(world: &mut World, player: PlayerId) -> Vec<(u64, String, u32)> {
++    world
++        .query::<(Entity, &Faction, &UnitStats)>()
++        .iter(world)
++        .filter(|(_, f, _)| f.0 == player)
++        .map(|(e, _, s)| (e.to_bits(), s.unit_type.as_str().to_string(), s.cost))
++        .collect()
++}
++
++fn planes(world: &mut World, player: PlayerId) -> Vec<(u64, Value)> {
++    world
++        .query::<(Entity, &Faction, &UnitStats, &Fuel, &Ammo, &Health, &GridPosition, Option<&crate::components::Transporting>)>()
++        .iter(world)
++        .filter(|(_, f, s, _, _, h, _, t)| {
++            f.0 == player && s.movement_type == MovementType::Air && h.current > 0 && t.is_none()
++        })
++        .map(|(e, _, s, f, a, h, p, _)| {
++            (e.to_bits(), json!({"type":s.unit_type.as_str(),"cost":s.cost,"pos":[p.x,p.y],"fuel":f.current,"max":s.max_fuel,
++                "hp":h.current,"ammo":a.ammo1==a.max_ammo1&&a.ammo2==a.max_ammo2,"move":s.max_movement}))
++        })
++        .collect()
++}
++
++/// 手番の最初に自軍機の状態を控える。
++pub fn turn_start(world: &mut World, player: PlayerId) {
++    if !v4(world, player) { return; }
++    let key = (turn(world), player.0);
++    if STATE.lock().unwrap().as_ref().is_none_or(|s| s.key == key || !s.on) { return; }
++    let list = planes(world, player);
++    let mut g = STATE.lock().unwrap();
++    let s = g.as_mut().unwrap();
++    s.key = key;
++    s.start = list.iter().cloned().collect();
++    s.last.clear();
++    s.boarded.clear();
++    s.riders.clear();
++    if s.child.is_none() {
++        s.log.push(json!({"start":key.0,"planes":list}));
++    }
++}
++
++pub fn command(world: &World, entity: Entity, command: &AiCommand, layer: &str) {
++    let Some(&Faction(p)) = world.get::<Faction>(entity) else { return };
++    if !v4(world, p) { return; }
++    let mut g = STATE.lock().unwrap();
++    let Some(s) = g.as_mut() else { return };
++    let text = format!("{command:?}");
++    let kind = text.split([' ', '{', '(']).next().unwrap().to_string();
++    s.last.entry(entity.to_bits()).or_default().push(json!([kind, layer, text]));
++    if let AiCommand::Load { transport_entity, .. } = command {
++        *s.boarded.entry(transport_entity.to_bits()).or_default() += 1;
++        if let (Some(p), Some(u), Some(f)) = (world.get::<GridPosition>(entity), world.get::<UnitStats>(entity), world.get::<Fuel>(entity)) {
++            s.riders.entry(transport_entity.to_bits()).or_default().push(((p.x, p.y), u.movement_type, u.max_movement, f.current, u.unit_type));
++        }
++    }
++}
++
++pub fn before_production(world: &mut World, player: PlayerId) {
++    if !v4(world, player) { return; }
++    let key = (turn(world), player.0);
++    {
++        let mut g = STATE.lock().unwrap();
++        let Some(s) = g.as_mut() else { return };
++        if !s.on || s.probed == key { return; }
++        s.probed = key;
++        if s.child.is_some() { return; }
++    }
++    let now: HashMap<u64, Value> = planes(world, player).into_iter().collect();
++    let (start, last, boarded, riders, fwd, seeds, horizon) = {
++        let g = STATE.lock().unwrap();
++        let s = g.as_ref().unwrap();
++        (s.start.clone(), s.last.clone(), s.boarded.clone(), s.riders.clone(), s.fwd.clone(), s.seeds, s.horizon)
++    };
++    let board = PlayerBoard::observe(world, player);
++    let chart = world.resource::<DamageChart>().clone();
++    let occ = board.occupancy();
++    let threat = ThreatMap::new(&board, &chart, &occ, player);
++    let caps: Vec<GridPosition> = board.properties.iter()
++        .filter(|p| p.terrain == Terrain::Capital && p.owner == Some(player)).map(|p| p.position).collect();
++    let near = |p: &GridPosition| is_within_production_range(&caps, p.x, p.y, board.map.topology);
++    let airports: Vec<GridPosition> = board.properties.iter()
++        .filter(|p| p.terrain == Terrain::Airport && p.owner == Some(player)).map(|p| p.position).collect();
++    let mut far_free: Vec<Cell> = airports.iter().filter(|p| !near(p) && !occ.contains_key(&(p.x, p.y))).map(|p| (p.x, p.y)).collect();
++    far_free.sort_unstable();
++    let mut rows = vec![];
++    let mut cand: Vec<(Entity, Vec<Cell>, bool)> = vec![];
++    for a in airports.iter().filter(|p| near(p)) {
++        let cell = (a.x, a.y);
++        let Some(u) = board.units.iter().find(|u| u.is_deployed() && u.health != Some(0) && (u.position.x, u.position.y) == cell) else {
++            rows.push(json!({"site":cell,"by":"空き"}));
++            continue;
++        };
++        let id = u.entity.to_bits();
++        if u.owner != player || u.stats.movement_type != MovementType::Air {
++            rows.push(json!({"site":cell,"by":"地上など","type":u.stats.unit_type.as_str(),"own":u.owner==player}));
++            continue;
++        }
++        let st = start.get(&id).cloned().unwrap_or(Value::Null);
++        // 手番開始時の位置と燃料から、今手番のうちに圏外の空き空港へ着けるか。
++        let mut reach = vec![];
++        let mut second = false;
++        if let (Some(rb), Some(p), Some(f)) = (ReturnBoard::new(&board, u.entity), st["pos"].as_array(), st["fuel"].as_u64()) {
++            let from = (p[0].as_u64().unwrap() as usize, p[1].as_u64().unwrap() as usize);
++            let m = rb.moves(from, f as u32);
++            for c in &far_free {
++                if m.contains_key(c) { reach.push(*c); }
++            }
++            // 1手番では着けないが、燃料の上では圏外の空港へ帰れるか（何手番でもよい）。
++            if reach.is_empty() && !far_free.is_empty() {
++                let mut only = rb.clone();
++                only.sites = far_free.iter().map(|c| (*c, None)).collect();
++                second = route(&only, Flight { id: u.entity, pos: from, fuel: f as u32, spent: false }).is_ok();
++            }
++        }
++        let alt: Vec<Value> = reach.iter().map(|c| json!([c.0, c.1, threat.damage_hp(u, *c)])).collect();
++        rows.push(json!({"site":cell,"by":"航空機","unit":id,"start":st,"now":now.get(&id),"cmds":last.get(&id),
++            "boarded":boarded.get(&id),"cargo":u.cargo.map(|c|c.loaded),"alt":alt,"threat":threat.damage_hp(u,cell),"later":second}));
++        let loaded_here = boarded.contains_key(&id);
++        cand.push((u.entity, reach, loaded_here));
++    }
++    // 選べる空港の少ない機体から順に割り当てる。空港で部隊を載せた機体は動かさない。
++    let mut order: Vec<_> = cand.iter().filter(|c| !c.1.is_empty() && !c.2).collect();
++    order.sort_by_key(|c| (c.1.len(), c.0));
++    let mut used = vec![];
++    let mut alt = vec![];
++    for (e, r, _) in order {
++        if let Some(c) = r.iter().filter(|c| !used.contains(*c)).min_by_key(|c| {
++            let u = board.units.iter().find(|u| u.entity == *e).unwrap();
++            (threat.damage_hp(u, **c), board.map.distance(u.position.x, u.position.y, c.0, c.1), **c)
++        }) {
++            used.push(*c);
++            alt.push((*e, *c));
++        }
++    }
++    // idle：手番の初めに満タン・無傷・弾薬満載で、その空港から動かなかった機体だけを近くへどかす。
++    // 乗った部隊がある場合は、その全員が乗る前の位置からどけた先まで歩けるセルに限る
++    // （動き終えた輸送ヘリにも部隊は乗れる）。物件の上は使わず、敵から受ける損害が小さい所を選ぶ。
++    let full: Vec<Entity> = cand.iter().map(|c| c.0).filter(|e| {
++        let (s, n) = (&start.get(&e.to_bits()), &now.get(&e.to_bits()));
++        s.zip(*n).is_some_and(|(s, n)| s["pos"] == n["pos"] && s["fuel"] == s["max"] && s["hp"] == json!(100) && s["ammo"] == json!(true))
++    }).collect();
++    let property = |c: &Cell| board.properties.iter().any(|p| (p.position.x, p.position.y) == *c);
++    let mut taken: Vec<Cell> = used.clone();
++    let mut idle: Vec<(Entity, Cell)> = vec![];
++    let mut asides = vec![];
++    for e in &full {
++        let u = board.units.iter().find(|u| u.entity == *e).unwrap();
++        let rb = ReturnBoard::new(&board, *e).unwrap();
++        let from = (u.position.x, u.position.y);
++        let walks: Vec<_> = riders.get(&e.to_bits()).into_iter().flatten().map(|(p, m, mv, fuel, ty)| {
++            calculate_reachable_tile_costs_and_fuel(&board.map, &occ, *p, *m, *mv, *fuel, player, *ty, &board.registry)
++        }).collect();
++        let free: Vec<Cell> = rb.moves(from, u.fuel.unwrap_or(0)).into_keys()
++            .filter(|c| !occ.contains_key(c) && !taken.contains(c) && !property(c)).collect();
++        let best = free.iter().filter(|c| walks.iter().all(|w| w.contains_key(*c)))
++            .min_by_key(|c| (threat.damage_hp(u, **c), board.map.distance(from.0, from.1, c.0, c.1), **c)).copied();
++        asides.push(json!({"unit":e.to_bits(),"riders":walks.len(),"free":free.len(),"cell":best,
++            "threat":best.map(|c| threat.damage_hp(u, c)),"dist":best.map(|c| board.map.distance(from.0, from.1, c.0, c.1))}));
++        if let Some(c) = best { taken.push(c); idle.push((*e, c)); }
++    }
++    // clear：上限。塞いでいる自軍機を全部どかす（実行できるとは限らない）。
++    let mut clear = alt.clone();
++    clear.extend(idle.iter().filter(|i| !alt.iter().any(|a| a.0 == i.0)).copied().collect::<Vec<_>>());
++    for (e, _, _) in &cand {
++        if clear.iter().any(|c| c.0 == *e) { continue; }
++        let u = board.units.iter().find(|u| u.entity == *e).unwrap();
++        let best = (0..board.map.height).flat_map(|y| (0..board.map.width).map(move |x| (x, y)))
++            .filter(|c| !occ.contains_key(c) && !taken.contains(c) && !property(c))
++            .min_by_key(|c| (board.map.distance(u.position.x, u.position.y, c.0, c.1), *c));
++        if let Some(c) = best { taken.push(c); clear.push((*e, c)); }
++    }
++    let funds = world.resource::<Players>().0.iter().find(|p| p.id == player).map(|p| p.funds);
++    let mut info = json!({"turn":key.0,"player":key.1,"funds":funds,"sites":rows,"far_free":far_free,
++        "far_all":airports.iter().filter(|p|!near(p)).count(),
++        "asides":asides,"idle":idle.iter().map(|(e,c)|json!([e.to_bits(),c])).collect::<Vec<_>>(),
++        "alt":alt.iter().map(|(e,c)|json!([e.to_bits(),c])).collect::<Vec<_>>()});
++    {
++        let mut g = STATE.lock().unwrap();
++        g.as_mut().unwrap().log.push(info.clone());
++    }
++    drop(threat);
++    if cand.is_empty() { return; }
++    info["sites"] = Value::Null;
++    info["far_free"] = Value::Null;
++    let mut arms: Vec<(&str, u64, Option<u32>)> = vec![];
++    if fwd.is_empty() {
++        arms.extend([("base", 0, None), ("clear", 0, None)]);
++        if !alt.is_empty() { arms.push(("alt", 0, None)); }
++        if !idle.is_empty() { arms.push(("idle", 0, None)); }
++        if !alt.is_empty() && !idle.is_empty() { arms.push(("both", 0, None)); }
++    } else if fwd.contains(&key.0) && !(alt.is_empty() && idle.is_empty()) {
++        for s in 1..=seeds {
++            arms.push(("base", s, Some(key.0 + horizon)));
++            if !alt.is_empty() { arms.push(("alt", s, Some(key.0 + horizon))); }
++            if !idle.is_empty() { arms.push(("idle", s, Some(key.0 + horizon))); }
++        }
++    }
++    for (arm, seed, until) in arms {
++        // SAFETY: スレッドが1本だけの実験プロセスなので fork 後も通常の処理を続けられる。
++        let pid = unsafe { libc::fork() };
++        assert!(pid >= 0);
++        if pid > 0 {
++            let mut st = 0;
++            unsafe { libc::waitpid(pid, &mut st, 0) };
++            if st != 0 { eprintln!("CHILD_FAILED T{} {arm} {seed} {st}", key.0); }
++            continue;
++        }
++        info["arm"] = arm.into();
++        info["seed"] = seed.into();
++        // both では、満タンの機体は隣、残りは圏外の空港。
++        let both: Vec<_> = idle.iter().chain(alt.iter().filter(|a| !idle.iter().any(|i| i.0 == a.0))).copied().collect();
++        for (e, c) in match arm { "alt" => &alt[..], "clear" => &clear[..], "idle" => &idle[..], "both" => &both[..], _ => &[] } {
++            // 圏外へ降りた場合の燃料は、手番開始時の位置からの移動分を引く。
++            if alt.contains(&(*e, *c)) {
++                let st = &start[&e.to_bits()];
++                let from = (st["pos"][0].as_u64().unwrap() as usize, st["pos"][1].as_u64().unwrap() as usize);
++                let left = {
++                    let rb = ReturnBoard::new(&board, *e).unwrap();
++                    let f = st["fuel"].as_u64().unwrap() as u32;
++                    f - rb.moves(from, f)[c].1
++                };
++                world.get_mut::<Fuel>(*e).unwrap().current = left;
++            }
++            if idle.contains(&(*e, *c)) {
++                let p = *world.get::<GridPosition>(*e).unwrap();
++                let f = world.get::<Fuel>(*e).unwrap().current;
++                let left = f - ReturnBoard::new(&board, *e).unwrap().moves((p.x, p.y), f)[c].1;
++                world.get_mut::<Fuel>(*e).unwrap().current = left;
++            }
++            *world.get_mut::<GridPosition>(*e).unwrap() = GridPosition { x: c.0, y: c.1 };
++            world.get_mut::<HasMoved>(*e).unwrap().0 = true;
++            world.get_mut::<crate::components::ActionCompleted>(*e).unwrap().0 = true;
++            // 積んでいる部隊の位置も合わせる。
++            let riders: Vec<Entity> = world.query::<(Entity, &crate::components::Transporting)>().iter(world).filter(|(_, t)| t.0 == *e).map(|(r, _)| r).collect();
++            for r in riders {
++                if let Some(mut p) = world.get_mut::<GridPosition>(r) { *p = GridPosition { x: c.0, y: c.1 }; }
++            }
++            if let Some(mut c) = world.get_resource_mut::<crate::ai::runtime::state::AiActionCooldown>() { c.0.insert(*e); }
++        }
++        if until.is_some() { world.insert_resource(GameRng::new(seed * 1_000_003 + u64::from(key.0))); }
++        let known = own(world, player).into_iter().map(|u| u.0).collect();
++        STATE.lock().unwrap().as_mut().unwrap().child = Some(Child { row: info, until, known });
++        return;
++    }
++}
++
++/// 盤面の集計。値は残HP割合を掛けた生産価格。
++pub fn snapshot(world: &mut World) -> Value {
++    let mut v = [0u64; 3];
++    let mut air = [0u32; 3];
++    for (f, s, h) in world.query::<(&Faction, &UnitStats, &Health)>().iter(world) {
++        v[f.0.0 as usize] += u64::from(s.cost) * u64::from(h.current) / 100;
++        if s.movement_type == MovementType::Air && h.current > 0 { air[f.0.0 as usize] += 1; }
++    }
++    let mut p = [0u32; 3];
++    for pr in world.query::<&crate::components::Property>().iter(world) {
++        p[pr.owner_id.map_or(0, |o| o.0 as usize)] += 1;
++    }
++    let funds: Vec<_> = world.resource::<Players>().0.iter().map(|p| p.funds).collect();
++    json!({"turn":turn(world),"value":v,"props":p,"funds":funds,"air":air})
++}
+diff --git a/engine/src/ai/v4/mod.rs b/engine/src/ai/v4/mod.rs
+index 6779527..25c65ac 100644
+--- a/engine/src/ai/v4/mod.rs
++++ b/engine/src/ai/v4/mod.rs
+@@ -16,7 +16,7 @@ use crate::ai::v4::board_scan::BoardScan;
+ use crate::ai::v4::property_control::PlannedCaptureUnit;
+ use crate::ai::v4::property_control::PropertyControlObjective;
+ 
+-pub(crate) mod air_return;
++pub mod air_return;
+ pub(crate) mod artillery_ferry;
+ pub mod campaign_execution;
+ mod candidate;
