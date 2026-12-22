@@ -8,17 +8,9 @@
 - `engine/src/ai/v4/air_return/mod.rs` の `estimate(board: &ReturnBoard, flight: Flight) -> ReturnEstimate` は現在の占有・ZOC固定で移動費と日次消費を評価。`shadow.rs` の `trace_start` と `trace_command` が `OPENWARS_TRACE_AIR_RETURN=1` 時だけ `AIR_RETURN` JSONをstderr出力。`Occupied` は味方占有を仮に解けば届くという意味で、実際に退去できる保証はない。
 - レビュー反映後：`cargo test` 1566成功・0失敗・26 ignored（新規Rust 8件）、`cargo fmt --all -- --check`、`cargo clippy --all-targets --all-features -- -D warnings` 成功。Cargo自体は既存のengineのanyhow未使用警告あり。`python -B -m unittest scripts.test_matchup_runner` 6件、同ディレクトリの `test_compare_shadow.py` 4件成功。
 
-## 再開時の確認
+## CP1 は完了、次は CP2 の判断
 
-最終固定バイナリ `.tmp/air121-cp1/cp1.exe` SHA-256 `8226ee59e8b98c99da878ee234bb01152d92ebe00aa34b5ab03c001617eef447`。最終対戦タスクはユーザーまたはアプリによる停止。`verified/games` にON/OFF各18件のJSONがあるが、正常終了・同値性・最終集計は未確認。`verified-on.json`、`verified-off.json`、`verified.txt` は未生成。再開時は対戦をやり直さず、まず保存済みJSONとログを下記コマンドで照合する。中間版の `matches`、`trace`、`final` は採用しない。次のコマンドはリポジトリルートのGit Bashから。`.tmp` はローカルのみ。
-
-```bash
-d=.tmp/air121-cp1
-for v in on off; do python -X utf8 scripts/compare_action_histories.py .tmp/air121-cp0/base-run/games/base "$d/verified/games/$v" --expected-games 18 || break; done
-python -B -X utf8 docs/07-project-management/plans/v4-air-return-121/compare_shadow.py .tmp/air121-cp0/fixed-run/games/fixed "$d/verified"
-```
-
-両方18/18一致を必須とする。欠落時のみ新しい出力先で `python -X utf8 scripts/run_matchup_sweep.py --variant on=$d/cp1.exe --variant off=$d/cp1.exe --env on:OPENWARS_TRACE_AIR_RETURN=1 --map map_18,map_3,map_40 --p1 V4 --p2 V200 --player-order both --seeds 1,2,3 --games 1 --repeats 1 --max-turns 50 --grid-type hex --jobs 8 --out-dir "$d/resume"`。CP0の固定観測版がない場合は親資料のobserve.patchを基準コミット別作業ツリーで使用。`scripts/compare_action_histories.py` は元からローカル未追跡。
+2026-12-22。最終照合を再実行し、[結果](cp1-result.md)にまとめた。診断ON/OFF・基準版の命令列は18/18一致。CP2（予約・退去順の影実行）へ進むかはユーザー判断。前回の `.tmp/air121-cp1/` は照合に使っていない。
 
 ## 失敗した方法と注意点
 
