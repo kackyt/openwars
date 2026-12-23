@@ -10,10 +10,13 @@
 //!   - 向かう先: 積んでいれば輸送車の行き先、据わっていれば砲台の入れる最寄りの前衛のマス。
 //!   - 前線ができる前（方面の帯に前衛が居ない）: 砲台を運ぶ輸送車から見た迎え撃つ要衝（`sector_site`。
 //!     方面の帯の中の `intercept_site`、無ければ方面の起点）から射程＋余裕以内。
+//!   - 側面: 陣地（`sites`）は、範囲の外でも、敵の首都への直線距離が前線の先頭に劣らない所へ置ける
+//!     （`in_site_area`）。撃つ敵が居る間はそこで撃ち、居なくなれば前線へ運び直す。
 //!   - 守り: 据わった所から進軍路の配分案の守りの要衝を射程に収める砲台は、その要衝を守る
 //!     （範囲は要衝から射程以内。前線へ運ばない）。
 //!   - 前衛は方面の帯（最初に選んだ迎え撃つ要衝から敵の首都への道）に居る部隊だけ（`vanguard`）。
 
+use super::foot_plan::{FRONT_SCREEN_DISTANCE, enemy_capital};
 use super::{ArtilleryFerry, Cell, is_artillery_carrier, route_zone_radius};
 use crate::ai::context::board::BoardUnit;
 use crate::components::GridPosition;
@@ -97,6 +100,29 @@ impl ArtilleryFerry<'_> {
         }
         self.pre_front_site(gun)
             .is_none_or(|site| self.distance(cell, at(site)) <= route_zone_radius(&gun.stats))
+    }
+
+    /// 前線の側面か: 受け持ちの範囲の外でも、敵の首都への直線距離が前線の先頭（最も首都に近い前衛）より
+    /// [`FRONT_SCREEN_DISTANCE`] マスを超えて後ろにならないマス。受け持ちの範囲の「前」は輸送車の
+    /// 道のりで測るので、海や山を挟んで敵首都の間近を撃てる所（島の対岸など）を後方とみなす。
+    /// 弾は地形を越えて届くので、側面は直線距離で測る。前線ができる前と、守りの砲台には無い。
+    fn on_flank(&self, gun: &BoardUnit, cell: Cell) -> bool {
+        let Some(capital) = enemy_capital(self.board) else {
+            return false;
+        };
+        self.defense_point(gun).is_none()
+            && self
+                .front_cells()
+                .iter()
+                .map(|front| self.distance(*front, capital))
+                .min()
+                .is_some_and(|head| self.distance(cell, capital) <= head + FRONT_SCREEN_DISTANCE)
+    }
+
+    /// 陣地を置いてよい所か: 受け持ちの範囲か、前線の側面（[`Self::on_flank`]）。
+    /// 側面では、後続の部隊の通る道を塞がない。
+    pub(super) fn in_site_area(&self, gun: &BoardUnit, cell: Cell) -> bool {
+        self.in_zone(gun, cell) || (!self.is_corridor_tile(cell) && self.on_flank(gun, cell))
     }
 
     /// 守りの砲台の受け持ち（前衛の足元の運搬）: 据わった所から進軍路の配分案の守りの要衝を

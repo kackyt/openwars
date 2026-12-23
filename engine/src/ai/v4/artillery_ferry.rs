@@ -41,6 +41,10 @@
 //! 手番数で割り引いた値（評価 ÷（手番数＋1））が最も大きい陣地へ向かう。近いだけで弱った敵
 //! 1体しか撃てない陣地より、遠くても中戦車・重自走砲の集まる前線の陣地を選ぶ。その手番に
 //! 降ろせる位置も同じ値（手番数0）で比べ、割り引いた陣地の方が大きければ降ろさずに向かう。
+//! 陣地の評価は、ほかの据わっている砲台が 1 発ずつ撃った後の撃ち残しで測る
+//! （[`ArtilleryFerry::hp_left_by_other_guns`]）。同じ敵を狙う砲台が増えるほど値打ちが下がるので、
+//! 砲台は一か所に固まらず、多くの損害を与えられる所へまんべんなく散る。前衛の足元の運搬
+//! （[`foot_plan`]）は、この評価で前線の帯の行き先がほかの陣地に劣らないときに使う。
 //! 陣地は盾の後ろに限るので、前衛の出ていない序盤は遠くの陣地が候補に入らない。敵に最も近い自軍の都市
 //! （盤面全体で一つ）へ向かうと、掃討した戦線から別の戦線へ運ばれてしまうので、今居る戦線を
 //! 前へ押し上げる向きの陣地を先に探す。撃てる敵が居る砲台は、原則として動かさない。陣地の評価は今の
@@ -984,13 +988,63 @@ impl ArtilleryFerry<'_> {
 
     /// 砲台が敵1体へ与える損害の価値（基本ダメージ×敵の価格×敵の残りHP）。
     fn shot_value(&self, gun: &BoardUnit, enemy: &BoardUnit) -> i64 {
+        self.shot_value_at(gun, enemy, enemy.health.unwrap_or(100))
+    }
+
+    /// 敵の残り HP を `hp` とみなしたときの [`Self::shot_value`]。
+    fn shot_value_at(&self, gun: &BoardUnit, enemy: &BoardUnit, hp: u32) -> i64 {
         i64::from(best_damage(
             self.chart,
             gun.stats.unit_type,
             enemy.stats.unit_type,
         )) * i64::from(enemy.stats.cost)
-            * i64::from(enemy.health.unwrap_or(100))
+            * i64::from(hp)
             / 10_000
+    }
+
+    /// `gun` 以外の据わっている砲台が 1 発ずつ撃った後に残る、敵ごとの HP。陣地の評価は、この
+    /// 撃ち残しへ与えられる損害で測る。ほかの砲台が既に受け持つ敵は値打ちが下がるので、砲台は
+    /// 同じ所に固まらず、まだ撃たれていない敵を撃てる陣地へ散る。
+    fn hp_left_by_other_guns(&self, gun: &BoardUnit) -> HashMap<Entity, u32> {
+        let mut left = self
+            .enemies()
+            .map(|enemy| (enemy.entity, enemy.health.unwrap_or(100)))
+            .collect::<HashMap<_, _>>();
+        let mut others = self
+            .own()
+            .filter(|other| is_ferried_gun(&other.stats) && other.entity != gun.entity)
+            .collect::<Vec<_>>();
+        others.sort_by_key(|other| other.entity);
+        for other in others {
+            let target = self
+                .enemies()
+                .filter(|enemy| {
+                    (other.stats.min_range..=other.stats.max_range)
+                        .contains(&self.distance(Self::cell(other.position), enemy.position))
+                })
+                .map(|enemy| {
+                    let value = self.shot_value_at(other, enemy, left[&enemy.entity]);
+                    (value, Reverse((enemy.position.y, enemy.position.x)), enemy)
+                })
+                .filter(|(value, ..)| *value > 0)
+                .max_by_key(|(value, at, _)| (*value, *at));
+            if let Some((.., enemy)) = target {
+                let damage = best_damage(self.chart, other.stats.unit_type, enemy.stats.unit_type);
+                if let Some(hp) = left.get_mut(&enemy.entity) {
+                    *hp = hp.saturating_sub(damage);
+                }
+            }
+        }
+        left
+    }
+
+    /// 陣地の評価: ほかの砲台の撃ち残し（[`Self::hp_left_by_other_guns`]）への射撃の価値から、
+    /// その位置で受ける損害の価値を引く。
+    fn site_value(&self, gun: &BoardUnit, cell: Cell, left: &HashMap<Entity, u32>) -> i64 {
+        let fire = self.fire_value_by(gun, cell, |enemy| {
+            self.shot_value_at(gun, enemy, left.get(&enemy.entity).copied().unwrap_or(0))
+        });
+        self.net_value(gun, cell, fire)
     }
 
     /// 敵が射程のすぐ外に居て、動かずに待てば次の手番に撃てそうか。
@@ -1005,6 +1059,11 @@ impl ArtilleryFerry<'_> {
     /// `cell` から撃てる敵の射撃価値: 射程内の最良の敵の価値に、ほかの敵の価値を一定割合で足す
     /// （より多くの敵を射程に含む位置を優遇する）。撃てる敵が居なければ0。
     fn fire_value(&self, gun: &BoardUnit, cell: Cell) -> i64 {
+        self.fire_value_by(gun, cell, |enemy| self.shot_value(gun, enemy))
+    }
+
+    /// 敵 1 体への射撃の価値を `shot` で測る [`Self::fire_value`]。
+    fn fire_value_by(&self, gun: &BoardUnit, cell: Cell, shot: impl Fn(&BoardUnit) -> i64) -> i64 {
         let mut max_shot = 0_i64;
         let mut total_sum = 0_i64;
         // 射程内の敵に対する射撃価値の最大値と合計値を計算（ヒープ割当を避けるため単一ループで処理）
@@ -1012,7 +1071,7 @@ impl ArtilleryFerry<'_> {
             (gun.stats.min_range..=gun.stats.max_range)
                 .contains(&self.distance(cell, enemy.position))
         }) {
-            let value = self.shot_value(gun, enemy);
+            let value = shot(enemy);
             if value > 0 {
                 max_shot = max_shot.max(value);
                 total_sum = total_sum.saturating_add(value);
@@ -1026,7 +1085,11 @@ impl ArtilleryFerry<'_> {
     /// 自軍都市の上ならターン開始時に修復（最大20HP）が効くため、受ける損害の実効リスクが相殺される。
     /// 味方スクリーンに守られている場合は全敵集中砲火の上限見積もりを割り引く。
     fn emplacement_value(&self, gun: &BoardUnit, cell: Cell) -> i64 {
-        let fire_value = self.fire_value(gun, cell);
+        self.net_value(gun, cell, self.fire_value(gun, cell))
+    }
+
+    /// 射撃の価値 `fire_value` から、その位置で受ける損害の価値を引く（[`Self::emplacement_value`]）。
+    fn net_value(&self, gun: &BoardUnit, cell: Cell, fire_value: i64) -> i64 {
         if fire_value <= 0 {
             return 0;
         }
@@ -1137,13 +1200,9 @@ impl ArtilleryFerry<'_> {
         self.screened(cell)
     }
 
-    /// `origin` から輸送車で `turns` 手番以内に運べる陣地と、その評価（[`Self::emplacement_value`]）・
-    /// 輸送車の移動コスト。陣地は、盾の後ろにあり、評価が正で、降ろした後に乗り直せる空きマス。
-    /// 輸送車の運べる範囲は、自軍の補給輸送車の足（移動種別・移動力）で測る。
-    fn sites(&self, gun: &BoardUnit, origin: Cell, turns: u32) -> Vec<(Cell, i64, u32)> {
-        let Some(carrier) = self.own().find(|unit| is_artillery_carrier(&unit.stats)) else {
-            return Vec::new();
-        };
+    /// 降ろすマスごとに、隣のマスへ `origin` から輸送車が `turns` 手番以内に着く最小の移動コスト
+    /// （今の手番にそこへ止まれるかは問わない）。
+    fn drop_costs(&self, carrier: &BoardUnit, origin: Cell, turns: u32) -> HashMap<Cell, u32> {
         let reach = calculate_reachable_tile_costs(
             &self.board.map,
             self.occupancy,
@@ -1155,8 +1214,6 @@ impl ArtilleryFerry<'_> {
             carrier.stats.unit_type,
             &self.board.registry,
         );
-        let current = Self::cell(gun.position);
-        // 降ろすマスごとに、隣の止まれるマスのうち最も安く着くコスト。
         let mut drop_cost = HashMap::<Cell, u32>::default();
         for (stop, cost) in &reach {
             for cell in self.board.map.get_adjacent(stop.0, stop.1) {
@@ -1164,13 +1221,24 @@ impl ArtilleryFerry<'_> {
                 *entry = (*entry).min(*cost);
             }
         }
+        drop_cost
+    }
+
+    /// `origin` から輸送車で `turns` 手番以内に運べる陣地と、その評価（[`Self::site_value`]）・
+    /// 輸送車の移動コスト。陣地は、盾の後ろにあり、評価が正で、降ろした後に乗り直せる空きマス。
+    /// 輸送車の運べる範囲は、自軍の補給輸送車の足（移動種別・移動力）で測る。
+    fn sites(&self, gun: &BoardUnit, origin: Cell, turns: u32) -> Vec<(Cell, i64, u32)> {
+        let Some(carrier) = self.own().find(|unit| is_artillery_carrier(&unit.stats)) else {
+            return Vec::new();
+        };
+        let drop_cost = self.drop_costs(carrier, origin, turns);
+        let current = Self::cell(gun.position);
+        let left = self.hp_left_by_other_guns(gun);
         let mut sites = drop_cost
             .into_iter()
-            .filter(|(cell, _)| {
-                self.droppable_cell(gun, *cell, current) && self.can_safely_emplace(gun, *cell)
-            })
+            .filter(|(cell, _)| self.is_site_cell(gun, *cell, current))
             .filter_map(|(cell, cost)| {
-                let value = self.emplacement_value(gun, cell);
+                let value = self.site_value(gun, cell, &left);
                 (value > 0).then_some((cell, value, cost))
             })
             .collect::<Vec<_>>();
@@ -1178,14 +1246,26 @@ impl ArtilleryFerry<'_> {
         sites
     }
 
+    /// 陣地にできるマスか: 降ろせる空きマスで、据えても撃破されず、受け持ちの範囲か前線の側面
+    /// （[`Self::in_site_area`]）にある。
+    fn is_site_cell(&self, gun: &BoardUnit, cell: Cell, current: Cell) -> bool {
+        self.free_drop_cell(gun, cell, current)
+            && self.can_safely_emplace(gun, cell)
+            && self.in_site_area(gun, cell)
+    }
+
     /// 砲台を降ろせる地形のマスか。空きマスで、砲台が通れ、降ろした後に乗り直せ、受け持ちの
     /// 範囲に入り、自軍の生産施設・未所有の拠点・修理用に空ける都市の上ではない。
     /// 敵の脅威や射撃価値は見ない（それは据え付ける時点の判断）。
     fn droppable_cell(&self, gun: &BoardUnit, cell: Cell, current: Cell) -> bool {
+        self.free_drop_cell(gun, cell, current) && self.in_zone(gun, cell)
+    }
+
+    /// 受け持ちの範囲を問わない [`Self::droppable_cell`]。
+    fn free_drop_cell(&self, gun: &BoardUnit, cell: Cell, current: Cell) -> bool {
         (cell == current || !self.occupancy.contains_key(&cell))
             && self.passable(&gun.stats, cell)
             && self.reboardable(gun, cell)
-            && self.in_zone(gun, cell)
             && !self.on_own_facility(cell)
             && !self.on_bridge(cell)
             && !self.on_unowned_property(cell)
@@ -1203,25 +1283,8 @@ impl ArtilleryFerry<'_> {
         origin: Cell,
         turns: u32,
     ) -> Option<Cell> {
-        let reach = calculate_reachable_tile_costs(
-            &self.board.map,
-            self.occupancy,
-            origin,
-            carrier.stats.movement_type,
-            carrier.stats.max_movement.saturating_mul(turns),
-            carrier.stats.max_fuel,
-            self.board.player,
-            carrier.stats.unit_type,
-            &self.board.registry,
-        );
+        let drop_cost = self.drop_costs(carrier, origin, turns);
         let current = Self::cell(gun.position);
-        let mut drop_cost = HashMap::<Cell, u32>::default();
-        for (stop, cost) in &reach {
-            for cell in self.board.map.get_adjacent(stop.0, stop.1) {
-                let entry = drop_cost.entry(cell).or_insert(u32::MAX);
-                *entry = (*entry).min(*cost);
-            }
-        }
         drop_cost
             .into_iter()
             .filter(|(cell, _)| self.droppable_cell(gun, *cell, current))
@@ -1812,14 +1875,20 @@ impl ArtilleryFerry<'_> {
     }
 
     /// 降車候補マスが落ちる最初の理由（診断用）。判定順は `deliver_one` と同じ。
-    fn drop_rejection(&self, gun: &BoardUnit, cell: Cell, current: Cell) -> DropRejection {
+    fn drop_rejection(
+        &self,
+        gun: &BoardUnit,
+        cell: Cell,
+        current: Cell,
+        left: &HashMap<Entity, u32>,
+    ) -> DropRejection {
         if cell != current && self.occupancy.contains_key(&cell) {
             DropRejection::Occupied
         } else if !self.passable(&gun.stats, cell) {
             DropRejection::Impassable
         } else if !self.reboardable(gun, cell) {
             DropRejection::NotReboardable
-        } else if !self.in_zone(gun, cell) {
+        } else if !self.in_site_area(gun, cell) {
             DropRejection::OutOfZone
         } else if self.on_own_facility(cell) {
             DropRejection::OnFacility
@@ -1829,7 +1898,7 @@ impl ArtilleryFerry<'_> {
             DropRejection::ReservedForRepair
         } else if !self.can_safely_emplace(gun, cell) {
             DropRejection::NoScreen
-        } else if self.emplacement_value(gun, cell) <= 0 {
+        } else if self.site_value(gun, cell, left) <= 0 {
             DropRejection::NoValue
         } else {
             DropRejection::Accepted
@@ -1865,23 +1934,24 @@ impl ArtilleryFerry<'_> {
     /// 自軍の生産施設・未占領の拠点・修理待ちの都市でなく、据えても撃破されない）。
     /// `current` は輸送車の今のマス（輸送車が動けば空く）。
     fn can_emplace_at(&self, gun: &BoardUnit, cell: Cell, current: Cell) -> bool {
-        (cell == current || !self.occupancy.contains_key(&cell))
-            && self.passable(&gun.stats, cell)
-            && self.reboardable(gun, cell)
-            && self.in_zone(gun, cell)
-            && !self.on_own_facility(cell)
-            && !self.on_bridge(cell)
-            && !self.on_unowned_property(cell)
-            && !self.is_city_reserved_for_repair(cell, gun)
-            && self.can_safely_emplace(gun, cell)
+        self.droppable_cell(gun, cell, current) && self.can_safely_emplace(gun, cell)
     }
 
     fn deliver_one(&self, carrier: &BoardUnit, gun: &BoardUnit) -> Option<AiCommand> {
-        // 前衛の足元を行き先にする運搬。前衛が居ないなどで判断しないときは従来の運び方。
-        if let Some(decision) = self.deliver_by_foot_plan(carrier, gun) {
+        let current = Self::cell(carrier.position);
+        // 向かう先: 着くまでの手番で割り引いた評価が最も大きい陣地。
+        let site = self.best_site_by_time(carrier, gun, current, FAR_SITE_SEARCH_TURNS, 0);
+        // 前衛の足元を行き先にする運搬は、前線の帯の行き先が陣地に劣らないときに使う。前線が
+        // 味方や地形で狭ければ、並んで待たせるより、ほかの向きから撃てる陣地へ散らす。
+        // 前衛が居ないなどで判断しないときは従来の運び方。
+        let beats_front = site.is_some_and(|(cell, score)| {
+            !self.in_zone(gun, cell) && score > self.front_site_score(carrier, gun)
+        });
+        if beats_front {
+            self.foot_plans.borrow_mut().remove(&carrier.entity);
+        } else if let Some(decision) = self.deliver_by_foot_plan(carrier, gun) {
             return decision;
         }
-        let current = Self::cell(carrier.position);
         let fresh = !self.moved.contains(&carrier.entity);
         let stops = if fresh {
             self.stops(carrier)
@@ -1901,9 +1971,8 @@ impl ArtilleryFerry<'_> {
         type MoveKey = (bool, bool, bool, Reverse<u32>, Reverse<u32>, Reverse<Cell>);
         let mut best_move: Option<MoveKey> = None;
         let has_screen = self.has_friendly_direct_screen() && self.enemies().next().is_some();
-        // 向かう先: 着くまでの手番で割り引いた評価が最も大きい陣地。進軍路に割り当てた砲台は、
-        // 陣地が無ければその要衝へ向かう。どれも無ければ前線の都市、都市も無ければ敵へ近づく。
-        let site = self.best_site_by_time(carrier, gun, current, FAR_SITE_SEARCH_TURNS, 0);
+        // 陣地へ向かう。陣地が無ければ要衝へ、どれも無ければ前線の都市、都市も無ければ敵へ近づく。
+        let left = self.hp_left_by_other_guns(gun);
         let destination = site
             .map(|(cell, _)| cell)
             // 範囲の入口は、まだ範囲の外に居るときだけの行き先。既に範囲の中なら入口は
@@ -1961,12 +2030,12 @@ impl ArtilleryFerry<'_> {
             }
             for cell in self.board.map.get_adjacent(stop.0, stop.1) {
                 if drop_diag {
-                    diag.tally(self.drop_rejection(gun, cell, current));
+                    diag.tally(self.drop_rejection(gun, cell, current, &left));
                 }
-                if !self.can_emplace_at(gun, cell, current) {
+                if !self.is_site_cell(gun, cell, current) {
                     continue;
                 }
-                let value = self.emplacement_value(gun, cell);
+                let value = self.site_value(gun, cell, &left);
                 if value <= 0 {
                     continue;
                 }

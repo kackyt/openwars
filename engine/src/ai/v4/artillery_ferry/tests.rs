@@ -2259,3 +2259,190 @@ fn foot_plan_does_not_drop_gun_onto_bridge() {
         );
     }
 }
+
+/// 陣地の評価を試す盤面: 敵の戦車 2 両が離れて居て、左の戦車だけを自軍の砲台が射程に収めている。
+/// 積んである砲台を返す。
+fn covered_enemy_world() -> (World, Entity) {
+    let mut world = naval_world(&["....................", "H..................H"]);
+    property(&mut world, 2, 0, 1);
+    property(&mut world, 1, 19, 1);
+    let mut chart = DamageChart::new();
+    chart.insert_damage(UnitType::Artillery, UnitType::Tank, 70);
+    world.insert_resource(chart);
+    spawn(&mut world, 2, UnitType::Tank, 2, 0);
+    spawn(&mut world, 2, UnitType::Tank, 16, 0);
+    // 左右の陣地の盾。
+    spawn(&mut world, 1, UnitType::Tank, 5, 1);
+    spawn(&mut world, 1, UnitType::Tank, 13, 1);
+    spawn(&mut world, 1, UnitType::Artillery, 6, 0);
+    let truck = spawn(&mut world, 1, UnitType::SupplyTruck, 9, 1);
+    let gun = load(&mut world, truck, UnitType::Artillery, 1);
+    (world, gun)
+}
+
+#[test]
+fn a_site_is_worth_less_when_another_gun_already_covers_its_enemy() {
+    // 左右の陣地は、敵だけを見れば同じ値（同じ種類の戦車が 1 両ずつ、同じ距離）。
+    // 左の戦車はほかの砲台が撃つので、まだ誰も撃たない右の戦車を撃てる陣地の方が高い。
+    let (mut world, gun) = covered_enemy_world();
+    let skip = HashSet::default();
+    with_ferry(&mut world, PlayerId(1), &skip, false, |ferry| {
+        let gun = ferry.unit(gun).unwrap();
+        let (left_site, right_site) = ((7, 0), (11, 0));
+        assert_eq!(
+            ferry.fire_value(gun, left_site),
+            ferry.fire_value(gun, right_site)
+        );
+        let left = ferry.hp_left_by_other_guns(gun);
+        let covered = ferry.site_value(gun, left_site, &left);
+        let open = ferry.site_value(gun, right_site, &left);
+        assert!(open > covered, "右 {open} > 左 {covered} のはず");
+    });
+}
+
+/// map_47 の先攻 16 手番目（V4 対 V200）を縮めた盤面。敵首都 (8,10) の島へ陸から入る道は右の橋
+/// (11..=14,12) だけで、前衛は右岸に居る。砲台を積んだ補給輸送車は、島の左上の対岸に並ぶ。
+/// 返す値は、砲台を積んだ輸送車。
+fn map_47_island_siege() -> (World, Vec<Entity>) {
+    let data = MasterDataRegistry::load().unwrap();
+    let (mut world, _) = crate::setup::initialize_world_from_master_data_with_topology(
+        &data,
+        "map_47",
+        crate::resources::GridTopology::Hex,
+    )
+    .unwrap();
+    let initial = world
+        .query_filtered::<Entity, With<UnitStats>>()
+        .iter(&world)
+        .collect::<Vec<_>>();
+    for unit in initial {
+        world.despawn(unit);
+    }
+    for (unit_type, x, y) in [
+        (UnitType::Tank, 10, 11),
+        (UnitType::Artillery, 8, 9),
+        (UnitType::Artillery, 8, 10),
+        (UnitType::HeavySpGun, 7, 9),
+        (UnitType::HeavySpGun, 6, 13),
+        (UnitType::Recon, 10, 10),
+        (UnitType::Mech, 9, 8),
+        (UnitType::Mech, 7, 10),
+        (UnitType::Mech, 9, 11),
+        (UnitType::Infantry, 11, 12),
+        (UnitType::Infantry, 12, 12),
+        (UnitType::Infantry, 13, 12),
+        (UnitType::Infantry, 16, 12),
+        (UnitType::Tank, 14, 13),
+    ] {
+        spawn(&mut world, 2, unit_type, x, y);
+    }
+    // 右岸の前衛と、左上の対岸に居る部隊。この手番の行動は済んでいる。
+    for (unit_type, x, y) in [
+        (UnitType::MdTank, 16, 10),
+        (UnitType::MdTank, 16, 11),
+        (UnitType::Recon, 15, 11),
+        (UnitType::Infantry, 15, 10),
+        (UnitType::Infantry, 14, 9),
+        (UnitType::Infantry, 4, 6),
+        (UnitType::Recon, 2, 6),
+        (UnitType::Recon, 2, 7),
+        (UnitType::Recon, 1, 8),
+        (UnitType::MdTank, 1, 9),
+    ] {
+        let unit = spawn(&mut world, 1, unit_type, x, y);
+        world.get_mut::<HasMoved>(unit).unwrap().0 = true;
+        world.get_mut::<ActionCompleted>(unit).unwrap().0 = true;
+    }
+    let trucks = [(4, 3), (4, 4), (3, 5)]
+        .into_iter()
+        .map(|(x, y)| {
+            let truck = spawn(&mut world, 1, UnitType::SupplyTruck, x, y);
+            load(&mut world, truck, UnitType::Artillery, 1);
+            truck
+        })
+        .collect();
+    preset_route_anchor(&mut world, (15, 12));
+    (world, trucks)
+}
+
+#[test]
+fn map_47_guns_across_the_water_fire_on_the_island_instead_of_queueing_for_the_bridge() {
+    let (mut world, trucks) = map_47_island_siege();
+    let mut drops = Vec::new();
+    // 運搬の判断を、命令が出なくなるまで順に盤面へ反映する。
+    while let Some((truck, command)) = decide(&mut world) {
+        assert!(trucks.contains(&truck), "動けるのは輸送車だけ: {command:?}");
+        match command {
+            AiCommand::Drop {
+                transport_target_pos,
+                cargo_entity,
+                cargo_drop_pos,
+            } => {
+                *world.get_mut::<GridPosition>(truck).unwrap() = transport_target_pos;
+                world.entity_mut(cargo_entity).remove::<Transporting>();
+                *world.get_mut::<GridPosition>(cargo_entity).unwrap() = cargo_drop_pos;
+                world.get_mut::<HasMoved>(cargo_entity).unwrap().0 = true;
+                world.get_mut::<ActionCompleted>(cargo_entity).unwrap().0 = true;
+                drops.push(cargo_drop_pos);
+            }
+            AiCommand::Wait { target_pos } => {
+                *world.get_mut::<GridPosition>(truck).unwrap() = target_pos;
+            }
+            _ => panic!("降ろすか進むだけのはず: {command:?}"),
+        }
+        world.get_mut::<HasMoved>(truck).unwrap().0 = true;
+        world.get_mut::<ActionCompleted>(truck).unwrap().0 = true;
+    }
+    assert!(!drops.is_empty(), "対岸から島を撃てる所へ据えるはず");
+    let topology = crate::resources::GridTopology::Hex;
+    let enemies = world
+        .query::<(&GridPosition, &crate::components::Faction)>()
+        .iter(&world)
+        .filter(|(_, faction)| faction.0 == PlayerId(2))
+        .map(|(position, _)| *position)
+        .collect::<Vec<_>>();
+    for drop in &drops {
+        assert!(
+            enemies
+                .iter()
+                .any(|enemy| (3..=6)
+                    .contains(&topology.distance((drop.x, drop.y), (enemy.x, enemy.y)))),
+            "撃てる敵の居る所へ据えるはず: {drop:?}"
+        );
+    }
+    // 残りの輸送車も、橋の前線が空くのを積んだまま待たない。
+    for truck in trucks {
+        assert_eq!(foot_plan_of(&world, truck), None);
+    }
+}
+
+#[test]
+fn map_47_site_area_takes_in_the_far_shore_but_not_the_rear() {
+    let (mut world, trucks) = map_47_island_siege();
+    let gun = world
+        .query::<(Entity, &Transporting)>()
+        .iter(&world)
+        .find(|(_, transport)| transport.0 == trucks[0])
+        .map(|(gun, _)| gun)
+        .unwrap();
+    let skip = HashSet::default();
+    with_ferry(&mut world, PlayerId(1), &skip, false, |ferry| {
+        let gun = ferry.unit(gun).unwrap();
+        // 島の左上の対岸は、輸送車の道のりでは前線の帯の外だが、敵の首都への直線距離は前線に劣らない。
+        assert!(!ferry.in_zone(gun, (4, 3)));
+        assert!(ferry.in_site_area(gun, (4, 3)));
+        // 前線の先頭（敵の首都から 8 マス）より 2 マスを超えて後ろの、自軍首都のそば（12 マス）は側面でもない。
+        assert!(!ferry.in_site_area(gun, (4, 22)));
+    });
+}
+
+#[test]
+fn foot_plan_is_kept_when_the_front_is_the_best_site() {
+    // 前衛の後ろより良い陣地がほかに無ければ、前衛の足元へ運ぶ（損害を見積もれる盤面でも変えない）。
+    let (mut world, truck, _, _) = foot_plan_world();
+    let mut chart = DamageChart::new();
+    chart.insert_damage(UnitType::Artillery, UnitType::Tank, 70);
+    world.insert_resource(chart);
+    let _ = decide(&mut world);
+    assert_eq!(foot_plan_of(&world, truck), Some((4, 1)));
+}
