@@ -64,6 +64,6 @@
 
 ## 再現
 
-1. この版に [attack-branch-probe.patch](attack-branch-probe.patch) を当て、`cargo build --release -p engine --example attack_branch`。
+1. `f9856c0` に（採用後の版には当たらず、下の環境変数も無い）[attack-branch-probe.patch](attack-branch-probe.patch) を当て、`cargo build --release -p engine --example attack_branch`。
 2. `OPENWARS_RETURN_MARGIN=2 OPENWARS_RETURN_ORDER=1 attack_branch <map> <P1の版> <P2の版> <seed> 2 8 <出力.jsonl> 1,3,3`（分岐の乱数2通り、8手番先、間引き1・3・3）。1局1〜8分、直列で動く（Linux専用）。
 3. `python -X utf8 attack_branch_summary.py --build <出力先>` で [attack-branch.csv](attack-branch.csv) を作り、引数なしで集計する。
