@@ -95,7 +95,7 @@ pub(crate) fn execute_turn_step(world: &mut World, player_id: PlayerId) -> Optio
     let path = code_path::for_player(world, player_id);
     let _code_path = code_path::enter(path);
     let mut step = TurnStep::begin(world, player_id, path);
-    // 空港が空くのを待つ輸送ヘリは、手番の最後（`keep_return::release`）まで動かさない（V4）。
+    // 空港が空くのを待つ航空機は、手番の最後（`keep_return::release`）まで動かさない（V4）。
     if step.is_v4 {
         step.acted
             .extend(keep_return::held(world, player_id, step.turn));
@@ -292,9 +292,9 @@ pub(crate) fn execute_turn_step(world: &mut World, player_id: PlayerId) -> Optio
     let mut decision_skip = decision_skip_entities(world, &step);
     crate::ai::wait_probe::stage(world, "normal_tactics");
     while let Some((entity, command, source)) = decide_normal_action(world, &step, &decision_skip) {
-        // 帰れなくなる命令を受けた航空機は、帰れる移動に替えるか、手番の最後まで保留する（V4）。
+        // 帰る余裕が無くなる移動を受けた航空機は、早めに帰すか、手番の最後まで保留する（V4）。
         let command = if step.is_v4 {
-            match keep_return::review_tactics(world, player_id, step.turn, entity, command) {
+            match keep_return::review(world, player_id, step.turn, entity, command) {
                 Review::Issue(command) => command,
                 Review::Hold => {
                     step.acted.insert(entity);
@@ -315,14 +315,13 @@ pub(crate) fn execute_turn_step(world: &mut World, player_id: PlayerId) -> Optio
         crate::ai::squad::reconcile_v4_end_turn_reserves(world, player_id);
         crate::ai::wait_probe::stage(world, "reassigned_tactics");
         while let Some((entity, command, source)) = decide_reassigned_action(world, &step) {
-            let command =
-                match keep_return::review_tactics(world, player_id, step.turn, entity, command) {
-                    Review::Issue(command) => command,
-                    Review::Hold => {
-                        step.acted.insert(entity);
-                        continue;
-                    }
-                };
+            let command = match keep_return::review(world, player_id, step.turn, entity, command) {
+                Review::Issue(command) => command,
+                Review::Hold => {
+                    step.acted.insert(entity);
+                    continue;
+                }
+            };
             super::action_log::note_layer(entity, "reassigned");
             return Some(issue_unit_command_from(world, entity, command, source));
         }
@@ -347,7 +346,7 @@ pub(crate) fn execute_turn_step(world: &mut World, player_id: PlayerId) -> Optio
         super::action_log::note_layer(entity, "final_ferry");
         return Some(issue_transport_command(world, entity, command));
     }
-    // 命令の無いまま帰れなくなる航空機も、手番の最後に帰す（V4）。
+    // 命令の無いまま帰る余裕が無くなる航空機も、手番の最後に帰す（V4）。
     if step.is_v4 {
         keep_return::hold_idle(world, player_id, step.turn);
     }

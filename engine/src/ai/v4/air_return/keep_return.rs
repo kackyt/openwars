@@ -1,17 +1,25 @@
-//! #121: 帰れる輸送ヘリを、帰れなくする命令から守る。
+//! #121: 帰れる航空機を、帰れなくする命令から守る。
 //!
-//! 輸送の判断（[`crate::ai::v4::maritime::decide_sealift_action`]）が出した移動・降車のうち、
-//! 実行すると自軍空港へ帰れなくなるものだけを差し替える。
+//! 輸送の判断（[`crate::ai::v4::maritime::decide_sealift_action`]）と通常の戦術が出した命令を、
+//! 出す前に確かめる。
+//!
+//! - 輸送ヘリ: 実行すると自軍空港へ帰れなくなる移動・降車を差し替える。往復の燃料は輸送の判断が
+//!   見ているので、余裕が少ないだけでは引き返さない。
+//! - ほかの航空機: 移動の後に、あと [`SPARE_TURNS`] 手番待っても帰れる余裕が残らないなら、早めに
+//!   引き返す。命令の無い機体も同じ基準で帰す（[`hold_idle`]）。攻撃は止めない。燃料切れを覚悟して
+//!   敵の戦力を減らす方がよいことがある。
+//!
+//! 差し替え方は共通で、
 //!
 //! - 空いている空港へ帰れる: 帰れる状態を保つセルへ動く（着陸を含む）。
 //! - 届く空港が味方で塞がっている: 命令を保留し、手番の最後にもう一度見る。味方が出ていけば
-//!   着陸し、まだ塞がっていれば届く所で待つ。輸送の判断は他の部隊より先に行うので、すぐに
+//!   着陸し、まだ塞がっていれば空港の近くで待つ。輸送の判断は他の部隊より先に行うので、すぐに
 //!   決めると、後から出ていく味方の空港を使えない。
 //!
-//! もう帰れない機体は、積荷を届ける・部隊を運ぶ仕事を続けさせる。
+//! 空港は余裕の少ない機体から使う。余裕のある機体は、その空港にしか降りられない急ぐ味方へ譲る。
+//! 状況は手番ごとに変わるので予約はせず、毎手番に見直す。
 //!
-//! 早めの帰投（[`EarlyReturn`]、検証中・既定では無効）を有効にすると、輸送ヘリ以外の航空機と、
-//! 通常の戦術が出した命令も確かめる。
+//! もう帰れない機体は、積荷を届ける・部隊を運ぶなどの仕事を続けさせる。
 use super::assessment::assess;
 use super::*;
 use crate::ai::command::AiCommand;
@@ -20,44 +28,10 @@ use crate::components::{ActionCompleted, GridPosition, PlayerId, UnitStats};
 use crate::resources::DamageChart;
 use bevy_ecs::prelude::*;
 
-/// 輸送ヘリ以外の航空機も帰し、余裕のあるうちに引き返す規則（#121、検証中）。
+/// 命令の後に、あと何手番待っても帰れる余裕を残すか（輸送ヘリ以外）。
 ///
-/// 既定では無効。`OPENWARS_RETURN_MARGIN` を指定したときだけ有効になる。勝ちや敵の兵力への
-/// 効果をまだ確かめ終えていないため、比較の対局でだけ使う。
-#[derive(Resource, Debug, Clone, Copy)]
-struct EarlyReturn {
-    /// 命令の後に、あと何手番待っても帰れる余裕を残すか。0なら、帰れなくなる命令だけを止める。
-    margin: u32,
-    /// 攻撃の扱い。0＝止めない、1＝帰れなくなる攻撃を止める、2＝余裕が `margin` を切る攻撃も止める。
-    attack: u32,
-    /// 余裕の少ない機体を先に降ろすか。
-    order: bool,
-}
-
-/// 早めの帰投の設定。盤面に設定があればそれを、無ければ環境変数を使う。無効なら `None`。
-fn early_return(world: &World) -> Option<EarlyReturn> {
-    static FROM_ENV: std::sync::OnceLock<Option<EarlyReturn>> = std::sync::OnceLock::new();
-    world.get_resource::<EarlyReturn>().copied().or_else(|| {
-        *FROM_ENV.get_or_init(|| {
-            let read = |name: &str| std::env::var(name).ok()?.parse::<u32>().ok();
-            Some(EarlyReturn {
-                margin: read("OPENWARS_RETURN_MARGIN")?,
-                attack: read("OPENWARS_RETURN_ATTACK").unwrap_or(0),
-                order: read("OPENWARS_RETURN_ORDER") == Some(1),
-            })
-        })
-    })
-}
-
-/// 残す余裕（手番）。無効なら0。
-fn spare_turns(world: &World) -> u32 {
-    early_return(world).map_or(0, |rule| rule.margin)
-}
-
-/// 余裕の少ない機体を先に降ろすか。
-fn urgent_first(world: &World) -> bool {
-    early_return(world).is_some_and(|rule| rule.order)
-}
+/// 0（帰れなくなる命令だけを止める）では、空港が塞がっているだけで墜落する機体が残った。
+const SPARE_TURNS: u32 = 2;
 
 /// 自軍空港の上の味方が退くと見なした盤面。
 fn cleared<'a>(view: &ReturnBoard<'a>) -> ReturnBoard<'a> {
@@ -85,11 +59,10 @@ fn slack(open: &ReturnBoard, flight: Flight) -> Option<u32> {
         .map(|landing| landing.wait.unwrap_or(u32::MAX))
 }
 
-/// `flight` で手番を終えると、余裕が `margin` 手番を切るか。
-fn runs_short(board: &PlayerBoard, flight: Flight, margin: u32) -> bool {
-    margin > 0
-        && ReturnBoard::new(board, flight.id)
-            .is_some_and(|view| slack(&cleared(&view), flight).is_none_or(|turns| turns < margin))
+/// `flight` で手番を終えると、余裕が [`SPARE_TURNS`] 手番を切るか。
+fn runs_short(board: &PlayerBoard, flight: Flight) -> bool {
+    ReturnBoard::new(board, flight.id)
+        .is_some_and(|view| slack(&cleared(&view), flight).is_none_or(|turns| turns < SPARE_TURNS))
 }
 
 /// 着陸しようとしている機体より余裕が少なく、この手番にその空港にしか降りられない味方がいるか。
@@ -120,7 +93,7 @@ fn blocks_urgent_landing(world: &World, board: &PlayerBoard, lander: Flight, sit
         };
         // 今すぐ降りないと余裕が足りなくなる機体だけを優先する。
         let turns = slack(&cleared(&view), idle(flight));
-        if turns.is_some_and(|turns| turns >= spare_turns(world).max(1) || turns >= own) {
+        if turns.is_some_and(|turns| turns >= SPARE_TURNS || turns >= own) {
             return false;
         }
         let moves = view.moves(flight.pos, flight.fuel);
@@ -133,7 +106,7 @@ fn blocks_urgent_landing(world: &World, board: &PlayerBoard, lander: Flight, sit
     })
 }
 
-/// 輸送の判断が出した命令の扱い。
+/// 航空機が受けた命令の扱い。
 #[derive(Debug)]
 pub(crate) enum Review {
     /// この命令を出す（元の命令か、帰れる状態を保つ移動）。
@@ -142,18 +115,18 @@ pub(crate) enum Review {
     Hold,
 }
 
-/// 手番の最後まで命令を保留している輸送ヘリ（保留した順）。その手番の間だけ有効。
+/// 手番の最後まで命令を保留している航空機（保留した順）。その手番の間だけ有効。
 #[derive(Resource)]
-struct HeldHelicopters {
+struct HeldAircraft {
     player: PlayerId,
     turn: u32,
     units: Vec<Entity>,
 }
 
-/// この手番に保留している輸送ヘリ。ほかの判断で動かさず、部隊も乗せない。
+/// この手番に保留している航空機。ほかの判断で動かさず、輸送ヘリには部隊も乗せない。
 pub(crate) fn held(world: &World, player: PlayerId, turn: u32) -> &[Entity] {
     world
-        .get_resource::<HeldHelicopters>()
+        .get_resource::<HeldAircraft>()
         .filter(|held| held.player == player && held.turn == turn)
         .map_or(&[], |held| &held.units)
 }
@@ -162,22 +135,19 @@ pub(crate) fn held(world: &World, player: PlayerId, turn: u32) -> &[Entity] {
 pub(crate) fn hold(world: &mut World, player: PlayerId, turn: u32, entity: Entity) {
     let mut units = held(world, player, turn).to_vec();
     units.push(entity);
-    world.insert_resource(HeldHelicopters {
+    world.insert_resource(HeldAircraft {
         player,
         turn,
         units,
     });
 }
 
-/// 命令の無いまま手番を終えると帰れなくなる航空機を保留に加える（[`release`] が帰す）。
+/// 命令の無いまま手番を終えると帰る余裕が無くなる航空機を保留に加える（[`release`] が帰す）。
 ///
 /// 通常の戦術では、燃料の規則が空港へ近づくマスだけを残し、作戦の規則が目標から遠ざかる
 /// マスを外すので、空港が目標と反対側にある機体は選べる行動が無くなり、その場で燃料が尽きる。
 /// 輸送ヘリは輸送の判断が扱う。
 pub(crate) fn hold_idle(world: &mut World, player: PlayerId, turn: u32) {
-    let Some(rule) = early_return(world) else {
-        return;
-    };
     let board = PlayerBoard::observe(world, player);
     let aircraft: Vec<Entity> = shadow::aircraft(&board).collect();
     for entity in aircraft {
@@ -205,25 +175,11 @@ pub(crate) fn hold_idle(world: &mut World, player: PlayerId, turn: u32) {
             && (matches!(
                 plan.next,
                 Err(Failure::NoRouteWithinFuel | Failure::CrashAtUpdate)
-            ) || runs_short(&board, plan.after, rule.margin))
+            ) || runs_short(&board, plan.after))
         {
             hold(world, player, turn, entity);
         }
     }
-}
-
-/// 通常の戦術が選んだ命令を、出す前に確かめる。早めの帰投が無効なら、そのまま出す。
-pub(crate) fn review_tactics(
-    world: &mut World,
-    player: PlayerId,
-    turn: u32,
-    entity: Entity,
-    command: AiCommand,
-) -> Review {
-    if early_return(world).is_none() {
-        return Review::Issue(command);
-    }
-    review(world, player, turn, entity, command)
 }
 
 /// 選ばれた命令が帰投を失わせないかを確かめる。
@@ -234,17 +190,13 @@ pub(crate) fn review(
     entity: Entity,
     command: AiCommand,
 ) -> Review {
-    let rule = early_return(world);
-    let attack = rule.map_or(0, |rule| rule.attack);
-    // 輸送ヘリは移動と降車、ほかの航空機は（早めの帰投が有効なら）移動と攻撃を確かめる。
-    let checked = match world.get::<UnitStats>(entity) {
-        Some(stats) if stats.unit_type == UnitType::TransportHelicopter => {
-            matches!(command, AiCommand::Wait { .. } | AiCommand::Drop { .. })
-        }
-        Some(stats) if rule.is_some() && stats.movement_type == MovementType::Air => {
-            matches!(command, AiCommand::Wait { .. })
-                || (attack > 0 && matches!(command, AiCommand::Attack { .. }))
-        }
+    let Some(stats) = world.get::<UnitStats>(entity) else {
+        return Review::Issue(command);
+    };
+    let is_transport = stats.unit_type == UnitType::TransportHelicopter;
+    let checked = match command {
+        AiCommand::Wait { .. } => stats.movement_type == MovementType::Air,
+        AiCommand::Drop { .. } => is_transport,
         _ => false,
     };
     if !checked {
@@ -258,22 +210,11 @@ pub(crate) fn review(
         plan.next,
         Err(Failure::NoRouteWithinFuel | Failure::CrashAtUpdate)
     );
-    // 早めに帰すのは輸送ヘリ以外。輸送ヘリは今までどおり、帰れなくなる命令だけを止める。
-    let margin = match &command {
-        _ if world
-            .get::<UnitStats>(entity)
-            .is_some_and(|stats| stats.unit_type == UnitType::TransportHelicopter) =>
-        {
-            0
-        }
-        AiCommand::Attack { .. } if attack < 2 => 0,
-        _ => spare_turns(world),
-    };
-    let short = !loses_return
+    let short = !is_transport
+        && !loses_return
         && plan.now != Err(Failure::NoRouteWithinFuel)
-        && runs_short(&board, plan.after, margin);
-    if urgent_first(world)
-        && !plan.before.spent
+        && runs_short(&board, plan.after);
+    if !plan.before.spent
         && let AiCommand::Wait { target_pos } = &command
         && let site = (target_pos.x, target_pos.y)
         && site != plan.before.pos
@@ -302,19 +243,15 @@ pub(crate) fn review(
     }
 }
 
-/// 手番の最後に、保留した輸送ヘリを1機ずつ着陸させるか、帰れる所で待たせる。
+/// 手番の最後に、保留した航空機を急ぐ順に1機ずつ着陸させるか、帰れる所で待たせる。
 pub(crate) fn release(
     world: &mut World,
     player: PlayerId,
     turn: u32,
 ) -> Option<(Entity, AiCommand)> {
     while !held(world, player, turn).is_empty() {
-        let next = if urgent_first(world) {
-            most_urgent(world, player, turn)
-        } else {
-            0
-        };
-        let entity = world.resource_mut::<HeldHelicopters>().units.remove(next);
+        let next = most_urgent(world, player, turn);
+        let entity = world.resource_mut::<HeldAircraft>().units.remove(next);
         // 保留している間に失われた・行動を終えた機体は飛ばす。
         if world
             .get::<ActionCompleted>(entity)
@@ -388,8 +325,8 @@ fn refuge(world: &World, board: &PlayerBoard, entity: Entity, refuge: Refuge) ->
     let chart = world.get_resource::<DamageChart>()?;
     let threat = ThreatMap::new(board, chart, &occupancy, board.player);
     let hp = view.plane.health.unwrap_or(100).max(1);
-    // 早めに帰す版では、塞がった空港の近くまで寄って待つ。
-    let open = (spare_turns(world) > 0 && refuge == Refuge::BlockedAirport).then(|| cleared(&view));
+    // 塞がった空港が空くのを待つなら、早く降りられる近くまで寄る。
+    let open = cleared(&view);
     let is_property = |cell: Cell| {
         board
             .properties
@@ -413,10 +350,9 @@ fn refuge(world: &World, board: &PlayerBoard, entity: Entity, refuge: Refuge) ->
             };
             let turns = match (estimate(&view, after), refuge) {
                 (Ok(landing), Refuge::OpenAirport) => landing.turns,
-                (Ok(_) | Err(Failure::Occupied), Refuge::BlockedAirport) => match &open {
-                    Some(open) => estimate(open, after).ok()?.turns,
-                    None => 0,
-                },
+                (Ok(_) | Err(Failure::Occupied), Refuge::BlockedAirport) => {
+                    estimate(&open, after).ok()?.turns
+                }
                 _ => return None,
             };
             let damage = threat.damage_hp(view.plane, cell);
@@ -549,19 +485,12 @@ mod tests {
         let (mut world, heli, _) = blocked_world();
         world.get_mut::<HasMoved>(heli).unwrap().0 = true;
         assert!(kept(&mut world, heli, 10));
-        // 輸送ヘリ以外は対象にしない。
+        // 地上部隊は対象にしない。
         let (mut world, _, _) = blocked_world();
-        let copter = spawn(&mut world, 1, UnitType::Bcopters, 4, 0);
-        world.get_mut::<Fuel>(copter).unwrap().current = 6;
-        assert!(kept(&mut world, copter, 9));
+        let tank = spawn(&mut world, 1, UnitType::Tank, 4, 0);
+        assert!(kept(&mut world, tank, 9));
         assert!(held(&world, P, TURN).is_empty());
     }
-
-    const EARLY: EarlyReturn = EarlyReturn {
-        margin: 2,
-        attack: 0,
-        order: true,
-    };
 
     /// 空いた空港(1,0)から離れた戦闘ヘリ。1手番に6マス動き、待つたびに燃料を消費する。
     fn copter_world(x: usize, fuel: u32) -> (World, Entity) {
@@ -573,27 +502,14 @@ mod tests {
     }
 
     #[test]
-    fn early_return_is_off_by_default() {
-        let (mut world, copter) = copter_world(4, 5);
-        let verdict = review_tactics(&mut world, P, TURN, copter, wait(7, 0));
-        assert!(matches!(verdict, Review::Issue(ref c) if cell(c) == (7, 0)));
-        hold_idle(&mut world, P, TURN);
-        assert!(
-            held(&world, P, TURN).is_empty(),
-            "命令の無い機体も動かさない"
-        );
-    }
-
-    #[test]
-    fn early_return_turns_back_while_fuel_remains() {
+    fn aircraft_turns_back_while_fuel_remains() {
         // 敵から離れる向きの移動でも、あと2手番待てる余裕が残るならそのまま出す。
         let (mut world, copter) = copter_world(4, 40);
-        world.insert_resource(EARLY);
-        let verdict = review_tactics(&mut world, P, TURN, copter, wait(7, 0));
+        let verdict = review(&mut world, P, TURN, copter, wait(7, 0));
         assert!(matches!(verdict, Review::Issue(ref c) if cell(c) == (7, 0)));
         // 帰れるが余裕の無い移動は、空港への着陸に替える。
         world.get_mut::<Fuel>(copter).unwrap().current = 12;
-        let verdict = review_tactics(&mut world, P, TURN, copter, wait(7, 0));
+        let verdict = review(&mut world, P, TURN, copter, wait(7, 0));
         assert!(
             matches!(verdict, Review::Issue(ref c) if cell(c) == (1, 0)),
             "{verdict:?}"
@@ -601,42 +517,53 @@ mod tests {
     }
 
     #[test]
-    fn early_return_sends_home_an_aircraft_without_orders() {
+    fn aircraft_without_orders_is_sent_home() {
         let (mut world, copter) = copter_world(4, 4);
-        world.insert_resource(EARLY);
         hold_idle(&mut world, P, TURN);
         let (entity, command) = release(&mut world, P, TURN).unwrap();
         assert_eq!((entity, cell(&command)), (copter, (1, 0)));
     }
 
     #[test]
-    fn early_return_stops_attacks_only_when_asked() {
-        for (attack, stopped) in [(0, false), (1, true), (2, true)] {
-            let (mut world, copter) = copter_world(4, 5);
-            let enemy = spawn(&mut world, 2, UnitType::Infantry, 8, 0);
-            world.insert_resource(EarlyReturn { attack, ..EARLY });
-            let order = AiCommand::Attack {
-                target_pos: GridPosition { x: 7, y: 0 },
-                target_entity: enemy,
-            };
-            let verdict = review_tactics(&mut world, P, TURN, copter, order);
-            let kept = matches!(verdict, Review::Issue(AiCommand::Attack { .. }));
-            assert_eq!(kept, !stopped, "attack={attack}: {verdict:?}");
-        }
+    fn attacks_are_never_stopped() {
+        // 撃つと帰れなくなる攻撃でも、敵の戦力を減らす価値があり得るので止めない。
+        let (mut world, copter) = copter_world(4, 5);
+        let enemy = spawn(&mut world, 2, UnitType::Infantry, 8, 0);
+        let order = AiCommand::Attack {
+            target_pos: GridPosition { x: 7, y: 0 },
+            target_entity: enemy,
+        };
+        let verdict = review(&mut world, P, TURN, copter, order);
+        assert!(
+            matches!(verdict, Review::Issue(AiCommand::Attack { .. })),
+            "{verdict:?}"
+        );
     }
 
     #[test]
-    fn early_return_lands_the_most_urgent_aircraft_first() {
+    fn most_urgent_aircraft_lands_first() {
         let (mut world, roomy) = copter_world(5, 14);
         let urgent = spawn(&mut world, 1, UnitType::Bcopters, 4, 0);
         world.get_mut::<Fuel>(urgent).unwrap().current = 5;
-        world.insert_resource(EARLY);
         // 空港が1つなら、余裕のある機体の着陸は後に回す。
-        let verdict = review_tactics(&mut world, P, TURN, roomy, wait(1, 0));
+        let verdict = review(&mut world, P, TURN, roomy, wait(1, 0));
         assert!(matches!(verdict, Review::Hold), "{verdict:?}");
         hold_idle(&mut world, P, TURN);
         let (entity, command) = release(&mut world, P, TURN).unwrap();
         assert_eq!((entity, cell(&command)), (urgent, (1, 0)));
+    }
+
+    #[test]
+    fn transport_helicopter_keeps_flying_until_the_last_chance() {
+        // 輸送ヘリは輸送の判断が往復の燃料を見ているので、余裕が少ないだけでは引き返さない。
+        let (mut world, copter) = copter_world(4, 12);
+        let heli = heli(&mut world, 5, 0, 12);
+        let goes_on = |world: &mut World, entity| {
+            matches!(review(world, P, TURN, entity, wait(7, 0)),
+                Review::Issue(ref command) if cell(command) == (7, 0))
+        };
+        assert!(goes_on(&mut world, heli));
+        assert!(!goes_on(&mut world, copter), "戦闘ヘリは引き返す");
     }
 
     #[test]
