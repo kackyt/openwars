@@ -31,6 +31,7 @@ use crate::ai::tactics::relief::{
 use crate::ai::tactics::small_map::squad_executor::decide_squad_action_v4_ranked;
 use crate::ai::tactics::v2::decide_action as decide_ai_action_v2;
 use crate::ai::tactics::v2::decide_action_ranked as decide_ai_action_v2_ranked;
+use crate::ai::v4::air_return::keep_return::{self, Review};
 use crate::ai::v4::ground_refuel::execution::CommandSource;
 
 use crate::ai::squad::{MissionPhase, MissionType, SquadManager, TransportPhase};
@@ -93,7 +94,12 @@ pub(crate) fn execute_turn_step(world: &mut World, player_id: PlayerId) -> Optio
     // 手番の入口で実装経路を確定する。小規模マップのV4だけが拡張経路を使う。
     let path = code_path::for_player(world, player_id);
     let _code_path = code_path::enter(path);
-    let step = TurnStep::begin(world, player_id, path);
+    let mut step = TurnStep::begin(world, player_id, path);
+    // 空港が空くのを待つ輸送ヘリは、手番の最後（`keep_return::release`）まで動かさない（V4）。
+    if step.is_v4 {
+        step.acted
+            .extend(keep_return::held(world, player_id, step.turn));
+    }
     // 診断（`OPENWARS_GUN_TURN_DIAG`、既定では無効）: 手番の初めの砲台の状態を記録する
     if step.is_v4 {
         crate::ai::v4::gun_turn_diag::begin(world, player_id);
@@ -263,12 +269,20 @@ pub(crate) fn execute_turn_step(world: &mut World, player_id: PlayerId) -> Optio
     }
     // 島で隔てられた盤面では、仕事の無い陸塊に取り残された地上部隊を輸送船・輸送ヘリで
     // 運ぶ（V4）。担当しない輸送部隊は従来の輸送Squadへ残す。
-    if step.is_v4
+    // 帰れなくなる命令を受けた輸送ヘリは、帰れる移動に替えるか、手番の最後まで保留する。
+    while step.is_v4
         && let Some((entity, command)) =
             crate::ai::v4::maritime::decide_sealift_action(world, player_id, &step.acted)
     {
-        super::action_log::note_layer(entity, "sealift");
-        return Some(issue_transport_command(world, entity, command));
+        match keep_return::review(world, player_id, step.turn, entity, command) {
+            Review::Issue(command) => {
+                super::action_log::note_layer(entity, "sealift");
+                return Some(issue_transport_command(world, entity, command));
+            }
+            Review::Hold => {
+                step.acted.insert(entity);
+            }
+        }
     }
     crate::ai::wait_probe::stage(world, "transport");
     if let Some((entity, command)) = select_transport_step(world, &step) {
@@ -310,6 +324,13 @@ pub(crate) fn execute_turn_step(world: &mut World, player_id: PlayerId) -> Optio
         trace_loaded_carrier_command(world, entity, "ferry", &format!("{command:?}"));
         crate::ai::v4::field_resupply::trace::command(world, "ferry", entity, &command);
         super::action_log::note_layer(entity, "final_ferry");
+        return Some(issue_transport_command(world, entity, command));
+    }
+    // 保留した輸送ヘリを、味方が空けた空港へ着陸させるか、帰れる所で待たせる（V4）。
+    if step.is_v4
+        && let Some((entity, command)) = keep_return::release(world, player_id, step.turn)
+    {
+        super::action_log::note_layer(entity, "keep_return");
         return Some(issue_transport_command(world, entity, command));
     }
     issue_production_or_end_turn(world, &step)

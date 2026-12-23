@@ -336,6 +336,8 @@ struct SealiftContext {
     landmasses: Landmasses,
     chart: DamageChart,
     player_id: PlayerId,
+    /// 空港が空くのを待つ輸送ヘリ（この手番の最後に動くので、部隊を乗せない）。
+    held: Vec<Entity>,
     occupancy: HashMap<(usize, usize), OccupantInfo>,
     /// 移動も行動もしていない自軍unit。
     fresh: HashSet<Entity>,
@@ -368,6 +370,10 @@ impl SealiftContext {
             .get_resource::<DamageChart>()
             .cloned()
             .unwrap_or_default();
+        let turn = world
+            .get_resource::<crate::resources::MatchState>()
+            .map_or(0, |state| state.current_turn_number.0);
+        let held = crate::ai::v4::air_return::keep_return::held(world, player_id, turn).to_vec();
         let mut fresh = HashSet::default();
         let mut active = HashSet::default();
         let mut status = world.query::<(Entity, &Faction, &HasMoved, &ActionCompleted)>();
@@ -430,6 +436,7 @@ impl SealiftContext {
             landmasses,
             chart,
             player_id,
+            held,
             occupancy,
             fresh,
             active,
@@ -1449,6 +1456,7 @@ impl SealiftContext {
                 // 移動前の輸送部隊へ乗ると、その輸送部隊は今手番に動けなくなる。
                 // 乗船を待つと決めた（行動を終えた）輸送部隊だけへ乗る。
                 !self.fresh.contains(&transport.entity)
+                    && !self.held.contains(&transport.entity)
                     && transport
                         .stats
                         .loadable_unit_types
@@ -2012,6 +2020,26 @@ mod tests {
             panic!("空港へ戻るはず: {command:?}");
         };
         assert_eq!(target_pos, GridPosition { x: 0, y: 0 });
+    }
+
+    #[test]
+    fn infantry_does_not_board_a_helicopter_held_for_an_airport() {
+        // 乗ると輸送ヘリも行動を終え、手番の最後に空港へ降りられなくなる。
+        let mut world = naval_world(&["H..~~~~,C."]);
+        property(&mut world, 1, 0, 0);
+        property(&mut world, 0, 8, 0);
+        let infantry = spawn(&mut world, 1, UnitType::Infantry, 1, 0);
+        let heli = spawn(&mut world, 1, UnitType::TransportHelicopter, 2, 0);
+        let skip = HashSet::from_iter([heli]);
+        let boards = |world: &mut World| {
+            matches!(
+                decide_sealift_action(world, PlayerId(1), &skip),
+                Some((entity, AiCommand::Load { .. })) if entity == infantry
+            )
+        };
+        assert!(boards(&mut world), "行動を終えたヘリには乗る");
+        crate::ai::v4::air_return::keep_return::hold(&mut world, PlayerId(1), 0, heli);
+        assert!(!boards(&mut world), "保留中のヘリには乗らない");
     }
 
     /// 右の島に中立都市、中央の海の下側(10,2)に敵の戦艦（射程2〜6）。積荷を載せた輸送船は(4,1)。

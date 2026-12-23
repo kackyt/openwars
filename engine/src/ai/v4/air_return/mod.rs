@@ -9,6 +9,7 @@ use std::{cmp::Reverse, collections::BinaryHeap};
 
 mod assessment;
 pub(crate) mod execution;
+pub(crate) mod keep_return;
 pub(crate) mod outlook;
 pub(crate) mod shadow;
 #[cfg(test)]
