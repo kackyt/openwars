@@ -8,11 +8,12 @@ use super::approach::{ApproachDistances, nearest_approach_bonus, with_turn_dista
 use super::board::{SquadRoles, TacticalBoard, movable_units_and_occupancy};
 use super::scoring::{
     BestAction, BestUnitAction, CAPTURE_SCORE, FOREIGN_PRODUCTION_BLOCK_PENALTY, assess_attack,
-    assess_merge, attack_serves_campaign, blocks_own_production, capture_or_hunt_score,
-    direct_threat_terrain_score, empty_transport_return_score, reference_point_approach_score,
-    reference_reach, repair_site_at, solo_enemy_approach_score, squad_target_approach_score,
-    squad_target_path_approach_score, stranded_infantry_score, unit_terrain_defense_bonus,
-    v3_positioning_score, v3_positioning_score_accepting_exposure, wait_recovery_score,
+    assess_merge, attack_serves_campaign, blocks_own_air_refuel, blocks_own_production,
+    capture_or_hunt_score, direct_threat_terrain_score, empty_transport_return_score,
+    reference_point_approach_score, reference_reach, repair_site_at, solo_enemy_approach_score,
+    squad_target_approach_score, squad_target_path_approach_score, stranded_infantry_score,
+    unit_terrain_defense_bonus, v3_positioning_score, v3_positioning_score_accepting_exposure,
+    wait_recovery_score,
 };
 use super::unit::UnitState;
 use crate::ai::command::AiCommand;
@@ -33,6 +34,8 @@ use crate::systems::movement::calculate_reachable_tiles;
 use bevy_ecs::prelude::*;
 use serde_json::json;
 
+#[cfg(test)]
+mod airport_tests;
 mod assault_capture;
 mod assault_support;
 #[cfg(test)]
@@ -959,10 +962,12 @@ fn consider_wait(
     let mut recovery = wait_recovery_score(state, repair_site);
     // 回復できない生産施設（地上部隊にとっての港・空港）も、居座れば艦船・航空機の生産を
     // 物理的に塞ぐ（V4）。作戦目標への接近点に負けないよう、新たに入って待機する移動は
-    // 候補から外し、既に居る場合も回復拠点の封鎖と同じだけ減点する。
+    // 候補から外し、既に居る場合も回復拠点の封鎖と同じだけ減点する。味方の航空機が給油に
+    // 降りてくる空港も、生産圏の外であっても同じに扱う。
     if keeps_foreign_production_open
         && repair_site.is_none()
-        && blocks_own_production(board, tile.position)
+        && (blocks_own_production(board, tile.position)
+            || blocks_own_air_refuel(board, tile.position))
     {
         if !tile.is_stationary {
             if let Some(trace) = probe.as_deref_mut() {

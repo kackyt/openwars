@@ -7,10 +7,11 @@ use crate::ai::squad::{MissionType, SquadManager};
 use crate::ai::threat::EnemyThreatInfo;
 use crate::collections::{HashMap, HashSet};
 use crate::components::{
-    ActionCompleted, Faction, GridPosition, HasMoved, Health, PlayerId, Property, UnitStats,
+    ActionCompleted, Faction, Fuel, GridPosition, HasMoved, Health, PlayerId, Property,
+    Transporting, UnitStats,
 };
 use crate::resources::master_data::MasterDataRegistry;
-use crate::resources::{DamageChart, Map, Terrain};
+use crate::resources::{DamageChart, Map, MovementType, Terrain};
 use crate::systems::movement::OccupantInfo;
 use bevy_ecs::prelude::*;
 
@@ -37,6 +38,10 @@ pub(crate) struct TacticalBoard {
     pub(crate) unit_costs: HashMap<Entity, u32>,
     /// 輸送中を除く生存敵unit（位置・兵種・戦略価値・HP・射程・移動力）。
     pub(crate) enemies: Vec<EnemyThreatInfo>,
+    /// 給油の要る（満タンでない）自軍航空機の位置と残燃料。
+    pub(crate) refueling_aircraft: Vec<(GridPosition, u32)>,
+    /// 敵の占領役の位置と移動力。
+    pub(crate) enemy_capturers: Vec<(GridPosition, u32)>,
     pub(crate) squads: SquadRoles,
     /// 移動先ごとの攻撃・合流・占領・待機の可否を引く索引。
     pub(crate) action_targets: AiTacticalSnapshot,
@@ -196,6 +201,28 @@ pub(crate) fn movable_units_and_occupancy(
     )
 }
 
+/// 自軍空港を使う側と奪う側: 給油の要る自軍航空機（位置, 残燃料）と、敵の占領役（位置, 移動力）。
+#[allow(clippy::type_complexity)]
+fn observe_airport_users(
+    world: &mut World,
+    player_id: PlayerId,
+) -> (Vec<(GridPosition, u32)>, Vec<(GridPosition, u32)>) {
+    let mut aircraft = Vec::new();
+    let mut capturers = Vec::new();
+    let mut units = world
+        .query_filtered::<(&GridPosition, &Faction, &UnitStats, &Fuel), Without<Transporting>>();
+    for (position, faction, stats, fuel) in units.iter(world) {
+        if faction.0 == player_id {
+            if stats.movement_type == MovementType::Air && fuel.current < stats.max_fuel {
+                aircraft.push((*position, fuel.current));
+            }
+        } else if stats.can_capture {
+            capturers.push((*position, stats.max_movement));
+        }
+    }
+    (aircraft, capturers)
+}
+
 impl TacticalBoard {
     pub(crate) fn observe(
         world: &mut World,
@@ -221,6 +248,7 @@ impl TacticalBoard {
             .map(|(entity, stats)| (entity, stats.cost))
             .collect();
         let enemies = observe_enemies(world, player_id, &properties, &unit_costs, &registry);
+        let (refueling_aircraft, enemy_capturers) = observe_airport_users(world, player_id);
         let damage_chart = world.resource::<DamageChart>().clone();
         Self {
             player_id,
@@ -234,6 +262,8 @@ impl TacticalBoard {
             properties,
             unit_costs,
             enemies,
+            refueling_aircraft,
+            enemy_capturers,
             squads,
             action_targets,
         }
