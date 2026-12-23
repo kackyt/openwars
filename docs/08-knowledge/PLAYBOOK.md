@@ -1,11 +1,11 @@
 ---
 title: "PLAYBOOK"
-version: "1.25.0"
+version: "1.26.0"
 status: "approved"
 created: "2026-06-06"
-updated: "2026-12-21"
+updated: "2026-12-23"
 owner: "@t_kak"
-ace_entry_count: 59
+ace_entry_count: 62
 tags: [ace, playbook, knowledge-management]
 references:
   - docs/ACE_FRAMEWORK.md
@@ -164,10 +164,10 @@ Playbook が 800 行を超えた場合、以下のように分割する：
 
 | カテゴリ | サブファイル | エントリ数 | 主な内容 |
 | -------- | ------------ | ---------- | -------- |
-| `architecture` | [Architecture](./playbook/architecture.md) | 27 件 | 設計判断、構造上の決定事項、状態管理 |
+| `architecture` | [Architecture](./playbook/architecture.md) | 28 件 | 設計判断、構造上の決定事項、状態管理 |
 | `performance` | [Performance](./playbook/performance.md) | 11 件 | パフォーマンス最適化、キャッシュ、計算量削減 |
-| `coding` | [Coding](./playbook/coding.md) | 5 件 | コーディングパターン、言語固有・型安全のベストプラクティス |
-| `testing` | [Testing](./playbook/testing.md) | 7 件 | テスト戦略、テストパターン、モック・シミュレーション設計 |
+| `coding` | [Coding](./playbook/coding.md) | 6 件 | コーディングパターン、言語固有・型安全のベストプラクティス |
+| `testing` | [Testing](./playbook/testing.md) | 8 件 | テスト戦略、テストパターン、モック・シミュレーション設計 |
 | `tooling` | [Tooling](./playbook/tooling.md) | 4 件 | ツール設定、ログ出力・可視化、開発環境・スキル |
 | `security` | [Security](./playbook/security.md) | 0 件 | セキュリティ対策、脆弱性防止、入力検証 |
 | `devops` | [Devops](./playbook/devops.md) | 0 件 | CI/CD、デプロイ、ビルドパイプライン |
@@ -238,10 +238,20 @@ Playbook が 800 行を超えた場合、以下のように分割する：
 | [ACE-123-1](./playbook/architecture.md#ace-123-1) | 手番単位の計画キャッシュ（thread_local 等）は World 識別子をキーに含め、別対局への流用を防ぐ | `architecture` | PR #123 | `active` | [詳細](./playbook/architecture.md#ace-123-1) |
 | [ACE-123-2](./playbook/testing.md#ace-123-2) | 診断ログの有無で action_history が一致することを機械検証し、観測が判断を変えないことを担保する | `testing` | PR #123 | `active` | [詳細](./playbook/testing.md#ace-123-2) |
 | [ACE-123-3](./playbook/process.md#ace-123-3) | 評価で不採用になった試行モードは既定化の時点で実行コード・専用テスト・切替値ごと削除する | `process` | PR #123 | `active` | [詳細](./playbook/process.md#ace-123-3) |
+| [ACE-131-1](./playbook/architecture.md#ace-131-1) | 手番の最後まで命令を保留する仕組みは、同じ手番で命令済みの部隊を再び保留しないようにし、実行系が受け付ける行き先だけを選ぶ（AI手番の無限ループ防止） | `architecture` | PR #131 / Issue #121 | `active` | [詳細](./playbook/architecture.md#ace-131-1) |
+| [ACE-131-2](./playbook/coding.md#ace-131-2) | Vec の swap_remove など要素の順序を変える高速化は、同点時に並び順で選ぶ処理があると AI の手を変えるので、適用する前に順序への依存を確かめる | `coding` | PR #131 | `active` | [詳細](./playbook/coding.md#ace-131-2) |
+| [ACE-131-3](./playbook/testing.md#ace-131-3) | 診断の警告を命令に変える前に、影実行で「警告が出た後に実際に失敗した割合」を測り、さらに分岐比較で効果の確かな場面だけを規則にする | `testing` | PR #131 / Issue #121 | `active` | [詳細](./playbook/testing.md#ace-131-3) |
 
 ---
 
 ## Changelog
+
+### [1.26.0] - 2026-12-23
+
+#### 追加
+
+- PR #131 より知見抽出: ACE-131-1 (architecture), ACE-131-2 (coding), ACE-131-3 (testing)
+- カウンター更新: ACE-118-1 (architecture) helpful+1, ACE-123-2 (testing) helpful+1, ACE-64-2 (architecture) helpful+1
 
 ### [1.25.0] - 2026-12-21
 

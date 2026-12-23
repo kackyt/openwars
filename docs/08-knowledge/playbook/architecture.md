@@ -147,7 +147,7 @@ references:
 | Category   | architecture |
 | Origin     | PR #64 |
 | Date       | 2026-07-18 |
-| Helpful    | 0 |
+| Helpful    | 1 |
 | Harmful    | 0 |
 | Status     | active |
 
@@ -529,7 +529,7 @@ references:
 | Category   | architecture |
 | Origin     | PR #118 |
 | Date       | 2026-12-19 |
-| Helpful    | 0 |
+| Helpful    | 1 |
 | Harmful    | 0 |
 | Status     | active |
 
@@ -576,3 +576,22 @@ references:
 **Context**: PR #123 の V4 給油計画（`ground_refuel/shadow.rs` の `PLAN`）で Codex が指摘。`cli` の `load_game_from_file` は World を置き換えるがキャッシュを初期化しない。手番計画に `WorldId` を持たせ、再利用条件を「同じ World・陣営・手番」へ変更し、回帰テスト `turn_plan_is_not_reused_across_worlds_with_the_same_turn` を追加した（30f342d）。診断ログの記録待ち・ログ済みマークも World 単位に分けた。
 
 **Action**: スレッドローカル／static のキャッシュを足すときは、キーに World 識別子を含めるか Resource として World に持たせる。テストには「同じ手番番号で World だけ替えたとき再計算される」ケースを入れる。関連: [ACE-83-3](./testing.md#ace-83-3), [ACE-99-3](./performance.md#ace-99-3)。
+
+<a id="ace-131-1"></a>
+
+### ACE-131-1: 手番の最後まで命令を保留する仕組みは、同じ手番で命令済みの部隊を再び保留しないようにし、実行系が受け付ける行き先だけを選ぶ（AI手番の無限ループ防止）
+
+| フィールド | 値 |
+| ---------- | --- |
+| Category   | architecture |
+| Origin     | PR #131 / Issue #121 |
+| Date       | 2026-12-23 |
+| Helpful    | 0 |
+| Harmful    | 0 |
+| Status     | active |
+
+**Insight**: 「今は動かさず、手番の最後に改めて命令を出す」保留の仕組みでは、命令が実行系に拒否されると部隊は未行動のまま残る。保留の判定が「この手番に命令を出し終えたか」を見ていないと、同じ部隊を何度も保留して同じ失敗命令を出し続け、AI の手番が終わらなくなる。行き先の候補にも、実行系が成立させられない行き先（他の部隊がいるマスへの待機など）を入れてはならない。
+
+**Context**: PR #131 の V4 帰投処理（`v4/air_return/keep_return.rs`）で Codex が P1 として指摘した。帰投先に空母が選ばれると、空母のマスへの `Wait` が出るが、`wait_unit_system` は他の部隊と重なる待機を拒否して移動を取り消す。そのうえ `hold_idle` は `AiActionCooldown` を見ていなかったため、同じ機体を再び保留して失敗し続けた。`AiCommand::Load` に替える案は、V4 に空母から発艦させる処理が無く、載せた機体が戦線に戻れなくなるため採らなかった。代わりに帰投の見積もり（`ReturnBoard`）から空母を外し、`hold_idle` に命令済みの機体の集合を渡して、1手番に1回しか保留しないようにした（22e75cb）。テストは `carrier_is_not_a_place_to_return`、`aircraft_is_held_at_most_once_per_turn`。
+
+**Action**: 保留・再試行の仕組みを入れるときは、(a) 手番内で命令済みの部隊（`AiActionCooldown` 等）を必ず除外し、1手番に1回しか保留しない、(b) 行き先の候補は、実行系が実際に成立させられるもの（後続の処理まで含めて。例: 発艦処理の無い空母は除く）に限る、(c) 「命令が拒否されても同じ部隊が二度保留されない」テストを書く。関連: [ACE-118-1](./architecture.md#ace-118-1)（前提が成り立つときだけ予約する）、[ACE-93-1](./architecture.md#ace-93-1)。
