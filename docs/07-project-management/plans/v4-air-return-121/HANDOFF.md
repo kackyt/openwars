@@ -1,20 +1,41 @@
-# 引き継ぎ：#121 CP1 航空機の帰投期限
+# 引き継ぎ：#121 V4航空機の燃料切れの墜落を防ぐ
 
-2026-12-22 12:51 / `feat/v4-air-return-121` / 実装 `de4a228`。ユーザー指示でここで区切る。push・PRなし。ルートの未追跡 HANDOFF.md は別件。
+2026-12-23 / `feat/v4-air-return-121`。PRなし。
 
-## 目的・現在地
+## 目的
 
-- [調査](../v4-air-return-121.md) → [CP1計画](cp1.md)。V4の燃料切れを防ぎつつ航空支援・輸送を遅らせない。CP1は診断だけ。命令変更なし。CP2は予約・退去順の影実行、CP3から行動反映。既存施設で能力不足と判明するまで空母の生産・護衛（#109）は保留。
-- `engine/src/ai/v4/air_return/mod.rs` の `estimate(board: &ReturnBoard, flight: Flight) -> ReturnEstimate` は現在の占有・ZOC固定で移動費と日次消費を評価。`shadow.rs` の `trace_start` と `trace_command` が `OPENWARS_TRACE_AIR_RETURN=1` 時だけ `AIR_RETURN` JSONをstderr出力。`Occupied` は味方占有を仮に解けば届くという意味で、実際に退去できる保証はない。
-- レビュー反映後：`cargo test` 1566成功・0失敗・26 ignored（新規Rust 8件）、`cargo fmt --all -- --check`、`cargo clippy --all-targets --all-features -- -D warnings` 成功。Cargo自体は既存のengineのanyhow未使用警告あり。`python -B -m unittest scripts.test_matchup_runner` 6件、同ディレクトリの `test_compare_shadow.py` 4件成功。
+V4の航空機が燃料切れで落ちるのを防ぎつつ、航空支援と輸送を遅らせない（[調査](../v4-air-return-121.md)）。**墜落の数を減らすこと自体は目的ではない。** 燃料切れを覚悟して攻撃し、敵の戦力を減らす選択もあり得る。良し悪しは、敵の兵力（価格×残りHP）と、50ラウンド以内の決着で見る。純資産差は、機体を温存するだけで良く見えるので主な物差しにしない。
 
-## CP1 は完了、次は CP2 の判断
+## 現在地
 
-2026-12-22。最終照合を再実行し、[結果](cp1-result.md)にまとめた。診断ON/OFF・基準版の命令列は18/18一致。命令を帰投に替える効果は[分岐比較](branch-result.md)で測った（1手番で着陸できる Wait は有効、3手番以上の帰投は無効、Attack は損得の比較が必要）。1手番で着陸できる Wait の差し替えは実装し、[18局で確認](wait-return-result.md)した（着陸・給油・任務復帰は増加、盤面の差は不明）。輸送ヘリの降車は、帰投に替えずに往復の燃料を確保する方式で実装し、7マップで[確認](drop-refuel-result.md)した（墜落はほぼ半減、輸送は減らない。給油が生産圏内の空港の枠を使う）。CP2は影実行まで終えた（[結果](cp2-result.md)）。圏外の空港を優先する案は序盤に使える場面がほとんど無く、代わりに満タンの輸送ヘリが生産できる空港に居座る場面が多い。どける規則を実装するかはユーザー判断。その後、燃料切れの墜落の原因を[特定](crash-cause-result.md)した（輸送ヘリは、近くの空港が塞がると燃料の届かない空港へ飛ぶ。戦闘機類は、帰れるのに帰る命令が無い）。前線空港を塞ぐ地上部隊は修正し、輸送ヘリには「帰れる機体を帰れなくする命令は出さない」規則を実装した（`air_return/keep_return.rs`）。残りは戦闘機類の帰投。前回の `.tmp/air121-cp1/` は照合に使っていない。
+|内容|状態|記録|
+|---|---|---|
+|1手番で着陸できる待機を着陸に替える|有効|[結果](wait-return-result.md)|
+|輸送ヘリの往復の燃料を確保する|有効|[結果](drop-refuel-result.md)|
+|地上部隊が、給油に使う前線空港の上で待機しない|有効|[結果](crash-cause-result.md)|
+|帰れる輸送ヘリを、帰れなくする命令を出さない|有効|[結果](crash-cause-result.md)|
+|戦闘機類も早めに引き返し、余裕の少ない機体から降ろす|**検証中・既定では無効**|[結果](early-return-result.md)|
+|攻撃か帰投かを計算式で決める|**見送り。コードは入れていない**|[結果](attack-branch-result.md)|
 
-## 失敗した方法と注意点
+早めの帰投は `engine/src/ai/v4/air_return/keep_return.rs` の `EarlyReturn`。`OPENWARS_RETURN_MARGIN` が無ければ働かず、V4の手はこれまでと変わらない。
 
-- 初期ランナーは新フラグのみだとstderrを破棄。修正済み。サーバーは複数局を扱うため `on-*.stderr.index` とT1のTurn行で分ける。比較に使う変種名は `on`。
-- 初期版は搭乗時に輸送機がもう一度動けると誤認。`engine/src/systems/transport.rs:224-233` により両方行動済み。BoardとNoOrderは別。連続降車もHasMovedを見る。敵占有・満載だけではCoordinateにしない。日次前0のCrashAtUpdateと日次消費後0を区別。
-- `timely` はCP0の楽観的な距離下限を最後に満たした手番での警告（すでに不可を含む）。救済数ではない。古い満席警告が解消済みの場合を除くため、その手番自体で判定。`loss` は選択直前に帰投可能で実行後は不可、`last` は待てる回数0、`occupied` は味方占有の仮解除、`unavailable` はそれ以外。対照の `later_refuel` は手番開始時Errの後に開始燃料が増えた機体で、終局生存・同じ空港の解放を直接示さない。
-- 代表局はmap_18後手seed1輸送ヘリ4294967358のT8とT10のDrop、map_3後手seed1 T45戦闘ヘリ8589934677とT47軽戦闘機12884901966。件数と実例を照合し、次段階はユーザー判断。独立レビュー済み。無関係な未追跡ファイルは触らない。
+## 次に決めること（ユーザー判断）
+
+攻撃は止めない**設定2**（`OPENWARS_RETURN_MARGIN=2 OPENWARS_RETURN_ORDER=1`）を、未使用のseedで基準と比べるか。
+
+- 良い点：seed 1〜3 の48局で墜落173→66機、勝ち22→29局。
+- 気になる点：30ラウンドの敵の兵力は基準より+7,112（−1,550〜+16,041）で、減っていない。理由はまだ調べていない。
+- seed 4〜6 は途中で止めた。seed 7〜9 は未使用。マップごとに時間の差が大きいので、長い map_40 から先に回すと待ちが少ない。
+
+採用するなら、環境変数をやめて定数にし、使わない `attack` の分岐を消す。
+
+## 注意点
+
+- 結果が確かめられていないAIの変更を、既定で有効にしない。
+- `Occupied` は、味方がどけば届くという意味で、実際にどく保証はない。
+- 攻撃の比較は、同じ盤面からの分岐で行う。`scripts/run_branch_sim.py` は燃料が満タンに戻るので、燃料の比較には使えない。[attack-branch-probe.patch](attack-branch-probe.patch) を使う。
+- 分岐比較でも、8手番後の敵の兵力はほとんどがほかの戦闘で決まる（同じ場面の2回の相関0.16）。小さな規則の差を盤面全体で示すには、場面数がかなり要る。
+- seed 1〜3 は設定を選ぶのに、seed 4〜6 は計算式の確認に使った。
+- 対局の生データはコンテナと一緒に消えた。残したのは1局ごとの表（[early-return-games.csv](early-return-games.csv)）と、分岐の表（[attack-branch.csv](attack-branch.csv)）。
+- 診断の出力は、サーバーが複数の局を扱うため `*.stderr.index` とT1のTurn行で分ける（`crash_history.py`）。
+- それ以前の段階：[CP1](cp1-result.md)、[待機と帰投の分岐比較](branch-result.md)、[CP2](cp2-result.md)、廃止した[空港の引き渡し](cp2-handoff-plan.md)。
