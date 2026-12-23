@@ -183,6 +183,7 @@ class McpServerClient:
         if (
             env.get("OPENWARS_TRACE_AI_STEPS")
             or env.get("OPENWARS_GUN_TURN_DIAG")
+            or env.get("OPENWARS_TRACE_AIR_RETURN") == "1"
             or env.get("OPENWARS_TRACE_GROUND_REFUEL")
             or env.get("OPENWARS_TRACE_FIELD_RESUPPLY")
             or env.get("OPENWARS_ACTION_LOG")

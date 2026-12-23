@@ -16,6 +16,7 @@ use crate::ai::v4::board_scan::BoardScan;
 use crate::ai::v4::property_control::PlannedCaptureUnit;
 use crate::ai::v4::property_control::PropertyControlObjective;
 
+pub(crate) mod air_return;
 pub(crate) mod artillery_ferry;
 pub mod campaign_execution;
 mod candidate;

@@ -14,7 +14,8 @@
 //!
 //! 輸送部隊は積載すると同じ手番に移動できず、積んだ部隊はその手番に降ろせない。
 //! 輸送船は港か浅瀬からしか降ろせない。輸送ヘリは燃料が尽きると墜落するため、
-//! 燃料が足りなくなる前に自軍の空港へ戻す。
+//! 燃料が足りなくなる前に自軍の空港へ戻す。往復に足りないときは、輸送の前や途中で給油する
+//! （[`flight_fuel`]）。
 //!
 //! 輸送部隊の移動先は、資金換算の点数を足し引きせず、次の優先順で選ぶ。
 //! 自軍の生産施設を塞がない → 次の敵手番に撃沈されない → 目的地へ着くまでの手番数が
@@ -22,6 +23,7 @@
 //! 撃沈されない限り揚陸地点への接近を止めない。
 
 mod assault;
+mod flight_fuel;
 mod landing_site;
 
 pub(crate) use assault::{AssaultPlans, tuning as assault_tuning};
@@ -269,6 +271,47 @@ type DropKey = (
     Reverse<(Cell, Cell)>,
 );
 
+/// 降車の候補（停止セル・降車セルと積荷の組）。
+struct DropOption {
+    key: DropKey,
+    cargo: Entity,
+    landmass: u32,
+}
+
+impl DropOption {
+    /// 輸送部隊の停止セルと、積荷の降車セル。
+    fn cells(&self) -> (Cell, Cell) {
+        let (.., Reverse(cells)) = self.key;
+        cells
+    }
+
+    /// 輸送部隊が撃沈されないかと、揚陸の価値。
+    fn worth(&self) -> (bool, i64) {
+        (self.key.0, self.key.1)
+    }
+
+    /// 降車セルから、積荷が向かう目標までの距離。
+    fn approach(&self) -> u32 {
+        let Reverse(distance) = self.key.3;
+        u32::try_from(distance).unwrap_or(0)
+    }
+
+    fn command(&self) -> AiCommand {
+        let (stop, cell) = self.cells();
+        AiCommand::Drop {
+            transport_target_pos: GridPosition {
+                x: stop.0,
+                y: stop.1,
+            },
+            cargo_drop_pos: GridPosition {
+                x: cell.0,
+                y: cell.1,
+            },
+            cargo_entity: self.cargo,
+        }
+    }
+}
+
 /// 輸送中の部隊。
 #[derive(Debug, Clone)]
 struct Cargo {
@@ -293,6 +336,8 @@ struct SealiftContext {
     landmasses: Landmasses,
     chart: DamageChart,
     player_id: PlayerId,
+    /// 空港が空くのを待つ輸送ヘリ（この手番の最後に動くので、部隊を乗せない）。
+    held: Vec<Entity>,
     occupancy: HashMap<(usize, usize), OccupantInfo>,
     /// 移動も行動もしていない自軍unit。
     fresh: HashSet<Entity>,
@@ -325,6 +370,10 @@ impl SealiftContext {
             .get_resource::<DamageChart>()
             .cloned()
             .unwrap_or_default();
+        let turn = world
+            .get_resource::<crate::resources::MatchState>()
+            .map_or(0, |state| state.current_turn_number.0);
+        let held = crate::ai::v4::air_return::keep_return::held(world, player_id, turn).to_vec();
         let mut fresh = HashSet::default();
         let mut active = HashSet::default();
         let mut status = world.query::<(Entity, &Faction, &HasMoved, &ActionCompleted)>();
@@ -387,6 +436,7 @@ impl SealiftContext {
             landmasses,
             chart,
             player_id,
+            held,
             occupancy,
             fresh,
             active,
@@ -680,6 +730,9 @@ impl SealiftContext {
             if let Some(command) = self.resupply(transport, &threat) {
                 return Some((transport.entity, command));
             }
+            if let Some(command) = self.refuel_before_trip(transport, &stranded, &threat) {
+                return Some((transport.entity, command));
+            }
             let loaded = self.cargo.get(&transport.entity).map_or(0, Vec::len);
             let boardable = self.boardable_here(transport, &stranded);
             let has_room = (loaded as u32) < transport.stats.max_cargo;
@@ -922,8 +975,7 @@ impl SealiftContext {
             vec![current]
         };
         let hp = transport.health.unwrap_or(100).max(1);
-        // (優先順のキー, 降ろす積荷)
-        let mut best: Option<(DropKey, Entity)> = None;
+        let mut options: Vec<DropOption> = Vec::new();
         for stop in stops {
             if !self.can_unload_at(transport, stop) {
                 continue;
@@ -955,24 +1007,15 @@ impl SealiftContext {
                         Reverse(threat_hp),
                         Reverse((stop, cell)),
                     );
-                    if best.as_ref().is_none_or(|(best_key, _)| key > *best_key) {
-                        best = Some((key, item.entity));
-                    }
+                    options.push(DropOption {
+                        key,
+                        cargo: item.entity,
+                        landmass,
+                    });
                 }
             }
         }
-        let ((.., Reverse((stop, cell))), cargo_entity) = best?;
-        Some(AiCommand::Drop {
-            transport_target_pos: GridPosition {
-                x: stop.0,
-                y: stop.1,
-            },
-            cargo_drop_pos: GridPosition {
-                x: cell.0,
-                y: cell.1,
-            },
-            cargo_entity,
-        })
+        self.choose_drop(transport, &cargo, &options, threat)
     }
 
     /// 停止セル `stop` から積荷 `item` を降ろせる隣接セルと、その陸塊。
@@ -1070,21 +1113,8 @@ impl SealiftContext {
     /// 燃料が足りなくなった輸送部隊を補給施設へ戻す。
     fn resupply(&self, transport: &BoardUnit, threat: &ThreatMap) -> Option<AiCommand> {
         let fuel = transport.fuel?;
-        let sites: HashSet<(usize, usize)> = match transport.stats.movement_type {
-            MovementType::Air => self.own_airports.iter().copied().collect(),
-            MovementType::Ship => self.own_ports.iter().copied().collect(),
-            _ => return None,
-        };
-        let sites: HashSet<_> = sites
-            .into_iter()
-            .filter(|site| self.is_free_for(transport, *site))
-            .collect();
-        if sites.is_empty() {
-            return None;
-        }
-        let field = self.distance_field(transport, &sites);
-        let current = (transport.position.x, transport.position.y);
-        let distance = field(current)?;
+        let field = self.distance_field(transport, &self.free_supply_sites(transport)?);
+        let distance = field((transport.position.x, transport.position.y))?;
         let reserve = transport
             .stats
             .daily_fuel_consumption
@@ -1093,8 +1123,28 @@ impl SealiftContext {
         if fuel > distance.saturating_add(reserve) {
             return None;
         }
-        if distance == 0 {
-            // 補給施設上で次の手番の補給を待つ。
+        self.go_to_supply(transport, threat)
+    }
+
+    /// 輸送部隊が補給を受けられる、空いている自軍の施設（ヘリは空港、輸送船は港）。無ければ None。
+    fn free_supply_sites(&self, transport: &BoardUnit) -> Option<HashSet<Cell>> {
+        let sites = match transport.stats.movement_type {
+            MovementType::Air => &self.own_airports,
+            MovementType::Ship => &self.own_ports,
+            _ => return None,
+        };
+        let free: HashSet<Cell> = sites
+            .iter()
+            .copied()
+            .filter(|site| self.is_free_for(transport, *site))
+            .collect();
+        (!free.is_empty()).then_some(free)
+    }
+
+    /// 空いている補給施設へ向かう。施設の上に居れば、次の手番の補給を待つ。
+    fn go_to_supply(&self, transport: &BoardUnit, threat: &ThreatMap) -> Option<AiCommand> {
+        let field = self.distance_field(transport, &self.free_supply_sites(transport)?);
+        if field((transport.position.x, transport.position.y))? == 0 {
             return Some(AiCommand::Wait {
                 target_pos: transport.position,
             });
@@ -1214,6 +1264,16 @@ impl SealiftContext {
     fn destination(&self, transport: &BoardUnit) -> Option<(u32, HashSet<Cell>)> {
         let cargo = self.cargo.get(&transport.entity)?;
         let current = (transport.position.x, transport.position.y);
+        self.destination_from(transport, cargo, current)
+    }
+
+    /// `cargo` を載せた輸送部隊が `current` から向かう陸塊と、その揚陸地点。
+    fn destination_from(
+        &self,
+        transport: &BoardUnit,
+        cargo: &[Cargo],
+        current: Cell,
+    ) -> Option<(u32, HashSet<Cell>)> {
         let mut best: Option<(i64, u32, HashSet<Cell>)> = None;
         let mut landmasses: Vec<_> = self.landmasses.info.keys().copied().collect();
         landmasses.sort_unstable();
@@ -1396,6 +1456,7 @@ impl SealiftContext {
                 // 移動前の輸送部隊へ乗ると、その輸送部隊は今手番に動けなくなる。
                 // 乗船を待つと決めた（行動を終えた）輸送部隊だけへ乗る。
                 !self.fresh.contains(&transport.entity)
+                    && !self.held.contains(&transport.entity)
                     && transport
                         .stats
                         .loadable_unit_types
@@ -1959,6 +2020,26 @@ mod tests {
             panic!("空港へ戻るはず: {command:?}");
         };
         assert_eq!(target_pos, GridPosition { x: 0, y: 0 });
+    }
+
+    #[test]
+    fn infantry_does_not_board_a_helicopter_held_for_an_airport() {
+        // 乗ると輸送ヘリも行動を終え、手番の最後に空港へ降りられなくなる。
+        let mut world = naval_world(&["H..~~~~,C."]);
+        property(&mut world, 1, 0, 0);
+        property(&mut world, 0, 8, 0);
+        let infantry = spawn(&mut world, 1, UnitType::Infantry, 1, 0);
+        let heli = spawn(&mut world, 1, UnitType::TransportHelicopter, 2, 0);
+        let skip = HashSet::from_iter([heli]);
+        let boards = |world: &mut World| {
+            matches!(
+                decide_sealift_action(world, PlayerId(1), &skip),
+                Some((entity, AiCommand::Load { .. })) if entity == infantry
+            )
+        };
+        assert!(boards(&mut world), "行動を終えたヘリには乗る");
+        crate::ai::v4::air_return::keep_return::hold(&mut world, PlayerId(1), 0, heli);
+        assert!(!boards(&mut world), "保留中のヘリには乗らない");
     }
 
     /// 右の島に中立都市、中央の海の下側(10,2)に敵の戦艦（射程2〜6）。積荷を載せた輸送船は(4,1)。

@@ -701,6 +701,20 @@ pub(crate) fn blocks_own_production(board: &TacticalBoard, position: GridPositio
         )
 }
 
+/// `position` が、味方の航空機が給油に降りてくる自軍空港か。地上部隊はここで回復できず、
+/// 止まると航空機が降りられずに燃料切れで墜落する。生産圏の外の前線空港も含む。
+///
+/// 敵の占領役が次の手番に踏み込める空港は、空けると奪われるので数えない。
+pub(crate) fn blocks_own_air_refuel(board: &TacticalBoard, position: GridPosition) -> bool {
+    let reaches = |(from, range): &(GridPosition, u32)| {
+        board.map.distance(from.x, from.y, position.x, position.y) <= *range
+    };
+    board.properties.iter().any(|(site, terrain, owner)| {
+        *site == position && *terrain == Terrain::Airport && *owner == Some(board.player_id)
+    }) && board.refueling_aircraft.iter().any(reaches)
+        && !board.enemy_capturers.iter().any(reaches)
+}
+
 /// 待機の回復・占有に関する加減点。回復の必要があれば回復拠点で待ち、
 /// 不要なら生産施設を塞がない。`repair_site` は [`repair_site_at`] の結果。
 pub(crate) fn wait_recovery_score(unit: &UnitState, repair_site: Option<bool>) -> i32 {
