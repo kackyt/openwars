@@ -11,6 +11,11 @@
 //! 隘路は陸塊から外し、両側を別の陸塊とみなす。隘路に入った部隊はどの陸塊にも属さず、
 //! 通常の陸上作戦のまま進む。戦艦は隘路の出口の敵を砲撃して陸路の部隊を支援する
 //! （[`super::naval_combat`]）。
+//!
+//! 両端を短い峠（山1〜2マス）で挟まれた橋のように、歩兵と装甲車だけが渡れる隘路
+//! （例: map_37。[`NarrowFront::observe_foot_pass`]）もある。歩兵が陸路で攻め込めるので陸塊は
+//! 分けず、揚陸へも回さない。戦車も砲台も渡れず、対岸の敵を減らせるのは手前から撃つ部隊
+//! だけなので、戦艦の支援だけを同じように行う。
 
 use super::theater::{Components, is_navigable, is_passable, sea_distances};
 use crate::ai::context::board::PlayerBoard;
@@ -37,26 +42,26 @@ type Cell = (usize, usize);
 pub(crate) struct NarrowFront {
     /// 隘路のセル（両側の最小の切断セルと、その間のセル）。
     pub(crate) corridor: HashSet<Cell>,
-    /// 隘路より自軍の首都側の、戦車が通れるセル。
+    /// 隘路より自軍の首都側の、陸路の部隊（戦車、または歩兵）が通れるセル。
     pub(crate) home_side: HashSet<Cell>,
-    /// 首都同士を結ぶ、互いにセルを共有しない戦車の陸路の数。
+    /// 首都同士を結ぶ、互いにセルを共有しない陸路の数。
     pub(crate) paths: usize,
 }
 
 impl NarrowFront {
     /// 自軍の首都と敵の首都が隘路だけで結ばれ、海路でも行き来できるなら、その隘路。
     pub(crate) fn observe(board: &PlayerBoard, player_id: PlayerId) -> Option<Self> {
-        let capital = |own: bool| {
-            board.properties.iter().find(|property| {
-                property.terrain == Terrain::Capital
-                    && property
-                        .owner
-                        .is_some_and(|owner| (owner == player_id) == own)
-            })
-        };
-        let home = capital(true)?.position;
-        let enemy = capital(false)?.position;
+        let (home, enemy) = capitals(board, player_id)?;
         Self::between(board, home, enemy)
+    }
+
+    /// 自軍の首都と敵の首都が、歩兵と装甲車だけが越えられる短い峠の隘路で結ばれているなら、
+    /// その隘路。戦車の陸路でつながる盤面と、長い山道でしか結ばれない盤面は対象外。
+    pub(crate) fn observe_foot_pass(board: &PlayerBoard, player_id: PlayerId) -> Option<Self> {
+        let (home, enemy) = capitals(board, player_id)?;
+        super::landmass::is_short_foot_pass(board, home, enemy)
+            .then(|| Self::between_by(board, home, enemy, MovementType::Infantry))
+            .flatten()
     }
 
     /// [`Self::observe`] の隘路のうち、陸塊の塗り分け `land` が隘路で両側を分けたもの
@@ -80,19 +85,29 @@ impl NarrowFront {
     /// `a` と `b` を結ぶ戦車の陸路が隘路で、両側の港から海路で相手側の海岸へ届くなら、
     /// `a` 側から見た隘路。
     fn between(board: &PlayerBoard, a: GridPosition, b: GridPosition) -> Option<Self> {
-        let vehicle = |x: usize, y: usize| is_passable(board, MovementType::Tank, x, y);
-        let (home_side, paths) = near_side(board, &vehicle, a, b)?;
-        let (enemy_side, _) = near_side(board, &vehicle, b, a)?;
+        Self::between_by(board, a, b, MovementType::Tank)
+    }
+
+    /// 移動の種類 `movement` の陸路で見た [`Self::between`]。
+    fn between_by(
+        board: &PlayerBoard,
+        a: GridPosition,
+        b: GridPosition,
+        movement: MovementType,
+    ) -> Option<Self> {
+        let passable = |x: usize, y: usize| is_passable(board, movement, x, y);
+        let (home_side, paths) = near_side(board, &passable, a, b)?;
+        let (enemy_side, _) = near_side(board, &passable, b, a)?;
         if !sea_links(board, &home_side, &enemy_side) {
             return None;
         }
-        // 両側の手前の領域に入らずに、戦車の陸路でつながるセルが隘路。
+        // 両側の手前の領域に入らずに、陸路でつながるセルが隘路。
         let mut corridor: HashSet<Cell> = HashSet::default();
         let mut queue: VecDeque<Cell> = home_side
             .iter()
             .flat_map(|cell| board.map.get_adjacent(cell.0, cell.1))
             .filter(|cell| {
-                vehicle(cell.0, cell.1) && !home_side.contains(cell) && !enemy_side.contains(cell)
+                passable(cell.0, cell.1) && !home_side.contains(cell) && !enemy_side.contains(cell)
             })
             .collect();
         while let Some(cell) = queue.pop_front() {
@@ -100,7 +115,7 @@ impl NarrowFront {
                 continue;
             }
             for next in board.map.get_adjacent(cell.0, cell.1) {
-                if vehicle(next.0, next.1)
+                if passable(next.0, next.1)
                     && !home_side.contains(&next)
                     && !enemy_side.contains(&next)
                     && !corridor.contains(&next)
@@ -135,6 +150,23 @@ impl NarrowFront {
     }
 }
 
+/// 自軍の首都と敵の首都の位置。
+fn capitals(board: &PlayerBoard, player_id: PlayerId) -> Option<(GridPosition, GridPosition)> {
+    let capital = |own: bool| {
+        board
+            .properties
+            .iter()
+            .find(|property| {
+                property.terrain == Terrain::Capital
+                    && property
+                        .owner
+                        .is_some_and(|owner| (owner == player_id) == own)
+            })
+            .map(|property| property.position)
+    };
+    Some((capital(true)?, capital(false)?))
+}
+
 /// 陸路の部隊の数（隘路の経路1本あたり）。
 const LAND_FORCE_PER_PATH: usize = 6;
 
@@ -162,13 +194,13 @@ pub(crate) fn split_narrow_fronts(
     land
 }
 
-/// `from` から `to` への戦車の陸路が [`NARROW_FRONT_PATHS`] 本以下なら、`from` に最も近い
+/// `from` から `to` への陸路（`passable` のセル）が [`NARROW_FRONT_PATHS`] 本以下なら、`from` に最も近い
 /// 最小の切断セルの手前（`from` 側）の領域と陸路の本数。陸路が無い・隘路でないならNone。
 ///
 /// セルを入口・出口の2節点に分け、セル自体の容量を1とした最大流で求める。
 fn near_side(
     board: &PlayerBoard,
-    vehicle: &impl Fn(usize, usize) -> bool,
+    passable: &impl Fn(usize, usize) -> bool,
     from: GridPosition,
     to: GridPosition,
 ) -> Option<(HashSet<Cell>, usize)> {
@@ -178,13 +210,13 @@ fn near_side(
     let mut graph = FlowGraph::new(2 * width * map.height);
     for y in 0..map.height {
         for x in 0..width {
-            if !vehicle(x, y) {
+            if !passable(x, y) {
                 continue;
             }
             let cell = index(x, y);
             graph.add_edge(2 * cell, 2 * cell + 1, 1);
             for (nx, ny) in map.get_adjacent(x, y) {
-                if vehicle(nx, ny) {
+                if passable(nx, ny) {
                     graph.add_edge(2 * cell + 1, 2 * index(nx, ny), NARROW_FRONT_PATHS + 1);
                 }
             }

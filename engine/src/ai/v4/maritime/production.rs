@@ -9,6 +9,7 @@
 //! - [`decide_supplementary_production`] — 作戦生産が使い切らなかった資金で、
 //!   取り残された部隊を運ぶ輸送部隊と、海上戦域に寄与する戦艦を買う。
 
+use super::force_balance::LandingForceBalance;
 use super::landmass::Landmasses;
 use super::sealift::{is_ground_carrier, is_sealift_transport};
 use super::theater::MaritimeTheater;
@@ -153,14 +154,15 @@ pub(crate) fn rejects_ground_purchase(
         // 戦艦は港でしか補給できない。揚陸作戦の火力が足りている、または港の数で回せる
         // 補給を超える戦艦は撃てないので見送る（[`super::force_balance`]）。
         let theater = MaritimeTheater::observe(&board, player_id);
+        let landing = LandingForceBalance::observe(world, &board, &landmasses, player_id);
+        // 隘路の支援では、需給と回せる隻数の上限を同じ見積もりで決める。
+        if landing.is_none()
+            && let Some(balance) = foot_pass_balance(world, &board, &landmasses, player_id)
+        {
+            return !balance.battleship_needed() && !theater.sea_contested();
+        }
         let supply_cap = theater.own_ports.len() * super::force_balance::BATTLESHIPS_PER_PORT;
-        let not_needed = super::force_balance::LandingForceBalance::observe(
-            world,
-            &board,
-            &landmasses,
-            player_id,
-        )
-        .is_some_and(|balance| !balance.battleship_needed());
+        let not_needed = landing.is_some_and(|balance| !balance.battleship_needed());
         return (not_needed && !theater.sea_contested())
             || theater.own_battleships as usize >= supply_cap;
     }
@@ -205,13 +207,8 @@ pub(crate) fn rejects_ground_purchase(
     let total_cap = (STRANDED_PER_TRANSPORT_SLOT * status.capturer_slots).max(MIN_STRANDED_BACKLOG);
     if stats.can_capture {
         // 揚陸作戦で戦闘役（戦車）が要る間は、積載枠の半分を戦闘役のために空けておく。
-        let combat_needed = super::force_balance::LandingForceBalance::observe(
-            world,
-            &board,
-            &landmasses,
-            player_id,
-        )
-        .is_some_and(|balance| balance.ground_combat_needed());
+        let combat_needed = LandingForceBalance::observe(world, &board, &landmasses, player_id)
+            .is_some_and(|balance| balance.ground_combat_needed());
         let capturer_cap = if combat_needed {
             (total_cap / 2).max(MIN_STRANDED_BACKLOG)
         } else {
@@ -224,6 +221,19 @@ pub(crate) fn rejects_ground_purchase(
     } else {
         status.stranded_others >= status.heavy_slots.max(MIN_STRANDED_BACKLOG / 2)
     }
+}
+
+/// 歩兵と装甲車だけが渡れる隘路を戦艦で支援する需給。その隘路が無い盤面ではNone。
+fn foot_pass_balance(
+    world: &World,
+    board: &PlayerBoard,
+    landmasses: &Landmasses,
+    player_id: PlayerId,
+) -> Option<LandingForceBalance> {
+    landmasses
+        .foot_pass
+        .as_ref()
+        .map(|front| LandingForceBalance::observe_foot_pass(world, board, front, player_id))
 }
 
 /// 次に補う1件の生産命令。補う必要が無ければNone。
@@ -288,12 +298,14 @@ pub(crate) fn decide_supplementary_production(
     let carrier_cap = (status.heavy_slots * CARRIER_SLOT_PERCENT / 100).max(1);
     // 揚陸作戦があれば、戦艦と戦車の要否を作戦の火力・地上戦力の需給から決める
     // （[`super::force_balance`]）。無ければ従来どおり盤面の艦船数と余剰資金で決める。
-    let balance =
-        super::force_balance::LandingForceBalance::observe(world, &board, &landmasses, player_id);
+    let balance = LandingForceBalance::observe(world, &board, &landmasses, player_id);
     // 制海権を失っている間は、揚陸作戦の需給に関わらず敵の戦艦に並ぶまで補う。
     let battleship_wanted = theater.battleship_cap() > 0
         && ((theater.sea_contested() && theater.own_battleships < supply_cap)
-            || match &balance {
+            || match balance
+                .as_ref()
+                .or(foot_pass_balance(world, &board, &landmasses, player_id).as_ref())
+            {
                 Some(balance) => balance.battleship_needed(),
                 None => theater.own_battleships < battleship_cap,
             });

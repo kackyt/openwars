@@ -78,6 +78,8 @@ pub(crate) struct Landmasses {
     pub(crate) info: HashMap<u32, LandmassInfo>,
     /// 自軍の首都と敵の首都を結ぶ隘路（[`super::front`]）。隘路で陸塊を分けた盤面だけ。
     pub(crate) front: Option<NarrowFront>,
+    /// 歩兵と装甲車だけが渡れる隘路（陸塊は分けない。[`NarrowFront::observe_foot_pass`]）。
+    pub(crate) foot_pass: Option<NarrowFront>,
     /// 隘路を押し進む陸路の部隊。本拠に居ても取り残された部隊として扱わない。
     pub(crate) land_force: HashSet<Entity>,
     /// 陸路の部隊の割当数に対する不足。
@@ -133,6 +135,17 @@ pub(crate) fn label_landmasses(board: &PlayerBoard) -> Components {
     }
     // 戦車の陸路が細い隘路だけなら、隘路を外して両側を別の陸塊にする。
     super::front::split_narrow_fronts(board, foot, &linked_by_foot)
+}
+
+/// `from` と `to` が戦車の陸路ではつながらず、歩兵が短い峠を越えて行き来できるか。
+pub(super) fn is_short_foot_pass(
+    board: &PlayerBoard,
+    from: GridPosition,
+    to: GridPosition,
+) -> bool {
+    let vehicle = Components::label(board, MovementType::Tank);
+    (vehicle.at(from).is_none() || vehicle.at(from) != vehicle.at(to))
+        && foot_pass_cost(board, &vehicle, from, to).is_some_and(|cost| cost <= FOOT_PASS_MAX_COST)
 }
 
 /// `from` から `to` へ歩兵が歩くときの、戦車の通れないセルでかかる移動コストの最小値。
@@ -287,6 +300,7 @@ impl Landmasses {
             land,
             info,
             front,
+            foot_pass: NarrowFront::observe_foot_pass(board, player_id),
             land_force,
             land_force_shortfall,
         }

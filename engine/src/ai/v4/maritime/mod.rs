@@ -25,9 +25,21 @@ pub(crate) mod theater;
 pub(crate) mod threat;
 
 #[cfg(test)]
+mod foot_pass_tests;
+#[cfg(test)]
 pub(crate) mod test_support;
 
 pub(crate) use carrier::decide_carrier_drop;
 pub(crate) use naval_combat::decide_naval_action;
 pub(crate) use production::{decide_supplementary_production, rejects_ground_purchase};
 pub(crate) use sealift::{decide_port_relief, decide_sealift_action};
+
+/// 自軍と敵の首都が、歩兵と装甲車だけが渡れる隘路で結ばれている盤面か
+/// （[`front::NarrowFront::observe_foot_pass`]）。
+pub(crate) fn has_foot_pass(
+    world: &mut bevy_ecs::prelude::World,
+    player_id: crate::components::PlayerId,
+) -> bool {
+    let board = crate::ai::context::board::PlayerBoard::observe(world, player_id);
+    front::NarrowFront::observe_foot_pass(&board, player_id).is_some()
+}
