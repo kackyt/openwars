@@ -1,7 +1,6 @@
 use super::*;
-use crate::ai::v4::maritime::test_support::{load, naval_world, property, spawn};
+use crate::ai::v4::maritime::test_support::{naval_world, property, spawn};
 use crate::components::PlayerId;
-use crate::components::{CargoCapacity, UnitStats};
 use crate::resources::UnitType::TransportHelicopter as Heli;
 use bevy_ecs::world::World;
 
@@ -150,23 +149,11 @@ fn enemy_requires_a_detour_and_zoc_stops() {
 }
 
 #[test]
-fn carrier_requires_compatibility_and_space() {
+fn carrier_is_not_a_landing_site() {
     let mut w = naval_world(&["~~"]);
     let id = spawn(&mut w, 1, Heli, 0, 0);
-    let ship = spawn(&mut w, 1, UnitType::Carrier, 1, 0);
-    assert_eq!(
-        check(&mut w, id, 1, false).unwrap().carrier,
-        Some(ship.to_bits())
-    );
-    load(&mut w, ship, Heli, 1);
-    load(&mut w, ship, Heli, 1);
-    assert!(check(&mut w, id, 1, false).is_err());
-    w.get_mut::<CargoCapacity>(ship).unwrap().max = 3;
-    w.get_mut::<UnitStats>(ship)
-        .unwrap()
-        .loadable_unit_types
-        .clear();
-    assert!(check(&mut w, id, 1, false).is_err());
+    spawn(&mut w, 1, UnitType::Carrier, 1, 0);
+    assert_eq!(check(&mut w, id, 1, false), Err(Failure::NoSite));
 }
 
 /// 幅10の地図の右端に自軍空港を置き、V4の輸送ヘリを指定位置・燃料で置く。

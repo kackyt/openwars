@@ -348,7 +348,7 @@ pub(crate) fn execute_turn_step(world: &mut World, player_id: PlayerId) -> Optio
     }
     // 命令の無いまま帰る余裕が無くなる航空機も、手番の最後に帰す（V4）。
     if step.is_v4 {
-        keep_return::hold_idle(world, player_id, step.turn);
+        keep_return::hold_idle(world, player_id, step.turn, &step.acted);
     }
     // 保留した航空機を、味方が空けた空港へ着陸させるか、帰れる所で待たせる（V4）。
     if step.is_v4

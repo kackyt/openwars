@@ -28,7 +28,6 @@ struct Flight {
 #[derive(Debug, PartialEq, Serialize)]
 struct Arrival {
     pos: Cell,
-    carrier: Option<u64>,
     turns: u32,
     fuel: u32,
     // 現在地でさらに待てる回数。空港地形上は日次消費がない。
@@ -49,7 +48,8 @@ struct ReturnBoard<'a> {
     board: &'a PlayerBoard,
     plane: &'a BoardUnit,
     occupied: HashMap<Cell, OccupantInfo>,
-    sites: Vec<(Cell, Option<u64>)>,
+    /// 空いている自軍空港。V4は空母へ載せる命令も発艦させる命令も出さないので、空母は数えない。
+    sites: Vec<Cell>,
     blocked: bool,
 }
 
@@ -72,28 +72,7 @@ impl<'a> ReturnBoard<'a> {
                 if occupied.contains_key(&pos) {
                     blocked = true;
                 } else {
-                    sites.push((pos, None));
-                }
-            }
-        }
-        // 搭載命令は同じセルへ移動し、味方・非搭載・適合・空き枠をすべて必要とする。
-        for ship in &board.units {
-            if ship.stats.unit_type == UnitType::Carrier
-                && ship.owner == board.player
-                && ship.is_deployed()
-                && ship.health != Some(0)
-                && ship
-                    .stats
-                    .loadable_unit_types
-                    .contains(&plane.stats.unit_type)
-            {
-                if ship.cargo.is_some_and(|c| c.loaded < c.max) {
-                    sites.push((
-                        (ship.position.x, ship.position.y),
-                        Some(ship.entity.to_bits()),
-                    ));
-                } else {
-                    blocked = true;
+                    sites.push(pos);
                 }
             }
         }
@@ -132,7 +111,7 @@ impl<'a> ReturnBoard<'a> {
     fn distance(&self, p: Cell) -> u32 {
         self.sites
             .iter()
-            .map(|&((x, y), _)| self.board.map.distance(p.0, p.1, x, y))
+            .map(|&(x, y)| self.board.map.distance(p.0, p.1, x, y))
             .min()
             .unwrap_or(u32::MAX)
     }
@@ -140,14 +119,10 @@ impl<'a> ReturnBoard<'a> {
 
 fn estimate(board: &ReturnBoard, flight: Flight) -> ReturnEstimate {
     debug_assert_eq!(board.plane.entity, flight.id);
-    // 日次消費前の0は墜落。空港地形と、搭載成立済みの空母到着は除く。
+    // 日次消費前の0は墜落。空港地形は除く。
     if flight.spent
         && flight.fuel == 0
         && board.board.map.get_terrain(flight.pos.0, flight.pos.1) != Some(Terrain::Airport)
-        && !board
-            .sites
-            .iter()
-            .any(|s| s.0 == flight.pos && s.1.is_some())
     {
         return Err(Failure::CrashAtUpdate);
     }
@@ -156,7 +131,7 @@ fn estimate(board: &ReturnBoard, flight: Flight) -> ReturnEstimate {
         return result;
     }
     // 空き空港が遠すぎる場合も、味方の退去で経路が成立するかを別途検査する。
-    // 仮に空けた経路は帰投可能とは扱わない。敵の退去・空母の空きは仮定しない。
+    // 仮に空けた経路は帰投可能とは扱わない。敵の退去は仮定しない。
     let mut cleared = board.clone();
     for p in &board.board.properties {
         let cell = (p.position.x, p.position.y);
@@ -168,7 +143,7 @@ fn estimate(board: &ReturnBoard, flight: Flight) -> ReturnEstimate {
                 .is_some_and(|o| o.player_id == board.board.player)
         {
             cleared.occupied.remove(&cell);
-            cleared.sites.push((cell, None));
+            cleared.sites.push(cell);
         }
     }
     if cleared.sites.is_empty() {
@@ -197,11 +172,10 @@ fn route(board: &ReturnBoard, flight: Flight) -> ReturnEstimate {
         if bound > initial {
             break;
         }
-        if let Some(&(_, carrier)) = board.sites.iter().find(|s| s.0 == pos) {
+        if board.sites.contains(&pos) {
             let fuel = initial - used;
             return Ok(Arrival {
                 pos,
-                carrier,
                 turns: turns + u32::from(flight.spent && turns > 0),
                 fuel,
                 wait: fuel.checked_div(burn),

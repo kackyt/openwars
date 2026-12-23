@@ -18,13 +18,10 @@ impl<'a> ReturnOutlook<'a> {
         Some(Self { board, now, moves })
     }
 
-    /// 今すぐ帰る場合の、着陸する空港と着陸までの手番数。帰れない・空母へ降りる場合は `None`。
+    /// 今すぐ帰る場合の、着陸する空港と着陸までの手番数。帰れない場合は `None`。
     pub(crate) fn landing(&self) -> Option<(Cell, u32)> {
         let arrival = estimate(&self.board, self.now).ok()?;
-        arrival
-            .carrier
-            .is_none()
-            .then_some((arrival.pos, arrival.turns))
+        Some((arrival.pos, arrival.turns))
     }
 
     /// `stop` へ移動し、隣の `dropped` へ積荷を降ろした後も帰投できるか。
@@ -40,10 +37,10 @@ impl<'a> ReturnOutlook<'a> {
             spent: true,
             ..self.now
         };
-        let result = if self.board.sites.iter().any(|(site, _)| *site == dropped) {
+        let result = if self.board.sites.contains(&dropped) {
             // 降ろした部隊が空港を塞ぐ。
             let mut board = self.board.clone();
-            board.sites.retain(|(site, _)| *site != dropped);
+            board.sites.retain(|site| *site != dropped);
             board.blocked = true;
             estimate(&board, after)
         } else {

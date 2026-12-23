@@ -13,7 +13,7 @@ pub(super) struct Assessment {
     pub(super) now: ReturnEstimate,
     /// 命令を実行した後に帰る場合。
     pub(super) next: ReturnEstimate,
-    /// 命令前に、占有または満載で使えない帰投先があったか。
+    /// 命令前に、占有で使えない帰投先があったか。
     pub(super) blocked: bool,
 }
 
@@ -61,7 +61,7 @@ pub(super) fn assess(
                 && p.owner == Some(board.player)
                 && p.terrain == Terrain::Airport
         }) {
-            b.sites.push((from, None));
+            b.sites.push(from);
         }
     }
     let pos = (target.x, target.y);
@@ -95,8 +95,8 @@ pub(super) fn assess(
                     free_slots: 0,
                 },
             );
-            b.blocked |= b.sites.iter().any(|s| s.0 == cell);
-            b.sites.retain(|s| s.0 != cell);
+            b.blocked |= b.sites.contains(&cell);
+            b.sites.retain(|site| *site != cell);
         }
     }
     let next = estimate(&b, after);

@@ -24,6 +24,7 @@ use super::assessment::assess;
 use super::*;
 use crate::ai::command::AiCommand;
 use crate::ai::v4::maritime::threat::ThreatMap;
+use crate::collections::HashSet;
 use crate::components::{ActionCompleted, GridPosition, PlayerId, UnitStats};
 use crate::resources::DamageChart;
 use bevy_ecs::prelude::*;
@@ -46,7 +47,7 @@ fn cleared<'a>(view: &ReturnBoard<'a>) -> ReturnBoard<'a> {
                 .is_some_and(|unit| unit.player_id == view.board.player)
         {
             open.occupied.remove(&cell);
-            open.sites.push((cell, None));
+            open.sites.push(cell);
         }
     }
     open
@@ -100,8 +101,8 @@ fn blocks_urgent_landing(world: &World, board: &PlayerBoard, lander: Flight, sit
         let mut landings = view
             .sites
             .iter()
-            .filter(|(cell, _)| moves.contains_key(cell))
-            .map(|(cell, _)| *cell);
+            .copied()
+            .filter(|cell| moves.contains_key(cell));
         landings.next() == Some(site) && landings.next().is_none()
     })
 }
@@ -146,8 +147,9 @@ pub(crate) fn hold(world: &mut World, player: PlayerId, turn: u32, entity: Entit
 ///
 /// 通常の戦術では、燃料の規則が空港へ近づくマスだけを残し、作戦の規則が目標から遠ざかる
 /// マスを外すので、空港が目標と反対側にある機体は選べる行動が無くなり、その場で燃料が尽きる。
-/// 輸送ヘリは輸送の判断が扱う。
-pub(crate) fn hold_idle(world: &mut World, player: PlayerId, turn: u32) {
+/// 輸送ヘリは輸送の判断が扱う。`acted` はこの手番に命令を出し終えた機体で、もう保留しない
+/// （命令がエンジンに取り消されても、同じ命令を繰り返さない）。
+pub(crate) fn hold_idle(world: &mut World, player: PlayerId, turn: u32, acted: &HashSet<Entity>) {
     let board = PlayerBoard::observe(world, player);
     let aircraft: Vec<Entity> = shadow::aircraft(&board).collect();
     for entity in aircraft {
@@ -157,6 +159,7 @@ pub(crate) fn hold_idle(world: &mut World, player: PlayerId, turn: u32) {
             || world
                 .get::<UnitStats>(entity)
                 .is_none_or(|stats| stats.unit_type == UnitType::TransportHelicopter)
+            || acted.contains(&entity)
             || held(world, player, turn).contains(&entity)
         {
             continue;
@@ -336,7 +339,7 @@ fn refuge(world: &World, board: &PlayerBoard, entity: Entity, refuge: Refuge) ->
     let can_stop = |cell: Cell| {
         cell == flight.pos
             || (!occupancy.contains_key(&cell)
-                && (view.sites.iter().any(|(site, _)| *site == cell) || !is_property(cell)))
+                && (view.sites.contains(&cell) || !is_property(cell)))
     };
     view.moves(flight.pos, flight.fuel)
         .into_iter()
@@ -519,7 +522,7 @@ mod tests {
     #[test]
     fn aircraft_without_orders_is_sent_home() {
         let (mut world, copter) = copter_world(4, 4);
-        hold_idle(&mut world, P, TURN);
+        hold_idle(&mut world, P, TURN, &HashSet::default());
         let (entity, command) = release(&mut world, P, TURN).unwrap();
         assert_eq!((entity, cell(&command)), (copter, (1, 0)));
     }
@@ -548,7 +551,7 @@ mod tests {
         // 空港が1つなら、余裕のある機体の着陸は後に回す。
         let verdict = review(&mut world, P, TURN, roomy, wait(1, 0));
         assert!(matches!(verdict, Review::Hold), "{verdict:?}");
-        hold_idle(&mut world, P, TURN);
+        hold_idle(&mut world, P, TURN, &HashSet::default());
         let (entity, command) = release(&mut world, P, TURN).unwrap();
         assert_eq!((entity, cell(&command)), (urgent, (1, 0)));
     }
@@ -564,6 +567,25 @@ mod tests {
         };
         assert!(goes_on(&mut world, heli));
         assert!(!goes_on(&mut world, copter), "戦闘ヘリは引き返す");
+    }
+
+    #[test]
+    fn carrier_is_not_a_place_to_return() {
+        // V4は空母へ載せる命令も発艦させる命令も出さない。空母のマスへの待機はエンジンが
+        // 取り消すので、帰投先に選ぶと行動が終わらない。
+        let mut world = naval_world(&["....~..............."]);
+        let copter = spawn(&mut world, 1, UnitType::Bcopters, 2, 0);
+        world.get_mut::<Fuel>(copter).unwrap().current = 3;
+        spawn(&mut world, 1, UnitType::Carrier, 4, 0);
+        hold_idle(&mut world, P, TURN, &HashSet::default());
+        assert!(release(&mut world, P, TURN).is_none());
+    }
+
+    #[test]
+    fn aircraft_is_held_at_most_once_per_turn() {
+        let (mut world, copter) = copter_world(4, 4);
+        hold_idle(&mut world, P, TURN, &HashSet::from_iter([copter]));
+        assert!(held(&world, P, TURN).is_empty(), "命令を出し終えた機体");
     }
 
     #[test]

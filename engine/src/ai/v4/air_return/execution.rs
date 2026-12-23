@@ -59,7 +59,7 @@ pub(super) fn landing_for_wait(
         Err(Failure::NoRouteWithinFuel | Failure::CrashAtUpdate)
     );
     let landing = plan.now.as_ref().ok()?;
-    if plan.before.spent || !loses_return || landing.turns != 1 || landing.carrier.is_some() {
+    if plan.before.spent || !loses_return || landing.turns != 1 {
         return None;
     }
     let target = GridPosition {
