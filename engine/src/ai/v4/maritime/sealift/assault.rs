@@ -115,6 +115,9 @@ impl SealiftContext {
                 );
             }
         }
+        if self.landmasses.ships_only_tanks && std::env::var_os("OPENWARS_X_SEA_SAFE").is_some() {
+            return self.plan_tank_landing(landmass, &sites, previous, turn);
+        }
         let (site, since_turn) = self.choose_landing_site(&sites, previous, turn)?;
         // 1手番に降ろせるのは停泊セルの数の輸送船まで。積荷の強い輸送船から数える。
         let mut wave: Vec<(i64, &BoardUnit)> = self
@@ -178,6 +181,262 @@ impl SealiftContext {
             since_turn: if launch { turn } else { since_turn },
             launch,
         })
+    }
+
+    /// 試作: 戦車の揚陸。上陸部隊が全部そろい、降りた戦車が次の敵手番を耐えられる浜があるまで
+    /// 沖で待つ。
+    fn plan_tank_landing(
+        &self,
+        landmass: u32,
+        sites: &[LandingSite],
+        previous: Option<&AssaultPlan>,
+        turn: u32,
+    ) -> Option<AssaultPlan> {
+        let env = |name: &str, default: u32| {
+            std::env::var(format!("OPENWARS_X_{name}"))
+                .ok()
+                .and_then(|value| value.parse().ok())
+                .unwrap_or(default)
+        };
+        let force = 2 * env("SEA_L", 2) as usize;
+        let aboard: Vec<&BoardUnit> = self
+            .transports()
+            .iter()
+            .flat_map(|transport| self.droppable_cargo(transport))
+            .collect();
+        let ashore = self
+            .own_units()
+            .filter(|unit| {
+                unit.stats.movement_type == MovementType::Tank
+                    && self.landmasses.land.at(unit.position) == Some(landmass)
+            })
+            .count();
+        let sample = *aboard.first()?;
+        let landing = aboard.len().min(force);
+        // 浜ごとの、次の敵手番に受けるダメージ（1両あたり%の合計）と、倒される戦車の数。
+        let judged: Vec<(u32, u32, Vec<Cell>, usize, &LandingSite)> = sites
+            .iter()
+            .filter(|site| site.feasible())
+            .filter_map(|site| {
+                let (berths, free) = self.berths(site, force)?;
+                let (killed, damage) = self.landing_damage(site, sample, landing);
+                Some((killed, damage, berths, free, site))
+            })
+            .collect();
+        // 前の手番の浜を続ける。倒される見込みが出たときだけ、別の浜へ変える。
+        let (killed, damage, berths, free, site) =
+            judged
+                .into_iter()
+                .min_by_key(|(killed, damage, berths, ..)| {
+                    let kept = previous.is_some_and(|previous| previous.stops == *berths);
+                    (*killed, !kept, *damage, berths.clone())
+                })?;
+        let wave: usize = self
+            .assault_wave(landmass, &berths)
+            .into_iter()
+            .filter(|transport| {
+                let reachable = self.reachable(transport);
+                berths.iter().all(|stop| reachable.contains_key(stop))
+            })
+            .map(|transport| self.droppable_cargo(transport).len())
+            .sum();
+        let complete = wave > 0 && wave + ashore >= force;
+        let safe = killed == 0
+            && site.free_drop_cells >= landing
+            && damage <= landing as u32 * env("SEA_DMG", 50);
+        let launch = complete && safe;
+        if std::env::var("OPENWARS_ASSAULT_TRACE").is_ok() {
+            eprintln!(
+                "TANKLAND p{} T{turn} stops{:?} free{} aboard{} wave{wave} ashore{ashore} killed{killed} damage{damage} launch{launch}",
+                self.player_id.0,
+                berths,
+                free,
+                aboard.len()
+            );
+        }
+        let since_turn = previous.map_or(turn, |previous| previous.since_turn);
+        Some(AssaultPlan {
+            landmass,
+            stops: berths,
+            decided_turn: turn,
+            since_turn,
+            launch,
+        })
+    }
+
+    /// 試作: 浜 `site` で `force` 両を同じ手番に降ろせる停泊セルの組と、空いている降車セルの数。
+    /// 1隻が2両を降ろすので、降車セルの重ならない停泊セルから選ぶ。
+    fn berths(&self, site: &LandingSite, force: usize) -> Option<(Vec<Cell>, usize)> {
+        let map = &self.board.map;
+        let drops = |stop: &Cell| -> HashSet<Cell> {
+            map.get_adjacent(stop.0, stop.1)
+                .into_iter()
+                .filter(|cell| {
+                    site.drop_cells.iter().any(|drop| (drop.x, drop.y) == *cell)
+                        && map.get_terrain(cell.0, cell.1).is_some_and(|terrain| {
+                            crate::systems::movement::get_valid_movement_cost(
+                                &self.board.registry,
+                                MovementType::Tank,
+                                terrain,
+                            )
+                            .is_some()
+                        })
+                })
+                .collect()
+        };
+        let mut chosen: Vec<Cell> = Vec::new();
+        let mut covered: HashSet<Cell> = HashSet::default();
+        while chosen.len() * 2 < force {
+            let next = site
+                .stops
+                .iter()
+                .copied()
+                .filter(|stop| !chosen.contains(stop) && drops(stop).len() >= 2)
+                .max_by_key(|stop| (drops(stop).difference(&covered).count(), *stop))?;
+            covered.extend(drops(&next));
+            chosen.push(next);
+        }
+        if covered.len() < force {
+            return None;
+        }
+        let free = covered
+            .iter()
+            .filter(|cell| !self.occupancy.contains_key(cell))
+            .count();
+        chosen.sort_unstable();
+        Some((chosen, free))
+    }
+
+    /// 試作: 停泊セル `stop` から戦車を降ろせるセル。
+    fn tank_drops(&self, stop: Cell) -> Vec<Cell> {
+        let map = &self.board.map;
+        let landmass = self.assault.as_ref().map(|plan| plan.landmass);
+        map.get_adjacent(stop.0, stop.1)
+            .into_iter()
+            .filter(|cell| {
+                self.landmasses.land.at(crate::components::GridPosition {
+                    x: cell.0,
+                    y: cell.1,
+                }) == landmass
+            })
+            .collect()
+    }
+
+    /// 試作: 上陸部隊が降車セルを分け合うための、停泊セルと降車セルの減点。
+    ///
+    /// 戦車は、他の停泊セルからも使える降車セルを後に残す。戦車でない積荷（占領班）は、
+    /// 降車セルが全部埋まったときに敵が隣接できるマスの最も少ないセルへ降ろす。
+    pub(super) fn landing_slot_penalty(
+        &self,
+        transport: &BoardUnit,
+        item: &super::Cargo,
+        stop: Cell,
+        cell: Cell,
+    ) -> i64 {
+        let Some(plan) = self.assault.as_ref().filter(|_| {
+            self.landmasses.ships_only_tanks && std::env::var_os("OPENWARS_X_SEA_SAFE").is_some()
+        }) else {
+            return 0;
+        };
+        let map = &self.board.map;
+        let sharing = |cell: Cell| {
+            plan.stops
+                .iter()
+                .filter(|other| map.distance(other.0, other.1, cell.0, cell.1) == 1)
+                .count() as i64
+        };
+        let mut penalty = 100 * sharing(cell);
+        if std::env::var_os("OPENWARS_X_SEA_COVER").is_none() {
+            return penalty;
+        }
+        let soft = |unit: &BoardUnit| unit.stats.movement_type != MovementType::Tank;
+        let carries_soft = |ship: &BoardUnit| self.droppable_cargo(ship).into_iter().any(soft);
+        let slots: HashSet<Cell> = plan
+            .stops
+            .iter()
+            .flat_map(|stop| self.tank_drops(*stop))
+            .collect();
+        // 降車セルが全部埋まったとき、敵が隣接できるマスの数。
+        let open_sides = |cell: Cell| {
+            map.get_adjacent(cell.0, cell.1)
+                .into_iter()
+                .filter(|next| {
+                    !slots.contains(next)
+                        && map.get_terrain(next.0, next.1).is_some_and(|terrain| {
+                            crate::systems::movement::get_valid_movement_cost(
+                                &self.board.registry,
+                                MovementType::Infantry,
+                                terrain,
+                            )
+                            .is_some()
+                        })
+                })
+                .count()
+        };
+        // 占領班の停泊セルと降車セル。他の停泊セルに2体分の降車セルが残る組から選ぶ。
+        let sheltered = plan
+            .stops
+            .iter()
+            .flat_map(|stop| {
+                self.tank_drops(*stop)
+                    .into_iter()
+                    .map(move |cell| (*stop, cell))
+            })
+            .filter(|(stop, cell)| {
+                plan.stops.iter().all(|other| {
+                    let left = self
+                        .tank_drops(*other)
+                        .into_iter()
+                        .filter(|drop| drop != cell)
+                        .count();
+                    left >= if other == stop { 1 } else { 2 }
+                })
+            })
+            .min_by_key(|(stop, cell)| (open_sides(*cell), *cell, *stop));
+        if let Some((soft_stop, soft_cell)) = sheltered
+            && self.transports().into_iter().any(carries_soft)
+        {
+            if carries_soft(transport) != (stop == soft_stop) {
+                penalty += 1_000;
+            }
+            let item_is_soft = item.stats.movement_type != MovementType::Tank;
+            if item_is_soft != (cell == soft_cell) {
+                penalty += 500;
+            }
+        }
+        penalty
+    }
+
+    /// 試作: 浜へ `count` 両降ろしたとき、次の敵手番に倒される数と、受けるダメージの合計（HP）。
+    /// 敵は1両へ [`ATTACKERS_PER_LANDED_UNIT`] 体まで集中し、ダメージの大きい部隊から割り当てる。
+    fn landing_damage(&self, site: &LandingSite, tank: &BoardUnit, count: usize) -> (u32, u32) {
+        let mut blows: Vec<u32> = site
+            .defenders
+            .iter()
+            .filter_map(|entity| self.board.units.iter().find(|unit| unit.entity == *entity))
+            .map(|defender| {
+                get_expected_damage(
+                    &defender.stats,
+                    defender.health.unwrap_or(100),
+                    defender
+                        .ammo
+                        .unwrap_or((defender.stats.max_ammo1, defender.stats.max_ammo2)),
+                    &tank.stats,
+                    0,
+                    defender.stats.min_range.max(1),
+                    &self.board.registry,
+                    &self.chart,
+                    false,
+                )
+            })
+            .collect();
+        blows.sort_unstable_by(|a, b| b.cmp(a));
+        blows.truncate(count * ATTACKERS_PER_LANDED_UNIT);
+        let killed = blows
+            .chunks(ATTACKERS_PER_LANDED_UNIT)
+            .filter(|chunk| chunk.iter().sum::<u32>() >= 100)
+            .count() as u32;
+        (killed, blows.iter().sum())
     }
 
     /// 輸送船が今手番に降ろせる積荷の部隊。
@@ -410,6 +669,29 @@ impl SealiftContext {
         }
         // 次の手番に浜へ届く、浜そのものではない海上のセル。
         let movement = transport.stats.max_movement.max(1);
+        // 試作: どの停泊セルへも次の手番に届く海域で待つ（全隻が別々の停泊セルへ着ける）。
+        if self.landmasses.ships_only_tanks && std::env::var_os("OPENWARS_X_SEA_SAFE").is_some() {
+            let fields: Vec<_> = stops
+                .iter()
+                .map(|stop| sea_distances(&self.board, [*stop]))
+                .collect();
+            let common: HashSet<Cell> = fields
+                .first()
+                .into_iter()
+                .flat_map(|field| field.keys().copied())
+                .filter(|cell| {
+                    !stops.contains(cell)
+                        && fields.iter().all(|field| {
+                            field
+                                .get(cell)
+                                .is_some_and(|distance| *distance <= movement)
+                        })
+                })
+                .collect();
+            if !common.is_empty() {
+                return Some(common);
+            }
+        }
         let staging: HashSet<Cell> = sea_distances(&self.board, stops.iter().copied())
             .into_iter()
             .filter(|(_, distance)| (1..=movement).contains(distance))

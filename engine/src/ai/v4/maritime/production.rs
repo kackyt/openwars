@@ -154,7 +154,14 @@ pub(crate) fn rejects_ground_purchase(
         // 戦艦は港でしか補給できない。揚陸作戦の火力が足りている、または港の数で回せる
         // 補給を超える戦艦は撃てないので見送る（[`super::force_balance`]）。
         let theater = MaritimeTheater::observe(&board, player_id);
-        let landing = LandingForceBalance::observe(world, &board, &landmasses, player_id);
+        let landing = LandingForceBalance::observe(world, &board, &landmasses, player_id)
+            .filter(|_| landmasses.foot_pass.is_none());
+        if x_env("SEA", 0) > 0
+            && landmasses.foot_pass.is_some()
+            && landing_force_shortage(&board, player_id, theater.own_battleships).is_some()
+        {
+            return true;
+        }
         // 隘路の支援では、需給と回せる隻数の上限を同じ見積もりで決める。
         if landing.is_none()
             && let Some(balance) = foot_pass_balance(world, &board, &landmasses, player_id)
@@ -171,6 +178,32 @@ pub(crate) fn rejects_ground_purchase(
         // 制海権を失っている間は、港の沖の敵の戦艦に沈められるので買わない。
         return MaritimeTheater::observe(&board, player_id).sea_contested()
             || SealiftStatus::observe(&board, &landmasses, player_id).landers >= MAX_LANDERS;
+    }
+    // 試作: 上陸部隊をそろえる間は、隘路で戦える数を超えて歩兵・装甲車を買わない。
+    if x_env("SEA", 0) > 0
+        && x_env("SEA_HOLD", 0) > 0
+        && let Some(front) = &landmasses.foot_pass
+        && landing_force_shortage(
+            &board,
+            player_id,
+            MaritimeTheater::observe(&board, player_id).own_battleships,
+        )
+        .is_some()
+    {
+        let crossing = board
+            .units
+            .iter()
+            .filter(|unit| {
+                unit.owner == player_id
+                    && matches!(
+                        unit.stats.movement_type,
+                        MovementType::Infantry | MovementType::ArmoredCar
+                    )
+            })
+            .count();
+        if crossing >= front.land_force_quota() * x_env("SEA_HOLD", 1) as usize {
+            return true;
+        }
     }
     let site = GridPosition {
         x: command.target_x,
@@ -221,6 +254,100 @@ pub(crate) fn rejects_ground_purchase(
     } else {
         status.stranded_others >= status.heavy_slots.max(MIN_STRANDED_BACKLOG / 2)
     }
+}
+
+fn x_env(name: &str, default: u32) -> u32 {
+    std::env::var(format!("OPENWARS_X_{name}"))
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(default)
+}
+
+/// 試作: 上陸部隊（輸送船 L 隻と、その積載枠を満たす戦車）で次に足りないもの。
+fn landing_force_shortage(
+    board: &PlayerBoard,
+    player_id: PlayerId,
+    battleships: u32,
+) -> Option<UnitType> {
+    if battleships < x_env("SEA_BS", 3) {
+        return None;
+    }
+    let tank = if x_env("SEA_HV", 0) > 0 {
+        UnitType::TankZ
+    } else {
+        UnitType::MdTank
+    };
+    let count = |unit_type: UnitType| {
+        board
+            .units
+            .iter()
+            .filter(|unit| unit.owner == player_id && unit.stats.unit_type == unit_type)
+            .count() as u32
+    };
+    let (tanks, landers) = (count(tank), count(UnitType::Lander));
+    let want = x_env("SEA_L", 2);
+    let party = u32::from(std::env::var_os("OPENWARS_X_SEA_PARTY").is_some());
+    if tanks < 2 * want - party && tanks < 2 * (landers + 1) {
+        Some(tank)
+    } else if landers < want {
+        Some(UnitType::Lander)
+    } else if party > 0 && count(UnitType::Recon) == 0 {
+        Some(UnitType::Recon)
+    } else {
+        None
+    }
+}
+
+/// 試作: 通常の生産より先に、上陸部隊の戦車・輸送船を買う。
+pub(crate) fn decide_landing_force_purchase(
+    world: &mut World,
+    player_id: PlayerId,
+    produced_sites: &HashSet<(usize, usize)>,
+) -> Option<ProduceUnitCommand> {
+    if x_env("SEA", 0) == 0 {
+        return None;
+    }
+    let board = PlayerBoard::observe(world, player_id);
+    super::front::NarrowFront::observe_foot_pass(&board, player_id)?;
+    let theater = MaritimeTheater::observe(&board, player_id);
+    let unit_type = landing_force_shortage(&board, player_id, theater.own_battleships)?;
+    let funds = world
+        .get_resource::<Players>()?
+        .0
+        .iter()
+        .find(|player| player.id == player_id)?
+        .funds;
+    let cost = world
+        .get_resource::<UnitRegistry>()?
+        .get_stats(unit_type)?
+        .cost;
+    if funds < cost {
+        return None;
+    }
+    let master = world.get_resource::<MasterDataRegistry>()?.clone();
+    let mut sites: Vec<GridPosition> = board
+        .properties
+        .iter()
+        .filter(|property| {
+            property.owner == Some(player_id)
+                && matches!(
+                    property.terrain,
+                    Terrain::Factory | Terrain::Capital | Terrain::Port
+                )
+        })
+        .map(|property| property.position)
+        .collect();
+    sites.sort_by_key(|site| (site.y, site.x));
+    let site = sites.into_iter().find(|site| {
+        !produced_sites.contains(&(site.x, site.y))
+            && can_produce_at(world, player_id, site.x, site.y, unit_type, &master).is_ok()
+    })?;
+    Some(ProduceUnitCommand {
+        player_id,
+        target_x: site.x,
+        target_y: site.y,
+        unit_type,
+    })
 }
 
 /// 歩兵と装甲車だけが渡れる隘路を戦艦で支援する需給。その隘路が無い盤面ではNone。
@@ -281,6 +408,7 @@ pub(crate) fn decide_supplementary_production(
     let theater = MaritimeTheater::observe(&board, player_id);
 
     let mut wishes = Vec::new();
+    let x_sea = x_env("SEA", 0) > 0 && landmasses.foot_pass.is_some();
     // 戦艦が役立つ盤面で資金が大きく余っている場合は、余剰に応じて上限を引き上げる。
     // 使い道の無い資金は戦局に寄与しないため、射程へ捉えられる敵がいる限り艦隊へ回す。
     let surplus_per_battleship = SURPLUS_PER_EXTRA_BATTLESHIP
@@ -298,7 +426,8 @@ pub(crate) fn decide_supplementary_production(
     let carrier_cap = (status.heavy_slots * CARRIER_SLOT_PERCENT / 100).max(1);
     // 揚陸作戦があれば、戦艦と戦車の要否を作戦の火力・地上戦力の需給から決める
     // （[`super::force_balance`]）。無ければ従来どおり盤面の艦船数と余剰資金で決める。
-    let balance = LandingForceBalance::observe(world, &board, &landmasses, player_id);
+    let balance =
+        LandingForceBalance::observe(world, &board, &landmasses, player_id).filter(|_| !x_sea);
     // 制海権を失っている間は、揚陸作戦の需給に関わらず敵の戦艦に並ぶまで補う。
     let battleship_wanted = theater.battleship_cap() > 0
         && ((theater.sea_contested() && theater.own_battleships < supply_cap)
@@ -309,6 +438,8 @@ pub(crate) fn decide_supplementary_production(
                 Some(balance) => balance.battleship_needed(),
                 None => theater.own_battleships < battleship_cap,
             });
+    let battleship_wanted = battleship_wanted
+        && !(x_sea && landing_force_shortage(&board, player_id, theater.own_battleships).is_some());
     if battleship_wanted {
         wishes.push(UnitType::Battleship);
     }

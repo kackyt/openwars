@@ -31,7 +31,9 @@ pub(crate) mod test_support;
 
 pub(crate) use carrier::decide_carrier_drop;
 pub(crate) use naval_combat::decide_naval_action;
-pub(crate) use production::{decide_supplementary_production, rejects_ground_purchase};
+pub(crate) use production::{
+    decide_landing_force_purchase, decide_supplementary_production, rejects_ground_purchase,
+};
 pub(crate) use sealift::{decide_port_relief, decide_sealift_action};
 
 /// 自軍と敵の首都が、歩兵と装甲車だけが渡れる隘路で結ばれている盤面か

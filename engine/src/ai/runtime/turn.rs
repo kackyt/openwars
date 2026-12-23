@@ -824,6 +824,17 @@ fn issue_production_or_end_turn(world: &mut World, step: &TurnStep) -> Option<St
         return issue_production_command(world, command);
     }
 
+    if step.is_v4
+        && let Some(command) = crate::ai::v4::maritime::decide_landing_force_purchase(
+            world,
+            step.player_id,
+            &produced_sites,
+        )
+        && !failed_last_time(&format!("{:?}", command))
+    {
+        world.insert_resource(queue);
+        return issue_production_command(world, command);
+    }
     let mut planned =
         super::super::production::decide_production(world, step.player_id).into_iter();
     while let Some(command) = planned.next() {

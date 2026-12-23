@@ -167,7 +167,12 @@ pub(crate) fn decide_port_relief(
     // 敵が艦船を出している）に限る。陸続きの盤面では、手番の初めに退かせると攻撃の機会を
     // 奪うだけになる。
     let theater = super::theater::MaritimeTheater::observe(&context.board, player_id);
-    if !theater.capitals_separated_by_sea && !theater.narrow_front && theater.enemy_ships == 0 {
+    let x_sea = theater.foot_pass && std::env::var_os("OPENWARS_X_SEA").is_some();
+    if !x_sea
+        && !theater.capitals_separated_by_sea
+        && !theater.narrow_front
+        && theater.enemy_ships == 0
+    {
         return None;
     }
     let unit = context
@@ -365,7 +370,7 @@ struct SealiftContext {
 impl SealiftContext {
     fn observe(world: &mut World, player_id: PlayerId, skip: &HashSet<Entity>) -> Self {
         let board = PlayerBoard::observe(world, player_id);
-        let landmasses = Landmasses::observe(&board, player_id);
+        let landmasses = Landmasses::observe_for_sealift(&board, player_id);
         let chart = world
             .get_resource::<DamageChart>()
             .cloned()
@@ -750,6 +755,17 @@ impl SealiftContext {
                     },
                 ));
             }
+            // 試作: 出撃前で枠が空いていて、まだ乗っていない戦車が残るなら、迎えに戻る。
+            if loaded > 0
+                && has_room
+                && self.landmasses.ships_only_tanks
+                && std::env::var_os("OPENWARS_X_SEA_SAFE").is_some()
+                && !self.assault.as_ref().is_some_and(|plan| plan.launch)
+                && !stranded.is_empty()
+                && let Some(command) = self.go_to_pickup(transport, &stranded, &threat)
+            {
+                return Some((transport.entity, command));
+            }
             if loaded > 0 {
                 if let Some(command) = self.sail_to_destination(transport, &threat) {
                     return Some((transport.entity, command));
@@ -992,7 +1008,8 @@ impl SealiftContext {
                     else {
                         continue;
                     };
-                    let approach = self.drop_cell_approach(item, landmass, cell);
+                    let mut approach = self.drop_cell_approach(item, landmass, cell);
+                    approach += self.landing_slot_penalty(transport, item, stop, cell);
                     // 護衛の無い占領役は、降車セルの近くの敵に先に倒される。
                     let danger = if item.stats.can_capture {
                         self.enemies_near(cell, DROP_DANGER_RADIUS)

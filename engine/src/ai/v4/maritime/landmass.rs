@@ -84,6 +84,9 @@ pub(crate) struct Landmasses {
     pub(crate) land_force: HashSet<Entity>,
     /// 陸路の部隊の割当数に対する不足。
     pub(crate) land_force_shortfall: usize,
+    pub(crate) ships_only_tanks: bool,
+    /// 試作: 戦車と一緒に船で運ぶ占領班（装甲車1両と、それに乗る歩兵1体）。
+    pub(crate) landing_party: HashSet<Entity>,
 }
 
 /// 地上を移動する部隊か（航空・艦船を除く）。
@@ -243,7 +246,86 @@ fn assign_land_force(
 impl Landmasses {
     /// 盤面から陸塊ごとの事実を集める。
     pub(crate) fn observe(board: &PlayerBoard, player_id: PlayerId) -> Self {
-        let land = label_landmasses(board);
+        Self::observe_on(board, player_id, label_landmasses(board))
+    }
+
+    /// 試作: 戦車だけを船で運ぶ。渡れる歩兵・装甲車は取り残された扱いにしない。
+    pub(crate) fn observe_for_sealift(board: &PlayerBoard, player_id: PlayerId) -> Self {
+        let foot = NarrowFront::observe_foot_pass(board, player_id);
+        if std::env::var_os("OPENWARS_X_SEA").is_none() || foot.is_none() {
+            return Self::observe(board, player_id);
+        }
+        let mut own = Self::observe_on(
+            board,
+            player_id,
+            Components::label(board, MovementType::Tank),
+        );
+        own.front = None;
+        own.ships_only_tanks = true;
+        if std::env::var_os("OPENWARS_X_SEA_PARTY").is_some() {
+            own.landing_party = own.choose_landing_party(board, player_id);
+        }
+        own
+    }
+
+    /// 試作: 占領班を選ぶ。輸送船に最も近い本拠の装甲車と、その装甲車に最も近い歩兵。
+    /// 装甲車がもう船に乗っていれば選ばない。
+    fn choose_landing_party(&self, board: &PlayerBoard, player_id: PlayerId) -> HashSet<Entity> {
+        let own = || board.units.iter().filter(|unit| unit.owner == player_id);
+        let ground_carrier = |unit: &BoardUnit| {
+            unit.stats.max_cargo > 0 && is_ground(unit) && unit.stats.cost > 4000
+        };
+        let landers: Vec<GridPosition> = own()
+            .filter(|unit| unit.stats.unit_type == crate::resources::UnitType::Lander)
+            .map(|unit| unit.position)
+            .collect();
+        let mut party = HashSet::default();
+        if landers.is_empty() || own().any(|unit| ground_carrier(unit) && !unit.is_deployed()) {
+            return party;
+        }
+        let home = |unit: &BoardUnit| {
+            unit.is_deployed()
+                && self
+                    .at(unit.position)
+                    .is_some_and(|(_, info)| info.own_capital)
+        };
+        let distance = |a: GridPosition, b: GridPosition| board.map.distance(a.x, a.y, b.x, b.y);
+        let Some(carrier) = own()
+            .filter(|unit| ground_carrier(unit) && home(unit))
+            .min_by_key(|unit| {
+                let near = landers
+                    .iter()
+                    .map(|ship| distance(unit.position, *ship))
+                    .min();
+                (
+                    unit.cargo.is_none_or(|cargo| cargo.loaded == 0),
+                    near,
+                    unit.entity,
+                )
+            })
+        else {
+            return party;
+        };
+        party.insert(carrier.entity);
+        if carrier.cargo.is_some_and(|cargo| cargo.loaded == 0)
+            && let Some(rider) = own()
+                .filter(|unit| {
+                    home(unit)
+                        && unit.stats.can_capture
+                        && unit.health.unwrap_or(100) >= 80
+                        && carrier
+                            .stats
+                            .loadable_unit_types
+                            .contains(&unit.stats.unit_type)
+                })
+                .min_by_key(|unit| (distance(unit.position, carrier.position), unit.entity))
+        {
+            party.insert(rider.entity);
+        }
+        party
+    }
+
+    fn observe_on(board: &PlayerBoard, player_id: PlayerId, land: Components) -> Self {
         let mut info: HashMap<u32, LandmassInfo> = HashMap::default();
         for property in &board.properties {
             let Some(landmass) = land.at(property.position) else {
@@ -303,6 +385,8 @@ impl Landmasses {
             foot_pass: NarrowFront::observe_foot_pass(board, player_id),
             land_force,
             land_force_shortfall,
+            ships_only_tanks: false,
+            landing_party: HashSet::default(),
         }
     }
 
@@ -318,6 +402,14 @@ impl Landmasses {
     /// 取り残されている。隘路を押し進む陸路の部隊は取り残されていない。
     pub(crate) fn is_stranded(&self, unit: &BoardUnit) -> bool {
         if !is_ground(unit) || !unit.is_deployed() || self.land_force.contains(&unit.entity) {
+            return false;
+        }
+        if self.ships_only_tanks
+            && !self.landing_party.contains(&unit.entity)
+            && !(unit.stats.movement_type == MovementType::Tank
+                && unit.stats.min_range <= 1
+                && unit.stats.max_range == 1)
+        {
             return false;
         }
         let Some((_, info)) = self.at(unit.position) else {
