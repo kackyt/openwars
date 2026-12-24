@@ -9,12 +9,13 @@
 //! - 盾（[`Role::Shield`]）: 渡ってくる敵を受け止め、敵の攻撃を引き受ける占領役。渡ってこられる
 //!   敵と同じ数を保つ。最も安い占領役なので、高い部隊が撃たれるのを防げる。
 //! - 火力（[`Role::Fire`]）: 手前や海から対岸の敵を減らす間接射撃の部隊。上の2つを満たした残りの
-//!   資金をすべて使う。1か所から届く敵に与えられる損害を、費用あたりで比べて選ぶ。買えなければ、
-//!   安い部隊で使い切らずに貯める。
+//!   資金をすべて使う。陸の火力と海の火力を、それぞれ最も遠くから撃てる兵種で担い、撃たれにくく
+//!   場所を取り合わない海を優先して、港が使えない手番だけ陸を買う。買えなければ、安い部隊で使い
+//!   切らずに貯める。空いた置き場から撃てる的が残らない火力は、買っても撃てないので買わない。
 //!
 //! どの数も盤面とマスターデータから求め、割合や上限の定数を持たない。
 //!
-//! 今は判断を記録するだけで、購入には使わない（[`shadow`]）。
+//! 中立拠点を取り終えた後の購入は、通常の生産の代わりにこの判断で決める（[`next_purchase`]）。
 
 use super::front::NarrowFront;
 use super::landmass::{AdvanceRoutes, is_ground};
@@ -24,10 +25,13 @@ use crate::ai::context::board::{BoardProperty, BoardUnit, PlayerBoard};
 use crate::ai::v4::artillery_ferry::{is_artillery_carrier, is_ferried_gun};
 use crate::collections::{HashMap, HashSet};
 use crate::components::{GridPosition, PlayerId, UnitStats};
+use crate::events::ProduceUnitCommand;
+use crate::resources::master_data::MasterDataRegistry;
 use crate::resources::{
     DamageChart, MatchState, MovementType, Players, Terrain, UnitRegistry, UnitType,
 };
 use bevy_ecs::prelude::*;
+use std::cmp::Reverse;
 
 /// 盤面のセル座標。
 type Cell = (usize, usize);
@@ -64,15 +68,9 @@ pub(crate) struct FireOption {
     pub(crate) unit_type: UnitType,
     /// 購入に要る資金。運ぶ部隊が要る砲台は、その分も含む。
     pub(crate) price: u32,
-    /// 最も良い空きセルから届く敵に与えられる損害（生産費×HP）の合計。
-    pub(crate) reach_value: u64,
-}
-
-impl FireOption {
-    /// 費用あたりの価値が `other` より大きいか。
-    fn outperforms(&self, other: &Self) -> bool {
-        self.reach_value * u64::from(other.price) > other.reach_value * u64::from(self.price)
-    }
+    /// 今ある同じ兵種が1発ずつ撃った後に、買い足した1体が最も良い空きセルから1発で与えられる損害
+    /// （生産費×HP）。0 なら、買い足しても撃てる的が無い。
+    pub(crate) extra_shot: u64,
 }
 
 /// 次の1体の判断。
@@ -90,10 +88,14 @@ pub(crate) enum Decision {
 pub(crate) struct RoleBalance {
     pub(crate) blockade: Headcount,
     pub(crate) shield: Headcount,
-    /// 費用あたりの価値が高い順の、火力の候補。
-    pub(crate) fire: Vec<FireOption>,
+    /// 運ばれる砲台の数に対する、運ぶ部隊の数。
+    pub(crate) carriers: Headcount,
+    /// 陸の火力と海の火力。
+    pub(crate) land_fire: Option<FireOption>,
+    pub(crate) sea_fire: Option<FireOption>,
     blockader: Option<(UnitType, u32)>,
     shield_unit: Option<(UnitType, u32)>,
+    carrier: Option<(UnitType, u32)>,
 }
 
 impl RoleBalance {
@@ -103,7 +105,8 @@ impl RoleBalance {
         let front = NarrowFront::observe_foot_pass(&board, player_id)?;
         let registry = world.get_resource::<UnitRegistry>()?;
         let chart = world.get_resource::<DamageChart>()?;
-        Observer::new(&board, &front, registry, chart, player_id).map(|observer| observer.balance())
+        let observer = Observer::new(&board, &front, registry, chart, player_id)?;
+        Some(observer.balance())
     }
 
     /// 資金 `funds` で次に買う1体。`buildable` は、今その兵種を作れる空き拠点があるか。
@@ -116,14 +119,19 @@ impl RoleBalance {
         if self.shield.is_shorter_than(self.blockade) {
             roles.reverse();
         }
+        // 砲台は運ばないと撃てる所へ着かないので、次の火力より先に運ぶ部隊をそろえる。
         let headcount = roles
             .into_iter()
+            .chain([(Role::Fire, self.carriers, self.carrier)])
             .filter(|(_, count, _)| count.is_short())
             .filter_map(|(role, _, unit)| unit.map(|(unit_type, price)| (role, unit_type, price)));
-        let fire = self
-            .fire
-            .iter()
-            .filter(|option| option.reach_value > 0)
+        // 海の火力を優先し、港が使えない手番だけ陸の火力を買う。
+        let fires = [self.sea_fire, self.land_fire]
+            .into_iter()
+            .flatten()
+            .filter(|option| option.extra_shot > 0);
+        let fire = fires
+            .clone()
             .map(|option| (Role::Fire, option.unit_type, option.price));
         for (role, unit_type, price) in headcount.chain(fire) {
             if !buildable(unit_type) {
@@ -135,16 +143,23 @@ impl RoleBalance {
                 Decision::Save(role, unit_type)
             };
         }
-        Decision::Nothing
+        // 最も欲しい火力の生産拠点が塞がっているだけなら、空くまで貯める。
+        fires.clone().next().map_or(Decision::Nothing, |option| {
+            Decision::Save(Role::Fire, option.unit_type)
+        })
     }
 
-    /// 1体買った後の需給。
-    fn after(&self, role: Role) -> Self {
+    /// `unit_type` を買った後の需給。
+    fn after(&self, role: Role, unit_type: UnitType) -> Self {
         let mut next = self.clone();
         match role {
             Role::Blockade => next.blockade.have += 1,
             Role::Shield => next.shield.have += 1,
-            Role::Fire => {}
+            Role::Fire => {
+                let is = |unit: Option<UnitType>| unit == Some(unit_type);
+                next.carriers.have += usize::from(is(self.carrier.map(|(carrier, _)| carrier)));
+                next.carriers.need += usize::from(is(self.land_fire.map(|gun| gun.unit_type)));
+            }
         }
         next
     }
@@ -205,15 +220,15 @@ impl<'a> Observer<'a> {
                 .filter(|unit| unit.owner == self.player_id && role(self, &unit.stats))
                 .count()
         };
-        let mut fire: Vec<FireOption> = self
-            .candidates(Self::is_fire)
-            .into_iter()
-            .map(|stats| self.fire_option(stats))
-            .collect();
-        fire.sort_by(|a, b| {
-            let by_value = b.outperforms(a).cmp(&a.outperforms(b));
-            by_value.then(a.price.cmp(&b.price))
-        });
+        // 対岸を手前から撃つので、陸と海のそれぞれで、最も遠くから撃てる兵種（同じなら安い兵種）が
+        // 担う。射程の短い自走砲は、撃つために敵の射程へ入ることになる。
+        let fire = |naval: bool| {
+            self.candidates(Self::is_fire)
+                .into_iter()
+                .filter(|stats| (stats.movement_type == MovementType::Ship) == naval)
+                .min_by_key(|stats| (Reverse(stats.max_range), stats.cost))
+                .map(|stats| self.fire_option(stats))
+        };
         let cheapest = |role: fn(&Self, &UnitStats) -> bool| {
             self.candidates(role)
                 .first()
@@ -228,9 +243,15 @@ impl<'a> Observer<'a> {
                 need: self.enemies_able_to_cross(),
                 have: count(Self::is_shield),
             },
-            fire,
+            carriers: Headcount {
+                need: count(|_, stats| is_ferried_gun(stats)),
+                have: count(|_, stats| is_artillery_carrier(stats)),
+            },
+            land_fire: fire(false),
+            sea_fire: fire(true),
             blockader: cheapest(Self::is_blockader),
             shield_unit: cheapest(Self::is_shield),
+            carrier: cheapest(|_, stats| is_artillery_carrier(stats)),
         }
     }
 
@@ -264,9 +285,14 @@ impl<'a> Observer<'a> {
         self.crosses(stats) && stats.can_capture
     }
 
-    /// 手前や海から撃てる、間接射撃の部隊か。
+    /// 手前や海から地上の敵を撃てる、間接射撃の部隊か（対空専用の部隊は除く）。
     fn is_fire(&self, stats: &UnitStats) -> bool {
-        stats.min_range > 1 && stats.movement_type != MovementType::Air
+        stats.min_range > 1
+            && stats.movement_type != MovementType::Air
+            && self.registry.0.values().any(|target| {
+                !matches!(target.movement_type, MovementType::Air | MovementType::Ship)
+                    && self.damage(stats, target.unit_type) > 0
+            })
     }
 
     /// 居座って塞げる、敵の生産拠点の数。
@@ -295,55 +321,85 @@ impl<'a> Observer<'a> {
             .filter(|unit| unit.owner != self.player_id && unit.is_deployed())
     }
 
-    /// 1体買い足したときの、費用と、届く敵に与えられる損害。
+    /// 1体買い足したときの、費用と、撃てる的。
     fn fire_option(&self, stats: &UnitStats) -> FireOption {
-        let reach_value = self
-            .firing_cells(stats)
-            .into_iter()
-            .map(|cell| self.reach_value(stats, cell))
-            .max()
-            .unwrap_or(0);
+        let own = self
+            .board
+            .units
+            .iter()
+            .filter(|unit| unit.owner == self.player_id && unit.stats.unit_type == stats.unit_type)
+            .count();
         FireOption {
             unit_type: stats.unit_type,
             price: stats.cost + self.carrier_price(stats),
-            reach_value,
+            extra_shot: self.extra_shot(stats, own),
         }
     }
 
-    /// `cell` から射程に入る敵に与えられる損害（生産費×HP）の合計。
-    fn reach_value(&self, stats: &UnitStats, cell: Cell) -> u64 {
-        self.enemies()
-            .filter(|enemy| {
-                let distance =
-                    self.board
-                        .map
-                        .distance(cell.0, cell.1, enemy.position.x, enemy.position.y);
-                (stats.min_range..=stats.max_range).contains(&distance)
-            })
-            .map(|enemy| {
-                let target = enemy.stats.unit_type;
-                let damage = self
-                    .chart
-                    .get_base_damage(stats.unit_type, target)
-                    .max(
-                        self.chart
-                            .get_base_damage_secondary(stats.unit_type, target),
-                    )
-                    .unwrap_or(0)
-                    .min(enemy.health.unwrap_or(100));
-                u64::from(enemy.stats.cost) * u64::from(damage) / 100
-            })
-            .sum()
+    /// `guns` 体が1発ずつ、損害の大きい的から撃った後に、もう1体が1発で与えられる損害。
+    /// 1つのセルからは1体しか撃てない。
+    fn extra_shot(&self, stats: &UnitStats, guns: usize) -> u64 {
+        let mut cells = self.firing_cells(stats);
+        let mut targets: Vec<(&BoardUnit, u32)> = self
+            .enemies()
+            .map(|enemy| (enemy, enemy.health.unwrap_or(100)))
+            .collect();
+        for shot in 0..=guns {
+            let best = cells
+                .iter()
+                .enumerate()
+                .flat_map(|(cell_index, &cell)| {
+                    targets
+                        .iter()
+                        .enumerate()
+                        .map(move |(index, &(enemy, hp))| (cell_index, cell, index, enemy, hp))
+                })
+                .filter(|(_, cell, _, enemy, _)| {
+                    let to = enemy.position;
+                    let distance = self.board.map.distance(cell.0, cell.1, to.x, to.y);
+                    (stats.min_range..=stats.max_range).contains(&distance)
+                })
+                .map(|(cell_index, cell, index, enemy, hp)| {
+                    let damage = self.damage(stats, enemy.stats.unit_type).min(hp);
+                    let value = u64::from(enemy.stats.cost) * u64::from(damage) / 100;
+                    (value, Reverse((cell, index)), cell_index, damage)
+                })
+                .max_by_key(|&(value, order, ..)| (value, order));
+            let Some((value, Reverse((_, index)), cell_index, damage)) = best else {
+                return 0;
+            };
+            if shot == guns || value == 0 {
+                return value;
+            }
+            cells.swap_remove(cell_index);
+            targets[index].1 -= damage;
+        }
+        0
     }
 
-    /// `stats` の部隊が据わって撃てる空きセル。艦船は自軍の港から出られる海、地上部隊は隘路の
-    /// 手前の陸地のうち、生産を塞がない所。
+    /// 1発の基礎ダメージ（撃てない相手には 0）。
+    fn damage(&self, stats: &UnitStats, target: UnitType) -> u32 {
+        self.chart
+            .get_base_damage(stats.unit_type, target)
+            .max(
+                self.chart
+                    .get_base_damage_secondary(stats.unit_type, target),
+            )
+            .unwrap_or(0)
+    }
+
+    /// `stats` の部隊が据わって撃てるセル（空きと、同じ兵種の自軍が居る所）。艦船は自軍の港から
+    /// 出られる海、地上部隊は隘路の手前の陸地のうち、生産を塞がない所。
     fn firing_cells(&self, stats: &UnitStats) -> Vec<Cell> {
         let occupied: HashSet<Cell> = self
             .board
             .units
             .iter()
-            .filter(|unit| unit.is_deployed())
+            .filter(|unit| {
+                let same_gun =
+                    unit.owner == self.player_id && unit.stats.unit_type == stats.unit_type;
+                unit.is_deployed() && !same_gun
+            })
             .map(|unit| (unit.position.x, unit.position.y))
             .collect();
         let own_sites: HashSet<Cell> = self
@@ -472,18 +528,15 @@ pub(crate) fn shadow(world: &mut World, player_id: PlayerId) {
     let Some(balance) = RoleBalance::observe(world, player_id) else {
         return;
     };
-    let Some(funds) = world.get_resource::<Players>().and_then(|players| {
-        players
-            .0
-            .iter()
-            .find(|player| player.id == player_id)
-            .map(|player| player.funds)
-    }) else {
+    let Some(funds) = funds_of(world, player_id) else {
         return;
     };
-    let sites = free_production_sites(world, player_id);
-    let (bought, last) = plan_turn(world, &balance, funds, sites);
     let board = PlayerBoard::observe(world, player_id);
+    let sites = free_production_sites(&board, player_id)
+        .into_iter()
+        .map(|(_, terrain)| terrain)
+        .collect();
+    let (bought, last) = plan_turn(world, &balance, funds, sites);
     eprintln!(
         "FOOTPASS {}",
         serde_json::json!({
@@ -492,9 +545,12 @@ pub(crate) fn shadow(world: &mut World, player_id: PlayerId) {
             "funds": funds,
             "blockade": [balance.blockade.have, balance.blockade.need],
             "shield": [balance.shield.have, balance.shield.need],
-            "fire": balance.fire.iter().map(|option| serde_json::json!([
-                option.unit_type.as_str(), option.price, option.reach_value,
-            ])).collect::<Vec<_>>(),
+            "carriers": [balance.carriers.have, balance.carriers.need],
+            "fire": balance.land_fire.iter().chain(&balance.sea_fire).map(|option| {
+                serde_json::json!([
+                    option.unit_type.as_str(), option.price, option.extra_shot,
+                ])
+            }).collect::<Vec<_>>(),
             "buy": bought.iter().map(|(role, unit_type)| serde_json::json!([
                 format!("{role:?}"), unit_type.as_str(),
             ])).collect::<Vec<_>>(),
@@ -526,13 +582,74 @@ pub(crate) fn shadow(world: &mut World, player_id: PlayerId) {
     );
 }
 
+fn funds_of(world: &World, player_id: PlayerId) -> Option<u32> {
+    let players = &world.get_resource::<Players>()?.0;
+    players
+        .iter()
+        .find(|player| player.id == player_id)
+        .map(|player| player.funds)
+}
+
+/// 隘路の盤面での、次の生産の指示。
+pub(crate) enum Purchase {
+    Buy(ProduceUnitCommand),
+    /// この手番はもう買わない（通常の生産もしない）。
+    Finished,
+}
+
+/// 役割の不足から、次に出す生産の指示を決める。隘路の盤面でないか、中立拠点を取り合う序盤なら
+/// None（通常の生産に任せる）。`produced` は、この手番にもう生産した拠点。
+pub(crate) fn next_purchase(
+    world: &mut World,
+    player_id: PlayerId,
+    produced: &HashSet<Cell>,
+) -> Option<Purchase> {
+    let board = PlayerBoard::observe(world, player_id);
+    if !opening_is_over(&board) {
+        return None;
+    }
+    let balance = RoleBalance::observe(world, player_id)?;
+    let funds = funds_of(world, player_id)?;
+    let enemy_capital = board
+        .properties
+        .iter()
+        .find(|property| property.terrain == Terrain::Capital && property.owner != Some(player_id))?
+        .position;
+    let distance = |site: &GridPosition| {
+        board
+            .map
+            .distance(site.x, site.y, enemy_capital.x, enemy_capital.y)
+    };
+    let mut sites = free_production_sites(&board, player_id);
+    sites.retain(|(site, _)| !produced.contains(&(site.x, site.y)));
+    // 前線に近い拠点から使う。
+    sites.sort_by_key(|(site, _)| (distance(site), site.y, site.x));
+    let master = world.resource::<MasterDataRegistry>();
+    let site_for = |unit_type| {
+        sites
+            .iter()
+            .find(|(_, terrain)| master.can_produce_unit(terrain.as_str(), unit_type))
+            .map(|(site, _)| *site)
+    };
+    let decision = balance.decide(funds, |unit_type| site_for(unit_type).is_some());
+    let Decision::Buy(_, unit_type) = decision else {
+        return Some(Purchase::Finished);
+    };
+    let site = site_for(unit_type)?;
+    Some(Purchase::Buy(ProduceUnitCommand {
+        player_id,
+        target_x: site.x,
+        target_y: site.y,
+        unit_type,
+    }))
+}
+
 /// 診断を出した手番（プレイヤーごと）。
 #[derive(Resource, Default)]
 struct ShadowRecord(HashMap<PlayerId, u32>);
 
 /// 今作れる、空いている自軍の生産拠点。
-fn free_production_sites(world: &mut World, player_id: PlayerId) -> Vec<Terrain> {
-    let board = PlayerBoard::observe(world, player_id);
+fn free_production_sites(board: &PlayerBoard, player_id: PlayerId) -> Vec<(GridPosition, Terrain)> {
     let occupancy = board.occupancy();
     board
         .properties
@@ -540,9 +657,9 @@ fn free_production_sites(world: &mut World, player_id: PlayerId) -> Vec<Terrain>
         .filter(|property| {
             property.owner == Some(player_id)
                 && !occupancy.contains_key(&(property.position.x, property.position.y))
-                && is_producing(&board, property)
+                && is_producing(board, property)
         })
-        .map(|property| property.terrain)
+        .map(|property| (property.position, property.terrain))
         .collect()
 }
 
@@ -553,7 +670,7 @@ fn plan_turn(
     mut funds: u32,
     mut sites: Vec<Terrain>,
 ) -> (Vec<(Role, UnitType)>, Decision) {
-    let master = world.resource::<crate::resources::master_data::MasterDataRegistry>();
+    let master = world.resource::<MasterDataRegistry>();
     let registry = world.resource::<UnitRegistry>();
     let produces =
         |terrain: &Terrain, unit_type| master.can_produce_unit(terrain.as_str(), unit_type);
@@ -566,13 +683,9 @@ fn plan_turn(
         let Decision::Buy(role, unit_type) = decision else {
             return (bought, decision);
         };
-        let price = balance
-            .fire
-            .iter()
-            .find(|option| role == Role::Fire && option.unit_type == unit_type)
-            .map(|option| option.price)
-            .or_else(|| registry.get_stats(unit_type).map(|stats| stats.cost))
-            .unwrap_or(u32::MAX);
+        let price = registry
+            .get_stats(unit_type)
+            .map_or(u32::MAX, |stats| stats.cost);
         funds = funds.saturating_sub(price);
         if let Some(index) = sites
             .iter()
@@ -581,7 +694,7 @@ fn plan_turn(
             sites.remove(index);
         }
         bought.push((role, unit_type));
-        balance = balance.after(role);
+        balance = balance.after(role, unit_type);
     }
 }
 
@@ -670,77 +783,151 @@ mod tests {
     }
 
     #[test]
-    fn short_ranged_guns_are_the_worst_fire_across_the_strait() {
+    fn the_longest_ranged_gun_of_the_land_and_of_the_sea_give_the_fire() {
         let mut world = empty_map("map_37");
         enemy_base(&mut world);
-        let fire = balance(&mut world).fire;
-        let rank = |unit_type| {
-            fire.iter()
-                .position(|option| option.unit_type == unit_type)
-                .unwrap()
-        };
-        assert!(
-            rank(UnitType::Battleship) < rank(UnitType::HeavySpGun),
-            "{fire:?}"
-        );
-        assert!(
-            rank(UnitType::Artillery) < rank(UnitType::HeavySpGun),
-            "{fire:?}"
-        );
+        // 射程の短い自走砲やロケットランチャーも、射程は長いが対空専用の空母も選ばない。
+        let balance = balance(&mut world);
+        let land = balance.land_fire.unwrap();
+        let sea = balance.sea_fire.unwrap();
+        assert_eq!(land.unit_type, UnitType::Artillery);
+        assert_eq!(sea.unit_type, UnitType::Battleship);
+        assert!(land.extra_shot > 0 && sea.extra_shot > 0, "{balance:?}");
+        // 運ぶ補給車が無いので、砲台はその分も含めた値段になる。
+        assert_eq!((land.price, sea.price), (23_500, 30_000));
+    }
+
+    #[test]
+    fn a_gun_has_no_targets_left_once_the_guns_at_hand_can_finish_them() {
+        let mut world = empty_map("map_37");
+        // 砲台1発で倒れる軽歩兵が1体だけ、橋の出口に居る。
+        let enemy = spawn(&mut world, 2, UnitType::Infantry, 8, 11);
+        world
+            .get_mut::<crate::components::Health>(enemy)
+            .unwrap()
+            .current = 50;
+        assert!(balance(&mut world).land_fire.unwrap().extra_shot > 0);
+        // 補給車に載ったままの砲台も、撃てる砲台として数える。
+        let truck = spawn(&mut world, 1, UnitType::SupplyTruck, 3, 9);
+        load(&mut world, truck, UnitType::Artillery, 1);
+        assert_eq!(balance(&mut world).land_fire.unwrap().extra_shot, 0);
+        // 敵が増えれば、買い足した砲台にも的がある。
+        enemy_base(&mut world);
+        assert!(balance(&mut world).land_fire.unwrap().extra_shot > 0);
     }
 
     fn sample(blockade: (usize, usize), shield: (usize, usize)) -> RoleBalance {
         let count = |(have, need)| Headcount { need, have };
+        let fire = |unit_type, price| {
+            Some(FireOption {
+                unit_type,
+                price,
+                extra_shot: 5_000,
+            })
+        };
         RoleBalance {
             blockade: count(blockade),
             shield: count(shield),
-            fire: vec![
-                FireOption {
-                    unit_type: UnitType::Battleship,
-                    price: 30_000,
-                    reach_value: 60_000,
-                },
-                FireOption {
-                    unit_type: UnitType::Artillery,
-                    price: 23_500,
-                    reach_value: 40_000,
-                },
-            ],
+            carriers: count((2, 2)),
+            land_fire: fire(UnitType::Artillery, 23_500),
+            sea_fire: fire(UnitType::Battleship, 30_000),
             blockader: Some((UnitType::Recon, 4_200)),
             shield_unit: Some((UnitType::Infantry, 1_000)),
+            carrier: Some((UnitType::SupplyTruck, 3_500)),
         }
     }
 
+    const ARTILLERY: Decision = Decision::Buy(Role::Fire, UnitType::Artillery);
+    const BATTLESHIP: Decision = Decision::Buy(Role::Fire, UnitType::Battleship);
+
     #[test]
     fn the_role_with_the_larger_shortage_is_filled_first() {
-        let everywhere = |_| true;
+        let decide = |balance: RoleBalance| balance.decide(20_000, |_| true);
         assert_eq!(
-            sample((3, 6), (9, 12)).decide(20_000, everywhere),
+            decide(sample((3, 6), (9, 12))),
             Decision::Buy(Role::Blockade, UnitType::Recon)
         );
         assert_eq!(
-            sample((5, 6), (4, 12)).decide(20_000, everywhere),
+            decide(sample((5, 6), (4, 12))),
             Decision::Buy(Role::Shield, UnitType::Infantry)
         );
     }
 
     #[test]
-    fn funds_are_saved_for_the_best_fire_once_the_headcounts_are_met() {
+    fn funds_are_saved_for_the_preferred_fire_once_the_headcounts_are_met() {
         let filled = sample((6, 6), (12, 12));
+        let decide = |funds, port_is_free: bool| {
+            filled.decide(funds, |unit_type| {
+                port_is_free || unit_type != UnitType::Battleship
+            })
+        };
         // 砲台なら買える資金でも、より良い戦艦のために貯める。
         assert_eq!(
-            filled.decide(25_000, |_| true),
+            decide(25_000, true),
             Decision::Save(Role::Fire, UnitType::Battleship)
         );
+        assert_eq!(decide(30_000, true), BATTLESHIP);
+        // 港が塞がっていて戦艦を作れない手番は、陸の火力を買う。
+        assert_eq!(decide(30_000, false), ARTILLERY);
+    }
+
+    #[test]
+    fn a_blocked_port_does_not_turn_the_funds_to_guns_without_targets() {
+        let mut filled = sample((6, 6), (12, 12));
+        filled.land_fire.as_mut().unwrap().extra_shot = 0;
         assert_eq!(
-            filled.decide(30_000, |_| true),
-            Decision::Buy(Role::Fire, UnitType::Battleship)
+            filled.decide(60_000, |unit_type| unit_type != UnitType::Battleship),
+            Decision::Save(Role::Fire, UnitType::Battleship)
         );
-        // 港が塞がっていて戦艦を作れない手番は、次に良い火力を買う。
+    }
+
+    #[test]
+    fn a_gun_without_a_carrier_is_given_one_before_more_fire() {
+        let bought = sample((6, 6), (12, 12)).after(Role::Fire, UnitType::Artillery);
+        assert_eq!(bought.carriers, Headcount { need: 3, have: 2 });
+        let decide = |balance: &RoleBalance| balance.decide(60_000, |_| true);
         assert_eq!(
-            filled.decide(30_000, |unit_type| unit_type != UnitType::Battleship),
-            Decision::Buy(Role::Fire, UnitType::Artillery)
+            decide(&bought),
+            Decision::Buy(Role::Fire, UnitType::SupplyTruck)
         );
+        let carried = bought.after(Role::Fire, UnitType::SupplyTruck);
+        assert_eq!(decide(&carried), BATTLESHIP);
+    }
+
+    /// 購入の入口が、中立拠点を取り終えてから、前線に近い空き拠点で不足している役割を買う。
+    #[test]
+    fn purchases_replace_the_ordinary_production_only_after_the_opening() {
+        let mut world = empty_map("map_37");
+        for player in &mut world.resource_mut::<Players>().0 {
+            player.funds = 10_000;
+        }
+        let none = HashSet::default();
+        assert!(next_purchase(&mut world, P1, &none).is_none());
+        for (_, mut property) in world
+            .query::<(&GridPosition, &mut crate::components::Property)>()
+            .iter_mut(&mut world)
+        {
+            property.owner_id.get_or_insert(PlayerId(2));
+        }
+        let site = |purchase| match purchase {
+            Some(Purchase::Buy(command)) => {
+                assert_eq!(command.unit_type, UnitType::Recon);
+                (command.target_x, command.target_y)
+            }
+            _ => panic!("装甲車を買うはず"),
+        };
+        let first = site(next_purchase(&mut world, P1, &none));
+        // もう生産した拠点は使わない。
+        let second = site(next_purchase(&mut world, P1, &HashSet::from_iter([first])));
+        assert_ne!(first, second);
+        // 資金が無ければ、通常の生産にも任せずに買うのを終える。
+        for player in &mut world.resource_mut::<Players>().0 {
+            player.funds = 0;
+        }
+        assert!(matches!(
+            next_purchase(&mut world, P1, &none),
+            Some(Purchase::Finished)
+        ));
     }
 
     #[test]

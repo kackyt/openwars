@@ -33,6 +33,7 @@ use crate::ai::tactics::v2::decide_action as decide_ai_action_v2;
 use crate::ai::tactics::v2::decide_action_ranked as decide_ai_action_v2_ranked;
 use crate::ai::v4::air_return::keep_return::{self, Review};
 use crate::ai::v4::ground_refuel::execution::CommandSource;
+use crate::ai::v4::maritime::foot_pass_roles::Purchase;
 
 use crate::ai::squad::{MissionPhase, MissionType, SquadManager, TransportPhase};
 use crate::collections::HashSet;
@@ -813,6 +814,25 @@ fn issue_production_or_end_turn(world: &mut World, step: &TurnStep) -> Option<St
         });
     let failed_last_time =
         |command_text: &str| last_error.is_some() && last_event.as_deref() == Some(command_text);
+
+    // 歩兵と装甲車だけが渡れる隘路の盤面では、通常の生産の代わりに、役割の不足で買う。
+    if step.is_v4
+        && let Some(purchase) = crate::ai::v4::maritime::foot_pass_roles::next_purchase(
+            world,
+            step.player_id,
+            &produced_sites,
+        )
+    {
+        if let Purchase::Buy(command) = purchase
+            && !failed_last_time(&format!("{:?}", command))
+        {
+            return issue_production_command(world, command);
+        }
+        // 通常の生産の判断を飛ばしても、方面（進軍路の配分案）は決める
+        crate::ai::v4::refresh_route_posture_for_forced_production(world, step.player_id);
+        end_turn(world, step.player_id);
+        return None;
+    }
 
     let mut queue = world
         .remove_resource::<AiProductionCommandQueue>()

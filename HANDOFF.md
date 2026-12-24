@@ -1,8 +1,8 @@
 # Handoff: map_37 で V4 を強くする（戦車の揚陸 → 戦略的に買う生産）
 
 **更新**: 2026-12-24
-**ブランチ**: `claude/gallant-bell-byxwbi`（リモートにあるのは `d279f35` まで。以降はローカルだけ。push は未依頼）
-**状態**: 進行中。次は「足りない役割を選んで買う」判断を購入につなぐ段階
+**ブランチ**: `claude/gallant-bell-byxwbi`
+**状態**: 「足りない役割を選んで買う」生産を既定で有効にした（決着 20/48 → 44/48）。残りは揚陸の試作を残すかの判断
 
 以前の HANDOFF.md（砲台と前衛の計画、2026-12-13）は `HANDOFF-20261213.md`（未追跡）に同じ内容がある。
 
@@ -19,7 +19,7 @@ map_37（両岸の島が、歩兵と装甲車しか渡れない橋1本で結ば�
 - [x] 進撃する陸路のない戦車系ユニットは、輸送船の空き枠の分だけ買う。通常の設定でも働く（`d8d0d34`）
 - [x] 船を待つ占領班（歩兵を載せた装甲車）を、`carrier_drop` と生産拠点からの退避が横取りするバグを直した（`d8d0d34`）
 - [x] 買い方だけでどれだけ強くなるかを測った（下の表）
-- [x] 「足りない役割を選んで買う」判断を作り、**記録だけ**つないだ（`foot_pass_roles.rs`、`e57e38c`）。購入には使っていない
+- [x] 「足りない役割を選んで買う」判断を作り、まず記録だけで確かめてから、購入につないだ（`foot_pass_roles.rs`）
 
 ### 買い方の余地（揚陸なし、先攻・後攻あわせて）
 
@@ -37,16 +37,29 @@ m4 の配分は、25手番目までが 砲台27・装甲車18・戦艦34・軽�
 
 ## Not Yet Done
 
-- [ ] 1. 補給輸送車が自軍の港に停まるバグを直す
-- [ ] 2. `RoleBalance::decide` を環境変数つきで購入につなぎ、火力の選び方3案を比べる
-  - A: 戦艦を優先し、港が使えない手番だけ砲台
-  - B: 砲台と戦艦を、使った資金が同じになるように買う
-  - C: 最初は砲台、撃てる的が残らなくなったら戦艦
-- [ ] 3. 戦艦を作れない手番に、重自走砲のために貯めようとする癖を直す（21〜25手番目の15%）。2 の前に行う
-- [ ] 4. 良かった案を seed 13〜24 とほかのマップで確かめ、既定で有効にするかをユーザーに確認する
+- [x] 1. 補給輸送車が自軍の生産拠点（港・工場）に居座るバグを直す
+- [x] 2. `RoleBalance::decide` を購入につなぎ、火力の選び方3案を比べる
+- [x] 3. 重自走砲のために貯めようとする癖を直す（陸と海の火力を、それぞれ射程の最も長い兵種に絞った）
+- [x] 4. 良かった案を seed 13〜24 とほかのマップで確かめる。案A をユーザーの了承を得て既定にした
 - [ ] 5. 揚陸の試作（`OPENWARS_X_SEA*`）を残すか決める。買い方の改善ほどは効いていない
 
+### 3案の結果（60手番までの決着、先攻・後攻あわせて）
+
+| 火力の選び方 | seed 1〜12 | seed 13〜24（案選びに未使用） |
+|---|---|---|
+| これまでのAI | 12/24 | 8/24 |
+| **A: 戦艦を優先し、港が使えない手番だけ砲台（採用）** | **20/24** | **24/24** |
+| B: 砲台と戦艦を、使った資金が同じになるように買う | 20/24 | 22/24 |
+| C: 撃てる的が残る間は砲台、残らなくなったら戦艦 | 18/24 | 未実施 |
+
+- 砲台は、今ある砲台が1発ずつ撃った後にも、空いた置き場から撃てる的が残るときだけ買う。以前は31手番以降、敵を撃てる置き場7.3マスのうち6.4マスを、橋を待つ装甲車などの自軍が塞ぎ、砲台を積んだ補給車が余っていた
+- 補給車の修正だけを入れて買い方を変えないと、決着は 12/24 → 8/24 に下がった。2つは組で使う
+- 買い方が働く盤面は、56マップのうち map_37 だけ
+- 余った砲台を輸送船で対岸へ運ぶ案: 護衛なしだと、31〜40手番では次の敵手番に36%が倒される見積もり（41〜50手番で16%）。案A では砲台がほとんど余らないので見送った
+
 ## Failed Approaches（繰り返さない）
+
+**補給車が通りすがりに拠点へ止まるのも避ける**: map_47 先攻の決着が中央値で2手番遅れる（29→31、24局）。避けるのは居座りだけにする
 
 数字は60手番までの決着。48局で±5局ほどは偶然でぶれる。
 
@@ -75,7 +88,7 @@ m4 の配分は、25手番目までが 砲台27・装甲車18・戦艦34・軽�
 | 16〜30手番 | 1.0 | 0.6 |
 | 31〜45手番 | 0.7 | 0.3 |
 
-**補給車を工場の外に停める（同じ近さなら工場以外を選ぶ）**: 居座りは 0.56→0.55 体で変わらず、撤回済み
+**補給車を工場の外に停める（同じ近さなら工場以外を選ぶ）**: 居座りは 0.56→0.55 体で変わらず、撤回済み。居座る工場は最も近いマスなので、近さより先に「居続けない」を見る必要があった
 
 ## Key Decisions
 
@@ -96,7 +109,7 @@ m4 の配分は、25手番目までが 砲台27・装甲車18・戦艦34・軽�
 | `engine/src/ai/runtime/turn.rs` の `issue_production_or_end_turn` | 生産の入口。購入へつなぐ場所 |
 | `engine/src/ai/v4/maritime/production.rs` | 進路のない戦車の制限（`tank_lacks_route_and_seat`）、揚陸の試作の購入 |
 | `engine/src/ai/v4/maritime/sealift/assault.rs` | 揚陸の出撃条件（`plan_tank_landing`） |
-| `engine/src/ai/v4/artillery_ferry.rs` の `meet` | 補給車が港に停まるバグの場所 |
+| `engine/src/ai/v4/artillery_ferry.rs` の `meet`・`stop_delay` | 補給車が自軍の生産拠点に居座らないための、止まるマスの順位 |
 | `docs/07-project-management/plans/v4-map37-strategic-production-2026-12/` | 配分を指定する検証用パッチと、実行・集計スクリプト |
 
 ## Code Context
@@ -111,8 +124,8 @@ impl RoleBalance {
 }
 ```
 
-購入へのつなぎ方は `mix_probe.patch` が手本になる。`issue_production_or_end_turn` で命令を返し、買う物が無ければ `end_turn` で通常の生産を飛ばす。`opening_is_over` が偽の間は通常の生産に任せる。
-砲台の価格（`FireOption::price`）には、補給車が足りないとき補給車の費用が入っている。購入時は補給車も買う必要がある。
+購入の入口は `next_purchase`。`issue_production_or_end_turn` から呼び、買う物が無ければ通常の生産もせずに手番を終える。`opening_is_over` が偽の間は通常の生産に任せる。
+砲台の価格（`FireOption::price`）には、補給車が足りないとき補給車の費用が入っている。補給車は、砲台を買った後に次の火力より先に買う。
 
 記録の1行（`OPENWARS_FOOT_PASS_SHADOW=1`。stderr を残すには `OPENWARS_TRACE_AI_STEPS=1` も要る）:
 
@@ -120,32 +133,18 @@ impl RoleBalance {
 FOOTPASS {"turn":12,"player":1,"funds":..,"blockade":[今,必要],"shield":[今,必要],"fire":[[兵種,価格,価値]..],"buy":[..],"then":"Save Fire 戦艦","sites":[[地形,[x,y],塞ぐ部隊,HP,[残弾,最大]]..],"enemy":[部隊数,戦力]}
 ```
 
-`meet` の今の優先順。隣に近づけないとき「砲台に近い」が先に効き、港を選ぶ:
-
-```rust
-(threat_hp < hp, boardable, Reverse(nearest), Reverse(threat_hp), Reverse(stop))
-```
+補給車の止まるマスは、空車が迎えに行くとき（`meet`）は自軍の生産拠点を避け、砲台を積んで進むとき（`stop_delay`）は拠点に居続けることだけを避ける。
 
 ## Resume Instructions
 
 1. 今の状態を確かめる: `cargo test -p engine --lib maritime`
-   - 期待: 84件すべて成功
-2. 手本の配分を再現する（Git Bash、リポジトリ直下）
-   ```bash
-   D=docs/07-project-management/plans/v4-map37-strategic-production-2026-12; export MIX_ROOT=.tmp/mix
-   mkdir -p $MIX_ROOT && git apply $D/mix_probe.patch && cargo build --release -p mcp-server
-   cp target/release/mcp-server.exe $MIX_ROOT/mix.exe && git apply -R $D/mix_probe.patch
-   bash $D/mixgo.sh m4 1,2,3,4,5,6,7,8,9,10,11,12 'm4=G-27/R-18/B-34/I-10/M-3/T-5:B-67/R-20/I-6/M-4/G-3/T-1'
-   python -X utf8 $D/mixcmp.py 1-12 m4=m4@m4
-   ```
-   - 期待: 決着 20/24、平均の終局 49.0（2026-12-24 に `e57e38c` で、この手順のとおり再現を確認済み）
-   - 違うとき: 部隊の行動か通常の生産が変わっている。`d8d0d34` で比べる
-3. 補給車のバグ: `meet` の優先順で `!self.on_own_facility(stop)` を `boardable` の後、`Reverse(nearest)` の**前**に置く案から試す。待機の処理（`field_resupply.rs` の `decide_supply_standby`）が港に居座らせる分も直す。再現テストを先に書く
-   - 期待: 補給車が自軍の港で手番を終えない
-   - 通常の動きが変わるので、map_20・42・47 が悪化しないことも確かめる
-4. 購入へつなぎ、A・B・C を seed 1〜12 で AI（12/24）と m4（20/24）に対して比べ、良い案だけ seed 13〜24（8/24 と 21/24）で確かめる
-   - 環境変数なしの行動が変わらないことを `scripts/compare_action_histories.py` で照合する
-5. コミット前: `cargo fmt --all -- --check`、`cargo clippy --all-targets --all-features -- -D warnings`、`cargo test --workspace`
+   - 期待: 88件すべて成功
+2. map_37 を seed 1〜24、先攻・後攻で対戦させる
+   - 期待: 60手番までの決着 44/48（seed 1〜12 が 20/24、seed 13〜24 が 24/24）
+   - 手本の配分（m4）と比べるための `mix_probe.patch` は `bf58030` に当てる。今の `turn.rs` には当たらない
+3. 揚陸の試作（`OPENWARS_X_SEA*`）を残すか、ユーザーに確認する
+   - 今の買い方は戦車を買わないので、中立拠点を取り終えた後は試作の購入も働かない
+4. コミット前: `cargo fmt --all -- --check`、`cargo clippy --all-targets --all-features -- -D warnings`、`cargo test --workspace`
 
 揚陸の試作を動かす設定: `OPENWARS_X_SEA=1 OPENWARS_X_SEA_BS=2 OPENWARS_X_SEA_L=2 OPENWARS_X_SEA_SAFE=1 OPENWARS_X_SEA_HOLD=1 OPENWARS_X_SEA_PARTY=1 OPENWARS_X_SEA_COVER=1`
 
