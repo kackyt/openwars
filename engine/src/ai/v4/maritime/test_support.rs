@@ -144,3 +144,7 @@ pub(crate) fn load(
         .push(cargo);
     cargo
 }
+
+/// map_37 の本拠側で、橋の前の割当を埋める、橋に近い6マス。
+pub(crate) const BRIDGE_QUEUE: [(usize, usize); 6] =
+    [(6, 10), (6, 9), (5, 12), (5, 10), (4, 12), (4, 11)];

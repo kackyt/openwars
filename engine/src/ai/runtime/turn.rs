@@ -261,7 +261,7 @@ pub(crate) fn execute_turn_step(world: &mut World, player_id: PlayerId) -> Optio
         return Some(issue_unit_command(world, entity, command));
     }
     // 揚陸した装甲車は、載せてきた歩兵を拠点の近くへ運んで降ろす（V4）。
-    // 本拠で船を待つ占領班は、船の側で乗せるまで動かさない。
+    // 本拠で船を待つ上陸部隊は、船の側で乗せるまで動かさない。
     if step.is_v4 {
         let mut skip = crate::ai::v4::maritime::landing_party(world, player_id);
         skip.extend(step.acted.iter().copied());
@@ -400,7 +400,8 @@ fn decide_indirect_first(world: &mut World, step: &TurnStep) -> Option<(Entity, 
     )
 }
 
-/// 生産施設からの退避で動かさないunit。行動済みに加え、運ぶ砲台と補給輸送車を含む。
+/// 生産施設からの退避で動かさないunit。行動済みに加え、運ぶ砲台と補給輸送車、船を待つ上陸部隊を
+/// 含む。
 fn relief_skip_entities(world: &mut World, step: &TurnStep) -> HashSet<Entity> {
     let mut skip = step.acted.clone();
     if step.is_v4 && step.tactics == TurnTactics::Standard {
@@ -855,17 +856,6 @@ fn issue_production_or_end_turn(world: &mut World, step: &TurnStep) -> Option<St
         return issue_production_command(world, command);
     }
 
-    if step.is_v4
-        && let Some(command) = crate::ai::v4::maritime::decide_landing_force_purchase(
-            world,
-            step.player_id,
-            &produced_sites,
-        )
-        && !failed_last_time(&format!("{:?}", command))
-    {
-        world.insert_resource(queue);
-        return issue_production_command(world, command);
-    }
     let mut planned =
         super::super::production::decide_production(world, step.player_id).into_iter();
     while let Some(command) = planned.next() {

@@ -32,25 +32,8 @@ pub(crate) mod test_support;
 
 pub(crate) use carrier::decide_carrier_drop;
 pub(crate) use naval_combat::decide_naval_action;
-pub(crate) use production::{
-    decide_landing_force_purchase, decide_supplementary_production, rejects_ground_purchase,
-};
-pub(crate) use sealift::{decide_port_relief, decide_sealift_action};
-
-/// 試作: 戦車と一緒に船で渡るために、本拠で輸送船を待つ占領班。
-///
-/// 船に乗せるのは輸送の判断（[`decide_sealift_action`]）だけなので、装甲車を内陸の拠点へ走らせる
-/// 判断（[`decide_carrier_drop`]）や生産施設からの退避では動かさない。
-pub(crate) fn landing_party(
-    world: &mut bevy_ecs::prelude::World,
-    player_id: crate::components::PlayerId,
-) -> crate::collections::HashSet<bevy_ecs::prelude::Entity> {
-    if std::env::var_os("OPENWARS_X_SEA_PARTY").is_none() {
-        return Default::default();
-    }
-    let board = crate::ai::context::board::PlayerBoard::observe(world, player_id);
-    landmass::Landmasses::observe_for_sealift(&board, player_id).landing_party
-}
+pub(crate) use production::{decide_supplementary_production, rejects_ground_purchase};
+pub(crate) use sealift::{decide_port_relief, decide_sealift_action, landing_party};
 
 /// 自軍と敵の首都が、歩兵と装甲車だけが渡れる隘路で結ばれている盤面か
 /// （[`front::NarrowFront::observe_foot_pass`]）。

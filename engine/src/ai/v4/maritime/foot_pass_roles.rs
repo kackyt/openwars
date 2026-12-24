@@ -2,13 +2,16 @@
 //! 選んで買う判断。
 //!
 //! 対岸へ渡れる部隊と、手前から撃てる部隊が分かれているので、1体の価値を「与えた損害」だけでは
-//! 比べられない。勝つために欠かせない役割は次の3つで、足りない役割から買う。
+//! 比べられない。勝つために欠かせない役割は次の4つで、足りない役割から買う。
 //!
 //! - 占拠（[`Role::Blockade`]）: 隘路を渡り、敵の生産拠点に居座って補充を止める車両。敵の生産
 //!   拠点1か所につき1両あれば、全部を塞げる。
 //! - 盾（[`Role::Shield`]）: 渡ってくる敵を受け止め、敵の攻撃を引き受ける占領役。渡ってこられる
 //!   敵と同じ数を保つ。最も安い占領役なので、高い部隊が撃たれるのを防げる。
-//! - 火力（[`Role::Fire`]）: 手前や海から対岸の敵を減らす間接射撃の部隊。上の2つを満たした残りの
+//! - 輸送（[`Role::Sealift`]）: 隘路の順番待ちから漏れた部隊を、海から対岸へ渡す輸送船。敵の地上
+//!   戦力が、隘路を渡れる自軍の戦力以下になったら買う。それまでは、降ろしても敵の拠点へ届く前に
+//!   倒される。以下になれば、足りないのは戦力でなく、一度に渡れる数になる。
+//! - 火力（[`Role::Fire`]）: 手前や海から対岸の敵を減らす間接射撃の部隊。上の3つを満たした残りの
 //!   資金をすべて使う。陸の火力と海の火力を、それぞれ最も遠くから撃てる兵種で担い、撃たれにくく
 //!   場所を取り合わない海を優先して、港が使えない手番だけ陸を買う。買えなければ、安い部隊で使い
 //!   切らずに貯める。空いた置き場から撃てる的が残らない火力は、買っても撃てないので買わない。
@@ -19,7 +22,7 @@
 
 use super::front::NarrowFront;
 use super::landmass::{AdvanceRoutes, is_ground};
-use super::sealift::landing_site_strength as strength;
+use super::sealift::{assault_tuning, is_transport_ship, landing_site_strength as strength};
 use super::theater::{is_passable, sea_distances};
 use crate::ai::context::board::{BoardProperty, BoardUnit, PlayerBoard};
 use crate::ai::v4::artillery_ferry::{is_artillery_carrier, is_ferried_gun};
@@ -41,6 +44,7 @@ type Cell = (usize, usize);
 pub(crate) enum Role {
     Blockade,
     Shield,
+    Sealift,
     Fire,
 }
 
@@ -88,6 +92,8 @@ pub(crate) enum Decision {
 pub(crate) struct RoleBalance {
     pub(crate) blockade: Headcount,
     pub(crate) shield: Headcount,
+    /// 漏れた部隊を海から渡す輸送船。
+    pub(crate) ships: Headcount,
     /// 運ばれる砲台の数に対する、運ぶ部隊の数。
     pub(crate) carriers: Headcount,
     /// 陸の火力と海の火力。
@@ -95,6 +101,7 @@ pub(crate) struct RoleBalance {
     pub(crate) sea_fire: Option<FireOption>,
     blockader: Option<(UnitType, u32)>,
     shield_unit: Option<(UnitType, u32)>,
+    ship: Option<(UnitType, u32)>,
     carrier: Option<(UnitType, u32)>,
 }
 
@@ -122,7 +129,10 @@ impl RoleBalance {
         // 砲台は運ばないと撃てる所へ着かないので、次の火力より先に運ぶ部隊をそろえる。
         let headcount = roles
             .into_iter()
-            .chain([(Role::Fire, self.carriers, self.carrier)])
+            .chain([
+                (Role::Sealift, self.ships, self.ship),
+                (Role::Fire, self.carriers, self.carrier),
+            ])
             .filter(|(_, count, _)| count.is_short())
             .filter_map(|(role, _, unit)| unit.map(|(unit_type, price)| (role, unit_type, price)));
         // 海の火力を優先し、港が使えない手番だけ陸の火力を買う。
@@ -155,6 +165,7 @@ impl RoleBalance {
         match role {
             Role::Blockade => next.blockade.have += 1,
             Role::Shield => next.shield.have += 1,
+            Role::Sealift => next.ships.have += 1,
             Role::Fire => {
                 let is = |unit: Option<UnitType>| unit == Some(unit_type);
                 next.carriers.have += usize::from(is(self.carrier.map(|(carrier, _)| carrier)));
@@ -243,6 +254,10 @@ impl<'a> Observer<'a> {
                 need: self.enemies_able_to_cross(),
                 have: count(Self::is_shield),
             },
+            ships: Headcount {
+                need: self.ships_needed(),
+                have: count(|_, stats| is_transport_ship(stats)),
+            },
             carriers: Headcount {
                 need: count(|_, stats| is_ferried_gun(stats)),
                 have: count(|_, stats| is_artillery_carrier(stats)),
@@ -251,8 +266,31 @@ impl<'a> Observer<'a> {
             sea_fire: fire(true),
             blockader: cheapest(Self::is_blockader),
             shield_unit: cheapest(Self::is_shield),
+            ship: cheapest(|_, stats| is_transport_ship(stats)),
             carrier: cheapest(|_, stats| is_artillery_carrier(stats)),
         }
+    }
+
+    /// 要る輸送船の数。敵の地上戦力が、隘路を渡れる自軍の戦力を上回る間は0。
+    fn ships_needed(&self) -> usize {
+        let force = |counts: &dyn Fn(&BoardUnit) -> bool| -> i64 {
+            self.board
+                .units
+                .iter()
+                .filter(|unit| is_ground(unit) && counts(unit))
+                .map(strength)
+                .sum()
+        };
+        let enemy = force(&|unit| unit.owner != self.player_id);
+        let own = force(&|unit| {
+            unit.owner == self.player_id
+                && (self.is_blockader(&unit.stats) || self.is_shield(&unit.stats))
+        });
+        if enemy > own {
+            return 0;
+        }
+        // 敵の守る浜へは、この数の輸送船で一斉に降ろす。
+        assault_tuning().min_wave
     }
 
     /// 役割 `role` を担える兵種。安い順（同額なら兵種の順）。
@@ -545,6 +583,7 @@ pub(crate) fn shadow(world: &mut World, player_id: PlayerId) {
             "funds": funds,
             "blockade": [balance.blockade.have, balance.blockade.need],
             "shield": [balance.shield.have, balance.shield.need],
+            "ships": [balance.ships.have, balance.ships.need],
             "carriers": [balance.carriers.have, balance.carriers.need],
             "fire": balance.land_fire.iter().chain(&balance.sea_fire).map(|option| {
                 serde_json::json!([
@@ -828,11 +867,13 @@ mod tests {
         RoleBalance {
             blockade: count(blockade),
             shield: count(shield),
+            ships: count((0, 0)),
             carriers: count((2, 2)),
             land_fire: fire(UnitType::Artillery, 23_500),
             sea_fire: fire(UnitType::Battleship, 30_000),
             blockader: Some((UnitType::Recon, 4_200)),
             shield_unit: Some((UnitType::Infantry, 1_000)),
+            ship: Some((UnitType::Lander, 16_500)),
             carrier: Some((UnitType::SupplyTruck, 3_500)),
         }
     }
@@ -850,6 +891,66 @@ mod tests {
         assert_eq!(
             decide(sample((5, 6), (4, 12))),
             Decision::Buy(Role::Shield, UnitType::Infantry)
+        );
+    }
+
+    #[test]
+    fn ships_are_wanted_once_the_enemy_ground_force_does_not_outweigh_the_crossing_one() {
+        let mut world = empty_map("map_37");
+        let ships = |world: &mut World| balance(world).ships;
+        // 対岸の中戦車1両（18000）は、橋を渡れない戦車でも、降ろした部隊を倒す戦力に数える。
+        let tank = spawn(&mut world, 2, UnitType::MdTank, 11, 9);
+        // 戦艦は、降ろした部隊の戦力に比べない。
+        spawn(&mut world, 2, UnitType::Battleship, 9, 1);
+        for (x, y) in [(4, 9), (4, 10), (3, 10), (2, 9)] {
+            spawn(&mut world, 1, UnitType::Recon, x, y);
+        }
+        // 渡れない自軍の戦車は数えない。
+        spawn(&mut world, 1, UnitType::MdTank, 2, 10);
+        let recon = world
+            .resource::<UnitRegistry>()
+            .get_stats(UnitType::Recon)
+            .unwrap()
+            .cost;
+        let own = 4 * recon;
+        assert!(own < 18_000);
+        assert_eq!(ships(&mut world), Headcount { need: 0, have: 0 });
+        // 残りHPの分だけ数え、同じ戦力になれば2隻要る。
+        let set_health = |world: &mut World, health| {
+            world
+                .get_mut::<crate::components::Health>(tank)
+                .unwrap()
+                .current = health;
+        };
+        let equal = own * 100 / 18_000;
+        set_health(&mut world, equal + 1);
+        assert_eq!(ships(&mut world).need, 0);
+        set_health(&mut world, equal);
+        assert_eq!(ships(&mut world), Headcount { need: 2, have: 0 });
+        spawn(&mut world, 1, UnitType::Lander, 1, 8);
+        assert_eq!(ships(&mut world), Headcount { need: 2, have: 1 });
+    }
+
+    #[test]
+    fn ships_come_after_the_headcounts_and_before_the_fire() {
+        let short_of_ships = |blockade, shield| RoleBalance {
+            ships: Headcount { need: 2, have: 1 },
+            ..sample(blockade, shield)
+        };
+        let decide = |balance: &RoleBalance, funds| balance.decide(funds, |_| true);
+        let ready = short_of_ships((6, 6), (12, 12));
+        assert_eq!(
+            decide(&ready, 40_000),
+            Decision::Buy(Role::Sealift, UnitType::Lander)
+        );
+        // 2隻目を買えば、残りは火力へ回す。
+        assert_eq!(
+            decide(&ready.after(Role::Sealift, UnitType::Lander), 40_000),
+            BATTLESHIP
+        );
+        assert_eq!(
+            decide(&short_of_ships((5, 6), (12, 12)), 40_000),
+            Decision::Buy(Role::Blockade, UnitType::Recon)
         );
     }
 

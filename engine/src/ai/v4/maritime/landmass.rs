@@ -84,9 +84,9 @@ pub(crate) struct Landmasses {
     pub(crate) land_force: HashSet<Entity>,
     /// 陸路の部隊の割当数に対する不足。
     pub(crate) land_force_shortfall: usize,
-    pub(crate) ships_only_tanks: bool,
-    /// 試作: 戦車と一緒に船で運ぶ占領班（装甲車1両と、それに乗る歩兵1体）。
-    pub(crate) landing_party: HashSet<Entity>,
+    /// 陸路でつながる隘路の盤面で、船で運ぶ上陸部隊。隘路の順番待ちから漏れた部隊だけを運ぶ。
+    /// 隘路の盤面でなければNone（取り残された部隊を運ぶ）。
+    pub(crate) landing_party: Option<HashSet<Entity>>,
 }
 
 /// ある移動タイプの部隊が、陸路で敵の領地へ進撃できるセル。
@@ -288,88 +288,53 @@ impl Landmasses {
         Self::observe_on(board, player_id, label_landmasses(board))
     }
 
-    /// 試作: 戦車だけを船で運ぶ。渡れる歩兵・装甲車は取り残された扱いにしない。
+    /// 船で運ぶ判断に使う陸塊。
+    ///
+    /// 歩兵と装甲車だけが渡れる隘路の盤面では、両岸が歩兵の陸路でつながって1つの陸塊になり、
+    /// 対岸が上陸先にならない。戦車の通れるセルで塗り分けて、両岸を分ける。船で運ぶ部隊は
+    /// [`Self::landing_party`] だけにする（呼び出し側が選ぶ）。
     pub(crate) fn observe_for_sealift(board: &PlayerBoard, player_id: PlayerId) -> Self {
-        let foot = NarrowFront::observe_foot_pass(board, player_id);
-        if std::env::var_os("OPENWARS_X_SEA").is_none() || foot.is_none() {
-            return Self::observe(board, player_id);
+        let own = Self::observe(board, player_id);
+        if own.foot_pass.is_none() {
+            return own;
         }
-        Self::observe_tank_lift(board, player_id)
+        Self {
+            front: None,
+            landing_party: Some(HashSet::default()),
+            ..Self::observe_on(
+                board,
+                player_id,
+                Components::label(board, MovementType::Tank),
+            )
+        }
     }
 
-    /// 試作: 戦車の通れるセルで塗り分けた陸塊。戦車だけを船で運ぶ揚陸で使う。
-    pub(crate) fn observe_tank_lift(board: &PlayerBoard, player_id: PlayerId) -> Self {
-        let mut own = Self::observe_on(
-            board,
-            player_id,
-            Components::label(board, MovementType::Tank),
-        );
-        own.front = None;
-        own.ships_only_tanks = true;
-        if std::env::var_os("OPENWARS_X_SEA_PARTY").is_some() {
-            own.landing_party = own.choose_landing_party(board, player_id);
-        }
-        own
-    }
-
-    /// 試作: 占領班を選ぶ。枠の空いた輸送船に最も近い本拠の装甲車と、その装甲車に最も近い歩兵。
-    /// 装甲車がもう船に乗っていれば選ばない。
-    fn choose_landing_party(&self, board: &PlayerBoard, player_id: PlayerId) -> HashSet<Entity> {
-        let own = || board.units.iter().filter(|unit| unit.owner == player_id);
-        let ground_carrier = |unit: &BoardUnit| {
-            unit.stats.max_cargo > 0 && is_ground(unit) && unit.stats.cost > 4000
+    /// 隘路の盤面で、本拠側に居る自軍の地上部隊のうち、隘路の前の割当から漏れた部隊。
+    ///
+    /// 割当（[`assign_land_force`]）は隘路に面した場所の数で決まり、手前から撃つ砲台と、隘路に近い
+    /// 部隊で埋まる。漏れた部隊は、隘路が空くまで本拠で待つだけになる。
+    pub(crate) fn beyond_the_queue<'a>(
+        &self,
+        board: &'a PlayerBoard,
+        player_id: PlayerId,
+    ) -> Vec<&'a BoardUnit> {
+        let Some(front) = &self.foot_pass else {
+            return Vec::new();
         };
-        let landers: Vec<GridPosition> = own()
+        let (queue, _) = assign_land_force(board, player_id, front);
+        board
+            .units
+            .iter()
             .filter(|unit| {
-                unit.stats.unit_type == crate::resources::UnitType::Lander
-                    && unit.cargo.is_some_and(|cargo| cargo.loaded < cargo.max)
+                unit.owner == player_id
+                    && unit.is_deployed()
+                    && is_ground(unit)
+                    && !queue.contains(&unit.entity)
+                    && self
+                        .at(unit.position)
+                        .is_some_and(|(_, info)| info.own_capital)
             })
-            .map(|unit| unit.position)
-            .collect();
-        let mut party = HashSet::default();
-        if landers.is_empty() || own().any(|unit| ground_carrier(unit) && !unit.is_deployed()) {
-            return party;
-        }
-        let home = |unit: &BoardUnit| {
-            unit.is_deployed()
-                && self
-                    .at(unit.position)
-                    .is_some_and(|(_, info)| info.own_capital)
-        };
-        let distance = |a: GridPosition, b: GridPosition| board.map.distance(a.x, a.y, b.x, b.y);
-        let Some(carrier) = own()
-            .filter(|unit| ground_carrier(unit) && home(unit))
-            .min_by_key(|unit| {
-                let near = landers
-                    .iter()
-                    .map(|ship| distance(unit.position, *ship))
-                    .min();
-                (
-                    unit.cargo.is_none_or(|cargo| cargo.loaded == 0),
-                    near,
-                    unit.entity,
-                )
-            })
-        else {
-            return party;
-        };
-        party.insert(carrier.entity);
-        if carrier.cargo.is_some_and(|cargo| cargo.loaded == 0)
-            && let Some(rider) = own()
-                .filter(|unit| {
-                    home(unit)
-                        && unit.stats.can_capture
-                        && unit.health.unwrap_or(100) >= 80
-                        && carrier
-                            .stats
-                            .loadable_unit_types
-                            .contains(&unit.stats.unit_type)
-                })
-                .min_by_key(|unit| (distance(unit.position, carrier.position), unit.entity))
-        {
-            party.insert(rider.entity);
-        }
-        party
+            .collect()
     }
 
     fn observe_on(board: &PlayerBoard, player_id: PlayerId, land: Components) -> Self {
@@ -432,8 +397,7 @@ impl Landmasses {
             foot_pass: NarrowFront::observe_foot_pass(board, player_id),
             land_force,
             land_force_shortfall,
-            ships_only_tanks: false,
-            landing_party: HashSet::default(),
+            landing_party: None,
         }
     }
 
@@ -451,11 +415,10 @@ impl Landmasses {
         if !is_ground(unit) || !unit.is_deployed() || self.land_force.contains(&unit.entity) {
             return false;
         }
-        if self.ships_only_tanks
-            && !self.landing_party.contains(&unit.entity)
-            && !(unit.stats.movement_type == MovementType::Tank
-                && unit.stats.min_range <= 1
-                && unit.stats.max_range >= 1)
+        if self
+            .landing_party
+            .as_ref()
+            .is_some_and(|party| !party.contains(&unit.entity))
         {
             return false;
         }
@@ -495,26 +458,6 @@ mod tests {
             fuel: None,
             action_completed: Some(false),
         }
-    }
-
-    #[test]
-    fn landing_party_gathers_at_the_ship_that_still_has_a_seat() {
-        use crate::ai::v4::maritime::foot_pass_tests::empty_map;
-        use crate::ai::v4::maritime::test_support::{load, spawn};
-        let mut world = empty_map("map_37");
-        // 満載の船は北の浜、枠の空いた船は南の浜にいる。
-        let full = spawn(&mut world, 1, UnitType::Lander, 3, 3);
-        load(&mut world, full, UnitType::MdTank, 1);
-        load(&mut world, full, UnitType::MdTank, 1);
-        let open = spawn(&mut world, 1, UnitType::Lander, 6, 12);
-        load(&mut world, open, UnitType::MdTank, 1);
-        spawn(&mut world, 1, UnitType::Recon, 3, 4);
-        let near_open = spawn(&mut world, 1, UnitType::Recon, 5, 12);
-        let rider = spawn(&mut world, 1, UnitType::Infantry, 4, 12);
-        let board = PlayerBoard::observe(&mut world, PlayerId(1));
-        let landmasses = Landmasses::observe_tank_lift(&board, PlayerId(1));
-        let party = landmasses.choose_landing_party(&board, PlayerId(1));
-        assert_eq!(party, HashSet::from_iter([near_open, rider]));
     }
 
     #[test]
