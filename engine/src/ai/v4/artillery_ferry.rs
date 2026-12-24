@@ -1395,29 +1395,10 @@ impl ArtilleryFerry<'_> {
     ///
     /// [`PRODUCTION_RANGE`]: crate::systems::production::PRODUCTION_RANGE
     fn on_own_facility(&self, cell: Cell) -> bool {
-        let own = |property: &&crate::ai::context::board::BoardProperty| {
+        self.board.properties.iter().any(|property| {
             property.owner == Some(self.board.player)
-        };
-        let capitals = self
-            .board
-            .properties
-            .iter()
-            .filter(own)
-            .filter(|property| property.terrain == Terrain::Capital)
-            .map(|property| property.position)
-            .collect::<Vec<_>>();
-        self.board.properties.iter().filter(own).any(|property| {
-            Self::cell(property.position) == cell
-                && self
-                    .board
-                    .registry
-                    .is_production_facility(property.terrain.as_str())
-                && crate::systems::production::is_within_production_range(
-                    &capitals,
-                    cell.0,
-                    cell.1,
-                    self.board.map.topology,
-                )
+                && Self::cell(property.position) == cell
+                && self.board.is_producing(property)
         })
     }
 

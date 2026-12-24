@@ -173,8 +173,7 @@ impl NavalBoard<'_> {
         let mut travel: HashMap<Cell, u32> = HashMap::default();
         let mut open: BTreeSet<(u32, Cell)> = BTreeSet::new();
         for property in self.board.properties.iter().filter(|property| {
-            property.owner != Some(self.player_id)
-                && super::super::foot_pass_roles::is_producing(self.board, property)
+            property.owner != Some(self.player_id) && self.board.is_producing(property)
         }) {
             let cell = (property.position.x, property.position.y);
             travel.insert(cell, 0);

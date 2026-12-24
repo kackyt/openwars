@@ -711,16 +711,24 @@ pub(crate) fn decide_supply_standby(
                 && !crate::ai::v4::rolling_plan::is_non_combat_transport(&unit.stats)
         })
         .collect::<Vec<_>>();
-    let on_own_facility = |cell: (usize, usize)| {
-        board.properties.iter().any(|property| {
-            property.position.x == cell.0
-                && property.position.y == cell.1
-                && property.owner == Some(player)
-                && matches!(
-                    property.terrain,
-                    Terrain::Factory | Terrain::Capital | Terrain::Airport | Terrain::Port
-                )
+    let own_property_at = |cell: (usize, usize)| {
+        board.properties.iter().find(|property| {
+            (property.position.x, property.position.y) == cell && property.owner == Some(player)
         })
+    };
+    let on_own_facility = |cell: (usize, usize)| {
+        own_property_at(cell).is_some_and(|property| {
+            matches!(
+                property.terrain,
+                Terrain::Factory | Terrain::Capital | Terrain::Airport | Terrain::Port
+            )
+        })
+    };
+    // 居続けると生産が止まるマス。首都の生産範囲にある都市も含む。都市は控える先
+    // からは外さず、居続けることだけを避ける（外すと map_47 後攻の戦力差が大きく悪化した）。
+    let blocks_production = |cell: (usize, usize)| {
+        on_own_facility(cell)
+            || own_property_at(cell).is_some_and(|property| board.is_producing(property))
     };
     let map = &board.map;
     // 地図上に居る自軍の砲台が乗り込めるマス（砲台の隣の、砲台が入れる空きマス）。控えている輸送車は、
@@ -768,7 +776,7 @@ pub(crate) fn decide_supply_standby(
             })
             .collect::<Vec<_>>();
         // 自軍の生産施設に居れば、外に攻撃の届かないマスがある限り施設を空ける（居座ると生産が止まる）。
-        if on_own_facility(current)
+        if blocks_production(current)
             && stops
                 .iter()
                 .any(|(cell, damage)| *cell != current && *damage == 0)

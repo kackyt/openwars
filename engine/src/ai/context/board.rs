@@ -75,6 +75,26 @@ pub(crate) struct PlayerBoard {
 }
 
 impl PlayerBoard {
+    /// `property` が、所有者の部隊を作れる生産拠点か。首都の生産範囲にある都市でも作れる。
+    pub(crate) fn is_producing(&self, property: &BoardProperty) -> bool {
+        let capitals: Vec<GridPosition> = self
+            .properties
+            .iter()
+            .filter(|other| other.terrain == Terrain::Capital && other.owner == property.owner)
+            .map(|other| other.position)
+            .collect();
+        property.owner.is_some()
+            && self
+                .registry
+                .is_production_facility(property.terrain.as_str())
+            && crate::systems::production::is_within_production_range(
+                &capitals,
+                property.position.x,
+                property.position.y,
+                self.map.topology,
+            )
+    }
+
     /// Worldから盤面を1回だけ写し取る。Worldは書き換えない。
     pub fn observe(world: &mut World, player: PlayerId) -> Self {
         let map = world.resource::<Map>().clone();

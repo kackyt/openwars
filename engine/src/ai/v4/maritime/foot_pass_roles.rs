@@ -24,7 +24,7 @@ use super::front::NarrowFront;
 use super::landmass::{AdvanceRoutes, is_ground};
 use super::sealift::{assault_tuning, is_transport_ship, landing_site_strength as strength};
 use super::theater::{is_passable, sea_distances};
-use crate::ai::context::board::{BoardProperty, BoardUnit, PlayerBoard};
+use crate::ai::context::board::{BoardUnit, PlayerBoard};
 use crate::ai::v4::artillery_ferry::{is_artillery_carrier, is_ferried_gun};
 use crate::collections::{HashMap, HashSet};
 use crate::components::{GridPosition, PlayerId, UnitStats};
@@ -339,7 +339,7 @@ impl<'a> Observer<'a> {
             .properties
             .iter()
             .filter(|property| {
-                property.owner != Some(self.player_id) && is_producing(self.board, property)
+                property.owner != Some(self.player_id) && self.board.is_producing(property)
             })
             .count()
     }
@@ -445,7 +445,7 @@ impl<'a> Observer<'a> {
             .properties
             .iter()
             .filter(|property| {
-                property.owner == Some(self.player_id) && is_producing(self.board, property)
+                property.owner == Some(self.player_id) && self.board.is_producing(property)
             })
             .map(|property| (property.position.x, property.position.y))
             .collect();
@@ -527,26 +527,6 @@ fn opening_is_over(board: &PlayerBoard) -> bool {
         .all(|property| property.owner.is_some())
 }
 
-/// `property` が、所有者の部隊を作れる生産拠点か。首都の生産範囲にある都市でも作れる。
-pub(super) fn is_producing(board: &PlayerBoard, property: &BoardProperty) -> bool {
-    let capitals: Vec<GridPosition> = board
-        .properties
-        .iter()
-        .filter(|other| other.terrain == Terrain::Capital && other.owner == property.owner)
-        .map(|other| other.position)
-        .collect();
-    property.owner.is_some()
-        && board
-            .registry
-            .is_production_facility(property.terrain.as_str())
-        && crate::systems::production::is_within_production_range(
-            &capitals,
-            property.position.x,
-            property.position.y,
-            board.map.topology,
-        )
-}
-
 /// 診断（`OPENWARS_FOOT_PASS_SHADOW`、既定では無効）: この手番に判断が買う部隊を `FOOTPASS {json}`
 /// の1行で標準エラーへ出す。実際の購入は変えない。同じ手番では最初の1回だけ出す。
 pub(crate) fn shadow(world: &mut World, player_id: PlayerId) {
@@ -595,7 +575,7 @@ pub(crate) fn shadow(world: &mut World, player_id: PlayerId) {
             ])).collect::<Vec<_>>(),
             // 自軍の生産拠点と、塞いでいる部隊（兵種・HP・主武器の残弾）。
             "sites": board.properties.iter().filter(|property| {
-                property.owner == Some(player_id) && is_producing(&board, property)
+                property.owner == Some(player_id) && board.is_producing(property)
             }).map(|property| {
                 let blocker = board.units.iter().find(|unit| {
                     unit.is_deployed() && unit.position == property.position
@@ -696,7 +676,7 @@ fn free_production_sites(board: &PlayerBoard, player_id: PlayerId) -> Vec<(GridP
         .filter(|property| {
             property.owner == Some(player_id)
                 && !occupancy.contains_key(&(property.position.x, property.position.y))
-                && is_producing(board, property)
+                && board.is_producing(property)
         })
         .map(|property| (property.position, property.terrain))
         .collect()
