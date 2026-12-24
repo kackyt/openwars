@@ -1856,6 +1856,14 @@ mod tests {
         // 枠が1つなら、船に早く乗れる装甲車1台と、それに乗る歩兵1体。
         let ship = spawn(&mut world, 1, UnitType::Lander, 1, 8);
         load(&mut world, ship, UnitType::Recon, 1);
+        // 本拠に中立の都市が残る間、歩兵は占領のために残るので、装甲車だけが待つ。
+        assert_eq!(party(&mut world), HashSet::from_iter([near]));
+        for mut site in world
+            .query::<&mut crate::components::Property>()
+            .iter_mut(&mut world)
+        {
+            site.owner_id.get_or_insert(PlayerId(1));
+        }
         assert_eq!(party(&mut world), HashSet::from_iter([near, rider]));
         // 枠が増えれば、歩兵が足りなくても次の装甲車を運ぶ。
         spawn(&mut world, 1, UnitType::Lander, 1, 7);

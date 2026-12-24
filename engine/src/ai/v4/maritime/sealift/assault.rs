@@ -601,6 +601,7 @@ impl SealiftContext {
 mod tests {
     use super::*;
     use crate::ai::v4::maritime::foot_pass_tests::empty_map;
+    use crate::ai::v4::maritime::landing_party;
     use crate::ai::v4::maritime::test_support::{BRIDGE_QUEUE, load, spawn};
     use crate::resources::UnitType;
     use bevy_ecs::prelude::World;
@@ -645,5 +646,19 @@ mod tests {
         assert!(launches(&mut world));
         spawn(&mut world, 1, UnitType::Recon, 2, 8);
         assert!(!launches(&mut world));
+    }
+
+    #[test]
+    fn ships_do_not_wait_for_a_carrier_that_stays_to_defend_the_home() {
+        let mut world = fleet(&[2, 1]);
+        for (x, y) in BRIDGE_QUEUE {
+            spawn(&mut world, 1, UnitType::Infantry, x, y);
+        }
+        let carrier = spawn(&mut world, 1, UnitType::Recon, 2, 8);
+        assert!(landing_party(&mut world, PlayerId(1)).contains(&carrier));
+        // 本拠に敵が入り込むと、装甲車は守りに残って船に乗らない。船は空いた枠を待たずに出る。
+        spawn(&mut world, 2, UnitType::Infantry, 4, 10);
+        assert!(landing_party(&mut world, PlayerId(1)).is_empty());
+        assert!(launches(&mut world));
     }
 }

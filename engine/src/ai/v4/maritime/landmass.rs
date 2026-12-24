@@ -313,6 +313,7 @@ impl Landmasses {
     ///
     /// 割当（[`assign_land_force`]）は隘路に面した場所の数で決まり、手前から撃つ砲台と、隘路に近い
     /// 部隊で埋まる。漏れた部隊は、隘路が空くまで本拠で待つだけになる。
+    /// 本拠に仕事（敵への守りや占領）のある部隊は、船に乗らないので含めない。
     pub(crate) fn beyond_the_queue<'a>(
         &self,
         board: &'a PlayerBoard,
@@ -330,6 +331,7 @@ impl Landmasses {
                     && unit.is_deployed()
                     && is_ground(unit)
                     && !queue.contains(&unit.entity)
+                    && self.has_no_work(unit)
                     && self
                         .at(unit.position)
                         .is_some_and(|(_, info)| info.own_capital)
@@ -422,6 +424,12 @@ impl Landmasses {
         {
             return false;
         }
+        self.has_no_work(unit)
+    }
+
+    /// 部隊の居る陸塊に、その部隊の仕事が無いか。占領役は未所有拠点と敵部隊、戦闘役は敵部隊と
+    /// 敵拠点を仕事とする。
+    fn has_no_work(&self, unit: &BoardUnit) -> bool {
         let Some((_, info)) = self.at(unit.position) else {
             return false;
         };
