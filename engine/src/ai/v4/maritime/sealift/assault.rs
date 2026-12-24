@@ -731,6 +731,7 @@ impl SealiftContext {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ai::context::board::PlayerBoard;
     use crate::ai::v4::maritime::foot_pass_tests::empty_map;
     use crate::ai::v4::maritime::landmass::Landmasses;
     use crate::ai::v4::maritime::test_support::{load, spawn};
@@ -779,6 +780,29 @@ mod tests {
             [(10, 12), (11, 12), (11, 13), (12, 11)].map(|(x, y)| (UnitType::Artillery, x, y));
         assert!(launches_against(&guns[..3]));
         assert!(!launches_against(&guns));
+    }
+
+    #[test]
+    fn every_kind_of_battle_tank_waits_for_a_ship() {
+        let mut world = empty_map("map_37");
+        for (x, unit_type) in [UnitType::Tank, UnitType::MdTank, UnitType::TankZ]
+            .into_iter()
+            .enumerate()
+        {
+            spawn(&mut world, 1, unit_type, 2 + x, 9);
+        }
+        // 手前から対岸を撃つ砲は、船を待たない。
+        spawn(&mut world, 1, UnitType::HeavySpGun, 2, 8);
+        let board = PlayerBoard::observe(&mut world, PlayerId(1));
+        let landmasses = Landmasses::observe_tank_lift(&board, PlayerId(1));
+        for unit in &board.units {
+            assert_eq!(
+                landmasses.is_stranded(unit),
+                unit.stats.unit_type != UnitType::HeavySpGun,
+                "{:?}",
+                unit.stats.unit_type
+            );
+        }
     }
 
     #[test]

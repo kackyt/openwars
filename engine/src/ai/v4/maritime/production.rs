@@ -5,19 +5,20 @@
 //! 次の2つを補う。
 //!
 //! - [`rejects_ground_purchase`] — 仕事の無い陸塊で、輸送能力を超えて地上部隊を
-//!   買い足す命令を見送る（運べない部隊は戦局に寄与しない）。
+//!   買い足す命令を見送る（運べない部隊は戦局に寄与しない）。敵の領地へ進撃する陸路の
+//!   無い戦車系ユニットも、輸送船の空き枠の分だけ買う。
 //! - [`decide_supplementary_production`] — 作戦生産が使い切らなかった資金で、
 //!   取り残された部隊を運ぶ輸送部隊と、海上戦域に寄与する戦艦を買う。
 
 use super::force_balance::LandingForceBalance;
-use super::landmass::Landmasses;
+use super::landmass::{AdvanceRoutes, Landmasses, is_ground};
 use super::sealift::{is_ground_carrier, is_sealift_transport};
 use super::theater::MaritimeTheater;
 use crate::ai::context::board::PlayerBoard;
 use crate::collections::HashSet;
-use crate::components::{GridPosition, PlayerId};
+use crate::components::{GridPosition, PlayerId, UnitStats};
 use crate::events::ProduceUnitCommand;
-use crate::resources::master_data::MasterDataRegistry;
+use crate::resources::master_data::{AiUnitCategory, MasterDataRegistry};
 use crate::resources::{MatchState, MovementType, Players, Terrain, UnitRegistry, UnitType};
 use crate::systems::production::can_produce_at;
 use bevy_ecs::prelude::*;
@@ -227,7 +228,7 @@ pub(crate) fn rejects_ground_purchase(
         info.needs_combat()
     };
     if site_has_work {
-        return false;
+        return tank_lacks_route_and_seat(&board, player_id, &stats, site);
     }
     let status = SealiftStatus::observe(&board, &landmasses, player_id);
     let theater = MaritimeTheater::observe(&board, player_id);
@@ -254,6 +255,53 @@ pub(crate) fn rejects_ground_purchase(
     } else {
         status.stranded_others >= status.heavy_slots.max(MIN_STRANDED_BACKLOG / 2)
     }
+}
+
+/// 進撃する陸路の無い戦車系ユニットで、輸送船にも乗る枠が無いか。
+///
+/// 戦車系ユニットは敵に隣接して戦うので、敵の領地へ進めなければ本拠で遊ぶだけになる。
+/// 進路は `site` からその部隊の移動タイプで判定するので、橋や山を越えられる装甲車は対象に
+/// ならない。本拠で待つ同じ立場の戦車系ユニットは、輸送船の空き枠か、本拠へ入り込んだ敵の
+/// 相手（敵1体につき1両）のどちらかを既に使っているとみなす。
+fn tank_lacks_route_and_seat(
+    board: &PlayerBoard,
+    player_id: PlayerId,
+    stats: &UnitStats,
+    site: GridPosition,
+) -> bool {
+    let is_tank = |unit_type: UnitType| {
+        board.registry.ai_category_for(unit_type) == Some(AiUnitCategory::Tank)
+    };
+    if !is_tank(stats.unit_type) {
+        return false;
+    }
+    let routes = AdvanceRoutes::observe(board, player_id, stats.movement_type);
+    if routes.lead_from(site) {
+        return false;
+    }
+    let deployed = || board.units.iter().filter(|unit| unit.is_deployed());
+    let own = || deployed().filter(|unit| unit.owner == player_id);
+    let intruders = deployed()
+        .filter(|unit| {
+            unit.owner != player_id && is_ground(unit) && routes.connect(site, unit.position)
+        })
+        .count();
+    let free_seats: u32 = own()
+        .filter(|unit| {
+            is_sealift_transport(&unit.stats)
+                && unit.stats.loadable_unit_types.contains(&stats.unit_type)
+        })
+        .filter_map(|unit| unit.cargo)
+        .map(|cargo| cargo.max.saturating_sub(cargo.loaded))
+        .sum();
+    let waiting = own()
+        .filter(|unit| {
+            is_tank(unit.stats.unit_type)
+                && unit.stats.movement_type == stats.movement_type
+                && !routes.lead_from(unit.position)
+        })
+        .count();
+    waiting >= free_seats as usize + intruders
 }
 
 fn x_env(name: &str, default: u32) -> u32 {
@@ -287,7 +335,8 @@ fn landing_force_shortage(
     let (tanks, landers) = (count(tank), count(UnitType::Lander));
     let want = x_env("SEA_L", 2);
     let party = u32::from(std::env::var_os("OPENWARS_X_SEA_PARTY").is_some());
-    if tanks < 2 * want - party && tanks < 2 * (landers + 1) {
+    // 戦車は、今ある船に乗る分だけ買う。船より先に買うと、船ができるまで本拠で遊ぶ。
+    if tanks < 2 * want - party && tanks < 2 * landers {
         Some(tank)
     } else if landers < want {
         Some(UnitType::Lander)
@@ -671,7 +720,124 @@ fn income_per_turn(board: &PlayerBoard, player_id: PlayerId) -> u32 {
 
 #[cfg(test)]
 mod tests {
+    use super::super::foot_pass_tests::empty_map;
+    use super::super::test_support::{load, naval_world, property, spawn};
     use super::*;
+
+    /// プレイヤー1が `site` で `unit_type` を買う命令を見送るか。
+    fn rejects(world: &mut World, site: (usize, usize), unit_type: UnitType) -> bool {
+        let command = ProduceUnitCommand {
+            player_id: PlayerId(1),
+            target_x: site.0,
+            target_y: site.1,
+            unit_type,
+        };
+        rejects_ground_purchase(world, PlayerId(1), &command)
+    }
+
+    const TANKS: [UnitType; 3] = [UnitType::Tank, UnitType::MdTank, UnitType::TankZ];
+    /// map_37 のプレイヤー1の工場。敵の島へは、歩兵と装甲車しか渡れない橋だけでつながる。
+    const MAP_37_FACTORY: (usize, usize) = (3, 8);
+
+    #[test]
+    fn tanks_without_a_land_route_to_the_enemy_are_not_bought_without_a_ship() {
+        let mut world = empty_map("map_37");
+        for tank in TANKS {
+            assert!(rejects(&mut world, MAP_37_FACTORY, tank), "{tank:?}");
+        }
+        // 装甲車は橋を渡れる。砲と対空戦車は進撃しないので、進路が無くても買える。
+        for unit_type in [
+            UnitType::Infantry,
+            UnitType::Recon,
+            UnitType::Artillery,
+            UnitType::HeavySpGun,
+            UnitType::AntiAir,
+        ] {
+            assert!(
+                !rejects(&mut world, MAP_37_FACTORY, unit_type),
+                "{unit_type:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_mountain_ridge_blocks_tanks_even_without_a_bridge_or_a_sea() {
+        // 首都と工場の先を山が塞ぐ。歩兵と装甲車は越えられるが、戦車は越えられない。
+        let ridge = ["HF.^.H", "...^.."];
+        let pass = ["HF.^.H", "......"];
+        for (rows, blocked) in [(ridge, true), (pass, false)] {
+            let mut world = naval_world(&rows);
+            // 兵種の性能は、実マップの World と同じ兵種表を使う。
+            let registry = empty_map("map_37").remove_resource::<UnitRegistry>();
+            world.insert_resource(registry.unwrap());
+            property(&mut world, 1, 0, 0);
+            property(&mut world, 1, 1, 0);
+            property(&mut world, 2, 5, 0);
+            assert_eq!(rejects(&mut world, (1, 0), UnitType::MdTank), blocked);
+            assert!(!rejects(&mut world, (1, 0), UnitType::Recon));
+        }
+    }
+
+    #[test]
+    fn tanks_without_a_land_route_are_bought_up_to_the_free_seats() {
+        let mut world = empty_map("map_37");
+        let lander = spawn(&mut world, 1, UnitType::Lander, 1, 8);
+        assert!(!rejects(&mut world, MAP_37_FACTORY, UnitType::MdTank));
+        // 船に乗った戦車も、本拠で船を待つ戦車も、枠を使う。
+        load(&mut world, lander, UnitType::MdTank, 1);
+        assert!(!rejects(&mut world, MAP_37_FACTORY, UnitType::MdTank));
+        let waiting = spawn(&mut world, 1, UnitType::TankZ, 4, 9);
+        assert!(rejects(&mut world, MAP_37_FACTORY, UnitType::MdTank));
+        // 対岸へ渡り終えた戦車は、もう枠を使わない。
+        *world.get_mut::<GridPosition>(waiting).unwrap() = GridPosition { x: 11, y: 4 };
+        assert!(!rejects(&mut world, MAP_37_FACTORY, UnitType::MdTank));
+    }
+
+    #[test]
+    fn the_landing_force_gets_a_ship_before_the_tanks_it_carries() {
+        let mut world = empty_map("map_37");
+        // 砲撃を担う戦艦がそろってから準備を始める（試作の既定は3隻）。
+        let next = |world: &mut World| {
+            let board = PlayerBoard::observe(world, PlayerId(1));
+            landing_force_shortage(&board, PlayerId(1), 3)
+        };
+        // 1隻ごとに、船を先に買い、その船に乗る2両を続けて買う。
+        for expected in [
+            UnitType::Lander,
+            UnitType::MdTank,
+            UnitType::MdTank,
+            UnitType::Lander,
+            UnitType::MdTank,
+            UnitType::MdTank,
+        ] {
+            assert_eq!(next(&mut world), Some(expected));
+            spawn(&mut world, 1, expected, 4, 9);
+        }
+        assert_eq!(next(&mut world), None);
+    }
+
+    #[test]
+    fn tanks_are_bought_against_the_enemies_that_landed_on_the_home_side() {
+        let mut world = empty_map("map_37");
+        spawn(&mut world, 2, UnitType::Infantry, 4, 10);
+        // 本拠へ入り込んだ敵1体につき、守りの戦車系ユニットを1両まで買える。
+        assert!(!rejects(&mut world, MAP_37_FACTORY, UnitType::Tank));
+        spawn(&mut world, 1, UnitType::Tank, 4, 9);
+        assert!(rejects(&mut world, MAP_37_FACTORY, UnitType::Tank));
+    }
+
+    #[test]
+    fn tanks_are_bought_to_retake_a_property_lost_on_the_home_side() {
+        let mut world = empty_map("map_37");
+        // 本拠の島の拠点を敵に取られたら、そこまでは陸路で進める。
+        let lost = world
+            .query::<(&GridPosition, &mut crate::components::Property)>()
+            .iter_mut(&mut world)
+            .find(|(position, _)| (position.x, position.y) == (3, 9))
+            .map(|(_, mut property)| property.owner_id = Some(PlayerId(2)));
+        assert!(lost.is_some());
+        assert!(!rejects(&mut world, MAP_37_FACTORY, UnitType::MdTank));
+    }
 
     fn theater(ports: bool, airports: bool) -> MaritimeTheater {
         let at = GridPosition { x: 0, y: 0 };
