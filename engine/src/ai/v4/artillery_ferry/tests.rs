@@ -187,6 +187,39 @@ fn empty_truck_goes_next_to_an_idle_gun() {
     assert_eq!(world.resource::<Map>().distance(target_pos.x, 0, 14, 0), 1);
 }
 
+/// 砲台の隣まで届かない手番に、途中の自軍の港で止まらない（港を塞ぐと戦艦を作れない）。
+#[test]
+fn empty_truck_does_not_stop_on_an_own_port_on_the_way_to_a_gun() {
+    // 港は自軍の首都（x=19）から3マス以内にあり、戦艦を作れる。
+    let port = 16;
+    let mut world = naval_world(&["H...............P..H"]);
+    property(&mut world, 2, 0, 0);
+    property(&mut world, 1, port, 0);
+    property(&mut world, 1, 19, 0);
+    let mut chart = DamageChart::new();
+    chart.insert_damage(UnitType::Artillery, UnitType::HeavySpGun, 88);
+    world.insert_resource(chart);
+    let reach = world
+        .resource::<MasterDataRegistry>()
+        .create_unit_stats(&UnitName(UnitType::SupplyTruck.as_str().to_owned()))
+        .unwrap()
+        .max_movement as usize;
+    // 港は、今手番に届くマスのうち砲台に最も近い。
+    let truck = spawn(&mut world, 1, UnitType::SupplyTruck, port - reach, 0);
+    spawn(&mut world, 1, UnitType::Artillery, port + 2, 0);
+    spawn(&mut world, 2, UnitType::HeavySpGun, 1, 0);
+
+    let decision = decide(&mut world);
+    assert!(
+        matches!(
+            decision,
+            Some((entity, AiCommand::Wait { target_pos }))
+                if entity == truck && target_pos == GridPosition { x: port - 1, y: 0 }
+        ),
+        "港の手前で止まるはず: {decision:?}"
+    );
+}
+
 #[test]
 fn only_one_truck_is_sent_for_one_distant_gun() {
     let mut world = line_world();
@@ -955,6 +988,38 @@ fn loaded_truck_unable_to_drop_or_move_holds_position() {
     );
 }
 
+/// 前線に置き場が無くて積んだまま待つ輸送車は、自軍の工場の上で待たない。前線に近い工場に居座ると、
+/// 砲台が撃てないうえに、その工場の生産も止まり続ける。
+#[test]
+fn loaded_truck_with_no_room_at_the_front_does_not_wait_on_an_own_factory() {
+    let factory = 8;
+    let mut world = naval_world(&["H.......F..H"]);
+    property(&mut world, 2, 0, 0);
+    property(&mut world, 1, factory, 0);
+    property(&mut world, 1, 11, 0);
+    spawn(&mut world, 2, UnitType::Tank, 2, 0);
+    // 前線は、もう動けない味方で埋まっている。
+    for x in 4..factory {
+        let unit = spawn(&mut world, 1, UnitType::Infantry, x, 0);
+        world.get_mut::<HasMoved>(unit).unwrap().0 = true;
+        world.get_mut::<ActionCompleted>(unit).unwrap().0 = true;
+    }
+    let truck = spawn(&mut world, 1, UnitType::SupplyTruck, factory, 0);
+    load(&mut world, truck, UnitType::Artillery, 1);
+
+    // 手番の途中で判断を保留したときは、手番の最後の判断を見る。
+    let decision = decide(&mut world)
+        .or_else(|| final_ferry_pass(&mut world, PlayerId(1), &HashSet::default()));
+    assert!(
+        matches!(
+            decision,
+            Some((entity, AiCommand::Wait { target_pos }))
+                if entity == truck && target_pos == GridPosition { x: factory + 1, y: 0 }
+        ),
+        "工場の隣の空きマスで待つはず: {decision:?}"
+    );
+}
+
 #[test]
 fn truck_prefers_drop_site_covering_more_enemies() {
     let mut world = naval_world(&["H..............H"]);
@@ -1499,6 +1564,47 @@ fn foot_plan_of(world: &World, truck: Entity) -> Option<(usize, usize)> {
         .get(&PlayerId(1))
         .and_then(|plans| plans.get(&truck))
         .copied()
+}
+
+/// 運ぶ途中なら自軍の工場の上でも止まる（手前で止まると到着が遅れる）。工場の上から動ける手番に、
+/// 居続けはしない。
+#[test]
+fn loaded_truck_passes_over_an_own_factory_on_its_way() {
+    let factory = 18;
+    let stop_from = |start: usize| {
+        let mut world = naval_world(&["H.................F..H........."]);
+        property(&mut world, 2, 0, 0);
+        property(&mut world, 1, factory, 0);
+        property(&mut world, 1, 21, 0);
+        spawn(&mut world, 2, UnitType::Tank, 2, 0);
+        // 前線に置き場が無いので、前の行き先へ向かい続ける。
+        let other_truck = spawn(&mut world, 1, UnitType::SupplyTruck, 30, 0);
+        for (unit_type, x) in [
+            (UnitType::Tank, 4),
+            (UnitType::Infantry, 5),
+            (UnitType::Infantry, 6),
+        ] {
+            let unit = spawn(&mut world, 1, unit_type, x, 0);
+            world.get_mut::<HasMoved>(unit).unwrap().0 = true;
+            world.get_mut::<ActionCompleted>(unit).unwrap().0 = true;
+        }
+        let truck = spawn(&mut world, 1, UnitType::SupplyTruck, start, 0);
+        load(&mut world, truck, UnitType::Artillery, 1);
+        preset_foot_plan(&mut world, truck, (factory - 7, 0));
+        world
+            .resource_mut::<FerryFootPlans>()
+            .plans
+            .get_mut(&PlayerId(1))
+            .unwrap()
+            .insert(other_truck, (4, 0));
+        match decide(&mut world) {
+            Some((entity, AiCommand::Wait { target_pos })) if entity == truck => target_pos.x,
+            other => panic!("行き先へ進むはず: {other:?}"),
+        }
+    };
+    // 移動力は5なので、工場までちょうど届く。
+    assert_eq!(stop_from(factory + 5), factory);
+    assert_eq!(stop_from(factory), factory - 5);
 }
 
 #[test]

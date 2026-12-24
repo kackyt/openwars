@@ -464,6 +464,25 @@ fn idle_truck_without_a_supply_target_waits_out_of_enemy_reach() {
     );
 }
 
+/// 自軍の港に居る輸送車は、味方の隣であってもそこで控えず、港を空ける（戦艦を作れるように）。
+#[test]
+fn idle_truck_leaves_an_own_port_even_when_it_is_next_to_an_ally() {
+    let mut world = naval_world(&["......P........."]);
+    property(&mut world, 1, 6, 0);
+    spawn(&mut world, 1, UnitType::Tank, 5, 0);
+    let truck = spawn(&mut world, 1, UnitType::SupplyTruck, 6, 0);
+
+    let decision = decide_supply_standby(&mut world, PlayerId(1), &HashSet::default());
+    assert!(
+        matches!(
+            decision,
+            Some((entity, AiCommand::Wait { target_pos }))
+                if entity == truck && [4, 7].contains(&target_pos.x)
+        ),
+        "港の外の、味方に最も近いマスに控えるはず: {decision:?}"
+    );
+}
+
 /// 砲台の運搬の役（付き添い）に就いている輸送車は、控えの対象にしない。
 #[test]
 fn truck_with_an_artillery_role_is_not_put_on_standby() {

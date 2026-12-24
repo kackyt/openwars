@@ -752,7 +752,7 @@ pub(crate) fn decide_supply_standby(
     for truck in idle_trucks {
         let current = (truck.position.x, truck.position.y);
         let hp = truck.health.unwrap_or(0);
-        let stops = stop_costs(&board, &occupancy, truck)
+        let mut stops = stop_costs(&board, &occupancy, truck)
             .into_iter()
             .map(|(cell, ..)| (cell, threat.damage_hp(truck, cell)))
             .filter(|(cell, damage)| *damage < hp && (*cell == current || !on_own_facility(*cell)))
@@ -767,6 +767,14 @@ pub(crate) fn decide_supply_standby(
                 )
             })
             .collect::<Vec<_>>();
+        // 自軍の生産施設に居れば、外に攻撃の届かないマスがある限り施設を空ける（居座ると生産が止まる）。
+        if on_own_facility(current)
+            && stops
+                .iter()
+                .any(|(cell, damage)| *cell != current && *damage == 0)
+        {
+            stops.retain(|(cell, _)| *cell != current);
+        }
         // 次の手番に、輸送車の移動（地形・敵の ZOC・占有を含む）1手番分で砲台の乗り込めるマスへ
         // 着けるマスの集合。砲台が居なければどこでもよい。
         let near_gun_stops = stops

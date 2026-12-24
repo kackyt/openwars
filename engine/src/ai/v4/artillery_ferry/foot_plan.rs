@@ -44,7 +44,9 @@
 //! - 1 手番で倒される位置には降ろさない（判断基準 1「着く前に取られず、撃ち続けられる所」）。
 //! - 降ろす所は、前衛から 2 マス以内で、近くの前衛より敵の首都に近くない所（前衛の盾の後ろ）。
 
-use super::{ArtilleryFerry, Cell, FAR_SITE_SEARCH_TURNS, is_artillery_carrier, is_ferried_gun};
+use super::{
+    ArtilleryFerry, Cell, FAR_SITE_SEARCH_TURNS, StopDelay, is_artillery_carrier, is_ferried_gun,
+};
 use crate::ai::command::AiCommand;
 use crate::ai::context::board::BoardUnit;
 use crate::collections::{HashMap, HashSet};
@@ -481,7 +483,7 @@ impl ArtilleryFerry<'_> {
     }
 
     /// 砲台を積んだまま動く輸送車の止まるマスの順位（小さいほど良い）: 撃たれないマスを先に、
-    /// その中で行き先へ近いマス、受ける損害の少ないマスの順。
+    /// その中で行き先へ近いマス（[`Self::stop_delay`]）、受ける損害の少ないマスの順。
     ///
     /// 輸送車が撃たれると、積んだ砲台の HP は輸送車の HP まで下がり（`sync_cargo_health_system`）、
     /// 輸送車が倒されれば砲台も失う。輸送車が倒されないマスでも、砲台（20000）はほとんどの HP を
@@ -492,11 +494,11 @@ impl ArtilleryFerry<'_> {
         carrier: &BoardUnit,
         stop: Cell,
         costs: &HashMap<Cell, u32>,
-    ) -> (bool, u32, u32, Cell) {
+    ) -> (bool, StopDelay, u32, Cell) {
         let threat = self.threat.damage_hp(carrier, stop);
         (
             threat > 0,
-            costs.get(&stop).copied().unwrap_or(u32::MAX),
+            self.stop_delay(carrier, stop, costs.get(&stop).copied().unwrap_or(u32::MAX)),
             threat,
             stop,
         )
@@ -1232,12 +1234,14 @@ impl ArtilleryFerry<'_> {
                 .unwrap_or(u32::MAX)
         };
         // 積んだままでは砲台は撃てないので、撃たれるマスに居座っても得るものが無い。
-        // 撃たれないマスを先に、その中で前衛に近い所を選ぶ（撃たれないマスが無ければ被弾の少ない所）。
+        // 撃たれないマスを先に、その中で自軍の生産施設を塞がず、前衛に近い所を選ぶ（撃たれないマスが
+        // 無ければ被弾の少ない所）。
         let hold = stops.iter().copied().min_by_key(|stop| {
             let threat = self.threat.damage_hp(carrier, *stop);
             (
                 threat >= hp,
                 threat > 0,
+                self.on_own_facility(*stop),
                 to_vanguard(*stop),
                 self.distance(
                     *stop,

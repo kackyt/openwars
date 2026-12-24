@@ -81,6 +81,8 @@ pub(crate) use screen::decide_screen;
 
 /// 盤面のセル座標。
 type Cell = (usize, usize);
+/// 輸送車が止まるマスの遅れ（[`ArtilleryFerry::stop_delay`]）: (自軍の生産施設に居座る, 残りの移動)。
+type StopDelay = (bool, u32);
 
 /// 射程の外でも、この距離までに敵が居れば動かずに待つ（敵が寄ってくれば撃てる）。
 pub(crate) const HOLD_MARGIN: u32 = 2;
@@ -1419,6 +1421,17 @@ impl ArtilleryFerry<'_> {
         })
     }
 
+    /// 砲台を積んだ輸送車が、行き先まで `remaining` の移動が残るマス `stop` に止まる遅れ
+    /// （小さいほど良い）。
+    ///
+    /// 前が味方で詰まっていると、最も近いマスとして同じ工場を選び続け、その施設の生産が止まり
+    /// 続ける。動かずに居続けることは避けるが、進む途中に止まるのは避けない（手前で止まると
+    /// 砲台の到着が遅れる）。
+    fn stop_delay(&self, carrier: &BoardUnit, stop: Cell, remaining: u32) -> StopDelay {
+        let stays = stop == Self::cell(carrier.position);
+        (stays && self.on_own_facility(stop), remaining)
+    }
+
     /// 未所有の物件（敵または中立の都市・拠点など）の上か。
     /// 砲台は占領能力を持たないため、未所有物件へ降ろすと歩兵の占領を妨害してしまう。
     fn on_unowned_property(&self, cell: Cell) -> bool {
@@ -1965,10 +1978,18 @@ impl ArtilleryFerry<'_> {
         // 降ろせない手番で、候補マスが落ちた理由の内訳を記録する診断（既定では無効）。
         let drop_diag = drop_diagnostics_enabled();
         let mut diag = DropRejections::default();
-        // (撃破されない, 許容できる被弾以内, 味方スクリーンの後ろ, 前線に近い, 被弾が少ない, 座標) が最大の移動先。
+        // (撃破されない, 許容できる被弾以内, 味方スクリーンの後ろ, 前線に近い（[`Self::stop_delay`]）,
+        // 被弾が少ない, 座標) が最大の移動先。
         // 即死しない軽微な被弾であれば前線への接近を優先し、過剰な停滞を防ぐ一方、
         // 味方の直接戦闘部隊を追い越して最前面へ飛び出すのを防ぐ。
-        type MoveKey = (bool, bool, bool, Reverse<u32>, Reverse<u32>, Reverse<Cell>);
+        type MoveKey = (
+            bool,
+            bool,
+            bool,
+            Reverse<StopDelay>,
+            Reverse<u32>,
+            Reverse<Cell>,
+        );
         let mut best_move: Option<MoveKey> = None;
         let has_screen = self.has_friendly_direct_screen() && self.enemies().next().is_some();
         // 陣地へ向かう。陣地が無ければ要衝へ、どれも無ければ前線の都市、都市も無ければ敵へ近づく。
@@ -2021,7 +2042,7 @@ impl ArtilleryFerry<'_> {
                 survives,
                 acceptable_threat,
                 behind_screen,
-                Reverse(front(stop)),
+                Reverse(self.stop_delay(carrier, stop, front(stop))),
                 Reverse(threat_hp),
                 Reverse(stop),
             );
@@ -2754,7 +2775,8 @@ impl ArtilleryFerry<'_> {
                 && roles.get(&unit.entity) == Some(&ArtilleryCarrierRole::Meet)
         }) {
             let hp = carrier.health.unwrap_or(100).max(1);
-            // (撃破されない, 砲台が乗れる, 砲台に近い, 被弾が少ない, 座標) が最大の待ち合わせ先。
+            // (撃破されない, 砲台が乗れる, 自軍の生産施設を塞がない, 砲台に近い, 被弾が少ない, 座標) が
+            // 最大の待ち合わせ先。まだ砲台が乗れない途中の手番に港や工場で止まると、生産が止まる。
             let best = self
                 .stops(carrier)
                 .into_iter()
@@ -2768,6 +2790,7 @@ impl ArtilleryFerry<'_> {
                     Some((
                         threat_hp < hp,
                         boardable,
+                        !self.on_own_facility(stop),
                         Reverse(nearest),
                         Reverse(threat_hp),
                         Reverse(stop),
