@@ -115,6 +115,9 @@ impl SealiftContext {
                 );
             }
         }
+        if self.landmasses.landing_party.is_some() {
+            return self.plan_party_landing(landmass, &sites, previous, turn);
+        }
         let (site, since_turn) = self.choose_landing_site(&sites, previous, turn)?;
         // 1手番に降ろせるのは停泊セルの数の輸送船まで。積荷の強い輸送船から数える。
         let mut wave: Vec<(i64, &BoardUnit)> = self
@@ -178,6 +181,158 @@ impl SealiftContext {
             since_turn: if launch { turn } else { since_turn },
             launch,
         })
+    }
+
+    /// 隘路の順番待ちから漏れた上陸部隊（[`super::super::landmass::Landmasses::landing_party`]）の
+    /// 揚陸。
+    ///
+    /// 橋を渡れずに本拠で待つ部隊なので、浜の守りと戦力を比べず、輸送船がそろって満員になり次第、
+    /// 損害を覚悟で降ろす。敵の戦力は、輸送船を買うかの判断
+    /// （[`super::super::foot_pass_roles`]）で見る。
+    fn plan_party_landing(
+        &self,
+        landmass: u32,
+        sites: &[LandingSite],
+        previous: Option<&AssaultPlan>,
+        turn: u32,
+    ) -> Option<AssaultPlan> {
+        let ships: Vec<&BoardUnit> = self
+            .transports()
+            .into_iter()
+            .filter(|transport| transport.stats.movement_type == MovementType::Ship)
+            .collect();
+        let seats = ships.iter().map(|ship| ship.stats.max_cargo).max()? as usize;
+        let force = tuning().min_wave * seats;
+        let aboard: Vec<&BoardUnit> = ships
+            .iter()
+            .flat_map(|ship| self.droppable_cargo(ship))
+            .collect();
+        let sample = *aboard.first()?;
+        let landing = aboard.len().min(force);
+        // 倒される見込みの部隊が最も少ない浜を選ぶ。同じなら前の手番の浜を続け、次に、受ける
+        // ダメージの少ない浜を選ぶ。
+        let (_, berths, site) = sites
+            .iter()
+            .filter(|site| site.feasible())
+            .filter_map(|site| {
+                let berths = self.berths(site, force, seats)?;
+                let (killed, damage) = self.landing_damage(site, sample, landing);
+                let kept = previous.is_some_and(|previous| previous.stops == berths);
+                Some(((killed, !kept, damage), berths, site))
+            })
+            .min_by(|(a, a_berths, _), (b, b_berths, _)| (a, a_berths).cmp(&(b, b_berths)))?;
+        let wave: usize = self
+            .assault_wave(landmass, &berths)
+            .into_iter()
+            .filter(|ship| {
+                let reachable = self.reachable(ship);
+                berths.iter().all(|stop| reachable.contains_key(stop))
+            })
+            .map(|ship| self.droppable_cargo(ship).len())
+            .sum();
+        // 乗せる部隊が残っていなければ、枠が空いていても出る。
+        let waiting = self
+            .landmasses
+            .landing_party
+            .as_ref()
+            .is_some_and(|party| !party.is_empty());
+        let complete = wave >= force || (wave == aboard.len() && !waiting);
+        let launch = wave > 0 && complete && site.free_drop_cells >= landing;
+        if std::env::var("OPENWARS_ASSAULT_TRACE").is_ok() {
+            eprintln!(
+                "PARTY p{} T{turn} stops{berths:?} aboard{} wave{wave} waiting{waiting} launch{launch}",
+                self.player_id.0,
+                aboard.len(),
+            );
+        }
+        Some(AssaultPlan {
+            landmass,
+            stops: berths,
+            decided_turn: turn,
+            since_turn: previous.map_or(turn, |previous| previous.since_turn),
+            launch,
+        })
+    }
+
+    /// 浜 `site` で、`seats` 体ずつ載せた輸送船から `force` 体を同じ手番に降ろせる停泊セルの組。
+    /// 降車セルがなるべく重ならない停泊セルから選ぶ。
+    fn berths(&self, site: &LandingSite, force: usize, seats: usize) -> Option<Vec<Cell>> {
+        let map = &self.board.map;
+        let drops = |stop: &Cell| -> HashSet<Cell> {
+            map.get_adjacent(stop.0, stop.1)
+                .into_iter()
+                .filter(|cell| site.drop_cells.iter().any(|drop| (drop.x, drop.y) == *cell))
+                .collect()
+        };
+        let mut chosen: Vec<Cell> = Vec::new();
+        let mut covered: HashSet<Cell> = HashSet::default();
+        while chosen.len() * seats < force {
+            let next = site
+                .stops
+                .iter()
+                .copied()
+                .filter(|stop| !chosen.contains(stop) && drops(stop).len() >= seats)
+                .max_by_key(|stop| (drops(stop).difference(&covered).count(), *stop))?;
+            covered.extend(drops(&next));
+            chosen.push(next);
+        }
+        chosen.sort_unstable();
+        (covered.len() >= force).then_some(chosen)
+    }
+
+    /// 上陸部隊が降車セルを分け合うための、降車セル `cell` の減点。
+    ///
+    /// ほかの停泊セルからも使える降車セルを先に埋めると、後の輸送船が降ろせなくなる。同じ手番に
+    /// 全隻が降ろせることを、拠点への近さより優先する。
+    pub(super) fn shared_drop_cell_penalty(&self, cell: Cell) -> i64 {
+        let Some(plan) = self
+            .assault
+            .as_ref()
+            .filter(|_| self.landmasses.landing_party.is_some())
+        else {
+            return 0;
+        };
+        let map = &self.board.map;
+        let sharing = plan
+            .stops
+            .iter()
+            .filter(|stop| map.distance(stop.0, stop.1, cell.0, cell.1) == 1)
+            .count();
+        // 近さ（セルの距離）の差は盤面の幅と高さの和を超えない。
+        sharing as i64 * (map.width + map.height) as i64
+    }
+
+    /// 浜へ `unit` と同じ部隊を `count` 体降ろしたとき、次の敵手番に倒される数と、受けるダメージの
+    /// 合計（HP）。敵は1体へ [`ATTACKERS_PER_LANDED_UNIT`] 体まで集中し、ダメージの大きい部隊から
+    /// 割り当てる。
+    fn landing_damage(&self, site: &LandingSite, unit: &BoardUnit, count: usize) -> (u32, u32) {
+        let mut blows: Vec<u32> = site
+            .defenders
+            .iter()
+            .filter_map(|entity| self.board.units.iter().find(|unit| unit.entity == *entity))
+            .map(|defender| {
+                get_expected_damage(
+                    &defender.stats,
+                    defender.health.unwrap_or(100),
+                    defender
+                        .ammo
+                        .unwrap_or((defender.stats.max_ammo1, defender.stats.max_ammo2)),
+                    &unit.stats,
+                    0,
+                    defender.stats.min_range.max(1),
+                    &self.board.registry,
+                    &self.chart,
+                    false,
+                )
+            })
+            .collect();
+        blows.sort_unstable_by(|a, b| b.cmp(a));
+        blows.truncate(count * ATTACKERS_PER_LANDED_UNIT);
+        let killed = blows
+            .chunks(ATTACKERS_PER_LANDED_UNIT)
+            .filter(|chunk| chunk.iter().sum::<u32>() >= 100)
+            .count() as u32;
+        (killed, blows.iter().sum())
     }
 
     /// 輸送船が今手番に降ろせる積荷の部隊。
@@ -410,11 +565,100 @@ impl SealiftContext {
         }
         // 次の手番に浜へ届く、浜そのものではない海上のセル。
         let movement = transport.stats.max_movement.max(1);
+        // 上陸部隊は、どの停泊セルへも次の手番に届く海域で待つ（全隻が別々の停泊セルへ着ける）。
+        if self.landmasses.landing_party.is_some() {
+            let fields: Vec<_> = stops
+                .iter()
+                .map(|stop| sea_distances(&self.board, [*stop]))
+                .collect();
+            let common: HashSet<Cell> = fields
+                .first()
+                .into_iter()
+                .flat_map(|field| field.keys().copied())
+                .filter(|cell| {
+                    !stops.contains(cell)
+                        && fields.iter().all(|field| {
+                            field
+                                .get(cell)
+                                .is_some_and(|distance| *distance <= movement)
+                        })
+                })
+                .collect();
+            if !common.is_empty() {
+                return Some(common);
+            }
+        }
         let staging: HashSet<Cell> = sea_distances(&self.board, stops.iter().copied())
             .into_iter()
             .filter(|(_, distance)| (1..=movement).contains(distance))
             .map(|(cell, _)| cell)
             .collect();
         Some(if staging.is_empty() { stops } else { staging })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ai::v4::maritime::foot_pass_tests::empty_map;
+    use crate::ai::v4::maritime::landing_party;
+    use crate::ai::v4::maritime::test_support::{BRIDGE_QUEUE, load, spawn};
+    use crate::resources::UnitType;
+    use bevy_ecs::prelude::World;
+
+    /// 沖の輸送船に、`loads` 両ずつの装甲車を載せた盤面。
+    fn fleet(loads: &[usize]) -> World {
+        let mut world = empty_map("map_37");
+        for (count, (x, y)) in loads.iter().zip([(9, 3), (9, 4)]) {
+            let ship = spawn(&mut world, 1, UnitType::Lander, x, y);
+            for _ in 0..*count {
+                load(&mut world, ship, UnitType::Recon, 1);
+            }
+        }
+        // 対岸に、降ろした装甲車を倒せる敵が居る。
+        for (x, y) in [(11, 7), (12, 7), (11, 8), (12, 8)] {
+            spawn(&mut world, 2, UnitType::MdTank, x, y);
+        }
+        world
+    }
+
+    fn launches(world: &mut World) -> bool {
+        SealiftContext::observe(world, PlayerId(1), &HashSet::default())
+            .plan_assault(None, 10)
+            .unwrap()
+            .launch
+    }
+
+    #[test]
+    fn full_ships_land_the_party_together_whatever_waits_on_the_shore() {
+        assert!(launches(&mut fleet(&[2, 2])));
+    }
+
+    #[test]
+    fn a_ship_with_a_free_seat_waits_only_while_someone_can_fill_it() {
+        // 乗せる部隊が残っていなければ、空いた枠があっても出る。
+        assert!(launches(&mut fleet(&[2, 1])));
+        // 本拠に漏れた装甲車が居れば、乗せるまで待つ。
+        let mut world = fleet(&[2, 1]);
+        for (x, y) in BRIDGE_QUEUE {
+            spawn(&mut world, 1, UnitType::Infantry, x, y);
+        }
+        assert!(launches(&mut world));
+        spawn(&mut world, 1, UnitType::Recon, 2, 8);
+        assert!(!launches(&mut world));
+    }
+
+    #[test]
+    fn ships_do_not_wait_for_a_carrier_that_stays_to_defend_the_home() {
+        let mut world = fleet(&[2, 1]);
+        for (x, y) in BRIDGE_QUEUE {
+            spawn(&mut world, 1, UnitType::Infantry, x, y);
+        }
+        let carrier = spawn(&mut world, 1, UnitType::Recon, 2, 8);
+        assert!(landing_party(&mut world, PlayerId(1)).contains(&carrier));
+        // 本拠に敵が入り込むと、装甲車は守りに残って船に乗らない。船は空いた枠を待たずに出る。
+        spawn(&mut world, 2, UnitType::Infantry, 4, 10);
+        assert!(landing_party(&mut world, PlayerId(1)).is_empty());
+        assert!(launches(&mut world));
     }
 }

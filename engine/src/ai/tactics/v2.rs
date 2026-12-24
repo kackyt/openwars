@@ -101,6 +101,9 @@ pub(crate) fn decide_action_ranked(
     // 掃討の局面か（V4）。
     let sweeping =
         executes_capture && crate::ai::v4::capital_route::force_demand::sweeping(world, player_id);
+    // 攻めの局面で、敵の首都へ陸路で攻め込めるのが歩兵と装甲車だけの盤面か（V4）。
+    let foot_pass = (sweeping || assault_objective.is_some())
+        && crate::ai::v4::maritime::has_foot_pass(world, player_id);
     let mut probe_call = ProbeCall::start(world, player_id);
     let best = with_turn_distances(world, &board, |world, distances| {
         let mut best = BestUnitAction::default();
@@ -141,6 +144,8 @@ pub(crate) fn decide_action_ranked(
             if sweeping && board.squads.mission(entity) == Some(&MissionType::Attack) {
                 unit.accepts_exposure = true;
             }
+            unit.spearheads_foot_pass =
+                foot_pass && unit.accepts_exposure && unit.state.stats.max_range > 0;
             if unit.assault_objective.is_some()
                 && unit.state.stats.min_range > 1
                 && let Some((_, position)) = assault_target
@@ -273,6 +278,9 @@ struct UnitTactics {
     assault_target: Option<Entity>,
     /// 敵の間接攻撃の射程へ踏み込むことを許すか（攻勢（GO）中、または掃討の局面で攻めの任務）。
     accepts_exposure: bool,
+    /// 戦車の渡れない隘路を先頭で渡る武装部隊か。輸送役を兼ねる装甲車を、積荷が無くても
+    /// 工場へ戻さず前へ出す。
+    spearheads_foot_pass: bool,
 }
 
 impl UnitTactics {
@@ -318,6 +326,7 @@ impl UnitTactics {
             assault_objective,
             assault_target: None,
             accepts_exposure: assault_objective.is_some(),
+            spearheads_foot_pass: false,
         })
     }
 
@@ -665,7 +674,15 @@ fn tile_score(
             score += solo_approach;
         }
     }
-    let transport_return = empty_transport_return_score(world, board, state, position, distances);
+    // 戦車の渡れない隘路では、装甲車が唯一の攻めの車両になる。空の輸送役を次の積荷のために
+    // 工場へ戻す加点は前進の加点を打ち消すので、攻めの局面では付けない（map_37 では、出口の
+    // 敵が居なくなっても数十両の装甲車が橋の手前に留まっていた）。戦車の通れる盤面では
+    // 装甲車は歩兵を前線へ運び続ける方が速いので、これまでどおり戻す。
+    let transport_return = if unit.spearheads_foot_pass {
+        0
+    } else {
+        empty_transport_return_score(world, board, state, position, distances)
+    };
     score += transport_return;
     let stranded = stranded_infantry_score(world, board, state, position, distances);
     score += stranded;

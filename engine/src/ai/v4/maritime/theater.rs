@@ -141,6 +141,9 @@ pub(crate) struct MaritimeTheater {
     pub(crate) capitals_separated_by_sea: bool,
     /// 首都同士が隘路だけで結ばれ、海路でも行き来できるか（[`super::front`]）。
     pub(crate) narrow_front: bool,
+    /// 首都同士が、歩兵と装甲車だけが渡れる隘路で結ばれているか
+    /// （[`super::front::NarrowFront::observe_foot_pass`]）。
+    pub(crate) foot_pass: bool,
     /// 自軍所有の港の座標。
     pub(crate) own_ports: Vec<GridPosition>,
     /// 自軍所有の空港の座標。
@@ -204,6 +207,7 @@ impl MaritimeTheater {
         let mut theater = Self {
             capitals_separated_by_sea,
             narrow_front,
+            foot_pass: super::front::NarrowFront::observe_foot_pass(board, player_id).is_some(),
             own_ports,
             own_airports,
             ..Self::default()
@@ -234,10 +238,14 @@ impl MaritimeTheater {
     /// 盤面、隘路だけで結ばれた盤面（隘路の支援と輸送船の護衛）か、敵が艦船を出している
     /// 盤面だけを対象にする。陸続きで敵も艦船を
     /// 持たない盤面では、港があっても艦船へ資金を割かない。
+    /// 歩兵と装甲車だけが渡れる隘路も含む（対岸の敵を減らせるのが、手前から撃つ部隊だけになる）。
     pub(crate) fn naval_combat_is_useful(&self) -> bool {
         !self.own_ports.is_empty()
             && self.coastal_targets_in_reach
-            && (self.capitals_separated_by_sea || self.narrow_front || self.enemy_ships > 0)
+            && (self.capitals_separated_by_sea
+                || self.narrow_front
+                || self.foot_pass
+                || self.enemy_ships > 0)
     }
 
     /// 敵が艦隊（[`ENEMY_FLEET_BATTLESHIPS`] 隻以上の戦艦）を持ち、自軍の戦艦より多いか

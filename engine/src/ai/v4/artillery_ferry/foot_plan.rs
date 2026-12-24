@@ -44,7 +44,9 @@
 //! - 1 手番で倒される位置には降ろさない（判断基準 1「着く前に取られず、撃ち続けられる所」）。
 //! - 降ろす所は、前衛から 2 マス以内で、近くの前衛より敵の首都に近くない所（前衛の盾の後ろ）。
 
-use super::{ArtilleryFerry, Cell, FAR_SITE_SEARCH_TURNS, is_artillery_carrier, is_ferried_gun};
+use super::{
+    ArtilleryFerry, Cell, FAR_SITE_SEARCH_TURNS, StopDelay, is_artillery_carrier, is_ferried_gun,
+};
 use crate::ai::command::AiCommand;
 use crate::ai::context::board::BoardUnit;
 use crate::collections::{HashMap, HashSet};
@@ -282,6 +284,21 @@ pub(super) fn is_final_pass(world: &World, player_id: PlayerId, turn: u32) -> bo
         })
 }
 
+/// 敵の首都の位置。
+pub(super) fn enemy_capital(
+    board: &crate::ai::context::board::PlayerBoard,
+) -> Option<GridPosition> {
+    board
+        .properties
+        .iter()
+        .find(|property| {
+            property.terrain == Terrain::Capital
+                && property.owner.is_some()
+                && property.owner != Some(board.player)
+        })
+        .map(|property| property.position)
+}
+
 /// 敵の首都から各マスへの、補給輸送車の移動コスト（部隊は無視）。「前」の物差し。
 /// 地形キャッシュを使って対局中に同じマップ・同じ輸送車型では 1 回だけ求める。
 pub(super) fn capital_costs_cached(
@@ -295,18 +312,14 @@ pub(super) fn capital_costs_cached(
     else {
         return Arc::default();
     };
-    let Some(capital) = board.properties.iter().find(|property| {
-        property.terrain == Terrain::Capital
-            && property.owner.is_some()
-            && property.owner != Some(board.player)
-    }) else {
+    let Some(capital) = enemy_capital(board) else {
         return Arc::default();
     };
     cache.get_or_compute(
         &board.map,
         &board.registry,
         board.player,
-        (capital.position.x, capital.position.y),
+        (capital.x, capital.y),
         carrier.stats.movement_type,
         carrier.stats.unit_type,
     )
@@ -470,7 +483,7 @@ impl ArtilleryFerry<'_> {
     }
 
     /// 砲台を積んだまま動く輸送車の止まるマスの順位（小さいほど良い）: 撃たれないマスを先に、
-    /// その中で行き先へ近いマス、受ける損害の少ないマスの順。
+    /// その中で行き先へ近いマス（[`Self::stop_delay`]）、受ける損害の少ないマスの順。
     ///
     /// 輸送車が撃たれると、積んだ砲台の HP は輸送車の HP まで下がり（`sync_cargo_health_system`）、
     /// 輸送車が倒されれば砲台も失う。輸送車が倒されないマスでも、砲台（20000）はほとんどの HP を
@@ -481,11 +494,11 @@ impl ArtilleryFerry<'_> {
         carrier: &BoardUnit,
         stop: Cell,
         costs: &HashMap<Cell, u32>,
-    ) -> (bool, u32, u32, Cell) {
+    ) -> (bool, StopDelay, u32, Cell) {
         let threat = self.threat.damage_hp(carrier, stop);
         (
             threat > 0,
-            costs.get(&stop).copied().unwrap_or(u32::MAX),
+            self.stop_delay(carrier, stop, costs.get(&stop).copied().unwrap_or(u32::MAX)),
             threat,
             stop,
         )
@@ -560,6 +573,27 @@ impl ArtilleryFerry<'_> {
         }
     }
 
+    /// 前線の帯の行き先の値: [`FAR_SITE_SEARCH_TURNS`] 手番以内に着ける行き先のうち、着くまでの手番で
+    /// 割り引いた評価（[`Self::site_value`]）が最も大きいもの。行き先が無ければ 0。
+    pub(super) fn front_site_score(&self, carrier: &BoardUnit, gun: &BoardUnit) -> i64 {
+        let vanguard = self.vanguard();
+        let current = Self::cell(carrier.position);
+        let left = self.hp_left_by_other_guns(gun);
+        self.drop_costs(carrier, current, FAR_SITE_SEARCH_TURNS)
+            .into_iter()
+            .filter(|(cell, _)| {
+                self.in_route_band(*cell) && self.foot_site_ok(gun, *cell, current, &vanguard, true)
+            })
+            .map(|(cell, cost)| {
+                Self::discounted_value(
+                    self.site_value(gun, cell, &left),
+                    Self::turns_to_drop(carrier, cost),
+                )
+            })
+            .max()
+            .unwrap_or(0)
+    }
+
     /// 行き先を選ぶ（[`FAR_SITE_SEARCH_TURNS`] 手番以内に着けるマスから）。`sector` があれば、
     /// そのマスから [`SECTOR_DISTANCE`] マス以内の候補だけから選ぶ（同じ方面で選び直す）。
     fn choose_foot_site(
@@ -571,28 +605,7 @@ impl ArtilleryFerry<'_> {
         sector: Option<Cell>,
     ) -> Option<Candidate> {
         let current = Self::cell(carrier.position);
-        let reach = calculate_reachable_tile_costs(
-            &self.board.map,
-            self.occupancy,
-            current,
-            carrier.stats.movement_type,
-            carrier
-                .stats
-                .max_movement
-                .saturating_mul(FAR_SITE_SEARCH_TURNS),
-            carrier.stats.max_fuel,
-            self.board.player,
-            carrier.stats.unit_type,
-            &self.board.registry,
-        );
-        // 降ろすマスごとに、隣の止まれるマスへ着く最小コスト（今手番に止まれるかは問わない）。
-        let mut drop_cost = HashMap::<Cell, u32>::default();
-        for (stop, cost) in &reach {
-            for cell in self.board.map.get_adjacent(stop.0, stop.1) {
-                let entry = drop_cost.entry(cell).or_insert(u32::MAX);
-                *entry = (*entry).min(*cost);
-            }
-        }
+        let drop_cost = self.drop_costs(carrier, current, FAR_SITE_SEARCH_TURNS);
         // 他の輸送車が行き先に決めたマスは選ばない（同じマスを取り合わない）。
         let taken = self
             .foot_plans
@@ -1221,12 +1234,14 @@ impl ArtilleryFerry<'_> {
                 .unwrap_or(u32::MAX)
         };
         // 積んだままでは砲台は撃てないので、撃たれるマスに居座っても得るものが無い。
-        // 撃たれないマスを先に、その中で前衛に近い所を選ぶ（撃たれないマスが無ければ被弾の少ない所）。
+        // 撃たれないマスを先に、その中で自軍の生産施設を塞がず、前衛に近い所を選ぶ（撃たれないマスが
+        // 無ければ被弾の少ない所）。
         let hold = stops.iter().copied().min_by_key(|stop| {
             let threat = self.threat.damage_hp(carrier, *stop);
             (
                 threat >= hp,
                 threat > 0,
+                self.on_own_facility(*stop),
                 to_vanguard(*stop),
                 self.distance(
                     *stop,

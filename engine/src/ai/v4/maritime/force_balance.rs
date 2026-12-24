@@ -23,15 +23,21 @@
 //! 5. 揚陸する戦闘部隊の種類は、輸送船の積載枠1つ当たりの戦力で選ぶ。島の作戦では資金より
 //!    積載枠が足りないため、費用当たりではなく1台の強さ（作戦地域の敵へ与える損害価値と、
 //!    受ける損害の少なさ）で中戦車・重戦車・重自走砲から選ぶ。
+//!
+//! 歩兵と装甲車だけが渡れる隘路（[`NarrowFront::observe_foot_pass`]）の支援も、1〜3 と同じ
+//! 需給で戦艦の数を決める（[`LandingForceBalance::observe_foot_pass`]）。対岸の敵を減らせるのは
+//! 手前から撃つ部隊だけなので、火力が敵の補充と釣り合ったところで買い足しをやめると、出口の
+//! 敵がいつまでも減らない。
 
+use super::front::NarrowFront;
 use super::landmass::{Landmasses, is_ground};
 use super::sealift::AssaultPlans;
 use super::sealift::landing_site_strength as strength;
-use super::theater::{NAVAL_GUN_MAX_RANGE, cells_within_ring, is_navigable};
+use super::theater::{NAVAL_GUN_MAX_RANGE, cells_within_ring, is_navigable, sea_distances};
 use crate::ai::context::board::{BoardUnit, PlayerBoard};
 use crate::collections::HashSet;
 use crate::components::{GridPosition, PlayerId, UnitStats};
-use crate::resources::{DamageChart, Terrain, UnitType};
+use crate::resources::{DamageChart, Terrain, UnitRegistry, UnitType};
 use crate::systems::combat::get_expected_damage;
 use bevy_ecs::prelude::*;
 
@@ -47,13 +53,14 @@ const REINFORCEMENT_PER_SITE: i64 = 7_000;
 const STATIONS_PER_BATTLESHIP: usize = 2;
 /// 戦艦の補給に使える港とみなす、作戦地域の支援地点からの距離。
 const SUPPLY_PORT_RADIUS: u32 = 16;
-/// 港1つで補給を回せる戦艦の数（1港で1手番1隻が補給し、1隻は6発を約4手番で撃つ）。
+/// 揚陸作戦の間、港1つで補給を回せる戦艦の数（1港で1手番1隻が補給し、1隻は6発を約4手番で
+/// 撃つ。港は輸送船の乗船と生産にも使う）。
 pub(crate) const BATTLESHIPS_PER_PORT: usize = 4;
 /// 揚陸する戦闘部隊の候補（積載枠1つに見合う強さのもの）。
 const LANDING_COMBAT_CANDIDATES: [UnitType; 3] =
     [UnitType::MdTank, UnitType::TankZ, UnitType::HeavySpGun];
 
-/// 揚陸作戦の火力と地上戦力の需給。
+/// 揚陸作戦（または隘路の支援）の火力と地上戦力の需給。
 #[derive(Debug, Clone, Default)]
 pub(crate) struct LandingForceBalance {
     /// 作戦地域の敵地上戦力（生産費×HP）。
@@ -71,6 +78,16 @@ pub(crate) struct LandingForceBalance {
     zone_enemies: Vec<BoardUnit>,
 }
 
+/// 戦艦が支援する作戦地域。
+struct SupportZone<'a> {
+    /// 支援地点（揚陸先の停泊セル、または隘路のセル）。
+    anchors: Vec<GridPosition>,
+    /// 削る相手の居る側か（揚陸先の陸塊、または隘路の向こう）。
+    enemy_side: &'a dyn Fn(GridPosition) -> bool,
+    /// 港を戦艦の補給だけに使えるか。輸送船の乗船と生産にも使う揚陸作戦ではfalse。
+    ports_only_supply: bool,
+}
+
 impl LandingForceBalance {
     /// 盤面から揚陸作戦の需給を見積もる。揚陸作戦が無ければNone。
     pub(crate) fn observe(
@@ -80,17 +97,55 @@ impl LandingForceBalance {
         player_id: PlayerId,
     ) -> Option<Self> {
         let plan = world.get_resource::<AssaultPlans>()?.0.get(&player_id)?;
+        let zone = SupportZone {
+            anchors: plan
+                .stops
+                .iter()
+                .map(|stop| GridPosition {
+                    x: stop.0,
+                    y: stop.1,
+                })
+                .collect(),
+            enemy_side: &|position| landmasses.land.at(position) == Some(plan.landmass),
+            ports_only_supply: false,
+        };
+        Some(Self::measure(world, board, player_id, &zone))
+    }
+
+    /// 歩兵と装甲車だけが渡れる隘路 `front` を戦艦で支援するときの需給。
+    ///
+    /// 隘路のセルを支援地点、隘路より向こうの敵を削る相手とする。戦車も輸送船も使わない
+    /// ので、港は戦艦の補給だけに使える。
+    pub(crate) fn observe_foot_pass(
+        world: &World,
+        board: &PlayerBoard,
+        front: &NarrowFront,
+        player_id: PlayerId,
+    ) -> Self {
+        let mut corridor: Vec<(usize, usize)> = front.corridor.iter().copied().collect();
+        corridor.sort_unstable();
+        let zone = SupportZone {
+            anchors: corridor
+                .into_iter()
+                .map(|(x, y)| GridPosition { x, y })
+                .collect(),
+            enemy_side: &|position| !front.home_side.contains(&(position.x, position.y)),
+            ports_only_supply: true,
+        };
+        Self::measure(world, board, player_id, &zone)
+    }
+
+    /// 戦艦で支援する作戦地域 `zone` の需給。
+    fn measure(
+        world: &World,
+        board: &PlayerBoard,
+        player_id: PlayerId,
+        zone: &SupportZone,
+    ) -> Self {
         let map = &board.map;
-        let anchors: Vec<GridPosition> = plan
-            .stops
-            .iter()
-            .map(|stop| GridPosition {
-                x: stop.0,
-                y: stop.1,
-            })
-            .collect();
+        let anchors = &zone.anchors;
         let in_zone = |position: GridPosition| {
-            landmasses.land.at(position) == Some(plan.landmass)
+            (zone.enemy_side)(position)
                 && anchors.iter().any(|anchor| {
                     map.distance(anchor.x, anchor.y, position.x, position.y) <= ZONE_RADIUS
                 })
@@ -111,14 +166,15 @@ impl LandingForceBalance {
             .filter(|unit| unit.owner == player_id)
             .map(|unit| strength(unit))
             .sum();
-        // 増援: 上陸先の陸塊にある敵の生産拠点の数。敵の収入を超えては作れない。
+        // 増援: 作戦地域の側（上陸先の陸塊・隘路の向こう）にある敵の生産拠点の数。敵の収入を
+        // 超えては作れない。
         let enemy_sites = board
             .properties
             .iter()
             .filter(|property| {
                 matches!(property.terrain, Terrain::Factory | Terrain::Capital)
                     && property.owner.is_some_and(|owner| owner != player_id)
-                    && landmasses.land.at(property.position) == Some(plan.landmass)
+                    && (zone.enemy_side)(property.position)
             })
             .count() as i64;
         let enemy_income: i64 = board
@@ -181,9 +237,14 @@ impl LandingForceBalance {
                     })
             })
             .count();
+        let ships_per_port = if zone.ports_only_supply {
+            ships_resupplied_per_port(world, board, player_id, &stations)
+        } else {
+            BATTLESHIPS_PER_PORT
+        };
         let battleship_limit = (stations.len() / STATIONS_PER_BATTLESHIP)
-            .min(supply_ports.max(1) * BATTLESHIPS_PER_PORT) as u32;
-        Some(Self {
+            .min(supply_ports.max(1) * ships_per_port) as u32;
+        Self {
             zone_enemy,
             enemy_flow,
             naval_capacity,
@@ -191,7 +252,7 @@ impl LandingForceBalance {
             battleships: own_battleships.len() as u32,
             battleship_limit,
             zone_enemies,
-        })
+        }
     }
 
     /// 戦艦が要るか（敵の補充を上回って作戦地域の守りを削る火力が足りない）。
@@ -234,6 +295,36 @@ impl LandingForceBalance {
             .max_by_key(|(score, unit_type)| (*score, std::cmp::Reverse(*unit_type as u32)))
             .map(|(_, unit_type)| unit_type)
     }
+}
+
+/// 港を補給だけに使うときに、港1つで補給を回せる戦艦の数。
+///
+/// 港は1手番に1隻を補給するので、1隻が補給から次の補給までに使う手番数（弾を撃ち切るまでと、
+/// 港と持ち場 `stations` の往復）に等しい。
+fn ships_resupplied_per_port(
+    world: &World,
+    board: &PlayerBoard,
+    player_id: PlayerId,
+    stations: &HashSet<(usize, usize)>,
+) -> usize {
+    let Some(stats) = world
+        .get_resource::<UnitRegistry>()
+        .and_then(|registry| registry.get_stats(UnitType::Battleship))
+    else {
+        return BATTLESHIPS_PER_PORT;
+    };
+    let ports = board
+        .properties
+        .iter()
+        .filter(|property| property.owner == Some(player_id) && property.terrain == Terrain::Port)
+        .map(|property| (property.position.x, property.position.y));
+    let from_ports = sea_distances(board, ports);
+    let voyage = stations
+        .iter()
+        .filter_map(|cell| from_ports.get(cell))
+        .min()
+        .map_or(0, |distance| distance.div_ceil(stats.max_movement.max(1)));
+    (stats.max_ammo1 + 2 * voyage) as usize
 }
 
 /// 攻撃側が敵の各部隊へ距離 `distance` から与える期待損害価値の平均（敵が居なければ0）。

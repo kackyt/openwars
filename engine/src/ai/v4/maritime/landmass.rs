@@ -78,10 +78,54 @@ pub(crate) struct Landmasses {
     pub(crate) info: HashMap<u32, LandmassInfo>,
     /// 自軍の首都と敵の首都を結ぶ隘路（[`super::front`]）。隘路で陸塊を分けた盤面だけ。
     pub(crate) front: Option<NarrowFront>,
+    /// 歩兵と装甲車だけが渡れる隘路（陸塊は分けない。[`NarrowFront::observe_foot_pass`]）。
+    pub(crate) foot_pass: Option<NarrowFront>,
     /// 隘路を押し進む陸路の部隊。本拠に居ても取り残された部隊として扱わない。
     pub(crate) land_force: HashSet<Entity>,
     /// 陸路の部隊の割当数に対する不足。
     pub(crate) land_force_shortfall: usize,
+    /// 陸路でつながる隘路の盤面で、船で運ぶ上陸部隊。隘路の順番待ちから漏れた部隊だけを運ぶ。
+    /// 隘路の盤面でなければNone（取り残された部隊を運ぶ）。
+    pub(crate) landing_party: Option<HashSet<Entity>>,
+}
+
+/// ある移動タイプの部隊が、陸路で敵の領地へ進撃できるセル。
+///
+/// 陸塊（[`Landmasses`]）は歩兵の陸路で塗り分けるので、歩兵だけが越えられる山や橋の先へも
+/// 戦車が進めるように見える。部隊ごとの進路は、その部隊の移動タイプで判定する。
+pub(crate) struct AdvanceRoutes {
+    land: Components,
+    /// 敵の所有する拠点がある、陸続きの範囲。
+    enemy_land: HashSet<u32>,
+}
+
+impl AdvanceRoutes {
+    pub(crate) fn observe(
+        board: &PlayerBoard,
+        player_id: PlayerId,
+        movement: MovementType,
+    ) -> Self {
+        let land = Components::label(board, movement);
+        let enemy_land = board
+            .properties
+            .iter()
+            .filter(|property| property.owner.is_some_and(|owner| owner != player_id))
+            .filter_map(|property| land.at(property.position))
+            .collect();
+        Self { land, enemy_land }
+    }
+
+    /// `from` から敵の拠点まで、陸路で進めるか。
+    pub(crate) fn lead_from(&self, from: GridPosition) -> bool {
+        self.land
+            .at(from)
+            .is_some_and(|land| self.enemy_land.contains(&land))
+    }
+
+    /// `a` と `b` を陸路で行き来できるか。
+    pub(crate) fn connect(&self, a: GridPosition, b: GridPosition) -> bool {
+        self.land.at(a).is_some() && self.land.at(a) == self.land.at(b)
+    }
 }
 
 /// 地上を移動する部隊か（航空・艦船を除く）。
@@ -133,6 +177,17 @@ pub(crate) fn label_landmasses(board: &PlayerBoard) -> Components {
     }
     // 戦車の陸路が細い隘路だけなら、隘路を外して両側を別の陸塊にする。
     super::front::split_narrow_fronts(board, foot, &linked_by_foot)
+}
+
+/// `from` と `to` が戦車の陸路ではつながらず、歩兵が短い峠を越えて行き来できるか。
+pub(super) fn is_short_foot_pass(
+    board: &PlayerBoard,
+    from: GridPosition,
+    to: GridPosition,
+) -> bool {
+    let vehicle = Components::label(board, MovementType::Tank);
+    (vehicle.at(from).is_none() || vehicle.at(from) != vehicle.at(to))
+        && foot_pass_cost(board, &vehicle, from, to).is_some_and(|cost| cost <= FOOT_PASS_MAX_COST)
 }
 
 /// `from` から `to` へ歩兵が歩くときの、戦車の通れないセルでかかる移動コストの最小値。
@@ -230,7 +285,61 @@ fn assign_land_force(
 impl Landmasses {
     /// 盤面から陸塊ごとの事実を集める。
     pub(crate) fn observe(board: &PlayerBoard, player_id: PlayerId) -> Self {
-        let land = label_landmasses(board);
+        Self::observe_on(board, player_id, label_landmasses(board))
+    }
+
+    /// 船で運ぶ判断に使う陸塊。
+    ///
+    /// 歩兵と装甲車だけが渡れる隘路の盤面では、両岸が歩兵の陸路でつながって1つの陸塊になり、
+    /// 対岸が上陸先にならない。戦車の通れるセルで塗り分けて、両岸を分ける。船で運ぶ部隊は
+    /// [`Self::landing_party`] だけにする（呼び出し側が選ぶ）。
+    pub(crate) fn observe_for_sealift(board: &PlayerBoard, player_id: PlayerId) -> Self {
+        let own = Self::observe(board, player_id);
+        if own.foot_pass.is_none() {
+            return own;
+        }
+        Self {
+            front: None,
+            landing_party: Some(HashSet::default()),
+            ..Self::observe_on(
+                board,
+                player_id,
+                Components::label(board, MovementType::Tank),
+            )
+        }
+    }
+
+    /// 隘路の盤面で、本拠側に居る自軍の地上部隊のうち、隘路の前の割当から漏れた部隊。
+    ///
+    /// 割当（[`assign_land_force`]）は隘路に面した場所の数で決まり、手前から撃つ砲台と、隘路に近い
+    /// 部隊で埋まる。漏れた部隊は、隘路が空くまで本拠で待つだけになる。
+    /// 本拠に仕事（敵への守りや占領）のある部隊は、船に乗らないので含めない。
+    pub(crate) fn beyond_the_queue<'a>(
+        &self,
+        board: &'a PlayerBoard,
+        player_id: PlayerId,
+    ) -> Vec<&'a BoardUnit> {
+        let Some(front) = &self.foot_pass else {
+            return Vec::new();
+        };
+        let (queue, _) = assign_land_force(board, player_id, front);
+        board
+            .units
+            .iter()
+            .filter(|unit| {
+                unit.owner == player_id
+                    && unit.is_deployed()
+                    && is_ground(unit)
+                    && !queue.contains(&unit.entity)
+                    && self.has_no_work(unit)
+                    && self
+                        .at(unit.position)
+                        .is_some_and(|(_, info)| info.own_capital)
+            })
+            .collect()
+    }
+
+    fn observe_on(board: &PlayerBoard, player_id: PlayerId, land: Components) -> Self {
         let mut info: HashMap<u32, LandmassInfo> = HashMap::default();
         for property in &board.properties {
             let Some(landmass) = land.at(property.position) else {
@@ -287,8 +396,10 @@ impl Landmasses {
             land,
             info,
             front,
+            foot_pass: NarrowFront::observe_foot_pass(board, player_id),
             land_force,
             land_force_shortfall,
+            landing_party: None,
         }
     }
 
@@ -306,6 +417,19 @@ impl Landmasses {
         if !is_ground(unit) || !unit.is_deployed() || self.land_force.contains(&unit.entity) {
             return false;
         }
+        if self
+            .landing_party
+            .as_ref()
+            .is_some_and(|party| !party.contains(&unit.entity))
+        {
+            return false;
+        }
+        self.has_no_work(unit)
+    }
+
+    /// 部隊の居る陸塊に、その部隊の仕事が無いか。占領役は未所有拠点と敵部隊、戦闘役は敵部隊と
+    /// 敵拠点を仕事とする。
+    fn has_no_work(&self, unit: &BoardUnit) -> bool {
         let Some((_, info)) = self.at(unit.position) else {
             return false;
         };

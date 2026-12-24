@@ -10,6 +10,9 @@
 //!    撃つには射程へ入るしかないので、被弾の見積もりで接近そのものは止めない。
 //! 3. 主兵装の弾切れ・燃料不足・大破のときは自軍の港へ戻って補給と修理を受ける。
 //!
+//! 歩兵と装甲車だけが渡れる隘路の盤面では、他の部隊で倒しきれる敵の歩兵しか狙えない戦艦は、
+//! 他の部隊が動き終わるまで待つ（[`hold_fire`]）。
+//!
 //! 撃てない戦艦の持ち場は役割で決める。
 //!
 //! - 護衛: 積荷を載せた輸送船に近い戦艦（輸送船2隻につき1隻）は、輸送船のそばに付き、
@@ -18,6 +21,8 @@
 //! - 隘路の支援: 首都同士が隘路だけで結ばれた盤面（[`super::front`]）では、残りの戦艦が
 //!   隘路の出口の敵を砲撃し、陸路の部隊を前へ通す。
 //! - それ以外: 揚陸作戦の浜の守り、なければ次の手番に撃てる敵。
+
+mod hold_fire;
 
 use super::theater::{NAVAL_GUN_MAX_RANGE, cells_within_ring, is_navigable, sea_distances};
 use super::threat::ThreatMap;
@@ -57,9 +62,42 @@ pub(crate) fn decide_naval_action(
     player_id: PlayerId,
     skip: &HashSet<Entity>,
 ) -> Option<(Entity, AiCommand)> {
-    let ready = ready_warships(world, player_id, skip);
+    match decide(world, player_id, skip, false) {
+        NavalDecision::Act(entity, command) => Some((entity, command)),
+        NavalDecision::Hold(_) => None,
+    }
+}
+
+/// 他の部隊より先に決める、戦艦の段の判断。
+#[derive(Debug)]
+pub(crate) enum NavalDecision {
+    /// この戦艦に命令を出す。
+    Act(Entity, AiCommand),
+    /// 今は命令を出さない。他の部隊が動き終わるまで待たせる戦艦（居なければ空）。
+    Hold(HashSet<Entity>),
+}
+
+/// [`decide_naval_action`] と同じ順で1手を決める。ただし、他の部隊で倒しきれる敵の歩兵しか
+/// 狙えない戦艦は待たせる（[`hold_fire`]）。
+pub(crate) fn decide_naval_first(
+    world: &mut World,
+    player_id: PlayerId,
+    skip: &HashSet<Entity>,
+) -> NavalDecision {
+    decide(world, player_id, skip, true)
+}
+
+/// 戦艦の1手を決める。`hands_off` なら、他の部隊に任せる敵の歩兵を的から外す。
+fn decide(
+    world: &mut World,
+    player_id: PlayerId,
+    skip: &HashSet<Entity>,
+    hands_off: bool,
+) -> NavalDecision {
+    let mut held = HashSet::default();
+    let mut ready = ready_warships(world, player_id, skip);
     if ready.is_empty() {
-        return None;
+        return NavalDecision::Hold(held);
     }
     let board = PlayerBoard::observe(world, player_id);
     let chart = world
@@ -88,10 +126,31 @@ pub(crate) fn decide_naval_action(
     naval.beach = beach;
     naval.supports_landing = supports_landing;
     let land = super::landmass::label_landmasses(&board);
-    naval.front = super::front::NarrowFront::observe_split(&board, player_id, &land)
+    let split = super::front::NarrowFront::observe_split(&board, player_id, &land);
+    let foot_pass = super::front::NarrowFront::observe_foot_pass(&board, player_id);
+    naval.front_is_foot_pass = split.is_none() && foot_pass.is_some();
+    naval.front = split
+        .or(foot_pass)
         .map(|front| front.corridor.into_iter().collect())
         .unwrap_or_default();
     naval.escorts = naval.assign_escorts();
+
+    // 他の部隊に任せる敵の歩兵。それしか狙えない戦艦は待たせる。
+    let left = if hands_off && naval.front_is_foot_pass {
+        naval.infantry_left_to_others(&ready, skip)
+    } else {
+        HashSet::default()
+    };
+    if !left.is_empty() {
+        held.extend(
+            board
+                .units
+                .iter()
+                .filter(|unit| ready.contains(&unit.entity) && naval.only_aims_at(unit, &left))
+                .map(|unit| unit.entity),
+        );
+        ready.retain(|entity| !held.contains(entity));
+    }
 
     let mut best_fire: Option<(u32, Entity, AiCommand)> = None;
     for unit in board
@@ -102,14 +161,14 @@ pub(crate) fn decide_naval_action(
         if naval.should_vacate_port(unit) || naval.should_vacate_berth(unit) {
             continue;
         }
-        if let Some((value, command)) = naval.best_fire(unit)
+        if let Some((value, command)) = naval.best_fire(unit, &left)
             && best_fire.as_ref().is_none_or(|(best, _, _)| value > *best)
         {
             best_fire = Some((value, unit.entity, command));
         }
     }
     if let Some((_, entity, command)) = best_fire {
-        return Some((entity, command));
+        return NavalDecision::Act(entity, command);
     }
     // 撃てる戦艦が無い場合だけ移動する。先に撃つ戦艦が居る間は位置を変えない。
     board
@@ -117,6 +176,9 @@ pub(crate) fn decide_naval_action(
         .iter()
         .filter(|unit| ready.contains(&unit.entity))
         .find_map(|unit| naval.reposition(unit).map(|command| (unit.entity, command)))
+        .map_or(NavalDecision::Hold(held), |(entity, command)| {
+            NavalDecision::Act(entity, command)
+        })
 }
 
 /// 行動可能な自軍の戦艦（搭載能力を持たない艦船）。
@@ -175,6 +237,9 @@ struct NavalBoard<'a> {
     loaded_landers: Vec<GridPosition>,
     /// 首都同士を結ぶ隘路のセル。隘路の盤面だけ。
     front: Vec<(usize, usize)>,
+    /// その隘路が、歩兵と装甲車だけが渡れるものか
+    /// （[`super::front::NarrowFront::observe_foot_pass`]）。
+    front_is_foot_pass: bool,
     /// 輸送船の護衛に就く戦艦。
     escorts: HashSet<Entity>,
 }
@@ -254,6 +319,7 @@ impl<'a> NavalBoard<'a> {
             supports_landing: false,
             loaded_landers,
             front: Vec::new(),
+            front_is_foot_pass: false,
             escorts: HashSet::default(),
         }
     }
@@ -358,14 +424,35 @@ impl<'a> NavalBoard<'a> {
         }
     }
 
-    /// 隘路の中か出口で、陸路の部隊を塞ぐ敵の地上部隊か。
+    /// 隘路の中か出口で、陸路の部隊を塞ぐ敵の地上部隊か。隘路を射程に収める間接部隊
+    /// （[`Self::covers_front`]）は、出口から離れていても含む。
     fn blocks_front(&self, enemy: &BoardUnit) -> bool {
-        super::landmass::is_ground(enemy)
+        let near_front = super::landmass::is_ground(enemy)
             && self.front.iter().any(|cell| {
                 self.board
                     .map
                     .distance(cell.0, cell.1, enemy.position.x, enemy.position.y)
                     <= FRONT_RADIUS
+            });
+        near_front || self.covers_front(enemy)
+    }
+
+    /// 今の位置から隘路を撃てる敵の間接部隊か。
+    ///
+    /// 隘路を渡る部隊は1体ずつ同じマスに出るので、そこを射程に収めた砲台が1基あるだけで、
+    /// 渡るたびに撃たれ続ける（map_37 では敵の首都の上の砲台が、出口から3マス以上離れた
+    /// まま40手番以上生き残り、1局で数万の損害を与えていた）。戦車の通れる隘路では、戦車と
+    /// 揚陸した部隊が砲台を倒しに行けるので、戦艦は出口の敵に専念する。
+    fn covers_front(&self, enemy: &BoardUnit) -> bool {
+        self.front_is_foot_pass
+            && super::landmass::is_ground(enemy)
+            && enemy.stats.min_range > 1
+            && self.front.iter().any(|cell| {
+                let distance =
+                    self.board
+                        .map
+                        .distance(cell.0, cell.1, enemy.position.x, enemy.position.y);
+                (enemy.stats.min_range..=enemy.stats.max_range).contains(&distance)
             })
     }
 
@@ -392,10 +479,19 @@ impl<'a> NavalBoard<'a> {
             .unwrap_or(0)
     }
 
-    /// 現在位置から移動せずに撃てる最良の標的。
-    fn best_fire(&self, unit: &BoardUnit) -> Option<(u32, AiCommand)> {
+    /// 今の位置から撃てる敵が、`left` の敵だけか。撃たずに港や停泊セルを空ける戦艦は除く。
+    fn only_aims_at(&self, unit: &BoardUnit, left: &HashSet<Entity>) -> bool {
+        !self.should_vacate_port(unit)
+            && !self.should_vacate_berth(unit)
+            && self.best_fire(unit, left).is_none()
+            && self.best_fire(unit, &HashSet::default()).is_some()
+    }
+
+    /// 現在位置から移動せずに撃てる、`left`（他の部隊に任せる敵）以外の最良の標的。
+    fn best_fire(&self, unit: &BoardUnit, left: &HashSet<Entity>) -> Option<(u32, AiCommand)> {
         self.enemies
             .iter()
+            .filter(|enemy| !left.contains(&enemy.entity))
             .filter_map(|enemy| {
                 let distance = self.distance(unit.position, enemy.position);
                 let damage = self.expected_damage(unit, enemy, enemy.position, distance);
@@ -652,11 +748,56 @@ impl<'a> NavalBoard<'a> {
             .collect()
     }
 
-    /// 隘路の支援の持ち場: 隘路を塞ぐ敵の地上部隊を撃てる海上セル。居なければ隘路を
-    /// 射程に捉える海上セル。
-    fn front_support_cells(&self, unit: &BoardUnit) -> HashSet<(usize, usize)> {
+    /// 隘路を撃てる敵の間接部隊（[`Self::covers_front`]）を撃てる海上セル。
+    ///
+    /// 1手番で倒しきれる数の戦艦が既に射程に捉えている敵は除く。拠点の上の砲台は毎手番
+    /// 回復するので、倒しきる数を揃えて狙い、残りの戦艦は出口の敵へ回す。
+    fn counter_battery_cells(&self, unit: &BoardUnit) -> HashSet<(usize, usize)> {
         let map = &self.board.map;
         let mut cells = HashSet::default();
+        for gun in self.enemies.iter().filter(|enemy| self.covers_front(enemy)) {
+            let damage_from = |ship: &BoardUnit, cell: (usize, usize)| {
+                let distance = map.distance(cell.0, cell.1, gun.position.x, gun.position.y);
+                self.expected_damage(ship, gun, gun.position, distance)
+            };
+            let aimed: u32 = self
+                .board
+                .units
+                .iter()
+                .filter(|ship| {
+                    ship.owner == self.player_id
+                        && ship.entity != unit.entity
+                        && ship.is_deployed()
+                        && is_warship(&ship.stats)
+                })
+                .map(|ship| damage_from(ship, (ship.position.x, ship.position.y)))
+                .sum();
+            if aimed >= gun.health.unwrap_or(100) {
+                continue;
+            }
+            cells.extend(
+                cells_within_ring(map, gun.position, 2, NAVAL_GUN_MAX_RANGE).filter(|cell| {
+                    is_navigable(self.board, cell.0, cell.1) && damage_from(unit, *cell) > 0
+                }),
+            );
+        }
+        cells
+    }
+
+    /// 隘路の支援の持ち場。次の順に、最初に見つかった敵を撃てる海上セルを選ぶ。
+    ///
+    /// 1. 隘路を射程に収める敵の間接部隊（[`Self::counter_battery_cells`]）。
+    /// 2. 隘路を塞ぐ敵の地上部隊。
+    /// 3. その奥の敵。出口が空いたら、増援が出口へ着く前に減らして陸路の部隊を通す
+    ///    （歩兵と装甲車だけが渡れる隘路）。
+    ///
+    /// 撃てる敵が居なければ、隘路を射程に捉える海上セル。
+    fn front_support_cells(&self, unit: &BoardUnit) -> HashSet<(usize, usize)> {
+        let map = &self.board.map;
+        let mut cells = self.counter_battery_cells(unit);
+        if !cells.is_empty() {
+            return cells;
+        }
         for blocker in self.enemies.iter().filter(|enemy| self.blocks_front(enemy)) {
             for cell in cells_within_ring(map, blocker.position, 2, NAVAL_GUN_MAX_RANGE) {
                 if !cells.contains(&cell)
@@ -671,6 +812,9 @@ impl<'a> NavalBoard<'a> {
                     cells.insert(cell);
                 }
             }
+        }
+        if cells.is_empty() && self.front_is_foot_pass {
+            cells = self.firing_cells(unit);
         }
         if cells.is_empty() {
             for cell in &self.front {

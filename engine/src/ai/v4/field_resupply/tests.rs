@@ -464,6 +464,48 @@ fn idle_truck_without_a_supply_target_waits_out_of_enemy_reach() {
     );
 }
 
+/// 自軍の港に居る輸送車は、味方の隣であってもそこで控えず、港を空ける（戦艦を作れるように）。
+#[test]
+fn idle_truck_leaves_an_own_port_even_when_it_is_next_to_an_ally() {
+    let mut world = naval_world(&["......P........."]);
+    property(&mut world, 1, 6, 0);
+    spawn(&mut world, 1, UnitType::Tank, 5, 0);
+    let truck = spawn(&mut world, 1, UnitType::SupplyTruck, 6, 0);
+
+    let decision = decide_supply_standby(&mut world, PlayerId(1), &HashSet::default());
+    assert!(
+        matches!(
+            decision,
+            Some((entity, AiCommand::Wait { target_pos }))
+                if entity == truck && [4, 7].contains(&target_pos.x)
+        ),
+        "港の外の、味方に最も近いマスに控えるはず: {decision:?}"
+    );
+}
+
+/// 首都の生産範囲（3マス）にある都市でも部隊を作れるので、港と同じように空ける。範囲の外の都市は
+/// 生産に使わないので、味方の隣に居続けてよい。
+#[test]
+fn idle_truck_leaves_an_own_city_only_within_the_production_range() {
+    for (row, capital, leaves) in [
+        ("...H..C.........", 3, true),
+        ("..H...C.........", 2, false),
+    ] {
+        let mut world = naval_world(&[row]);
+        property(&mut world, 1, capital, 0);
+        property(&mut world, 1, 6, 0);
+        spawn(&mut world, 1, UnitType::Tank, 5, 0);
+        let truck = spawn(&mut world, 1, UnitType::SupplyTruck, 6, 0);
+
+        let decision = decide_supply_standby(&mut world, PlayerId(1), &HashSet::default());
+        let Some((entity, AiCommand::Wait { target_pos })) = decision else {
+            panic!("{row}: 控えのマスを選ぶはず: {decision:?}");
+        };
+        assert_eq!(entity, truck);
+        assert_eq!(target_pos.x != 6, leaves, "{row}: {target_pos:?}");
+    }
+}
+
 /// 砲台の運搬の役（付き添い）に就いている輸送車は、控えの対象にしない。
 #[test]
 fn truck_with_an_artillery_role_is_not_put_on_standby() {

@@ -12,6 +12,9 @@
 //!    中戦車・重戦車・重自走砲など1枠あたりの戦力が大きい部隊から積む。
 //! 6. 集結: まだ乗れない取り残された部隊を乗船地点の近くへ寄せる（生産施設は塞がない）。
 //!
+//! 首都どうしが陸路でつながっていても、歩兵と装甲車しか渡れない隘路だけなら、一度に渡れる数は
+//! 限られる。その盤面では、順番待ちから漏れた装甲車と占領役（上陸部隊）だけを同じ手順で運ぶ。
+//!
 //! 輸送部隊は積載すると同じ手番に移動できず、積んだ部隊はその手番に降ろせない。
 //! 輸送船は港か浅瀬からしか降ろせない。輸送ヘリは燃料が尽きると墜落するため、
 //! 燃料が足りなくなる前に自軍の空港へ戻す。往復に足りないときは、輸送の前や途中で給油する
@@ -113,6 +116,25 @@ pub(crate) fn decide_sealift_action(
     decision
 }
 
+/// 隘路の盤面で、本拠で輸送船を待つ上陸部隊（[`SealiftContext::choose_landing_party`]）。
+///
+/// 船に乗せるのは輸送の判断（[`decide_sealift_action`]）だけなので、装甲車を内陸の拠点へ走らせる
+/// 判断（[`super::decide_carrier_drop`]）や生産施設からの退避では動かさない。
+pub(crate) fn landing_party(world: &mut World, player_id: PlayerId) -> HashSet<Entity> {
+    // 盤面の観測は重いので、輸送船を持つ隘路の盤面でだけ観測する。
+    let has_ship = world
+        .query::<(&Faction, &UnitStats)>()
+        .iter(world)
+        .any(|(faction, stats)| faction.0 == player_id && is_transport_ship(stats));
+    if !has_ship || !super::has_foot_pass(world, player_id) {
+        return HashSet::default();
+    }
+    SealiftContext::observe(world, player_id, &HashSet::default())
+        .landmasses
+        .landing_party
+        .unwrap_or_default()
+}
+
 /// 自軍の港・空港（首都の生産圏内）に居る未行動の地上部隊を、隣の空きセルへ退かせる。
 ///
 /// 地上部隊は港・空港で回復も生産もできず、居座ると艦船・航空機の生産を物理的に塞ぐ。
@@ -167,7 +189,11 @@ pub(crate) fn decide_port_relief(
     // 敵が艦船を出している）に限る。陸続きの盤面では、手番の初めに退かせると攻撃の機会を
     // 奪うだけになる。
     let theater = super::theater::MaritimeTheater::observe(&context.board, player_id);
-    if !theater.capitals_separated_by_sea && !theater.narrow_front && theater.enemy_ships == 0 {
+    if !theater.capitals_separated_by_sea
+        && !theater.narrow_front
+        && !theater.foot_pass
+        && theater.enemy_ships == 0
+    {
         return None;
     }
     let unit = context
@@ -193,6 +219,11 @@ pub(crate) fn is_sealift_transport(stats: &UnitStats) -> bool {
         stats.unit_type,
         UnitType::Lander | UnitType::TransportHelicopter
     ) && stats.max_cargo > 0
+}
+
+/// 海を渡る輸送部隊か（輸送船）。
+pub(crate) fn is_transport_ship(stats: &UnitStats) -> bool {
+    is_sealift_transport(stats) && stats.movement_type == MovementType::Ship
 }
 
 /// 少数の敵が上陸した本拠に守りとして残す戦力の、敵の上陸部隊の戦力に対する比（%）。
@@ -365,7 +396,7 @@ struct SealiftContext {
 impl SealiftContext {
     fn observe(world: &mut World, player_id: PlayerId, skip: &HashSet<Entity>) -> Self {
         let board = PlayerBoard::observe(world, player_id);
-        let landmasses = Landmasses::observe(&board, player_id);
+        let landmasses = Landmasses::observe_for_sealift(&board, player_id);
         let chart = world
             .get_resource::<DamageChart>()
             .cloned()
@@ -431,7 +462,7 @@ impl SealiftContext {
         let own_airports = owned(&[Terrain::Airport]);
         let own_ports = owned(&[Terrain::Port]);
         let occupancy = board.occupancy();
-        Self {
+        let mut context = Self {
             board,
             landmasses,
             chart,
@@ -451,7 +482,95 @@ impl SealiftContext {
             walk_cache: RefCell::default(),
             gather_cache: RefCell::default(),
             lander_cache: RefCell::default(),
+        };
+        if context.landmasses.landing_party.is_some() {
+            context.landmasses.landing_party = Some(context.choose_landing_party());
+            // 乗船までのコストは揚陸作戦の浜にもよるので、作戦を決めた後に求め直す。
+            context.gather_cache.borrow_mut().clear();
         }
+        context
+    }
+
+    /// 隘路の順番待ちから漏れた装甲車を、輸送船の空き枠の数だけ、早く乗れる順に選ぶ。装甲車には、
+    /// 同じく漏れた占領役を1体ずつ乗せる。
+    ///
+    /// 隘路を渡れる数は限られ、漏れた部隊は本拠で待つだけになる。装甲車に占領役を乗せれば、
+    /// 輸送船の1枠で2体を運べて、降りた占領役が敵の拠点を取れる。
+    fn choose_landing_party(&self) -> HashSet<Entity> {
+        let free_seats: usize = self
+            .transports()
+            .iter()
+            .filter(|transport| is_transport_ship(&transport.stats))
+            .map(|ship| {
+                let loaded = self.cargo.get(&ship.entity).map_or(0, Vec::len);
+                (ship.stats.max_cargo as usize).saturating_sub(loaded)
+            })
+            .sum();
+        if free_seats == 0 {
+            return HashSet::default();
+        }
+        let spare = self
+            .landmasses
+            .beyond_the_queue(&self.board, self.player_id);
+        let turns = |unit: &BoardUnit, costs: &HashMap<Cell, u32>, goal: Cell| {
+            costs.get(&goal).map_or(u32::MAX, |cost| {
+                cost.div_ceil(unit.stats.max_movement.max(1))
+            })
+        };
+        let position = |unit: &BoardUnit| (unit.position.x, unit.position.y);
+        let health = |unit: &BoardUnit| Reverse(unit.health.unwrap_or(100));
+        let mut carriers: Vec<&BoardUnit> = spare
+            .iter()
+            .copied()
+            .filter(|unit| {
+                is_ground_carrier(unit)
+                    && unit.stats.loadable_unit_types.contains(&UnitType::Infantry)
+            })
+            .collect();
+        // もう占領役を乗せている装甲車、早く乗れる装甲車、傷の浅い装甲車の順。
+        carriers.sort_by_cached_key(|unit| {
+            let boarding = self
+                .landmasses
+                .land
+                .at(unit.position)
+                .map_or(u32::MAX, |home| {
+                    turns(unit, &self.gather_costs(unit, home), position(unit))
+                });
+            (
+                unit.cargo.is_none_or(|cargo| cargo.loaded == 0),
+                boarding,
+                health(unit),
+                unit.entity,
+            )
+        });
+        let mut party = HashSet::default();
+        for carrier in carriers.into_iter().take(free_seats) {
+            party.insert(carrier.entity);
+            if carrier.cargo.is_none_or(|cargo| cargo.loaded > 0) {
+                continue;
+            }
+            let rider = spare
+                .iter()
+                .filter(|unit| {
+                    unit.stats.can_capture
+                        && !party.contains(&unit.entity)
+                        && carrier
+                            .stats
+                            .loadable_unit_types
+                            .contains(&unit.stats.unit_type)
+                })
+                .min_by_key(|unit| {
+                    (
+                        turns(unit, &self.walk_costs(unit), position(carrier)),
+                        health(unit),
+                        unit.entity,
+                    )
+                });
+            if let Some(rider) = rider {
+                party.insert(rider.entity);
+            }
+        }
+        party
     }
 
     fn own_units(&self) -> impl Iterator<Item = &BoardUnit> {
@@ -498,6 +617,10 @@ impl SealiftContext {
     /// 部隊が尽きる。敵の上陸部隊の戦力の [`HOME_GARRISON_PERCENT`] を守りとして残し
     /// （敵に近い部隊から）、残りを輸送を待つ部隊として扱う。
     fn home_surplus(&self) -> Vec<&BoardUnit> {
+        // 隘路の盤面で運ぶのは、選んだ上陸部隊だけ。
+        if self.landmasses.landing_party.is_some() {
+            return Vec::new();
+        }
         let Some((home, info)) = self
             .landmasses
             .info
@@ -750,6 +873,16 @@ impl SealiftContext {
                     },
                 ));
             }
+            // 満員で出る上陸部隊は、出撃前で枠が空いていて、まだ乗っていない部隊が残るなら、迎えに戻る。
+            if loaded > 0
+                && has_room
+                && self.landmasses.landing_party.is_some()
+                && !self.assault.as_ref().is_some_and(|plan| plan.launch)
+                && !stranded.is_empty()
+                && let Some(command) = self.go_to_pickup(transport, &stranded, &threat)
+            {
+                return Some((transport.entity, command));
+            }
             if loaded > 0 {
                 if let Some(command) = self.sail_to_destination(transport, &threat) {
                     return Some((transport.entity, command));
@@ -992,7 +1125,8 @@ impl SealiftContext {
                     else {
                         continue;
                     };
-                    let approach = self.drop_cell_approach(item, landmass, cell);
+                    let approach = self.drop_cell_approach(item, landmass, cell)
+                        + self.shared_drop_cell_penalty(cell);
                     // 護衛の無い占領役は、降車セルの近くの敵に先に倒される。
                     let danger = if item.stats.can_capture {
                         self.enemies_near(cell, DROP_DANGER_RADIUS)
@@ -1604,9 +1738,7 @@ impl SealiftContext {
         }
         let landers: Vec<Cell> = self
             .own_units()
-            .filter(|unit| {
-                is_sealift_transport(&unit.stats) && unit.stats.movement_type == MovementType::Ship
-            })
+            .filter(|unit| is_transport_ship(&unit.stats))
             .map(|unit| (unit.position.x, unit.position.y))
             .collect();
         let field = Rc::new(sea_distances(&self.board, landers));
@@ -1698,10 +1830,56 @@ impl SealiftContext {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ai::v4::maritime::test_support::{load, naval_world, property, spawn};
+    use crate::ai::v4::maritime::foot_pass_tests::empty_map;
+    use crate::ai::v4::maritime::test_support::{BRIDGE_QUEUE, load, naval_world, property, spawn};
 
     fn decide(world: &mut World) -> Option<(Entity, AiCommand)> {
         decide_sealift_action(world, PlayerId(1), &HashSet::default())
+    }
+
+    #[test]
+    fn spare_carriers_and_their_riders_fill_only_the_free_seats() {
+        let mut world = empty_map("map_37");
+        let party = |world: &mut World| landing_party(world, PlayerId(1));
+        // 橋の前の割当を埋める6部隊は、装甲車でも船に回さない。
+        for (index, (x, y)) in BRIDGE_QUEUE.into_iter().enumerate() {
+            let unit_type = [UnitType::Recon, UnitType::Infantry][index % 2];
+            spawn(&mut world, 1, unit_type, x, y);
+        }
+        let near = spawn(&mut world, 1, UnitType::Recon, 2, 8);
+        let rider = spawn(&mut world, 1, UnitType::Infantry, 2, 9);
+        let far = spawn(&mut world, 1, UnitType::Recon, 3, 10);
+        // 補給輸送車は歩兵を運べず、漏れた歩兵だけを運ぶこともしない。
+        spawn(&mut world, 1, UnitType::SupplyTruck, 3, 9);
+        // 輸送船が無ければ、誰も待たない。
+        assert!(party(&mut world).is_empty());
+        // 枠が1つなら、船に早く乗れる装甲車1台と、それに乗る歩兵1体。
+        let ship = spawn(&mut world, 1, UnitType::Lander, 1, 8);
+        load(&mut world, ship, UnitType::Recon, 1);
+        // 本拠に中立の都市が残る間、歩兵は占領のために残るので、装甲車だけが待つ。
+        assert_eq!(party(&mut world), HashSet::from_iter([near]));
+        for mut site in world
+            .query::<&mut crate::components::Property>()
+            .iter_mut(&mut world)
+        {
+            site.owner_id.get_or_insert(PlayerId(1));
+        }
+        assert_eq!(party(&mut world), HashSet::from_iter([near, rider]));
+        // 枠が増えれば、歩兵が足りなくても次の装甲車を運ぶ。
+        spawn(&mut world, 1, UnitType::Lander, 1, 7);
+        assert_eq!(party(&mut world), HashSet::from_iter([near, rider, far]));
+    }
+
+    #[test]
+    fn boards_without_a_foot_pass_have_no_landing_party() {
+        let mut world = empty_map("map_47");
+        spawn(&mut world, 1, UnitType::Lander, 1, 1);
+        for y in 0..10 {
+            spawn(&mut world, 1, UnitType::Recon, 2, y);
+        }
+        assert!(landing_party(&mut world, PlayerId(1)).is_empty());
+        let context = SealiftContext::observe(&mut world, PlayerId(1), &HashSet::default());
+        assert!(context.landmasses.landing_party.is_none());
     }
 
     #[test]
