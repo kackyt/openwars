@@ -255,6 +255,11 @@ impl Landmasses {
         if std::env::var_os("OPENWARS_X_SEA").is_none() || foot.is_none() {
             return Self::observe(board, player_id);
         }
+        Self::observe_tank_lift(board, player_id)
+    }
+
+    /// 試作: 戦車の通れるセルで塗り分けた陸塊。戦車だけを船で運ぶ揚陸で使う。
+    pub(crate) fn observe_tank_lift(board: &PlayerBoard, player_id: PlayerId) -> Self {
         let mut own = Self::observe_on(
             board,
             player_id,

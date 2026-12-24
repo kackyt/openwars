@@ -15,6 +15,7 @@
 use super::landing_site::{LandingSite, strength};
 use super::{Cell, SealiftContext};
 use crate::ai::context::board::BoardUnit;
+use crate::ai::v4::maritime::landmass::is_ground;
 use crate::ai::v4::maritime::theater::sea_distances;
 use crate::collections::{HashMap, HashSet};
 use crate::components::PlayerId;
@@ -183,7 +184,7 @@ impl SealiftContext {
         })
     }
 
-    /// 試作: 戦車の揚陸。上陸部隊が全部そろい、降りた戦車が次の敵手番を耐えられる浜があるまで
+    /// 試作: 戦車の揚陸。上陸部隊が全部そろい、その戦力が対岸の敵の地上戦力以上になるまで
     /// 沖で待つ。
     fn plan_tank_landing(
         &self,
@@ -204,13 +205,13 @@ impl SealiftContext {
             .iter()
             .flat_map(|transport| self.droppable_cargo(transport))
             .collect();
-        let ashore = self
+        let ashore: Vec<&BoardUnit> = self
             .own_units()
             .filter(|unit| {
                 unit.stats.movement_type == MovementType::Tank
                     && self.landmasses.land.at(unit.position) == Some(landmass)
             })
-            .count();
+            .collect();
         let sample = *aboard.first()?;
         let landing = aboard.len().min(force);
         // 浜ごとの、次の敵手番に受けるダメージ（1両あたり%の合計）と、倒される戦車の数。
@@ -231,27 +232,33 @@ impl SealiftContext {
                     let kept = previous.is_some_and(|previous| previous.stops == *berths);
                     (*killed, !kept, *damage, berths.clone())
                 })?;
-        let wave: usize = self
+        let wave: Vec<&BoardUnit> = self
             .assault_wave(landmass, &berths)
             .into_iter()
             .filter(|transport| {
                 let reachable = self.reachable(transport);
                 berths.iter().all(|stop| reachable.contains_key(stop))
             })
-            .map(|transport| self.droppable_cargo(transport).len())
-            .sum();
-        let complete = wave > 0 && wave + ashore >= force;
-        let safe = killed == 0
-            && site.free_drop_cells >= landing
-            && damage <= landing as u32 * env("SEA_DMG", 50);
-        let launch = complete && safe;
+            .flat_map(|transport| self.droppable_cargo(transport))
+            .collect();
+        let complete = !wave.is_empty() && wave.len() + ashore.len() >= force;
+        // 対岸の敵の地上戦力が、降ろす部隊と上陸済みの戦車の戦力以下なら出撃する。
+        //
+        // 上陸後の数手番に受ける損害は、浜へ届く敵の攻撃を1体ずつ積み上げた見積もり
+        // （[`Self::landing_damage`]）より、敵の地上戦力の合計とよく相関する。敵の戦力が
+        // 上回ると、降ろした部隊の大半が3手番以内に倒される（map_37 の門番なしの対戦で確認）。
+        let own: i64 = wave.iter().chain(&ashore).map(|unit| strength(unit)).sum();
+        let enemy = self.enemy_ground_beyond_pass();
+        let launch = complete && enemy <= own && site.free_drop_cells >= landing;
         if std::env::var("OPENWARS_ASSAULT_TRACE").is_ok() {
             eprintln!(
-                "TANKLAND p{} T{turn} stops{:?} free{} aboard{} wave{wave} ashore{ashore} killed{killed} damage{damage} launch{launch}",
+                "TANKLAND p{} T{turn} stops{:?} free{} aboard{} wave{} ashore{} killed{killed} damage{damage} own{own} enemy{enemy} launch{launch}",
                 self.player_id.0,
                 berths,
                 free,
-                aboard.len()
+                aboard.len(),
+                wave.len(),
+                ashore.len()
             );
         }
         let since_turn = previous.map_or(turn, |previous| previous.since_turn);
@@ -262,6 +269,26 @@ impl SealiftContext {
             since_turn,
             launch,
         })
+    }
+
+    /// 試作: 隘路より向こうに居る敵の地上戦力（生産費×HP）の合計。
+    fn enemy_ground_beyond_pass(&self) -> i64 {
+        let Some(front) = &self.landmasses.foot_pass else {
+            return 0;
+        };
+        self.board
+            .units
+            .iter()
+            .filter(|unit| {
+                unit.owner != self.player_id
+                    && unit.is_deployed()
+                    && is_ground(unit)
+                    && !front
+                        .home_side
+                        .contains(&(unit.position.x, unit.position.y))
+            })
+            .map(strength)
+            .sum()
     }
 
     /// 試作: 浜 `site` で `force` 両を同じ手番に降ろせる停泊セルの組と、空いている降車セルの数。
@@ -698,5 +725,79 @@ impl SealiftContext {
             .map(|(cell, _)| cell)
             .collect();
         Some(if staging.is_empty() { stops } else { staging })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ai::v4::maritime::foot_pass_tests::empty_map;
+    use crate::ai::v4::maritime::landmass::Landmasses;
+    use crate::ai::v4::maritime::test_support::{load, spawn};
+    use crate::components::Health;
+    use crate::resources::UnitType;
+
+    /// 沖の輸送船2隻に中戦車4両を載せ、対岸に `enemies` が居るとき、出撃するか。
+    fn launches_against(enemies: &[(UnitType, usize, usize)]) -> bool {
+        let mut world = empty_map("map_37");
+        for (x, y) in [(9, 3), (9, 4)] {
+            let lander = spawn(&mut world, 1, UnitType::Lander, x, y);
+            load(&mut world, lander, UnitType::MdTank, 1);
+            load(&mut world, lander, UnitType::MdTank, 1);
+        }
+        for (unit_type, x, y) in enemies {
+            spawn(&mut world, 2, *unit_type, *x, *y);
+        }
+        let mut context = SealiftContext::observe(&mut world, PlayerId(1), &HashSet::default());
+        context.landmasses = Landmasses::observe_tank_lift(&context.board, PlayerId(1));
+        let landmass = context.assault_landmass().unwrap();
+        let sites = context.landing_sites(landmass);
+        context
+            .plan_tank_landing(landmass, &sites, None, 10)
+            .unwrap()
+            .launch
+    }
+
+    #[test]
+    fn tanks_land_when_the_enemy_ground_force_does_not_outweigh_them() {
+        // 浜を襲える中戦車4両。降ろす4両と同じ戦力までなら、損害を覚悟して降ろす。
+        let mut enemies = vec![
+            (UnitType::MdTank, 11, 7),
+            (UnitType::MdTank, 12, 7),
+            (UnitType::MdTank, 11, 8),
+            (UnitType::MdTank, 12, 8),
+        ];
+        assert!(launches_against(&enemies));
+        enemies.push((UnitType::Infantry, 12, 9));
+        assert!(!launches_against(&enemies));
+    }
+
+    #[test]
+    fn distant_enemy_guns_still_count_against_the_landing() {
+        // 次の敵手番には浜へ届かない砲台でも、上陸後の数手番で押し返す戦力になる。
+        let guns =
+            [(10, 12), (11, 12), (11, 13), (12, 11)].map(|(x, y)| (UnitType::Artillery, x, y));
+        assert!(launches_against(&guns[..3]));
+        assert!(!launches_against(&guns));
+    }
+
+    #[test]
+    fn rough_enemy_strength_sums_ground_troops_beyond_the_pass() {
+        let mut world = empty_map("map_37");
+        // 橋の出口の歩兵と、浜から離れた首都の戦車は、どこに居ても数える。
+        spawn(&mut world, 2, UnitType::Infantry, 8, 11);
+        let tank = spawn(&mut world, 2, UnitType::MdTank, 11, 8);
+        // こちら側へ渡ってきた敵、敵の艦船、自軍は数えない。
+        spawn(&mut world, 2, UnitType::Recon, 4, 9);
+        spawn(&mut world, 2, UnitType::Battleship, 8, 1);
+        spawn(&mut world, 1, UnitType::MdTank, 11, 9);
+        let measured = |world: &mut World| {
+            SealiftContext::observe(world, PlayerId(1), &HashSet::default())
+                .enemy_ground_beyond_pass()
+        };
+        assert_eq!(measured(&mut world), 1_000 + 18_000);
+        // 傷んだ部隊は、残りHPの分だけ数える。
+        world.get_mut::<Health>(tank).unwrap().current = 50;
+        assert_eq!(measured(&mut world), 1_000 + 9_000);
     }
 }

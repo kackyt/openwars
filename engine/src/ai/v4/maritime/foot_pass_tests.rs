@@ -21,7 +21,7 @@ const P1: PlayerId = PlayerId(1);
 const ENEMY_CAPITAL: (usize, usize) = (11, 8);
 
 /// 初期部隊を除いた実マップの World。
-fn empty_map(name: &str) -> World {
+pub(super) fn empty_map(name: &str) -> World {
     let data = MasterDataRegistry::load().unwrap();
     let (mut world, _) = crate::setup::initialize_world_from_master_data_with_topology(
         &data,
