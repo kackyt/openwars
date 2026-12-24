@@ -15,6 +15,7 @@
 //! 陸続きで敵が艦船を持たない盤面では艦船を買わない。
 
 pub(crate) mod carrier;
+pub(crate) mod foot_pass_roles;
 pub(crate) mod force_balance;
 pub(crate) mod front;
 pub(crate) mod landmass;

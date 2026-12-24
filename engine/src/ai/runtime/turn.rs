@@ -799,6 +799,9 @@ fn issue_production_or_end_turn(world: &mut World, step: &TurnStep) -> Option<St
         end_turn(world, step.player_id);
         return None;
     }
+    if step.is_v4 {
+        crate::ai::v4::maritime::foot_pass_roles::shadow(world, step.player_id);
+    }
     let produced_sites = world
         .get_resource::<AiProductionCooldown>()
         .map(|cooldown| cooldown.0.clone())
