@@ -19,6 +19,7 @@ use crate::systems::movement::{
     OccupantInfo, calculate_reachable_tile_costs, get_valid_movement_cost,
 };
 use bevy_ecs::prelude::Entity;
+use std::cell::LazyCell;
 use std::collections::BTreeSet;
 
 /// 盤面のセル座標。
@@ -74,9 +75,11 @@ impl NavalBoard<'_> {
             .collect();
         let mut used: HashSet<Entity> = HashSet::default();
         let mut left = HashSet::default();
+        // 経路の計算は重く、敵によって変わらないので、要るときに1回だけ求める。
+        let travel = LazyCell::new(|| self.travel_to_enemy_production());
         for (_, enemy) in targets {
             if let Some(squad) = self.squad_to_destroy(enemy, &others, &used)
-                && !self.opens_the_way(enemy, ready, skip)
+                && !self.opens_the_way(enemy, ready, skip, &travel)
             {
                 left.insert(enemy.entity);
                 used.extend(squad);
@@ -142,17 +145,17 @@ impl NavalBoard<'_> {
     }
 
     /// 戦艦が `enemy` を倒すと、まだ動いていない装甲車が、この手番に敵の生産拠点へより近づけるか。
-    /// 撃てる戦艦が全部撃っても倒しきれない敵なら偽。
+    /// 撃てる戦艦が全部撃っても倒しきれない敵なら偽。`travel` は各セルから敵の生産拠点へ移るコスト。
     fn opens_the_way(
         &self,
         enemy: &BoardUnit,
         ready: &HashSet<Entity>,
         skip: &HashSet<Entity>,
+        travel: &LazyCell<HashMap<Cell, u32>, impl FnOnce() -> HashMap<Cell, u32>>,
     ) -> bool {
         if self.shots_at(enemy, ready).sum::<u32>() < enemy.health.unwrap_or(100) {
             return false;
         }
-        let travel = self.travel_to_enemy_production();
         let mut cleared = self.occupancy.clone();
         cleared.remove(&(enemy.position.x, enemy.position.y));
         let closest = |unit: &BoardUnit, occupancy: &HashMap<Cell, OccupantInfo>| {

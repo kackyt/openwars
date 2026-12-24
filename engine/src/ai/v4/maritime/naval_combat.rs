@@ -11,7 +11,7 @@
 //! 3. 主兵装の弾切れ・燃料不足・大破のときは自軍の港へ戻って補給と修理を受ける。
 //!
 //! 歩兵と装甲車だけが渡れる隘路の盤面では、他の部隊で倒しきれる敵の歩兵しか狙えない戦艦は、
-//! 他の部隊が動き終わるまで待つ（[`handoff`]）。
+//! 他の部隊が動き終わるまで待つ（[`hold_fire`]）。
 //!
 //! 撃てない戦艦の持ち場は役割で決める。
 //!
@@ -22,7 +22,7 @@
 //!   隘路の出口の敵を砲撃し、陸路の部隊を前へ通す。
 //! - それ以外: 揚陸作戦の浜の守り、なければ次の手番に撃てる敵。
 
-mod handoff;
+mod hold_fire;
 
 use super::theater::{NAVAL_GUN_MAX_RANGE, cells_within_ring, is_navigable, sea_distances};
 use super::threat::ThreatMap;
@@ -78,7 +78,7 @@ pub(crate) enum NavalDecision {
 }
 
 /// [`decide_naval_action`] と同じ順で1手を決める。ただし、他の部隊で倒しきれる敵の歩兵しか
-/// 狙えない戦艦は待たせる（[`handoff`]）。
+/// 狙えない戦艦は待たせる（[`hold_fire`]）。
 pub(crate) fn decide_naval_first(
     world: &mut World,
     player_id: PlayerId,
