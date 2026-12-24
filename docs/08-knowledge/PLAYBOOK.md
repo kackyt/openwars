@@ -1,11 +1,11 @@
 ---
 title: "PLAYBOOK"
-version: "1.26.0"
+version: "1.27.0"
 status: "approved"
 created: "2026-06-06"
-updated: "2026-12-23"
+updated: "2026-12-24"
 owner: "@t_kak"
-ace_entry_count: 62
+ace_entry_count: 65
 tags: [ace, playbook, knowledge-management]
 references:
   - docs/ACE_FRAMEWORK.md
@@ -242,9 +242,19 @@ Playbook が 800 行を超えた場合、以下のように分割する：
 | [ACE-131-2](./playbook/coding.md#ace-131-2) | Vec の swap_remove など要素の順序を変える高速化は、同点時に並び順で選ぶ処理があると AI の手を変えるので、適用する前に順序への依存を確かめる | `coding` | PR #131 | `active` | [詳細](./playbook/coding.md#ace-131-2) |
 | [ACE-131-3](./playbook/testing.md#ace-131-3) | 診断の警告を命令に変える前に、影実行で「警告が出た後に実際に失敗した割合」を測り、さらに分岐比較で効果の確かな場面だけを規則にする | `testing` | PR #131 / Issue #121 | `active` | [詳細](./playbook/testing.md#ace-131-3) |
 
+| [ACE-133-1](./playbook/architecture.md#ace-133-1) | マップ固有の振る舞いはマップ名ではなく地形から判定し、該当マップはテストと PR に記録する | `architecture` | PR #133 / Issue #130 | `active` | [詳細](./playbook/architecture.md#ace-133-1) |
+| [ACE-133-2](./playbook/performance.md#ace-133-2) | 経路探索のような高コストな処理を判定関数やループの内側で呼ばず、手番の先頭で一度計算した結果を使い回す | `performance` | PR #133 | `active` | [詳細](./playbook/performance.md#ace-133-2) |
+| [ACE-133-3](./playbook/process.md#ace-133-3) | 受け入れ条件を満たせなかった部分は、PR 本文に「Issueとの差」の表で未実装・未検証を明記する | `process` | PR #133 / Issue #130 | `active` | [詳細](./playbook/process.md#ace-133-3) |
+
 ---
 
 ## Changelog
+
+### [1.27.0] - 2026-12-24
+
+#### 追加
+
+- PR #133 より知見抽出: ACE-133-1 (architecture), ACE-133-2 (performance), ACE-133-3 (process)
 
 ### [1.26.0] - 2026-12-23
 
