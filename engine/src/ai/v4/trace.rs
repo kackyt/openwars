@@ -223,6 +223,8 @@ pub struct ProductionPlanTrace {
     pub unfilled_slots: Vec<UnfilledSlotTrace>,
     /// 当手番に購入予定の部隊ごとの予測。`OPENWARS_PREDICTION_LEDGER` 有効時だけ記録する。
     pub unit_predictions: Vec<UnitPredictionTrace>,
+    /// 当手番の V4 生産判断にかかった合計計算時間（マイクロ秒）。WASM では 0。
+    pub decision_elapsed_us: u64,
 }
 
 /// 当手番に充足しなかった要求枠1件。
@@ -254,6 +256,7 @@ impl ProductionPlanTrace {
             uncommitted_funds: funds,
             unfilled_slots: Vec::new(),
             unit_predictions: Vec::new(),
+            decision_elapsed_us: 0,
         }
     }
 
@@ -302,9 +305,29 @@ impl ProductionTraceDiagnostics {
             existing.leftover_funds = trace.leftover_funds;
             existing.reserved_funds = trace.reserved_funds;
             existing.uncommitted_funds = trace.uncommitted_funds;
+            existing.decision_elapsed_us = existing
+                .decision_elapsed_us
+                .saturating_add(trace.decision_elapsed_us);
             return;
         }
 
+        self.recorded_turns.insert(player_id, turn);
+        self.by_player.insert(player_id, trace);
+    }
+
+    /// 早期 return 経路（`turn_plan` 再利用やキャンペーン生産など）の所要時間を加算する。
+    pub fn record_elapsed_us(&mut self, player_id: PlayerId, turn: u32, elapsed_us: u64) {
+        if elapsed_us == 0 {
+            return;
+        }
+        if self.recorded_turns.get(&player_id) == Some(&turn)
+            && let Some(existing) = self.by_player.get_mut(&player_id)
+        {
+            existing.decision_elapsed_us = existing.decision_elapsed_us.saturating_add(elapsed_us);
+            return;
+        }
+        let mut trace = ProductionPlanTrace::new(player_id, 0, 0);
+        trace.decision_elapsed_us = elapsed_us;
         self.recorded_turns.insert(player_id, turn);
         self.by_player.insert(player_id, trace);
     }

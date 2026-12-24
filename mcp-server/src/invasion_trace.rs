@@ -354,6 +354,8 @@ pub struct ProductionPlanSnapshot {
     pub rolling_combat_plans: Vec<RollingCombatPlanSnapshot>,
     /// 当手番に購入予定の部隊ごとの予測（`OPENWARS_PREDICTION_LEDGER` 有効時のみ）。
     pub unit_predictions: Vec<UnitPredictionSnapshot>,
+    /// 当手番の V4 生産判断にかかった合計計算時間（マイクロ秒）。WASM では 0。
+    pub decision_elapsed_us: u64,
 }
 
 /// 購入1件ごとの、計画内シミュレーション上の予測。実際の戦果と突き合わせて偏りを測る。
@@ -1392,6 +1394,7 @@ pub fn snapshot_production_plan_for_player(
         unfilled_slots,
         steps,
         rolling_combat_plans,
+        decision_elapsed_us: plan.decision_elapsed_us,
         unit_predictions: plan
             .unit_predictions
             .iter()

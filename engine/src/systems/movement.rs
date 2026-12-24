@@ -44,6 +44,17 @@ pub fn get_valid_movement_cost(
 }
 
 /// 指定マスの自軍輸送船へ、陸上ユニットが浅瀬から搭載目的で進入できるかを判定します。
+pub fn terrain_valid_movement_cost_table(
+    master_data: &crate::resources::master_data::MasterDataRegistry,
+    movement_type: MovementType,
+) -> [Option<u32>; Terrain::COUNT] {
+    let mut table = [None; Terrain::COUNT];
+    for &(terrain, _) in crate::resources::TERRAIN_MAP {
+        table[terrain.as_index()] = get_valid_movement_cost(master_data, movement_type, terrain);
+    }
+    table
+}
+
 fn is_boardable_shoal_transport(
     map: &Map,
     unit_positions: &HashMap<(usize, usize), OccupantInfo>,

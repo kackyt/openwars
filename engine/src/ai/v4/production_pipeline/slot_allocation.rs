@@ -178,6 +178,10 @@ pub(super) fn evaluate_rolling_plan(
         &operations[op_index],
         &mut committed_for_operation,
     );
+    #[cfg(not(target_arch = "wasm32"))]
+    let trace_timing = std::env::var_os("OPENWARS_TRACE_PROD_TIMING").is_some();
+    #[cfg(not(target_arch = "wasm32"))]
+    let ci_started = std::time::Instant::now();
     let rolling_input = combat_input::combat_plan_input(
         scan,
         ctx,
@@ -194,12 +198,16 @@ pub(super) fn evaluate_rolling_plan(
         player_id,
         input.policy,
     );
+    #[cfg(not(target_arch = "wasm32"))]
+    let ci_us = ci_started.elapsed().as_micros() as u64;
     let Some(combat_input) = rolling_input else {
         return false;
     };
     if input.policy == ProductionPolicy::Standard {
         super::production_ablation::record(&combat_input, turn, player_id, operation_anchor);
     }
+    #[cfg(not(target_arch = "wasm32"))]
+    let rp_started = std::time::Instant::now();
     let Some(selected) = choose_rolling_plan(
         input,
         &operations[op_index],
@@ -212,6 +220,22 @@ pub(super) fn evaluate_rolling_plan(
         ledger.close(op_index, SlotKind::Combat, UnfilledReason::NoForcePackage);
         return true;
     };
+    #[cfg(not(target_arch = "wasm32"))]
+    if trace_timing {
+        eprintln!(
+            "PROD_ROLL P{} T{} op={:?}@({},{}) ci_us={} rp_us={} opts={} enemies={} cands={}",
+            player_id.0,
+            turn,
+            operation_kind,
+            operation_anchor.x,
+            operation_anchor.y,
+            ci_us,
+            rp_started.elapsed().as_micros(),
+            combat_input.production_options.len(),
+            combat_input.enemies.len(),
+            selected.plan.candidates_considered,
+        );
+    }
     if let Some(plan_id) = selected.plan_id {
         seen_plan_ids.insert(plan_id);
     }
@@ -993,17 +1017,31 @@ fn choose_rolling_plan(
         combat_input,
         continuation.as_ref(),
     );
+    #[cfg(not(target_arch = "wasm32"))]
+    let trace_timing = std::env::var_os("OPENWARS_TRACE_PROD_TIMING").is_some();
+    #[cfg(not(target_arch = "wasm32"))]
+    let eval_fixed_started = std::time::Instant::now();
     // 首都攻略の編成中は、固定購入列が今も実行可能ならその再評価だけを行う。
     // 継続すると分かっている案の全beam searchを先に実行して捨てない。
     // ただし物件制御の前線作戦では毎ターンの動的最新盤面から合同探索を行う。
+    // Standard 経路では evaluate_fixed_package と plan_force_package で同じ
+    // RollingPlanSession（BattleFrontage / ApproachCache / SimulationCatalog）を使い回す。
+    let mut session = (!combat_input.exact_property_control
+        && input.policy == ProductionPolicy::Standard)
+        .then(|| rolling_plan::RollingPlanSession::new(combat_input));
     let evaluated_continuation = if combat_input.exact_property_control {
         None
     } else {
         continuation.map(|previous| {
-            let evaluated = evaluate_fixed_package(combat_input, &previous.purchases);
+            let evaluated = match session.as_mut() {
+                Some(sess) => sess.evaluate_fixed_package(combat_input, &previous.purchases),
+                None => evaluate_fixed_package(combat_input, &previous.purchases),
+            };
             (previous, evaluated)
         })
     };
+    #[cfg(not(target_arch = "wasm32"))]
+    let eval_fixed_us = eval_fixed_started.elapsed().as_micros() as u64;
     let reusable_candidate = evaluated_continuation
         .as_ref()
         .and_then(|(previous, evaluated)| {
@@ -1012,7 +1050,23 @@ fn choose_rolling_plan(
                 .then(|| evaluated.as_ref().ok().cloned())
                 .flatten()
         });
-    let candidate_plan = reusable_candidate.or_else(|| plan_force_package(combat_input))?;
+    #[cfg(not(target_arch = "wasm32"))]
+    let search_started = std::time::Instant::now();
+    let candidate_plan = reusable_candidate.or_else(|| match session.as_mut() {
+        Some(sess) => sess.plan_force_package(combat_input),
+        None => plan_force_package(combat_input),
+    })?;
+    #[cfg(not(target_arch = "wasm32"))]
+    if trace_timing {
+        eprintln!(
+            "PROD_RP_SPLIT P{} T{} eval_fixed_us={} search_us={} cands={}",
+            player_id.0,
+            turn,
+            eval_fixed_us,
+            search_started.elapsed().as_micros(),
+            candidate_plan.candidates_considered
+        );
+    }
     let candidate_order = None;
     let conflicted_facilities = evaluated_continuation
         .as_ref()

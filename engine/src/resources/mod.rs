@@ -1,6 +1,6 @@
 pub mod grid;
 pub mod master_data;
-pub use grid::{GridGeometry, GridTopology, HexGrid, SquareGrid};
+pub use grid::{AdjacentTiles, GridGeometry, GridTopology, HexGrid, SquareGrid};
 pub use master_data::{AI_UNIT_CATEGORY_COUNT, AiUnitCategory, MasterDataRegistry};
 
 use crate::components::PlayerId;
@@ -203,6 +203,22 @@ pub(crate) const MOVEMENT_TYPE_MAP: &[(MovementType, &str)] = &[
 ];
 
 impl MovementType {
+    /// 密な配列添字の個数。
+    pub const COUNT: usize = 6;
+
+    /// 移動コスト配列などで O(1) 参照するための密な添字（0..COUNT）。
+    #[inline]
+    pub const fn as_index(self) -> usize {
+        match self {
+            MovementType::Infantry => 0,
+            MovementType::Tank => 1,
+            MovementType::Artillery => 2,
+            MovementType::ArmoredCar => 3,
+            MovementType::Air => 4,
+            MovementType::Ship => 5,
+        }
+    }
+
     pub fn as_str(&self) -> &'static str {
         MOVEMENT_TYPE_MAP
             .iter()
@@ -253,6 +269,29 @@ pub(crate) const TERRAIN_MAP: &[(Terrain, &str)] = &[
 ];
 
 impl Terrain {
+    /// 密な配列添字の個数。
+    pub const COUNT: usize = 13;
+
+    /// 移動コスト・防御力配列などで O(1) 参照するための密な添字（0..COUNT）。
+    #[inline]
+    pub const fn as_index(self) -> usize {
+        match self {
+            Terrain::Plains => 0,
+            Terrain::Road => 1,
+            Terrain::River => 2,
+            Terrain::Bridge => 3,
+            Terrain::Mountain => 4,
+            Terrain::Forest => 5,
+            Terrain::Sea => 6,
+            Terrain::Shoal => 7,
+            Terrain::City => 8,
+            Terrain::Factory => 9,
+            Terrain::Airport => 10,
+            Terrain::Port => 11,
+            Terrain::Capital => 12,
+        }
+    }
+
     pub fn as_str(&self) -> &'static str {
         TERRAIN_MAP
             .iter()
@@ -326,6 +365,12 @@ impl Map {
         } else {
             Err(DomainError::OutOfBounds { x, y })
         }
+    }
+
+    /// トポロジー（スクエア/ヘックス）に応じた隣接セルをヒープ確保なしで返す。
+    #[inline]
+    pub fn adjacent_tiles(&self, x: usize, y: usize) -> AdjacentTiles {
+        self.topology.neighbors_array(x, y, self.width, self.height)
     }
 
     /// トポロジー（スクエア/ヘックス）に応じた隣接セルを返す

@@ -286,6 +286,37 @@ impl ForcePackagePlan {
     }
 }
 
+/// 友軍の標的走査で使うキャッシュ効率重視の 16 バイトエントリ。
+#[derive(Debug, Clone, Copy)]
+struct TargetEntry {
+    min_turn: u32,
+    enemy_index: u16,
+    group_id: u16,
+    /// `u16::MAX` は射撃枠上限なしを意味する。
+    firing_slots: u16,
+    base_damage: u16,
+    incoming_damage: u16,
+    defense_bonus: u16,
+}
+
+/// 敵からの反撃・攻撃走査で使うキャッシュ効率重視の 12 バイトエントリ。
+#[derive(Debug, Clone, Copy)]
+struct EnemyTargetEntry {
+    min_turn: u32,
+    unit_index: u16,
+    /// 間接攻撃ユニットの最大射程（直接攻撃ユニットは 0）。
+    indirect_max_range: u16,
+    base_damage: u16,
+}
+
+/// 敵ユニットのホットループ用不変メタデータ。
+#[derive(Debug, Clone, Copy)]
+struct EnemyMeta {
+    available_turn: u32,
+    /// 前衛が成立しているときに狙えない間接砲の最小最大射程（0 は遮蔽なし）。
+    shielded_min_max_range: u16,
+}
+
 #[derive(Debug, Clone)]
 struct SimFriendly {
     stats: UnitStats,
@@ -300,6 +331,25 @@ struct SimFriendly {
     /// 攻撃できる敵indexを、標的選択の静的な優先順（被反撃damageの大きい順、
     /// 占領・輸送・その他の順、index順）に並べたもの。
     target_order: Arc<[usize]>,
+    /// 探索ホットループ用のコンパクトな標的列（`target_order` と同順）。
+    targets: Box<[TargetEntry]>,
+    /// 最初に敵へ攻撃できる最小ターン（`targets` が空なら `u32::MAX`）。
+    min_attack_turn: u32,
+    /// `attack_profiles` 上の最小 `ready_turn`（`surviving_friendly_value` 用）。
+    min_raw_ready_turn: u32,
+    /// 間接攻撃ユニットの最大射程（直接攻撃ユニットは 0）。
+    indirect_max_range: u16,
+    /// 敵から最初に攻撃を受け得る最小ターン（なければ `u32::MAX`）。
+    min_enemy_contact_turn: u32,
+    /// 敵indexごとのコンパクトな被攻撃表 `(base_damage, contact_turn)`（`base_damage == 0` は攻撃不可）。
+    enemy_attack_compact: Box<[(u16, u32)]>,
+    /// 事前計算済みの最大基礎damage（前線の並び順用）。
+    front_strength: u32,
+    /// 事前計算済みの区分フラグ・レーンID。
+    is_indirect: bool,
+    is_ground_direct: bool,
+    lane_ground_direct: bool,
+    lane_id: Option<u16>,
     /// 生産候補だけが持つ購入identity。既存戦力はNone。
     purchase: Option<PlannedPurchase>,
     /// 生産時に割り当てた物件契約。戦闘と占領を別unitとして二重計上しない。
@@ -346,14 +396,13 @@ struct SearchState {
 }
 
 impl SearchState {
-    /// 同じ生産枠で購入できる子状態を作る。占領対象の適格条件や登録はモデル側が
-    /// 判断し、この共通処理は累積費用・生産turnまでの資金と購入列だけを扱う。
-    fn with_affordable_purchase(
+    /// 同じ生産枠で購入できるかを clone 無しで検証し、必要な補給輸送車枠と新費用を返す。
+    fn check_affordable_purchase(
         &self,
         input: &RollingPlanInput,
         option_index: usize,
         slot: ProductionSlot,
-    ) -> Option<Self> {
+    ) -> Option<(Option<ProductionSlot>, u32)> {
         let option = &input.production_options[option_index];
         let next_cost = self.cost.saturating_add(option.purchase.cost);
         let available_by_build_turn = input.current_funds.saturating_add(
@@ -364,19 +413,61 @@ impl SearchState {
         if next_cost > available_by_build_turn {
             return None;
         }
+        let companion = if needs_new_carrier(input, &option.stats, self.ferried_guns) {
+            // 輸送車も同じ手番に別の施設で生産する。空き施設が無ければこの砲台は買えない。
+            let facilities = if slot.build_turn == 0 {
+                &input.carrier_facilities_now
+            } else {
+                &input.carrier_facilities_later
+            };
+            let found = facilities
+                .iter()
+                .map(|&facility| ProductionSlot {
+                    facility,
+                    build_turn: slot.build_turn,
+                })
+                .filter(|cand| *cand != slot && !self.used_slots.contains(cand))
+                .min_by_key(|cand| (cand.facility.y, cand.facility.x))?;
+            Some(found)
+        } else {
+            None
+        };
+        Some((companion, next_cost))
+    }
+
+    /// 事前検証済みの購入を適用した子状態を返す。
+    fn apply_checked_purchase(
+        &self,
+        input: &RollingPlanInput,
+        option_index: usize,
+        slot: ProductionSlot,
+        companion: Option<ProductionSlot>,
+        next_cost: u32,
+    ) -> Self {
+        let option = &input.production_options[option_index];
         let mut child = self.clone();
         child.used_slots.insert(slot);
-        if needs_new_carrier(input, &option.stats, child.ferried_guns) {
-            // 輸送車も同じ手番に別の施設で生産する。空き施設が無ければこの砲台は買えない。
-            let companion = carrier_companion_slot(input, &child.used_slots, slot.build_turn)?;
-            child.used_slots.insert(companion);
+        if let Some(companion_slot) = companion {
+            child.used_slots.insert(companion_slot);
         }
         if is_ferried_purchase(input, &option.stats) {
             child.ferried_guns += 1;
         }
         child.option_indices.push(option_index);
         child.cost = next_cost;
-        Some(child)
+        child
+    }
+
+    /// 同じ生産枠で購入できる子状態を作る。占領対象の適格条件や登録はモデル側が
+    /// 判断し、この共通処理は累積費用・生産turnまでの資金と購入列だけを扱う。
+    fn with_affordable_purchase(
+        &self,
+        input: &RollingPlanInput,
+        option_index: usize,
+        slot: ProductionSlot,
+    ) -> Option<Self> {
+        let (companion, next_cost) = self.check_affordable_purchase(input, option_index, slot)?;
+        Some(self.apply_checked_purchase(input, option_index, slot, companion, next_cost))
     }
 }
 
@@ -478,14 +569,86 @@ struct SimulationCatalog {
     protected_units: Vec<SimFriendly>,
     production_units: Vec<SimFriendly>,
     enemies: Vec<SimEnemy>,
-    /// 敵indexごとに、その敵が攻撃できる既存unitの添字を基礎damageの大きい順に並べたもの。
-    existing_by_enemy_damage: Vec<Vec<usize>>,
+    /// 敵ごとのホットループ用メタデータ（`enemies` と同添字）。
+    enemy_meta: Box<[EnemyMeta]>,
+    /// 敵indexごとに、その敵が攻撃できる既存unitを基礎damageの大きい順に並べたもの。
+    existing_by_enemy_damage: Vec<Box<[EnemyTargetEntry]>>,
+    /// 敵indexごとに、その敵が攻撃できる保護対象unitを基礎damageの大きい順に並べたもの。
+    protected_by_enemy_damage: Vec<Box<[EnemyTargetEntry]>>,
     /// 1turnに攻撃できる友軍数の上限（前線の幅と間接砲の射撃位置）。`None` は上限なし。
     frontage: Option<BattleFrontage>,
+    /// `FiringLane` ごとの連番IDと上限幅（`CombatRun` のゼロアロケーション集計用）。
+    lane_ids: HashMap<FiringLane, u16>,
+    lane_widths: Vec<u32>,
     /// 運搬砲台を運ぶ補給輸送車の移動種別。
     carrier_movement_type: Option<MovementType>,
     /// 前衛が後ろの間接砲を敵の直接攻撃から守るか。
     positional: bool,
+}
+
+impl SimulationCatalog {
+    fn init_lane_metadata(&mut self) {
+        self.lane_ids.clear();
+        self.lane_widths.clear();
+        if let Some(frontage) = &self.frontage {
+            for (&lane, &width) in &frontage.widths {
+                let id = u16::try_from(self.lane_widths.len()).unwrap_or(u16::MAX);
+                if id != u16::MAX {
+                    self.lane_ids.insert(lane, id);
+                    self.lane_widths.push(width);
+                }
+            }
+        }
+        let lane_ids = &self.lane_ids;
+        let carrier_mt = self.carrier_movement_type;
+        let enemies_ref = &self.enemies;
+        let assign = |unit: &mut SimFriendly| {
+            let lane = FiringLane::with_carrier(&unit.stats, carrier_mt);
+            unit.is_indirect = lane.indirect_range.is_some();
+            unit.is_ground_direct = unit.stats.min_range <= 1
+                && unit.stats.max_cargo == 0
+                && !matches!(
+                    unit.stats.movement_type,
+                    MovementType::Air | MovementType::Ship
+                );
+            unit.lane_ground_direct = !unit.is_indirect
+                && !matches!(
+                    unit.stats.movement_type,
+                    MovementType::Air | MovementType::Ship
+                );
+            unit.front_strength = front_strength(unit);
+            unit.lane_id = lane_ids.get(&lane).copied();
+            populate_compact_friendly_fields(unit, enemies_ref);
+        };
+        for u in &mut self.existing_units {
+            assign(u);
+        }
+        for u in &mut self.protected_units {
+            assign(u);
+        }
+        for u in &mut self.production_units {
+            assign(u);
+        }
+    }
+
+    fn assign_unit_lane(&self, unit: &mut SimFriendly) {
+        let lane = FiringLane::with_carrier(&unit.stats, self.carrier_movement_type);
+        unit.is_indirect = lane.indirect_range.is_some();
+        unit.is_ground_direct = unit.stats.min_range <= 1
+            && unit.stats.max_cargo == 0
+            && !matches!(
+                unit.stats.movement_type,
+                MovementType::Air | MovementType::Ship
+            );
+        unit.lane_ground_direct = !unit.is_indirect
+            && !matches!(
+                unit.stats.movement_type,
+                MovementType::Air | MovementType::Ship
+            );
+        unit.front_strength = front_strength(unit);
+        unit.lane_id = self.lane_ids.get(&lane).copied();
+        populate_compact_friendly_fields(unit, &self.enemies);
+    }
 }
 
 impl SimulationCatalog {
@@ -498,33 +661,61 @@ impl SimulationCatalog {
         // 行動可能turnだけを生産案ごとに当てはめる。
         let mut templates: HashMap<(GridPosition, UnitType), EngagementTemplate> =
             HashMap::default();
+        let mut approach_cache =
+            (!crate::ai::code_path::is_extended()).then(|| ApproachCache::new(input));
+        #[cfg(not(target_arch = "wasm32"))]
+        let trace_timing = std::env::var_os("OPENWARS_TRACE_PROD_TIMING").is_some();
+        #[cfg(not(target_arch = "wasm32"))]
+        let frontage_started = std::time::Instant::now();
         let frontage = battle_frontage(input);
-        let mut catalog = Self::new_with_production_initializer(input, |_, option| {
-            let key = (option.purchase.facility, option.purchase.unit_type);
-            let available_turn = option.purchase.build_turn.saturating_add(1);
-            match templates.get(&key) {
-                Some(template) if template.matches(option) => {
-                    template.instantiate(available_turn, 100, true, None)
+        #[cfg(not(target_arch = "wasm32"))]
+        let frontage_us = frontage_started.elapsed().as_micros() as u64;
+        #[cfg(not(target_arch = "wasm32"))]
+        let templates_started = std::time::Instant::now();
+        let mut catalog = Self::new_with_production_initializer(
+            input,
+            approach_cache.as_mut(),
+            |_, option, cache| {
+                let key = (option.purchase.facility, option.purchase.unit_type);
+                let available_turn = option.purchase.build_turn.saturating_add(1);
+                match templates.get(&key) {
+                    Some(template) if template.matches(option) => {
+                        template.instantiate(available_turn, 100, true, None)
+                    }
+                    _ => {
+                        let template = EngagementTemplate::build(
+                            input,
+                            &option.stats,
+                            option.purchase.facility,
+                            &option.engageable_enemy_indices,
+                            cache,
+                        );
+                        let simulated = template.instantiate(available_turn, 100, true, None);
+                        templates.insert(key, template);
+                        simulated
+                    }
                 }
-                _ => {
-                    let template = EngagementTemplate::build(
-                        input,
-                        &option.stats,
-                        option.purchase.facility,
-                        &option.engageable_enemy_indices,
-                    );
-                    let simulated = template.instantiate(available_turn, 100, true, None);
-                    templates.insert(key, template);
-                    simulated
-                }
-            }
-        });
+            },
+        );
+        #[cfg(not(target_arch = "wasm32"))]
+        if trace_timing {
+            eprintln!(
+                "PROD_CATALOG frontage_us={} templates_us={} unique_templates={} opts={} existing={} enemies={}",
+                frontage_us,
+                templates_started.elapsed().as_micros(),
+                templates.len(),
+                input.production_options.len(),
+                input.existing_units.len(),
+                input.enemies.len()
+            );
+        }
         catalog.frontage = frontage;
         catalog.positional = input.positional;
         catalog.carrier_movement_type = input
             .artillery_carrier
             .as_ref()
             .map(|carrier| carrier.movement_type);
+        catalog.init_lane_metadata();
         catalog
     }
 
@@ -533,23 +724,30 @@ impl SimulationCatalog {
     /// この共通構築器へ持ち込まない。indexはprojection行との対応に使う。
     fn new_with_production_initializer(
         input: &RollingPlanInput,
-        mut initialize_production: impl FnMut(usize, &ProductionPlanOption) -> SimFriendly,
+        mut approach_cache: Option<&mut ApproachCache>,
+        mut initialize_production: impl FnMut(
+            usize,
+            &ProductionPlanOption,
+            Option<&mut ApproachCache>,
+        ) -> SimFriendly,
     ) -> Self {
         let existing_units = input
             .existing_units
             .iter()
-            .map(|source| sim_friendly(input, source, true))
+            .map(|source| sim_friendly(input, source, true, approach_cache.as_deref_mut()))
             .collect::<Vec<_>>();
         let protected_units = input
             .protected_units
             .iter()
-            .map(|source| sim_friendly(input, source, false))
+            .map(|source| sim_friendly(input, source, false, approach_cache.as_deref_mut()))
             .collect();
         let production_units = input
             .production_options
             .iter()
             .enumerate()
-            .map(|(index, option)| initialize_production(index, option))
+            .map(|(index, option)| {
+                initialize_production(index, option, approach_cache.as_deref_mut())
+            })
             .collect();
         let enemies = input
             .enemies
@@ -566,36 +764,170 @@ impl SimulationCatalog {
                 destroyed_turn: None,
             })
             .collect::<Vec<_>>();
-        let existing_by_enemy_damage = existing_units_by_enemy_damage(&existing_units, &enemies);
+        let mut existing_units: Vec<SimFriendly> = existing_units;
+        let mut protected_units: Vec<SimFriendly> = protected_units;
+        let mut production_units: Vec<SimFriendly> = production_units;
+        for u in &mut existing_units {
+            populate_compact_friendly_fields(u, &enemies);
+        }
+        for u in &mut protected_units {
+            populate_compact_friendly_fields(u, &enemies);
+        }
+        for u in &mut production_units {
+            populate_compact_friendly_fields(u, &enemies);
+        }
+        let enemy_meta = build_enemy_meta(&enemies);
+        let existing_by_enemy_damage = units_by_enemy_damage(&existing_units, &enemies);
+        let protected_by_enemy_damage = units_by_enemy_damage(&protected_units, &enemies);
         Self {
             existing_units,
             protected_units,
             production_units,
             enemies,
+            enemy_meta,
             existing_by_enemy_damage,
+            protected_by_enemy_damage,
             frontage: None,
+            lane_ids: HashMap::default(),
+            lane_widths: Vec::new(),
             carrier_movement_type: None,
             positional: false,
         }
     }
 }
 
-fn existing_units_by_enemy_damage(
-    existing_units: &[SimFriendly],
+/// 敵メタデータ（出現ターン・遮蔽しきい値）を事前構築する。
+fn build_enemy_meta(enemies: &[SimEnemy]) -> Box<[EnemyMeta]> {
+    enemies
+        .iter()
+        .map(|enemy| {
+            let shielded_min_max_range =
+                if matches!(enemy.source.stats.movement_type, MovementType::Air) {
+                    0
+                } else if enemy.source.stats.min_range <= 1 {
+                    2
+                } else {
+                    enemy
+                        .source
+                        .stats
+                        .max_range
+                        .saturating_add(1)
+                        .min(u16::MAX as u32) as u16
+                };
+            EnemyMeta {
+                available_turn: enemy.source.available_turn,
+                shielded_min_max_range,
+            }
+        })
+        .collect()
+}
+
+/// `SimFriendly` のホットループ用コンパクト表（`targets` / `enemy_attack_compact`）を構築する。
+fn populate_compact_friendly_fields(unit: &mut SimFriendly, enemies: &[SimEnemy]) {
+    unit.indirect_max_range = if unit.stats.min_range > 1 {
+        unit.stats.max_range.min(u16::MAX as u32) as u16
+    } else {
+        0
+    };
+    unit.min_raw_ready_turn = unit
+        .attack_profiles
+        .iter()
+        .flatten()
+        .map(|p| p.ready_turn)
+        .min()
+        .unwrap_or(u32::MAX);
+    let mut targets = Vec::with_capacity(unit.target_order.len());
+    let mut prev_group: Option<(u32, u8)> = None;
+    let mut group_id = 0_u16;
+    let mut min_attack_turn = u32::MAX;
+    for &index in unit.target_order.iter() {
+        let Some(profile) = unit.attack_profiles[index] else {
+            continue;
+        };
+        let enemy = &enemies[index];
+        let group = (profile.incoming_damage, strategic_rank(&enemy.source.stats));
+        if let Some(prev) = prev_group
+            && prev != group
+        {
+            group_id = group_id.saturating_add(1);
+        }
+        prev_group = Some(group);
+        let min_turn = enemy.source.available_turn.max(profile.ready_turn);
+        if min_turn < min_attack_turn {
+            min_attack_turn = min_turn;
+        }
+        targets.push(TargetEntry {
+            min_turn,
+            enemy_index: index.min(u16::MAX as usize) as u16,
+            group_id,
+            firing_slots: profile
+                .firing_slots
+                .map_or(u16::MAX, |s| s.min(u16::MAX as u32 - 1) as u16),
+            base_damage: profile.base_damage.min(u16::MAX as u32) as u16,
+            incoming_damage: profile.incoming_damage.min(u16::MAX as u32) as u16,
+            defense_bonus: enemy.source.defense_bonus.min(u16::MAX as u32) as u16,
+        });
+    }
+    unit.targets = targets.into_boxed_slice();
+    unit.min_attack_turn = min_attack_turn;
+
+    let mut min_enemy_contact_turn = u32::MAX;
+    let compact: Box<[(u16, u32)]> = unit
+        .enemy_attack_profiles
+        .iter()
+        .map(|opt| match opt {
+            Some(profile) if profile.base_damage > 0 => {
+                let effective_turn = unit.available_turn.max(profile.contact_turn);
+                if effective_turn < min_enemy_contact_turn {
+                    min_enemy_contact_turn = effective_turn;
+                }
+                (
+                    profile.base_damage.min(u16::MAX as u32) as u16,
+                    profile.contact_turn,
+                )
+            }
+            _ => (0, u32::MAX),
+        })
+        .collect();
+    unit.enemy_attack_compact = compact;
+    unit.min_enemy_contact_turn = min_enemy_contact_turn;
+}
+
+fn units_by_enemy_damage(
+    units: &[SimFriendly],
     enemies: &[SimEnemy],
-) -> Vec<Vec<usize>> {
+) -> Vec<Box<[EnemyTargetEntry]>> {
     (0..enemies.len())
         .map(|enemy_index| {
-            let mut order = existing_units
+            let mut order = units
                 .iter()
                 .enumerate()
                 .filter_map(|(index, unit)| {
-                    unit.enemy_attack_profiles[enemy_index]
-                        .map(|profile| (std::cmp::Reverse(profile.base_damage), index))
+                    unit.enemy_attack_profiles[enemy_index].map(|profile| {
+                        let indirect_max_range = if unit.stats.min_range > 1 {
+                            unit.stats.max_range.min(u16::MAX as u32) as u16
+                        } else {
+                            0
+                        };
+                        (
+                            std::cmp::Reverse(profile.base_damage),
+                            index,
+                            EnemyTargetEntry {
+                                min_turn: unit.available_turn.max(profile.contact_turn),
+                                unit_index: index.min(u16::MAX as usize) as u16,
+                                indirect_max_range,
+                                base_damage: profile.base_damage.min(u16::MAX as u32) as u16,
+                            },
+                        )
+                    })
                 })
                 .collect::<Vec<_>>();
-            order.sort_unstable();
-            order.into_iter().map(|(_, index)| index).collect()
+            order.sort_unstable_by_key(|&(rev_dmg, idx, _)| (rev_dmg, idx));
+            order
+                .into_iter()
+                .map(|(_, _, entry)| entry)
+                .collect::<Vec<_>>()
+                .into_boxed_slice()
         })
         .collect()
 }
@@ -634,20 +966,16 @@ fn emplacement_site(
     gun: &UnitStats,
     origin: GridPosition,
     approach: &ApproachMap,
+    cache: &ApproachCache,
 ) -> Option<(GridPosition, u32)> {
     let anchor = input.deploy_anchor?;
     let placeable = |position: GridPosition| {
-        !approach.blocked.contains(&position)
+        !approach.is_blocked(position)
             && input
                 .map
                 .get_terrain(position.x, position.y)
                 .is_some_and(|terrain| {
-                    crate::systems::movement::get_valid_movement_cost(
-                        &input.master_data,
-                        gun.movement_type,
-                        terrain,
-                    )
-                    .is_some()
+                    cache.terrain_costs[gun.movement_type.as_index()][terrain.as_index()].is_some()
                 })
     };
     let movement = carrier.max_movement.max(1);
@@ -655,29 +983,33 @@ fn emplacement_site(
         if site == origin && placeable(site) {
             return Some((false, 0));
         }
-        let stops = input
-            .map
-            .get_adjacent(site.x, site.y)
-            .into_iter()
-            .map(|(x, y)| GridPosition { x, y })
-            .filter(|stop| !approach.blocked.contains(stop))
-            .collect::<Vec<_>>();
-        if let Some(cost) = stops
-            .iter()
-            .filter_map(|stop| approach.costs.get(stop))
-            .min()
-        {
-            let travel = cost.div_ceil(movement);
+        let mut min_blocked = u32::MAX;
+        let mut min_unblocked = u32::MAX;
+        for (x, y) in input.map.adjacent_tiles(site.x, site.y) {
+            let stop = GridPosition { x, y };
+            if approach.is_blocked(stop) {
+                continue;
+            }
+            if let Some(cost) = approach.cost_at(stop)
+                && cost < min_blocked
+            {
+                min_blocked = cost;
+            }
+            if let Some(cost) = approach.unblocked_cost_at(stop)
+                && cost < min_unblocked
+            {
+                min_unblocked = cost;
+            }
+        }
+        if min_blocked != u32::MAX {
+            let travel = min_blocked.div_ceil(movement);
             return Some((false, travel.max(1)));
         }
-        stops
-            .iter()
-            .filter_map(|stop| approach.unblocked_costs.get(stop))
-            .min()
-            .map(|cost| {
-                let travel = cost.div_ceil(movement).saturating_add(1);
-                (true, travel.max(1))
-            })
+        if min_unblocked != u32::MAX {
+            let travel = min_unblocked.div_ceil(movement).saturating_add(1);
+            return Some((true, travel.max(1)));
+        }
+        None
     };
 
     let min_range = gun.min_range.max(1);
@@ -686,7 +1018,7 @@ fn emplacement_site(
         .filter(|(cell, distance)| *distance >= min_range && placeable(*cell))
         .filter_map(|(cell, distance)| {
             let (blocked_fallback, ferry) = ferry_to(cell)?;
-            let is_city = input.owned_cities.contains(&cell);
+            let is_city = cache.is_owned_city(cell);
             Some((
                 (
                     blocked_fallback,
@@ -733,12 +1065,308 @@ fn plan_search_turns(input: &RollingPlanInput) -> u32 {
     input.hard_deadline.unwrap_or(DEFAULT_SEARCH_TURNS).max(1)
 }
 
+/// `SimulationCatalog` を 1 回の `choose_rolling_plan` 内で共有・遅延構築するためのラッパ。
+/// `evaluate_fixed_package` が `reusable` で終了するときは必要な購入候補だけ構築し、
+/// 探索 (`plan_force_package`) や `left_shift_purchases` が同じ `ApproachCache` /
+/// `BattleFrontage` を使い回せるようにする。
+impl SimulationCatalog {
+    fn new_lazy(input: &RollingPlanInput) -> (Self, Option<ApproachCache>, Vec<bool>) {
+        if crate::ai::code_path::is_extended() {
+            let built = Self::new_extended(input);
+            let flags = vec![true; built.production_units.len()];
+            return (built, None, flags);
+        }
+        let frontage = battle_frontage(input);
+        let mut approach_cache = ApproachCache::new(input);
+        let existing_units = input
+            .existing_units
+            .iter()
+            .map(|source| sim_friendly(input, source, true, Some(&mut approach_cache)))
+            .collect::<Vec<_>>();
+        let protected_units: Vec<SimFriendly> = input
+            .protected_units
+            .iter()
+            .map(|source| sim_friendly(input, source, false, Some(&mut approach_cache)))
+            .collect();
+        let enemies = input
+            .enemies
+            .iter()
+            .cloned()
+            .map(|source| SimEnemy {
+                hp: source.hp,
+                attacks_left: source
+                    .stats
+                    .max_ammo1
+                    .saturating_add(source.stats.max_ammo2)
+                    .max(1),
+                source,
+                destroyed_turn: None,
+            })
+            .collect::<Vec<_>>();
+        let enemy_meta = build_enemy_meta(&enemies);
+        let existing_by_enemy_damage = units_by_enemy_damage(&existing_units, &enemies);
+        let protected_by_enemy_damage = units_by_enemy_damage(&protected_units, &enemies);
+        let placeholder_count = input.production_options.len();
+        let placeholder = SimFriendly {
+            purchase: None,
+            capture_contract: None,
+            protection_completion_turn: None,
+            survived_protection_completion: None,
+            stats: input.production_options.first().map_or_else(
+                || UnitStats {
+                    unit_type: UnitType::Infantry,
+                    cost: 0,
+                    max_movement: 0,
+                    movement_type: MovementType::Infantry,
+                    max_fuel: 0,
+                    daily_fuel_consumption: 0,
+                    max_ammo1: 0,
+                    max_ammo2: 0,
+                    min_range: 1,
+                    max_range: 1,
+                    max_cargo: 0,
+                    can_capture: false,
+                    loadable_unit_types: Vec::new(),
+                    ammo1_cost: 0,
+                    ammo2_cost: 0,
+                    can_supply: false,
+                },
+                |o| o.stats.clone(),
+            ),
+            hp: 0,
+            initial_hp: 0,
+            available_turn: 0,
+            attacks_left: 0,
+            attack_profiles: Arc::from([]),
+            enemy_attack_profiles: Arc::from([]),
+            target_order: Arc::from([]),
+            targets: Box::new([]),
+            min_attack_turn: u32::MAX,
+            min_raw_ready_turn: u32::MAX,
+            indirect_max_range: 0,
+            min_enemy_contact_turn: u32::MAX,
+            enemy_attack_compact: Box::new([]),
+            front_strength: 0,
+            is_indirect: false,
+            is_ground_direct: false,
+            lane_ground_direct: false,
+            lane_id: None,
+        };
+        let production_units = vec![placeholder; placeholder_count];
+        let ready = vec![false; placeholder_count];
+        let mut catalog = Self {
+            existing_units,
+            protected_units,
+            production_units,
+            enemies,
+            enemy_meta,
+            existing_by_enemy_damage,
+            protected_by_enemy_damage,
+            frontage,
+            lane_ids: HashMap::default(),
+            lane_widths: Vec::new(),
+            carrier_movement_type: input
+                .artillery_carrier
+                .as_ref()
+                .map(|carrier| carrier.movement_type),
+            positional: input.positional,
+        };
+        catalog.init_lane_metadata();
+        (catalog, Some(approach_cache), ready)
+    }
+
+    fn ensure_production_indices(
+        &mut self,
+        input: &RollingPlanInput,
+        approach_cache: &mut ApproachCache,
+        templates: &mut HashMap<(GridPosition, UnitType), EngagementTemplate>,
+        ready: &mut [bool],
+        indices: &[usize],
+    ) {
+        for &index in indices {
+            if ready[index] {
+                continue;
+            }
+            let option = &input.production_options[index];
+            let key = (option.purchase.facility, option.purchase.unit_type);
+            let available_turn = option.purchase.build_turn.saturating_add(1);
+            let mut simulated = match templates.get(&key) {
+                Some(template) if template.matches(option) => {
+                    template.instantiate(available_turn, 100, true, None)
+                }
+                _ => {
+                    let template = EngagementTemplate::build(
+                        input,
+                        &option.stats,
+                        option.purchase.facility,
+                        &option.engageable_enemy_indices,
+                        Some(approach_cache),
+                    );
+                    let simulated = template.instantiate(available_turn, 100, true, None);
+                    templates.insert(key, template);
+                    simulated
+                }
+            };
+            self.assign_unit_lane(&mut simulated);
+            self.production_units[index] = simulated;
+            ready[index] = true;
+        }
+    }
+
+    fn ensure_all_production(
+        &mut self,
+        input: &RollingPlanInput,
+        approach_cache: &mut ApproachCache,
+        templates: &mut HashMap<(GridPosition, UnitType), EngagementTemplate>,
+        ready: &mut [bool],
+    ) {
+        for (index, option) in input.production_options.iter().enumerate() {
+            if ready[index] {
+                continue;
+            }
+            let key = (option.purchase.facility, option.purchase.unit_type);
+            let available_turn = option.purchase.build_turn.saturating_add(1);
+            let mut simulated = match templates.get(&key) {
+                Some(template) if template.matches(option) => {
+                    template.instantiate(available_turn, 100, true, None)
+                }
+                _ => {
+                    let template = EngagementTemplate::build(
+                        input,
+                        &option.stats,
+                        option.purchase.facility,
+                        &option.engageable_enemy_indices,
+                        Some(approach_cache),
+                    );
+                    let simulated = template.instantiate(available_turn, 100, true, None);
+                    templates.insert(key, template);
+                    simulated
+                }
+            };
+            self.assign_unit_lane(&mut simulated);
+            self.production_units[index] = simulated;
+            ready[index] = true;
+        }
+    }
+}
+
+/// 同一 `RollingPlanInput` で `evaluate_fixed_package` と `plan_force_package` が
+/// `SimulationCatalog` / `ApproachCache` / `BattleFrontage` / `templates` を共有するセッション。
+pub(crate) struct RollingPlanSession {
+    catalog: SimulationCatalog,
+    approach_cache: Option<ApproachCache>,
+    templates: HashMap<(GridPosition, UnitType), EngagementTemplate>,
+    ready: Vec<bool>,
+}
+
+impl RollingPlanSession {
+    pub(crate) fn new(input: &RollingPlanInput) -> Self {
+        let (catalog, approach_cache, ready) = SimulationCatalog::new_lazy(input);
+        Self {
+            catalog,
+            approach_cache,
+            templates: HashMap::default(),
+            ready,
+        }
+    }
+
+    pub(crate) fn evaluate_fixed_package(
+        &mut self,
+        input: &RollingPlanInput,
+        purchases: &[PlannedPurchase],
+    ) -> Result<ForcePackagePlan, FixedPackageError> {
+        let shifted = left_shift_purchases(input, purchases);
+        let scheduled = if slots_with_carriers(input, &shifted).is_some() {
+            shifted
+        } else {
+            purchases.to_vec()
+        };
+        let Some(carrier_slots) = slots_with_carriers(input, &scheduled) else {
+            return Err(FixedPackageError::ProductionSlotUnavailable);
+        };
+        let mut indexed = scheduled
+            .iter()
+            .map(|purchase| {
+                input
+                    .production_options
+                    .iter()
+                    .position(|option| option.purchase == *purchase)
+                    .map(|index| (purchase.build_turn, index))
+                    .ok_or(FixedPackageError::ProductionSlotUnavailable)
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        indexed.sort_unstable_by_key(|(build_turn, _)| *build_turn);
+
+        let mut state = SearchState::default();
+        for (build_turn, option_index) in indexed {
+            let option = &input.production_options[option_index];
+            let slot = ProductionSlot {
+                facility: option.purchase.facility,
+                build_turn,
+            };
+            if !state.used_slots.insert(slot) {
+                return Err(FixedPackageError::DuplicateProductionSlot);
+            }
+            state.cost = state.cost.saturating_add(option.purchase.cost);
+            let available = input
+                .current_funds
+                .saturating_add(input.income_per_turn.saturating_mul(build_turn));
+            if state.cost > available {
+                return Err(FixedPackageError::FundingUnavailable);
+            }
+            state.option_indices.push(option_index);
+        }
+        state.used_slots = carrier_slots;
+
+        if let Some(cache) = self.approach_cache.as_mut() {
+            self.catalog.ensure_production_indices(
+                input,
+                cache,
+                &mut self.templates,
+                &mut self.ready,
+                &state.option_indices,
+            );
+        }
+        let search_turns = plan_search_turns(input);
+        Ok(simulate_state_with_catalog(
+            input,
+            &self.catalog,
+            &state,
+            search_turns,
+        ))
+    }
+
+    pub(crate) fn plan_force_package(
+        &mut self,
+        input: &RollingPlanInput,
+    ) -> Option<ForcePackagePlan> {
+        if crate::ai::code_path::is_extended() {
+            return force_package::plan_force_package(input);
+        }
+        if let Some(cache) = self.approach_cache.as_mut() {
+            self.catalog
+                .ensure_all_production(input, cache, &mut self.templates, &mut self.ready);
+        }
+        plan_force_package_with_catalog(input, &self.catalog)
+    }
+}
+
 pub(crate) fn plan_force_package(input: &RollingPlanInput) -> Option<ForcePackagePlan> {
     // 小規模マップのV4は extended 側の実装を使う。
     if crate::ai::code_path::is_extended() {
         return force_package::plan_force_package(input);
     }
     let catalog = SimulationCatalog::new(input);
+    plan_force_package_with_catalog(input, &catalog)
+}
+
+fn plan_force_package_with_catalog(
+    input: &RollingPlanInput,
+    catalog: &SimulationCatalog,
+) -> Option<ForcePackagePlan> {
+    #[cfg(not(target_arch = "wasm32"))]
+    let trace_timing = std::env::var_os("OPENWARS_TRACE_PROD_TIMING").is_some();
+    let catalog_us = 0_u64;
     if input.enemies.is_empty() {
         let search_turns = input
             .hard_deadline
@@ -746,7 +1374,7 @@ pub(crate) fn plan_force_package(input: &RollingPlanInput) -> Option<ForcePackag
             .unwrap_or(1)
             .max(1);
         let mut plan =
-            simulate_state_with_catalog(input, &catalog, &SearchState::default(), search_turns);
+            simulate_state_with_catalog(input, catalog, &SearchState::default(), search_turns);
         plan.candidates_considered = 1;
         return Some(plan);
     }
@@ -756,19 +1384,28 @@ pub(crate) fn plan_force_package(input: &RollingPlanInput) -> Option<ForcePackag
         // 空き生産枠が無い手番でも、既存編成だけで任務を継続できるかは評価する。
         // ここでNoneにすると永続Planの実行・予実監視まで途切れてしまう。
         let mut plan =
-            simulate_state_with_catalog(input, &catalog, &SearchState::default(), search_turns);
+            simulate_state_with_catalog(input, catalog, &SearchState::default(), search_turns);
         plan.candidates_considered = 1;
         return Some(plan);
     }
+    #[cfg(not(target_arch = "wasm32"))]
+    let beam_started = std::time::Instant::now();
     let root = committed_root(input);
-    let mut frontier = vec![(root.clone(), CombatRun::start(&catalog, &root))];
-    // 全中間案の敵別forecastを保持すると長期戦でメモリと比較時間が膨張する。
-    // 最終選択に必要な3案だけを逐次更新し、各候補のsimulateも1回に限定する。
-    let mut best_within_deadline: Option<ForcePackagePlan> = None;
-    let mut best_feasible: Option<ForcePackagePlan> = None;
-    let mut best_effort: Option<ForcePackagePlan> = None;
-    // 保持判定のある作戦で、拠点を取って保持できる案のうち前線全体を最も削る案。
-    let mut best_hold: Option<ForcePackagePlan> = None;
+    let root_run = CombatRun::start(catalog, &root);
+    let mut root_scratch = CombatScratch::for_catalog(catalog);
+    let root_score = {
+        let mut finished = root_run.clone();
+        finished.advance_to_with_scratch(input, search_turns, &mut root_scratch, false);
+        finished.to_score(input, root.cost)
+    };
+    let mut frontier: Vec<(SearchState, CombatRun<'_>, PlanScore)> =
+        vec![(root, root_run, root_score)];
+    // 探索中はスカラー値の PlanScore と SearchState だけを比較し、
+    // 最後に選ばれた勝者 1 件だけフルの ForcePackagePlan を構築する。
+    let mut best_within_deadline: Option<(PlanScore, SearchState)> = None;
+    let mut best_feasible: Option<(PlanScore, SearchState)> = None;
+    let mut best_effort: Option<(PlanScore, SearchState)> = None;
+    let mut best_hold: Option<(PlanScore, SearchState)> = None;
     let holds_objective = input.hold_window.is_some();
     let mut considered = 0_usize;
     let mut truncated = false;
@@ -785,102 +1422,221 @@ pub(crate) fn plan_force_package(input: &RollingPlanInput) -> Option<ForcePackag
         // この枠の生産unitは生産turnの翌turnから交戦する。それまでの交戦は親案と同じなので、
         // 親案を生産turnまで進めた途中状態から子案を再開する。
         let resume_turn = slot.build_turn.min(search_turns);
-        let mut next = Vec::new();
-        for (state, run) in &mut frontier {
-            run.advance_to(input, resume_turn);
+        let mut candidates: Vec<BeamCandidate> = Vec::with_capacity(frontier.len() * 2);
+        for (parent_idx, (state, run, _)) in frontier.iter_mut().enumerate() {
+            run.advance_to_with_scratch(input, resume_turn, &mut root_scratch, false);
             if state.used_slots.contains(&slot) {
                 // 約束した購入で埋まっている枠には、別の購入を重ねない。
-                next.push((state.clone(), run.clone()));
+                // skip 枝は親と同一なのでスコアを再計算せず再利用する。
+                candidates.push(BeamCandidate::Skip { parent_idx });
                 continue;
             }
-            // この枠を使わない案も残す。高額兵種のための現金予約や、将来の別施設を
-            // 選ぶ案を、安い現在購入で強制的に上書きしないためである。
-            next.push((state.clone(), run.clone()));
+            // この枠を使わない案も残す（親スコアを再利用）。
+            candidates.push(BeamCandidate::Skip { parent_idx });
             for option_index in &option_indices {
-                if let Some(child) = state.with_affordable_purchase(input, *option_index, slot) {
-                    next.push((child, run.with_purchase(*option_index)));
+                if let Some((companion, cost)) =
+                    state.check_affordable_purchase(input, *option_index, slot)
+                {
+                    candidates.push(BeamCandidate::Buy {
+                        parent_idx,
+                        option_index: *option_index,
+                        companion,
+                        cost,
+                    });
                 }
             }
         }
 
-        // 同じbeam層の各状態はsnapshotだけを読む独立計算である。nativeでは並列評価し、
-        // 結果は入力順へ戻してから従来どおり最良案を逐次更新するため、同点時の選択は不変。
-        let evaluated = crate::ai::deterministic_parallel::map_ordered(next, |(state, run)| {
-            let mut finished = run.clone();
-            finished.advance_to(input, search_turns);
-            let plan = finished.into_plan(input, &state);
-            (state, run, plan)
-        });
-        let mut evaluated_next = Vec::with_capacity(evaluated.len());
-        for (state, run, mut plan) in evaluated {
+        // 同じbeam層の各状態はsnapshotだけを読む独立計算である。nativeではワーカーごとの
+        // 再利用バッファで並列評価し、結果は入力順へ戻してから最良案を逐次更新するため、
+        // 同点時の選択は完全に不変。
+        let frontier_ref = &frontier;
+        let scores = crate::ai::deterministic_parallel::map_ordered_with_init(
+            candidates.clone(),
+            || {
+                (
+                    CombatRun::empty(catalog),
+                    CombatScratch::for_catalog(catalog),
+                )
+            },
+            |(finished, scratch), cand| match cand {
+                BeamCandidate::Skip { parent_idx } => frontier_ref[parent_idx].2,
+                BeamCandidate::Buy {
+                    parent_idx,
+                    option_index,
+                    cost,
+                    ..
+                } => {
+                    let unit = &catalog.production_units[option_index];
+                    let parent_run = &frontier_ref[parent_idx].1;
+                    let parent_score = frontier_ref[parent_idx].2;
+                    // 探索期間内に交戦も被弾も遮蔽も占領も起きず、かつ保持価値にも寄与しない
+                    // 購入案はシミュレーション結果を親から変えないため、再計算を省略する。
+                    let no_hold_value = input
+                        .hold_window
+                        .is_none_or(|w| unit.available_turn > w || unit.min_raw_ready_turn > w);
+                    let inert = !unit.stats.can_capture
+                        && no_hold_value
+                        && (unit.available_turn > search_turns
+                            || (unit.min_attack_turn > search_turns
+                                && unit.min_enemy_contact_turn > search_turns
+                                && !unit.is_ground_direct)
+                            || parent_run.finished);
+                    if inert {
+                        PlanScore {
+                            production_cost: cost,
+                            ..parent_score
+                        }
+                    } else {
+                        finished.clone_from_run(parent_run);
+                        finished.add_production(option_index);
+                        finished.advance_to_with_scratch(input, search_turns, scratch, false);
+                        finished.to_score(input, cost)
+                    }
+                }
+            },
+        );
+
+        let materialize = |cand: BeamCandidate| -> SearchState {
+            match cand {
+                BeamCandidate::Skip { parent_idx } => frontier[parent_idx].0.clone(),
+                BeamCandidate::Buy {
+                    parent_idx,
+                    option_index,
+                    companion,
+                    cost,
+                } => frontier[parent_idx].0.apply_checked_purchase(
+                    input,
+                    option_index,
+                    slot,
+                    companion,
+                    cost,
+                ),
+            }
+        };
+
+        for (cand, &score) in candidates.iter().copied().zip(scores.iter()) {
             considered = considered.saturating_add(1);
-            plan.candidates_considered = considered;
-            if plan.feasible && holds_objective && input.economy_of_force {
+            if score.feasible && holds_objective && input.economy_of_force {
                 // 戦力節約の守りは、保持できる最も安い案を選び、残りを主戦場へ回す。
-                update_cheapest(&mut best_hold, &plan);
-            } else if plan.feasible && holds_objective {
+                update_cheapest_score_lazy(&mut best_hold, score, || materialize(cand));
+            } else if score.feasible && holds_objective {
                 // 保持できる案同士は、最も安い案ではなく前線全体を最も削る案を選ぶ。
                 // 局地の最小限の購入で残りの資金と施設を遊ばせないためである。
-                update_best_hold(&mut best_hold, &plan);
-            } else if plan.feasible {
-                update_best_feasible(&mut best_feasible, &plan, input.delay_cost_per_turn);
+                update_best_hold_score_lazy(&mut best_hold, score, || materialize(cand));
+            } else if score.feasible {
+                update_best_feasible_score_lazy(
+                    &mut best_feasible,
+                    score,
+                    input.delay_cost_per_turn,
+                    || materialize(cand),
+                );
                 if input.hard_deadline.is_some_and(|deadline| {
-                    plan.elimination_turn.is_some_and(|turn| turn <= deadline)
+                    score.elimination_turn.is_some_and(|turn| turn <= deadline)
                 }) {
-                    update_best_feasible(
+                    update_best_feasible_score_lazy(
                         &mut best_within_deadline,
-                        &plan,
+                        score,
                         input.delay_cost_per_turn,
+                        || materialize(cand),
                     );
                 }
             }
-            update_best_effort(&mut best_effort, &plan);
-            evaluated_next.push((state, run, plan));
+            update_best_effort_score_lazy(&mut best_effort, score, || materialize(cand));
         }
+
         let beam_width = input.search_beam_width.clamp(1, SEARCH_BEAM_WIDTH);
-        if evaluated_next.len() > beam_width {
+        let mut survivor_indices: Vec<usize> = (0..candidates.len()).collect();
+        if survivor_indices.len() > beam_width {
             truncated = true;
-            evaluated_next.sort_by_key(|(_, _, plan)| {
+            // 安定ソートで同点時の入力順を保持する。
+            survivor_indices.sort_by_key(|&idx| {
+                let score = scores[idx];
                 (
-                    holds_objective && !plan.feasible,
-                    plan.remaining_hp(),
-                    plan.expected_loss,
-                    plan.completion_for_ordering(),
-                    plan.production_cost,
+                    holds_objective && !score.feasible,
+                    score.remaining_hp,
+                    score.expected_loss,
+                    score.completion_for_ordering(),
+                    score.production_cost,
                 )
             });
-            evaluated_next.truncate(beam_width);
+            survivor_indices.truncate(beam_width);
         }
-        frontier = evaluated_next
-            .into_iter()
-            .map(|(state, run, _)| (state, run))
-            .collect();
+        let mut next_frontier = Vec::with_capacity(survivor_indices.len());
+        for idx in survivor_indices {
+            let cand = candidates[idx];
+            let score = scores[idx];
+            match cand {
+                BeamCandidate::Skip { parent_idx } => {
+                    next_frontier.push((
+                        frontier[parent_idx].0.clone(),
+                        frontier[parent_idx].1.clone(),
+                        score,
+                    ));
+                }
+                BeamCandidate::Buy {
+                    parent_idx,
+                    option_index,
+                    companion,
+                    cost,
+                } => {
+                    let child_state = frontier[parent_idx].0.apply_checked_purchase(
+                        input,
+                        option_index,
+                        slot,
+                        companion,
+                        cost,
+                    );
+                    let child_run = frontier[parent_idx].1.with_purchase(option_index);
+                    next_frontier.push((child_state, child_run, score));
+                }
+            }
+        }
+        frontier = next_frontier;
         if frontier.is_empty() {
             break;
         }
     }
 
-    let mut selected = best_within_deadline
+    let (_, winner_state) = best_within_deadline
         .or(best_hold)
         .or(best_feasible)
         .or(best_effort)?;
+    let mut selected = simulate_state_with_catalog(input, catalog, &winner_state, search_turns);
     if !selected.feasible {
         // 実行不能な将来列のために現在の空き施設と現金を寝かせない。今出せる
         // 直接戦闘要員を前線screenとして加え、資金が競合する最も遅い予定から
         // 次revisionへ送り返す。実行可能案の高価な必須counter予約には触れない。
-        selected = fill_best_effort_current_screen(input, &catalog, selected, search_turns);
+        selected = fill_best_effort_current_screen(input, catalog, selected, search_turns);
     }
+    #[cfg(not(target_arch = "wasm32"))]
+    let beam_us = beam_started.elapsed().as_micros() as u64;
+    #[cfg(not(target_arch = "wasm32"))]
+    let ls_started = std::time::Instant::now();
     // 同じ施設・同じ兵種を後の手番に置く理由がなく、資金も足りるなら最早枠へ寄せる。
     // beam探索では将来収入で複数機を買う枝が残りやすいため、編成を変えずに
     // 生産だけを前倒しして「計画はあるのに今手番の施設が遊ぶ」状態を除く。
     let shifted_purchases = left_shift_purchases(input, &selected.purchases);
     if shifted_purchases != selected.purchases
         && slots_with_carriers(input, &shifted_purchases).is_some()
-        && let Ok(mut shifted) = evaluate_fixed_package(input, &shifted_purchases)
+        && let Ok(mut shifted) =
+            evaluate_fixed_package_with_catalog(input, catalog, &shifted_purchases)
     {
         shifted.candidates_considered = considered;
         shifted.search_truncated = truncated;
         selected = shifted;
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    if trace_timing {
+        eprintln!(
+            "PROD_RP_DETAIL catalog_us={} beam_us={} ls_us={} opts={} enemies={} cands={}",
+            catalog_us,
+            beam_us,
+            ls_started.elapsed().as_micros(),
+            input.production_options.len(),
+            input.enemies.len(),
+            considered
+        );
     }
     selected.candidates_considered = considered;
     selected.search_truncated = truncated;
@@ -1032,65 +1788,6 @@ fn fill_best_effort_current_screen(
     augmented
 }
 
-fn update_best_feasible(
-    best: &mut Option<ForcePackagePlan>,
-    candidate: &ForcePackagePlan,
-    delay_cost_per_turn: u32,
-) {
-    let candidate_key = (
-        candidate.utility_cost(delay_cost_per_turn),
-        candidate.completion_for_ordering(),
-        candidate.production_cost,
-    );
-    if best.as_ref().is_none_or(|current| {
-        candidate_key
-            < (
-                current.utility_cost(delay_cost_per_turn),
-                current.completion_for_ordering(),
-                current.production_cost,
-            )
-    }) {
-        *best = Some(candidate.clone());
-    }
-}
-
-fn update_best_hold(best: &mut Option<ForcePackagePlan>, candidate: &ForcePackagePlan) {
-    let better = best.as_ref().is_none_or(|current| {
-        (
-            candidate.remaining_hp(),
-            candidate.expected_loss,
-            candidate.first_attack_turn.unwrap_or(u32::MAX),
-            candidate.production_cost,
-        ) < (
-            current.remaining_hp(),
-            current.expected_loss,
-            current.first_attack_turn.unwrap_or(u32::MAX),
-            current.production_cost,
-        )
-    });
-    if better {
-        *best = Some(candidate.clone());
-    }
-}
-
-/// 損耗込みの実効費用（生産額＋予測損耗額）が最も小さい案。同額なら生産額・敵残HPの小さい案。
-/// 生産額だけを見ると、すぐ大破して毎手番買い直しになる前衛案が損耗ゼロの陣地防御案より優先される。
-fn update_cheapest(best: &mut Option<ForcePackagePlan>, candidate: &ForcePackagePlan) {
-    let key = |plan: &ForcePackagePlan| {
-        (
-            plan.production_cost.saturating_add(plan.expected_loss),
-            plan.production_cost,
-            plan.remaining_hp(),
-        )
-    };
-    if best
-        .as_ref()
-        .is_none_or(|current| key(candidate) < key(current))
-    {
-        *best = Some(candidate.clone());
-    }
-}
-
 fn update_best_effort(best: &mut Option<ForcePackagePlan>, candidate: &ForcePackagePlan) {
     let candidate_key = (
         candidate.remaining_hp(),
@@ -1205,23 +1902,15 @@ fn funding_suffices(input: &RollingPlanInput, purchases: &[PlannedPurchase]) -> 
 ///
 /// 新しい最適案を探す関数とは分離し、現行案を候補集合から消さずに比較できるようにする。
 /// ここで失敗した計画だけが「実行不能」として撤回候補になる。
-pub(crate) fn evaluate_fixed_package(
+fn evaluate_fixed_package_with_catalog(
     input: &RollingPlanInput,
+    catalog: &SimulationCatalog,
     purchases: &[PlannedPurchase],
 ) -> Result<ForcePackagePlan, FixedPackageError> {
-    // 編成は固定したまま、現在利用できる新しい施設を含めて最早枠へ載せ直す。
-    // 同じ兵種が同じ時点で前線へ参加できるなら、古い施設座標に計画を縛らない。
-    // 前倒しで補給輸送車の施設が無くなる場合は、元の予定のまま載せ直す。
-    let shifted = left_shift_purchases(input, purchases);
-    let scheduled = if slots_with_carriers(input, &shifted).is_some() {
-        shifted
-    } else {
-        purchases.to_vec()
-    };
-    let Some(carrier_slots) = slots_with_carriers(input, &scheduled) else {
+    let Some(carrier_slots) = slots_with_carriers(input, purchases) else {
         return Err(FixedPackageError::ProductionSlotUnavailable);
     };
-    let mut indexed = scheduled
+    let mut indexed = purchases
         .iter()
         .map(|purchase| {
             input
@@ -1256,13 +1945,20 @@ pub(crate) fn evaluate_fixed_package(
     state.used_slots = carrier_slots;
 
     let search_turns = plan_search_turns(input);
-    let catalog = SimulationCatalog::new(input);
     Ok(simulate_state_with_catalog(
         input,
-        &catalog,
+        catalog,
         &state,
         search_turns,
     ))
+}
+
+pub(crate) fn evaluate_fixed_package(
+    input: &RollingPlanInput,
+    purchases: &[PlannedPurchase],
+) -> Result<ForcePackagePlan, FixedPackageError> {
+    let mut session = RollingPlanSession::new(input);
+    session.evaluate_fixed_package(input, purchases)
 }
 
 #[cfg(test)]
@@ -1353,6 +2049,8 @@ struct CombatRun<'c> {
     catalog: &'c SimulationCatalog,
     /// 戦闘に加わる生産案（`catalog.production_units` の添字、購入列の順）。
     production: Vec<usize>,
+    /// 友軍の攻撃優先順（`catalog.frontage.is_some()` 時のみソート済み、`is_none()` 時は `0..len`）。
+    order: Vec<usize>,
     /// 既存unit、生産unitの順に並ぶ友軍の状態。
     friendly_states: Vec<UnitCombatState>,
     protected_states: Vec<UnitCombatState>,
@@ -1364,6 +2062,201 @@ struct CombatRun<'c> {
     finished: bool,
     /// 保持期限の手番を終えた時点で、拠点を取って保持できていたか。
     holds_at_window: Option<bool>,
+}
+
+/// 探索中の候補比較に必要なスカラー値だけの軽量スコア。
+/// 探索ループでは `ForcePackagePlan` の `Vec` 群や `turn_forecasts` を作らず、
+/// 最終的に選ばれた勝者 1 件だけフルの `ForcePackagePlan` を構築する。
+#[derive(Debug, Clone, Copy)]
+struct PlanScore {
+    feasible: bool,
+    remaining_hp: u32,
+    expected_loss: u32,
+    first_attack_turn: Option<u32>,
+    elimination_turn: Option<u32>,
+    occupation_turn: Option<u32>,
+    production_cost: u32,
+}
+
+impl PlanScore {
+    #[inline]
+    fn completion_for_ordering(self) -> u32 {
+        self.occupation_turn
+            .or(self.elimination_turn)
+            .unwrap_or(u32::MAX)
+    }
+
+    #[inline]
+    fn utility_cost(self, delay_cost_per_turn: u32) -> u64 {
+        u64::from(self.production_cost)
+            + u64::from(self.expected_loss)
+            + u64::from(self.completion_for_ordering())
+                .saturating_mul(u64::from(delay_cost_per_turn))
+    }
+}
+
+/// `CombatRun::advance_to_inner` の再利用スクラッチバッファ。
+struct CombatScratch {
+    direct_attacks: Vec<u32>,
+    lane_counts: Vec<u32>,
+    /// 今手番に生存・展開済みの生産ユニット `(prod_pos, option_index, indirect_max_range)`。
+    active_production: Vec<(u16, u16, u16)>,
+}
+
+impl CombatScratch {
+    fn for_catalog(catalog: &SimulationCatalog) -> Self {
+        Self {
+            direct_attacks: vec![0_u32; catalog.enemies.len()],
+            lane_counts: vec![0_u32; catalog.lane_widths.len()],
+            active_production: Vec::new(),
+        }
+    }
+}
+
+/// ビーム探索で候補展開時に clone を避けるための軽量記述子。
+#[derive(Debug, Clone, Copy)]
+enum BeamCandidate {
+    Skip {
+        parent_idx: usize,
+    },
+    Buy {
+        parent_idx: usize,
+        option_index: usize,
+        companion: Option<ProductionSlot>,
+        cost: u32,
+    },
+}
+
+impl<'c> CombatRun<'c> {
+    /// ワーカー再利用バッファ用の空 `CombatRun`。
+    fn empty(catalog: &'c SimulationCatalog) -> Self {
+        Self {
+            catalog,
+            production: Vec::new(),
+            order: Vec::new(),
+            friendly_states: Vec::new(),
+            protected_states: Vec::new(),
+            enemy_states: Vec::new(),
+            first_attack_turn: None,
+            turn_forecasts: Vec::new(),
+            completed_turns: 0,
+            finished: false,
+            holds_at_window: None,
+        }
+    }
+
+    /// 既存 `Vec` バッファを再利用して親の `CombatRun` を上書きコピーする。
+    fn clone_from_run(&mut self, other: &Self) {
+        self.catalog = other.catalog;
+        self.production.clear();
+        self.production.extend_from_slice(&other.production);
+        self.order.clear();
+        self.order.extend_from_slice(&other.order);
+        self.friendly_states.clear();
+        self.friendly_states
+            .extend_from_slice(&other.friendly_states);
+        self.protected_states.clear();
+        self.protected_states
+            .extend_from_slice(&other.protected_states);
+        self.enemy_states.clear();
+        self.enemy_states.extend_from_slice(&other.enemy_states);
+        self.first_attack_turn = other.first_attack_turn;
+        self.turn_forecasts.clear();
+        self.completed_turns = other.completed_turns;
+        self.finished = other.finished;
+        self.holds_at_window = other.holds_at_window;
+    }
+}
+
+fn update_best_feasible_score_lazy(
+    best: &mut Option<(PlanScore, SearchState)>,
+    score: PlanScore,
+    delay_cost_per_turn: u32,
+    materialize: impl FnOnce() -> SearchState,
+) {
+    let key = (
+        score.utility_cost(delay_cost_per_turn),
+        score.completion_for_ordering(),
+        score.production_cost,
+    );
+    if best.as_ref().is_none_or(|(current, _)| {
+        key < (
+            current.utility_cost(delay_cost_per_turn),
+            current.completion_for_ordering(),
+            current.production_cost,
+        )
+    }) {
+        *best = Some((score, materialize()));
+    }
+}
+
+fn update_best_hold_score_lazy(
+    best: &mut Option<(PlanScore, SearchState)>,
+    score: PlanScore,
+    materialize: impl FnOnce() -> SearchState,
+) {
+    let key = (
+        score.remaining_hp,
+        score.expected_loss,
+        score.first_attack_turn.unwrap_or(u32::MAX),
+        score.production_cost,
+    );
+    if best.as_ref().is_none_or(|(current, _)| {
+        key < (
+            current.remaining_hp,
+            current.expected_loss,
+            current.first_attack_turn.unwrap_or(u32::MAX),
+            current.production_cost,
+        )
+    }) {
+        *best = Some((score, materialize()));
+    }
+}
+
+fn update_cheapest_score_lazy(
+    best: &mut Option<(PlanScore, SearchState)>,
+    score: PlanScore,
+    materialize: impl FnOnce() -> SearchState,
+) {
+    let key = (
+        score.production_cost.saturating_add(score.expected_loss),
+        score.production_cost,
+        score.remaining_hp,
+    );
+    if best.as_ref().is_none_or(|(current, _)| {
+        key < (
+            current
+                .production_cost
+                .saturating_add(current.expected_loss),
+            current.production_cost,
+            current.remaining_hp,
+        )
+    }) {
+        *best = Some((score, materialize()));
+    }
+}
+
+fn update_best_effort_score_lazy(
+    best: &mut Option<(PlanScore, SearchState)>,
+    score: PlanScore,
+    materialize: impl FnOnce() -> SearchState,
+) {
+    let key = (
+        score.remaining_hp,
+        score.expected_loss,
+        score.first_attack_turn.unwrap_or(u32::MAX),
+        score.production_cost,
+    );
+    if best.as_ref().is_none_or(|(current, _)| {
+        key < (
+            current.remaining_hp,
+            current.expected_loss,
+            current.first_attack_turn.unwrap_or(u32::MAX),
+            current.production_cost,
+        )
+    }) {
+        *best = Some((score, materialize()));
+    }
 }
 
 /// 1体が計画内シミュレーションで予測した交戦結果。
@@ -1394,9 +2287,22 @@ pub(crate) fn predict_unit_outcomes(
 
 impl<'c> CombatRun<'c> {
     fn start(catalog: &'c SimulationCatalog, state: &SearchState) -> Self {
+        let existing_len = catalog.existing_units.len();
+        let mut order: Vec<usize> = (0..existing_len).collect();
+        if catalog.frontage.is_some() {
+            order.sort_by_key(|&index| {
+                let friendly = &catalog.existing_units[index];
+                (
+                    friendly.stats.min_range > 1,
+                    std::cmp::Reverse(friendly.front_strength),
+                    index,
+                )
+            });
+        }
         let mut run = Self {
             catalog,
             production: Vec::with_capacity(state.option_indices.len()),
+            order,
             friendly_states: catalog
                 .existing_units
                 .iter()
@@ -1433,37 +2339,57 @@ impl<'c> CombatRun<'c> {
             unit.available_turn > self.completed_turns,
             "経過済みturnに交戦できる生産unitを後から加えない"
         );
+        let new_index = self.friendly_states.len();
         self.production.push(option_index);
         self.friendly_states.push(UnitCombatState::of(unit));
+        if self.catalog.frontage.is_some() {
+            let new_key = (
+                unit.stats.min_range > 1,
+                std::cmp::Reverse(unit.front_strength),
+                new_index,
+            );
+            let pos = self
+                .order
+                .iter()
+                .position(|&idx| {
+                    let f = self.friendly(idx);
+                    (
+                        f.stats.min_range > 1,
+                        std::cmp::Reverse(f.front_strength),
+                        idx,
+                    ) > new_key
+                })
+                .unwrap_or(self.order.len());
+            self.order.insert(pos, new_index);
+        } else {
+            self.order.push(new_index);
+        }
     }
 
     /// `turn` 時点で戦場に生存している地上直接戦闘unit（保護対象の占領歩兵を含む）の数。
+    #[inline]
     fn living_ground_direct_count(&self, turn: u32) -> u32 {
-        let is_ground_direct = |stats: &UnitStats| {
-            stats.min_range <= 1
-                && stats.max_cargo == 0
-                && !matches!(stats.movement_type, MovementType::Air | MovementType::Ship)
-        };
-        let combat = (0..self.friendly_states.len())
-            .filter(|&index| {
-                let friendly = self.friendly(index);
-                self.friendly_states[index].hp > 0
-                    && turn >= friendly.available_turn
-                    && is_ground_direct(&friendly.stats)
-            })
-            .count();
-        let protected = self
-            .catalog
-            .protected_units
-            .iter()
-            .zip(&self.protected_states)
-            .filter(|(unit, state)| {
-                state.hp > 0 && turn >= unit.available_turn && is_ground_direct(&unit.stats)
-            })
-            .count();
-        u32::try_from(combat.saturating_add(protected)).unwrap_or(u32::MAX)
+        let mut count = 0_u32;
+        for state in &self.friendly_states {
+            if state.hp > 0
+                && turn >= state.available_turn
+                && (state.flags & FLAG_GROUND_DIRECT) != 0
+            {
+                count += 1;
+            }
+        }
+        for state in &self.protected_states {
+            if state.hp > 0
+                && turn >= state.available_turn
+                && (state.flags & FLAG_GROUND_DIRECT) != 0
+            {
+                count += 1;
+            }
+        }
+        count
     }
 
+    #[inline]
     fn friendly(&self, index: usize) -> &'c SimFriendly {
         let existing = &self.catalog.existing_units;
         if index < existing.len() {
@@ -1475,34 +2401,59 @@ impl<'c> CombatRun<'c> {
 
     /// `last_turn` まで交戦を進める（打ち切り済みなら何もしない）。
     fn advance_to(&mut self, input: &RollingPlanInput, last_turn: u32) {
+        let mut scratch = CombatScratch::for_catalog(self.catalog);
+        self.advance_to_with_scratch(input, last_turn, &mut scratch, true);
+    }
+
+    /// `last_turn` まで交戦を進める（探索用：forecast記録の有効/無効と再利用バッファを指定可能）。
+    fn advance_to_with_scratch(
+        &mut self,
+        input: &RollingPlanInput,
+        last_turn: u32,
+        scratch: &mut CombatScratch,
+        record_forecasts: bool,
+    ) {
         while !self.finished && self.completed_turns < last_turn {
             let turn = self.completed_turns + 1;
-            self.simulate_turn(input, turn);
+            self.simulate_turn_inner(input, turn, scratch, record_forecasts);
             self.completed_turns = turn;
         }
     }
 
-    fn simulate_turn(&mut self, input: &RollingPlanInput, turn: u32) {
+    fn simulate_turn_inner(
+        &mut self,
+        input: &RollingPlanInput,
+        turn: u32,
+        scratch: &mut CombatScratch,
+        record_forecasts: bool,
+    ) {
         let catalog = self.catalog;
-        let enemy_arrival_hp = catalog
-            .enemies
-            .iter()
-            .filter(|enemy| enemy.source.available_turn == turn)
-            .map(|enemy| enemy.source.hp)
-            .sum();
-        let enemy_hp_before = arrived_enemy_hp(&catalog.enemies, &self.enemy_states, turn);
-        let friendly_hp_before = total_hp(&self.friendly_states) + total_hp(&self.protected_states);
-        let attack_count = self.friendly_attacks(turn);
-        self.enemy_attacks(turn);
-        let enemy_hp_after = arrived_enemy_hp(&catalog.enemies, &self.enemy_states, turn);
-        let friendly_hp_after = total_hp(&self.friendly_states) + total_hp(&self.protected_states);
-        self.turn_forecasts.push(CampaignTurnForecast {
-            turn,
-            enemy_arrival_hp,
-            enemy_hp_removed: enemy_hp_before.saturating_sub(enemy_hp_after),
-            friendly_hp_lost: friendly_hp_before.saturating_sub(friendly_hp_after),
-            attack_count,
-        });
+        if record_forecasts {
+            let enemy_arrival_hp = catalog
+                .enemies
+                .iter()
+                .filter(|enemy| enemy.source.available_turn == turn)
+                .map(|enemy| enemy.source.hp)
+                .sum();
+            let enemy_hp_before = arrived_enemy_hp(&catalog.enemies, &self.enemy_states, turn);
+            let friendly_hp_before =
+                total_hp(&self.friendly_states) + total_hp(&self.protected_states);
+            let attack_count = self.friendly_attacks_inner(turn, scratch);
+            self.enemy_attacks(turn, scratch);
+            let enemy_hp_after = arrived_enemy_hp(&catalog.enemies, &self.enemy_states, turn);
+            let friendly_hp_after =
+                total_hp(&self.friendly_states) + total_hp(&self.protected_states);
+            self.turn_forecasts.push(CampaignTurnForecast {
+                turn,
+                enemy_arrival_hp,
+                enemy_hp_removed: enemy_hp_before.saturating_sub(enemy_hp_after),
+                friendly_hp_lost: friendly_hp_before.saturating_sub(friendly_hp_after),
+                attack_count,
+            });
+        } else {
+            self.friendly_attacks_inner(turn, scratch);
+            self.enemy_attacks(turn, scratch);
+        }
         if input.hold_window == Some(turn) {
             self.holds_at_window = Some(self.holds_objective(input, turn));
         }
@@ -1515,100 +2466,79 @@ impl<'c> CombatRun<'c> {
         }
     }
 
-    /// 友軍が並び順に1回ずつ攻撃し、生存した標的から反撃を受ける。攻撃回数を返す。
+    /// テスト用ラッパ（`shared_frontage_tests` から直接呼ばれる）。
+    #[cfg(test)]
     fn friendly_attacks(&mut self, turn: u32) -> u32 {
+        let mut scratch = CombatScratch::for_catalog(self.catalog);
+        self.friendly_attacks_inner(turn, &mut scratch)
+    }
+
+    /// 友軍が並び順に1回ずつ攻撃し、生存した標的から反撃を受ける。攻撃回数を返す。
+    fn friendly_attacks_inner(&mut self, turn: u32, scratch: &mut CombatScratch) -> u32 {
         let catalog = self.catalog;
         let mut attack_count = 0_u32;
-        // 敵ごとに、この手番に既に直接攻撃したunit数。周りの空きマスを超えて殴れない。
-        let mut direct_attacks = vec![0_u32; catalog.enemies.len()];
-        // 前線の幅に上限があるときは、打撃力の高いunitから前線に立てる。
-        let mut order = (0..self.friendly_states.len()).collect::<Vec<_>>();
-        // 前線では直接戦闘unitが先に交戦し、間接砲はその後ろから撃つ。
-        if catalog.frontage.is_some() {
-            order.sort_by_key(|index| {
-                let friendly = self.friendly(*index);
-                (
-                    friendly.stats.min_range > 1,
-                    std::cmp::Reverse(front_strength(friendly)),
-                    *index,
-                )
-            });
-        }
-        // この手番に前線で交戦した直接戦闘unitと、撃った間接砲の数。
+        scratch.direct_attacks.fill(0);
+        scratch.lane_counts.fill(0);
         let living_ground_direct = self.living_ground_direct_count(turn);
         let mut engaged_front = 0_u32;
         let mut indirect_fired = 0_u32;
-        let mut front_attacks: HashMap<FiringLane, u32> = HashMap::default();
-        // 移動タイプ別の枠とは別に、地上の直接戦闘部隊が前線マスを取り合う数。
         let mut shared_direct_attacks = 0_u32;
-        for index in order {
-            let friendly = self.friendly(index);
+        let frontage = catalog.frontage.as_ref();
+        let shared_direct_width = frontage.and_then(|f| f.shared_direct_width);
+        let chokepoint_width = frontage.map(|f| f.ground_chokepoint_width);
+
+        for &index in &self.order {
             let state = &self.friendly_states[index];
-            if state.hp == 0 || state.attacks_left == 0 || turn < friendly.available_turn {
+            if state.hp == 0 || state.attacks_left == 0 || turn < state.available_turn {
                 continue;
             }
-            let Some((target_index, attack_profile)) = select_target(
-                friendly,
-                &catalog.enemies,
-                &self.enemy_states,
-                &direct_attacks,
-                turn,
-            ) else {
+            let friendly = self.friendly(index);
+            let Some(entry) =
+                select_target(friendly, &self.enemy_states, &scratch.direct_attacks, turn)
+            else {
                 continue;
             };
-            let friendly_state = &mut self.friendly_states[index];
-            let lane = FiringLane::with_carrier(&friendly.stats, catalog.carrier_movement_type);
-            if catalog
-                .frontage
-                .as_ref()
-                .and_then(|frontage| frontage.width(&lane))
-                .is_some_and(|width| front_attacks.get(&lane).copied().unwrap_or(0) >= width)
-            {
-                continue;
-            }
-            let ground_direct = lane.indirect_range.is_none()
-                && !matches!(
-                    friendly.stats.movement_type,
-                    MovementType::Air | MovementType::Ship
-                );
-            if ground_direct
-                && catalog
-                    .frontage
-                    .as_ref()
-                    .and_then(|frontage| frontage.shared_direct_width)
-                    .is_some_and(|width| shared_direct_attacks >= width)
-            {
-                continue;
-            }
-            // 間接砲は前衛スクリーンの後ろから撃つ。橋などの狭い隘路（ground_chokepoint_width が
-            // 小さい戦場）では少数の前衛で隘路全体を塞げるため、後方の射撃位置（frontage.width）
-            // に並ぶ複数の長射程砲が同時に集中砲撃できる。広い平地で前衛が隘路幅に満たない場合は、
-            // 前衛の数までしか後ろに隠れて撃てない（前衛ゼロなら間接単独では撃てない）。
-            let is_indirect = lane.indirect_range.is_some();
-            if is_indirect && let Some(frontage) = catalog.frontage.as_ref() {
-                let screen_units = living_ground_direct.max(engaged_front);
-                if screen_units < frontage.ground_chokepoint_width && indirect_fired >= screen_units
-                {
+            let target_index = entry.enemy_index as usize;
+            if let Some(lane_id) = friendly.lane_id {
+                let lid = lane_id as usize;
+                if scratch.lane_counts[lid] >= catalog.lane_widths[lid] {
                     continue;
                 }
             }
-            if is_indirect {
+            if friendly.lane_ground_direct
+                && shared_direct_width.is_some_and(|width| shared_direct_attacks >= width)
+            {
+                continue;
+            }
+            if friendly.is_indirect
+                && let Some(cw) = chokepoint_width
+            {
+                let screen_units = living_ground_direct.max(engaged_front);
+                if screen_units < cw && indirect_fired >= screen_units {
+                    continue;
+                }
+            }
+            if friendly.is_indirect {
                 indirect_fired = indirect_fired.saturating_add(1);
             } else {
                 engaged_front = engaged_front.saturating_add(1);
             }
-            if attack_profile.firing_slots.is_some() {
-                direct_attacks[target_index] = direct_attacks[target_index].saturating_add(1);
+            if entry.firing_slots != u16::MAX {
+                scratch.direct_attacks[target_index] =
+                    scratch.direct_attacks[target_index].saturating_add(1);
             }
-            *front_attacks.entry(lane).or_default() += 1;
-            if ground_direct {
+            if let Some(lane_id) = friendly.lane_id {
+                scratch.lane_counts[lane_id as usize] += 1;
+            }
+            if friendly.lane_ground_direct {
                 shared_direct_attacks += 1;
             }
+            let friendly_state = &mut self.friendly_states[index];
             let target = &mut self.enemy_states[target_index];
             let damage = calculate_damage_formula(
-                attack_profile.base_damage,
+                entry.base_damage as u32,
                 friendly_state.hp,
-                catalog.enemies[target_index].source.defense_bonus,
+                entry.defense_bonus as u32,
                 false,
             );
             if damage == 0 {
@@ -1622,10 +2552,7 @@ impl<'c> CombatRun<'c> {
                 target.destroyed_turn = Some(turn);
                 continue;
             }
-
-            // 与damageと初撃ETAは従来の編成比較軸を維持し、反撃可否だけを
-            // 計画交戦距離における本番武器選択へ委譲する。
-            let counter_base = attack_profile.incoming_damage;
+            let counter_base = entry.incoming_damage as u32;
             if counter_base > 0 {
                 let counter =
                     calculate_damage_formula(counter_base, target.hp, 0, true).saturating_add(10);
@@ -1635,11 +2562,73 @@ impl<'c> CombatRun<'c> {
         attack_count
     }
 
+    /// 探索評価用の軽量スコアを算出する（アロケーションなし）。
+    fn to_score(&self, input: &RollingPlanInput, production_cost: u32) -> PlanScore {
+        let enemy_states = &self.enemy_states;
+        let elimination_turn = if enemy_states.is_empty() {
+            Some(0)
+        } else {
+            let mut max_turn = 0_u32;
+            let mut all_dead = true;
+            for enemy in enemy_states {
+                match enemy.destroyed_turn {
+                    Some(t) => {
+                        if t > max_turn {
+                            max_turn = t;
+                        }
+                    }
+                    None => {
+                        all_dead = false;
+                        break;
+                    }
+                }
+            }
+            all_dead.then_some(max_turn)
+        };
+        let remaining_hp: u32 = enemy_states.iter().map(|e| e.hp).sum();
+        let protected_survivor_count = self.capture_survivor_count();
+        let protected_force_survives = input.capture_completion_turn.is_none()
+            || protected_survivor_count >= input.required_capture_survivors.max(1);
+        let holds_objective = input.hold_window.map(|window| {
+            self.holds_at_window
+                .unwrap_or_else(|| self.holds_objective(input, window))
+        });
+        let occupation_turn = match (holds_objective, input.hold_window) {
+            (Some(holds), Some(window)) => {
+                holds.then(|| input.capture_completion_turn.unwrap_or(window).min(window))
+            }
+            _ => elimination_turn
+                .zip(input.capture_completion_turn)
+                .filter(|_| protected_force_survives)
+                .map(|(elimination, capture)| elimination.max(capture)),
+        };
+        let mut expected_loss = 0_u32;
+        for state in &self.friendly_states {
+            let lost_hp = u32::from(state.initial_hp).saturating_sub(state.hp);
+            expected_loss = expected_loss.saturating_add(state.cost.saturating_mul(lost_hp) / 100);
+        }
+        for state in &self.protected_states {
+            let lost_hp = u32::from(state.initial_hp).saturating_sub(state.hp);
+            expected_loss = expected_loss.saturating_add(state.cost.saturating_mul(lost_hp) / 100);
+        }
+        PlanScore {
+            feasible: holds_objective
+                .unwrap_or(elimination_turn.is_some() && protected_force_survives),
+            remaining_hp,
+            expected_loss,
+            first_attack_turn: self.first_attack_turn,
+            elimination_turn,
+            occupation_turn,
+            production_cost,
+        }
+    }
+
     /// 敵砲兵・直接戦闘unitも手番ごとに最も有利な友軍を攻撃する。
     /// 占領兵だけを損耗対象にすると、射程へ入った護衛砲台が無傷という予測になり、
     /// 間接火力だけの脆い編成を過大評価する。
-    fn enemy_attacks(&mut self, turn: u32) {
+    fn enemy_attacks(&mut self, turn: u32, scratch: &mut CombatScratch) {
         let catalog = self.catalog;
+        let existing_count = catalog.existing_units.len();
         // 地上直接戦闘unitが隘路幅（ground_chokepoint_width）以上生存していれば前線の壁が成立し、
         // 敵の地上直接攻撃と、壁の向こうから射程が届かない短射程の敵地上間接砲は後方の長射程砲へ届かない。
         // 航空部隊（MovementType::Air）は地上の壁を飛び越えて後方の砲台を攻撃できる。
@@ -1649,45 +2638,70 @@ impl<'c> CombatRun<'c> {
             .map_or(1, |frontage| frontage.ground_chokepoint_width.max(1));
         let ground_screen_holds =
             catalog.positional && self.living_ground_direct_count(turn) >= chokepoint;
-        for enemy_index in 0..catalog.enemies.len() {
-            let enemy = &catalog.enemies[enemy_index];
-            let enemy_hp = self.enemy_states[enemy_index].hp;
-            if enemy_hp == 0
-                || self.enemy_states[enemy_index].attacks_left == 0
-                || turn < enemy.source.available_turn
-            {
+
+        // 生存・展開済みの生産ユニットを 1 回だけ抽出して全敵の走査で使い回す。
+        scratch.active_production.clear();
+        for (prod_pos, &option_index) in self.production.iter().enumerate() {
+            let state = &self.friendly_states[existing_count + prod_pos];
+            if state.hp > 0 && turn >= state.available_turn {
+                let indirect_max_range = catalog.production_units[option_index].indirect_max_range;
+                scratch.active_production.push((
+                    prod_pos as u16,
+                    option_index as u16,
+                    indirect_max_range,
+                ));
+            }
+        }
+
+        for enemy_index in 0..catalog.enemy_meta.len() {
+            let meta = catalog.enemy_meta[enemy_index];
+            let enemy_state = self.enemy_states[enemy_index];
+            let enemy_hp = enemy_state.hp;
+            if enemy_hp == 0 || enemy_state.attacks_left == 0 || turn < meta.available_turn {
                 continue;
             }
-            let existing_count = catalog.existing_units.len();
-            let shielded_min_max_range = if !ground_screen_holds
-                || matches!(enemy.source.stats.movement_type, MovementType::Air)
-            {
-                None
-            } else if enemy.source.stats.min_range <= 1 {
-                Some(2)
+            let shielded_min_max_range = if ground_screen_holds {
+                meta.shielded_min_max_range
             } else {
-                Some(enemy.source.stats.max_range.saturating_add(1))
+                0
             };
-            let existing_target = strongest_attack_in_damage_order(
+            let existing_target = strongest_attack_in_damage_order_flat(
                 &catalog.existing_by_enemy_damage[enemy_index],
-                &catalog.existing_units,
                 &self.friendly_states[..existing_count],
-                enemy_index,
                 enemy_hp,
                 turn,
                 shielded_min_max_range,
             );
-            let production_target = strongest_enemy_attack(
-                self.production
-                    .iter()
-                    .map(|option_index| &catalog.production_units[*option_index]),
-                &self.friendly_states[existing_count..],
-                enemy_index,
-                enemy_hp,
-                turn,
-                shielded_min_max_range,
-            )
-            .map(|(index, damage)| (existing_count + index, damage));
+            let production_target = if scratch.active_production.is_empty() {
+                None
+            } else {
+                let prod_states = &self.friendly_states[existing_count..];
+                let mut best: Option<(u32, u32, usize)> = None;
+                for &(prod_pos, option_index, indirect_max_range) in &scratch.active_production {
+                    let p_idx = prod_pos as usize;
+                    let hp = prod_states[p_idx].hp;
+                    if hp == 0 {
+                        continue;
+                    }
+                    if shielded_min_max_range != 0 && indirect_max_range >= shielded_min_max_range {
+                        continue;
+                    }
+                    let (base_damage, contact_turn) = catalog.production_units
+                        [option_index as usize]
+                        .enemy_attack_compact[enemy_index];
+                    if base_damage == 0 || turn < contact_turn {
+                        continue;
+                    }
+                    let damage =
+                        calculate_damage_formula(u32::from(base_damage), enemy_hp, 0, true)
+                            .saturating_add(10);
+                    let key = (damage, 100_u32.saturating_sub(hp), p_idx);
+                    if best.is_none_or(|best_key| key > best_key) {
+                        best = Some(key);
+                    }
+                }
+                best.map(|(damage, _, p_idx)| (existing_count + p_idx, damage))
+            };
             // 既存unitの後に生産unitが並ぶ。同じdamage・HPなら後方の要素を選ぶ従来の順序を保つ。
             let combat_target = match (existing_target, production_target) {
                 (Some(existing), Some(produced))
@@ -1704,14 +2718,18 @@ impl<'c> CombatRun<'c> {
                 (existing, None) => existing,
                 (_, produced) => produced,
             };
-            let protected_target = strongest_enemy_attack(
-                catalog.protected_units.iter(),
-                &self.protected_states,
-                enemy_index,
-                enemy_hp,
-                turn,
-                None,
-            );
+            let protected_table = &catalog.protected_by_enemy_damage[enemy_index];
+            let protected_target = if protected_table.is_empty() {
+                None
+            } else {
+                strongest_attack_in_damage_order_flat(
+                    protected_table,
+                    &self.protected_states,
+                    enemy_hp,
+                    turn,
+                    0,
+                )
+            };
             let (target_states, target_index, damage) = match (combat_target, protected_target) {
                 (Some((_index, damage)), Some((protected_index, protected_damage)))
                     if protected_damage > damage =>
@@ -1743,14 +2761,7 @@ impl<'c> CombatRun<'c> {
     fn surviving_friendly_value(&self, turn: u32) -> u32 {
         (0..self.friendly_states.len())
             .map(|index| (self.friendly(index), &self.friendly_states[index]))
-            .filter(|(unit, _)| {
-                unit.available_turn <= turn
-                    && unit
-                        .attack_profiles
-                        .iter()
-                        .flatten()
-                        .any(|profile| profile.ready_turn <= turn)
-            })
+            .filter(|(unit, _)| unit.available_turn <= turn && unit.min_raw_ready_turn <= turn)
             .fold(0_u32, |total, (unit, unit_state)| {
                 total.saturating_add(unit.stats.cost.saturating_mul(unit_state.hp) / 100)
             })
@@ -1775,15 +2786,18 @@ impl<'c> CombatRun<'c> {
 
     /// 生き残っている保護対象の占領役と、戦闘枠で買った占領できる兵の数。
     fn capture_survivor_count(&self) -> usize {
-        self.protected_states
-            .iter()
-            .filter(|unit| unit.hp > 0)
-            .count()
-            + (0..self.friendly_states.len())
-                .filter(|index| {
-                    self.friendly(*index).stats.can_capture && self.friendly_states[*index].hp > 0
-                })
-                .count()
+        let mut count = 0_usize;
+        for state in &self.protected_states {
+            if state.hp > 0 {
+                count += 1;
+            }
+        }
+        for state in &self.friendly_states {
+            if state.hp > 0 && (state.flags & FLAG_CAN_CAPTURE) != 0 {
+                count += 1;
+            }
+        }
+        count
     }
 
     /// `turn` の時点で拠点を取って保持できているか。必要な占領役が生き残り、
@@ -1910,6 +2924,7 @@ fn sim_production_friendly(
             engageable_enemy_indices: option.engageable_enemy_indices.clone(),
         },
         can_advance_to_enemy,
+        None,
     )
 }
 
@@ -1917,6 +2932,7 @@ fn sim_friendly(
     input: &RollingPlanInput,
     source: &FriendlyPlanUnit,
     can_advance_to_enemy: bool,
+    approach_cache: Option<&mut ApproachCache>,
 ) -> SimFriendly {
     // 保護完了時刻は、保護契約の生存を予測する拡張経路のモデルだけが使う。
     // 通常経路は従来どおり保護期限を持たない戦力として初期化する。
@@ -1930,6 +2946,7 @@ fn sim_friendly(
         &source.stats,
         source.position,
         &source.engageable_enemy_indices,
+        approach_cache,
     )
     .instantiate(
         source.available_turn,
@@ -1980,6 +2997,7 @@ impl EngagementTemplate {
         stats: &UnitStats,
         position: GridPosition,
         engageable_enemy_indices: &[usize],
+        approach_cache: Option<&mut ApproachCache>,
     ) -> Self {
         let total_ammo = stats.max_ammo1.saturating_add(stats.max_ammo2).max(1);
         let fuel_turns = stats
@@ -1996,16 +3014,36 @@ impl EngagementTemplate {
         // 小規模マップの拡張経路は独自の実経路projectionを持つため、従来の見積りを保つ。
         // 砲台は輸送部隊が運ぶので、輸送部隊の足で射撃位置への経路を測る。
         let carrier = ferry_carrier(input, stats);
-        let approach = (!crate::ai::code_path::is_extended())
-            .then(|| ApproachMap::new(input, carrier.unwrap_or(stats), position));
-        // 位置の価値を見積もるとき、運ぶ砲台は作戦地点を射程に収める陣地に据える。
-        // 運び終えるまでのturnと、敵が地形を通って据えた位置の射程へ入るturnの遅い方から撃てる。
-        let emplacement = carrier
-            .zip(approach.as_ref())
-            .filter(|_| input.positional)
-            .and_then(|(carrier, approach)| {
-                emplacement_site(input, carrier, stats, position, approach)
-            });
+        let mut owned_cache;
+        let cache_ref = if !crate::ai::code_path::is_extended() {
+            Some(match approach_cache {
+                Some(c) => c,
+                None => {
+                    owned_cache = ApproachCache::new(input);
+                    &mut owned_cache
+                }
+            })
+        } else {
+            None
+        };
+        let approach = cache_ref.as_ref().map(|_| {
+            // 下の match で borrow を分離するため、ここではまだ呼ばない
+        });
+        let _ = approach;
+        let (approach, emplacement) = if let Some(cache) = cache_ref {
+            let mover = carrier.unwrap_or(stats);
+            let app = cache.approach_blocked(&input.map, mover.movement_type, position);
+            let emp = carrier
+                .filter(|_| input.positional)
+                .and_then(|carrier| emplacement_site(input, carrier, stats, position, &app, cache));
+            (Some((app, cache)), emp)
+        } else {
+            (None, None)
+        };
+        let (approach, mut cache_for_enemies) = match approach {
+            Some((a, c)) => (Some(a), Some(c)),
+            None => (None, None),
+        };
         let rows = input
             .enemies
             .iter()
@@ -2019,9 +3057,14 @@ impl EngagementTemplate {
                     best_damage(&input.damage_chart, stats.unit_type, enemy.stats.unit_type);
                 let can_attack =
                     engageable_enemy_indices.binary_search(&enemy_index).is_ok() && base_damage > 0;
-                let enemy_approach = emplacement.map(|_| {
-                    ApproachMap::unblocked(input, enemy.stats.movement_type, enemy.position)
-                });
+                let enemy_approach = match (emplacement, cache_for_enemies.as_deref_mut()) {
+                    (Some(_), Some(cache)) => Some(cache.approach_unblocked(
+                        &input.map,
+                        enemy.stats.movement_type,
+                        enemy.position,
+                    )),
+                    _ => None,
+                };
                 // 据えた位置の射程へ敵が入るturn（絶対値）。
                 let enemy_in_range_turn = emplacement.map(|(site, _)| {
                     enemy_approach
@@ -2231,6 +3274,17 @@ impl EngagementTemplate {
             attack_profiles: attack_profiles.into(),
             enemy_attack_profiles: enemy_attack_profiles.into(),
             target_order: Arc::clone(&self.target_order),
+            targets: Box::new([]),
+            min_attack_turn: u32::MAX,
+            min_raw_ready_turn: u32::MAX,
+            indirect_max_range: 0,
+            min_enemy_contact_turn: u32::MAX,
+            enemy_attack_compact: Box::new([]),
+            front_strength: 0,
+            is_indirect: false,
+            is_ground_direct: false,
+            lane_ground_direct: false,
+            lane_id: None,
         }
     }
 }
@@ -2243,42 +3297,34 @@ impl EngagementTemplate {
 /// 調べ、最初に攻撃できる敵と同じ前2項の範囲だけで残HPを比べる。
 fn select_target(
     friendly: &SimFriendly,
-    enemies: &[SimEnemy],
     enemy_states: &[EnemyCombatState],
     direct_attacks: &[u32],
     turn: u32,
-) -> Option<(usize, FriendlyAttackProfile)> {
-    let mut leading_group = None;
-    let mut best: Option<((u32, usize), FriendlyAttackProfile)> = None;
-    for &index in friendly.target_order.iter() {
-        let Some(profile) = friendly.attack_profiles[index] else {
-            continue;
-        };
-        let group = (
-            profile.incoming_damage,
-            strategic_rank(&enemies[index].source.stats),
-        );
-        if leading_group.is_some_and(|leading| leading != group) {
+) -> Option<TargetEntry> {
+    if turn < friendly.min_attack_turn {
+        return None;
+    }
+    let mut leading_group = u16::MAX;
+    let mut best: Option<(u32, TargetEntry)> = None;
+    for &entry in friendly.targets.iter() {
+        if leading_group != u16::MAX && entry.group_id != leading_group {
             break;
         }
-        let enemy_hp = enemy_states[index].hp;
-        let slots_full = profile
-            .firing_slots
-            .is_some_and(|slots| direct_attacks[index] >= slots);
-        if enemy_hp == 0
-            || turn < enemies[index].source.available_turn
-            || turn < profile.ready_turn
-            || slots_full
-        {
+        let idx = entry.enemy_index as usize;
+        let enemy_hp = enemy_states[idx].hp;
+        if enemy_hp == 0 || turn < entry.min_turn {
             continue;
         }
-        leading_group = Some(group);
-        let key = (enemy_hp, index);
-        if best.is_none_or(|(best_key, _)| key < best_key) {
-            best = Some((key, profile));
+        if entry.firing_slots != u16::MAX && direct_attacks[idx] >= u32::from(entry.firing_slots) {
+            continue;
+        }
+        leading_group = entry.group_id;
+        // 同一グループ内は enemy_index 昇順のため、厳密小なりで (enemy_hp, index) 最小と一致する。
+        if best.is_none_or(|(best_hp, _)| enemy_hp < best_hp) {
+            best = Some((enemy_hp, entry));
         }
     }
-    best.map(|((_, index), profile)| (index, profile))
+    best.map(|(_, entry)| entry)
 }
 
 /// 標的選択で占領能力・輸送能力を持つ敵を先に狙う順位。
@@ -2292,93 +3338,99 @@ fn strategic_rank(stats: &UnitStats) -> u8 {
     }
 }
 
-/// 敵1体が今手番に与えられる最大damageの友軍（同点ならHPの低い方、さらに同点なら後方の要素）。
-/// `shielded_min_max_range` が `Some(r)` なら、前衛に守られた最大射程 `r` 以上の間接砲は狙えない。
-fn strongest_enemy_attack<'a>(
-    units: impl Iterator<Item = &'a SimFriendly>,
-    unit_states: &[UnitCombatState],
-    enemy_index: usize,
-    enemy_hp: u32,
-    turn: u32,
-    shielded_min_max_range: Option<u32>,
-) -> Option<(usize, u32)> {
-    units
-        .zip(unit_states)
-        .enumerate()
-        .filter(|(_, (unit, unit_state))| {
-            unit_state.hp > 0
-                && turn >= unit.available_turn
-                && !shielded_min_max_range.is_some_and(|min_max| {
-                    unit.stats.min_range > 1 && unit.stats.max_range >= min_max
-                })
-        })
-        .filter_map(|(index, (unit, _))| {
-            let profile = unit.enemy_attack_profiles[enemy_index]?;
-            if turn < profile.contact_turn {
-                return None;
-            }
-            let damage =
-                calculate_damage_formula(profile.base_damage, enemy_hp, 0, true).saturating_add(10);
-            Some((index, damage))
-        })
-        .max_by_key(|(index, damage)| (*damage, 100_u32.saturating_sub(unit_states[*index].hp)))
-}
-
 /// 同じdamageの友軍では、HPの低い方を敵が優先する。
 fn attack_priority(states: &[UnitCombatState], index: usize) -> u32 {
     100_u32.saturating_sub(states[index].hp)
 }
 
-/// `strongest_enemy_attack` と同じ選択を、基礎damageの大きい順に並べた添字で行う。
-/// damageは基礎damageについて単調なので、最良候補よりdamageが小さくなった時点で打ち切る。
-fn strongest_attack_in_damage_order(
-    order: &[usize],
-    units: &[SimFriendly],
+/// 基礎damage降順に並べたコンパクト配列から、敵1体の最良攻撃対象を選ぶ。
+/// 同じ `base_damage` の計算結果を直前値でメモ化し、最良damageを下回った時点で打ち切る。
+fn strongest_attack_in_damage_order_flat(
+    entries: &[EnemyTargetEntry],
     unit_states: &[UnitCombatState],
-    enemy_index: usize,
     enemy_hp: u32,
     turn: u32,
-    shielded_min_max_range: Option<u32>,
+    shielded_min_max_range: u16,
 ) -> Option<(usize, u32)> {
     let mut best: Option<(u32, u32, usize)> = None;
-    for &index in order {
-        let unit = &units[index];
-        if shielded_min_max_range
-            .is_some_and(|min_max| unit.stats.min_range > 1 && unit.stats.max_range >= min_max)
+    let mut best_base_damage = 0_u16;
+    let mut last_base_damage = u16::MAX;
+    let mut last_damage = 0_u32;
+    for entry in entries {
+        if let Some((best_damage, _, _)) = best
+            && entry.base_damage < best_base_damage
         {
+            let damage = if entry.base_damage == last_base_damage {
+                last_damage
+            } else {
+                let d = calculate_damage_formula(u32::from(entry.base_damage), enemy_hp, 0, true)
+                    .saturating_add(10);
+                last_base_damage = entry.base_damage;
+                last_damage = d;
+                d
+            };
+            if damage < best_damage {
+                break;
+            }
+        }
+        if shielded_min_max_range != 0 && entry.indirect_max_range >= shielded_min_max_range {
             continue;
         }
-        let Some(profile) = unit.enemy_attack_profiles[enemy_index] else {
+        let idx = entry.unit_index as usize;
+        if turn < entry.min_turn || unit_states[idx].hp == 0 {
             continue;
+        }
+        let damage = if entry.base_damage == last_base_damage {
+            last_damage
+        } else {
+            let d = calculate_damage_formula(u32::from(entry.base_damage), enemy_hp, 0, true)
+                .saturating_add(10);
+            last_base_damage = entry.base_damage;
+            last_damage = d;
+            d
         };
-        let damage =
-            calculate_damage_formula(profile.base_damage, enemy_hp, 0, true).saturating_add(10);
         if best.is_some_and(|(best_damage, _, _)| damage < best_damage) {
             break;
         }
-        if unit_states[index].hp == 0 || turn < unit.available_turn || turn < profile.contact_turn {
-            continue;
-        }
-        let key = (damage, attack_priority(unit_states, index), index);
+        let key = (damage, attack_priority(unit_states, idx), idx);
         if best.is_none_or(|best_key| key > best_key) {
             best = Some(key);
+            best_base_damage = entry.base_damage;
         }
     }
-    best.map(|(damage, _, index)| (index, damage))
+    best.map(|(damage, _, idx)| (idx, damage))
 }
 
-/// 1候補のシミュレーション中に変わる友軍の状態。交戦条件はcatalogの `SimFriendly` が持つ。
+const FLAG_GROUND_DIRECT: u8 = 1 << 0;
+const FLAG_CAN_CAPTURE: u8 = 1 << 1;
+
+/// 1候補のシミュレーション中に変わる友軍の状態。ホットループ参照用に不変メタデータも同居させる。
 #[derive(Debug, Clone, Copy)]
 struct UnitCombatState {
     hp: u32,
     attacks_left: u32,
+    available_turn: u32,
+    cost: u32,
+    initial_hp: u16,
+    flags: u8,
 }
 
 impl UnitCombatState {
     fn of(unit: &SimFriendly) -> Self {
+        let mut flags = 0_u8;
+        if unit.is_ground_direct {
+            flags |= FLAG_GROUND_DIRECT;
+        }
+        if unit.stats.can_capture {
+            flags |= FLAG_CAN_CAPTURE;
+        }
         Self {
             hp: unit.hp,
             attacks_left: unit.attacks_left,
+            available_turn: unit.available_turn,
+            cost: unit.stats.cost,
+            initial_hp: unit.initial_hp.min(u16::MAX as u32) as u16,
+            flags,
         }
     }
 }
@@ -2521,14 +3573,34 @@ fn battle_frontage(input: &RollingPlanInput) -> Option<BattleFrontage> {
 }
 
 fn battle_frontage_with(input: &RollingPlanInput, shared_direct: bool) -> Option<BattleFrontage> {
-    let blocked = input
-        .enemies
-        .iter()
-        .filter(|enemy| enemy.available_turn == 0)
-        .map(|enemy| enemy.position)
-        .collect::<HashSet<_>>();
-    if blocked.is_empty() {
+    let width = input.map.width;
+    let height = input.map.height;
+    let len = width.saturating_mul(height);
+    let mut blocked_list = Vec::new();
+    let mut blocked_grid = vec![false; len];
+    for enemy in &input.enemies {
+        if enemy.available_turn == 0 && enemy.position.x < width && enemy.position.y < height {
+            let idx = enemy.position.y * width + enemy.position.x;
+            if !blocked_grid[idx] {
+                blocked_grid[idx] = true;
+                blocked_list.push(enemy.position);
+            }
+        }
+    }
+    if blocked_list.is_empty() {
         return None;
+    }
+    let mut terrain_costs = [[None; Terrain::COUNT]; MovementType::COUNT];
+    for mt in [
+        MovementType::Infantry,
+        MovementType::Tank,
+        MovementType::Artillery,
+        MovementType::ArmoredCar,
+        MovementType::Air,
+        MovementType::Ship,
+    ] {
+        terrain_costs[mt.as_index()] =
+            crate::systems::movement::terrain_valid_movement_cost_table(&input.master_data, mt);
     }
     let mut origins_by_lane: HashMap<FiringLane, Vec<GridPosition>> = HashMap::default();
     let mut ground_origins = Vec::new();
@@ -2564,7 +3636,15 @@ fn battle_frontage_with(input: &RollingPlanInput, shared_direct: bool) -> Option
     let ground_chokepoint_width = if ground_origins.is_empty() {
         1
     } else {
-        front_min_cut(input, &[MovementType::Tank], &ground_origins, &blocked).max(1)
+        front_min_cut(
+            input,
+            &terrain_costs,
+            &[MovementType::Tank],
+            &ground_origins,
+            &blocked_list,
+            &blocked_grid,
+        )
+        .max(1)
     };
     let widths = origins_by_lane
         .into_iter()
@@ -2572,14 +3652,24 @@ fn battle_frontage_with(input: &RollingPlanInput, shared_direct: bool) -> Option
             // 直接戦闘unitは周りの敵を倒せば入れるため1体分は残す。間接砲は撃てる位置が
             // 無ければ撃てない。
             let width = match lane.indirect_range {
-                None => front_min_cut(input, &[lane.movement_type], &origins, &blocked).max(1),
+                None => front_min_cut(
+                    input,
+                    &terrain_costs,
+                    &[lane.movement_type],
+                    &origins,
+                    &blocked_list,
+                    &blocked_grid,
+                )
+                .max(1),
                 Some(range) => indirect_firing_cells(
                     input,
+                    &terrain_costs,
                     lane.movement_type,
                     lane.carrier_movement_type,
                     range,
                     &origins,
-                    &blocked,
+                    &blocked_list,
+                    &blocked_grid,
                 ),
             };
             (lane, width)
@@ -2618,9 +3708,16 @@ fn battle_frontage_with(input: &RollingPlanInput, shared_direct: bool) -> Option
         }
         origins.sort_unstable_by_key(|pos| (pos.y, pos.x));
         origins.dedup();
-        front_min_cut(input, &types, &origins, &blocked)
-            .max(1)
-            .min(lane_sum.max(1))
+        front_min_cut(
+            input,
+            &terrain_costs,
+            &types,
+            &origins,
+            &blocked_list,
+            &blocked_grid,
+        )
+        .max(1)
+        .min(lane_sum.max(1))
     });
     Some(BattleFrontage {
         widths,
@@ -2629,137 +3726,197 @@ fn battle_frontage_with(input: &RollingPlanInput, shared_direct: bool) -> Option
     })
 }
 
+/// 複数の出発点から、`blocked` を通らずに入れる盤面マス集合（フラット配列）を返す。
+fn reachable_cells_flat(
+    map: &Map,
+    terrain_costs: &[Option<u32>; Terrain::COUNT],
+    origins: &[GridPosition],
+    blocked: &[bool],
+) -> Vec<bool> {
+    let width = map.width;
+    let height = map.height;
+    let mut reachable = vec![false; width.saturating_mul(height)];
+    let mut queue = std::collections::VecDeque::new();
+    for origin in origins {
+        if origin.x < width && origin.y < height {
+            let idx = origin.y * width + origin.x;
+            if !reachable[idx] {
+                reachable[idx] = true;
+                queue.push_back((origin.x, origin.y));
+            }
+        }
+    }
+    while let Some((px, py)) = queue.pop_front() {
+        for (x, y) in map.adjacent_tiles(px, py) {
+            let idx = y * width + x;
+            if blocked[idx] || reachable[idx] {
+                continue;
+            }
+            if terrain_costs[map.tiles[idx].as_index()].is_some() {
+                reachable[idx] = true;
+                queue.push_back((x, y));
+            }
+        }
+    }
+    reachable
+}
+
 /// いずれかの敵を射程に収める、出発点から突破せずに入れる空きマスの数。
 /// 輸送車で運ぶ砲台（`carrier_movement_type` が `Some`）は、輸送車が森などを越えて到達し、
 /// その隣（または同マス）へ降ろせる砲台進入可能マスも射撃位置に含める。
+#[allow(clippy::too_many_arguments)]
 fn indirect_firing_cells(
     input: &RollingPlanInput,
+    terrain_costs: &[[Option<u32>; Terrain::COUNT]; MovementType::COUNT],
     movement_type: MovementType,
     carrier_movement_type: Option<MovementType>,
     (min_range, max_range): (u32, u32),
     origins: &[GridPosition],
-    blocked: &HashSet<GridPosition>,
+    blocked_list: &[GridPosition],
+    blocked_grid: &[bool],
 ) -> u32 {
+    let map = &input.map;
+    let width = map.width;
+    let height = map.height;
+    let len = width.saturating_mul(height);
+    let gun_costs = &terrain_costs[movement_type.as_index()];
     let reachable = match carrier_movement_type {
-        None => reachable_cells(input, movement_type, origins, blocked),
+        None => reachable_cells_flat(map, gun_costs, origins, blocked_grid),
         Some(carrier_move) => {
-            let carrier_reach = reachable_cells(input, carrier_move, origins, blocked);
-            let gun_passable = |cell: GridPosition| {
-                !blocked.contains(&cell)
-                    && input
-                        .map
-                        .get_terrain(cell.x, cell.y)
-                        .is_some_and(|terrain| {
-                            crate::systems::movement::get_valid_movement_cost(
-                                &input.master_data,
-                                movement_type,
-                                terrain,
-                            )
-                            .is_some()
-                        })
-            };
-            let mut drop_cells = HashSet::default();
-            for &stop in &carrier_reach {
-                if gun_passable(stop) {
-                    drop_cells.insert(stop);
-                }
-                for (x, y) in input.map.get_adjacent(stop.x, stop.y) {
-                    let adjacent = GridPosition { x, y };
-                    if gun_passable(adjacent) {
-                        drop_cells.insert(adjacent);
+            let carrier_costs = &terrain_costs[carrier_move.as_index()];
+            let carrier_reach = reachable_cells_flat(map, carrier_costs, origins, blocked_grid);
+            let mut drop_cells = vec![false; len];
+            for y in 0..height {
+                for x in 0..width {
+                    let idx = y * width + x;
+                    if !carrier_reach[idx] {
+                        continue;
+                    }
+                    if !blocked_grid[idx] && gun_costs[map.tiles[idx].as_index()].is_some() {
+                        drop_cells[idx] = true;
+                    }
+                    for (ax, ay) in map.adjacent_tiles(x, y) {
+                        let aidx = ay * width + ax;
+                        if !blocked_grid[aidx] && gun_costs[map.tiles[aidx].as_index()].is_some() {
+                            drop_cells[aidx] = true;
+                        }
                     }
                 }
             }
             drop_cells
         }
     };
-    let mut cells = HashSet::default();
-    for enemy in blocked {
-        for (cell, distance) in cells_within(&input.map, *enemy, max_range) {
-            if distance >= min_range && reachable.contains(&cell) && !blocked.contains(&cell) {
-                cells.insert(cell);
+    let mut counted = vec![false; len];
+    let mut count = 0_u32;
+    for enemy in blocked_list {
+        for (cell, distance) in cells_within(map, *enemy, max_range) {
+            let idx = cell.y * width + cell.x;
+            if distance >= min_range && reachable[idx] && !blocked_grid[idx] && !counted[idx] {
+                counted[idx] = true;
+                count = count.saturating_add(1);
             }
         }
     }
-    u32::try_from(cells.len()).unwrap_or(u32::MAX)
+    count
 }
 
 /// 出発点群から敵に隣接した空きマス群までの最小点カット（各マスの容量1の最大流）。
 ///
 /// どのマスも1体分の容量を持つ（出発点のマスにも1体しか立てない）。結果は敵に隣接した
 /// マスの数を超えない。
+#[allow(clippy::too_many_arguments)]
 fn front_min_cut(
     input: &RollingPlanInput,
+    terrain_costs: &[[Option<u32>; Terrain::COUNT]; MovementType::COUNT],
     movement_types: &[MovementType],
     origins: &[GridPosition],
-    blocked: &HashSet<GridPosition>,
+    blocked_list: &[GridPosition],
+    blocked_grid: &[bool],
 ) -> u32 {
     let map = &input.map;
-    let passable = |cell: GridPosition| {
-        !blocked.contains(&cell)
-            && map.get_terrain(cell.x, cell.y).is_some_and(|terrain| {
-                movement_types.iter().any(|movement_type| {
-                    crate::systems::movement::get_valid_movement_cost(
-                        &input.master_data,
-                        *movement_type,
-                        terrain,
-                    )
-                    .is_some()
-                })
-            })
-    };
+    let width = map.width;
+    let height = map.height;
+    let len = width.saturating_mul(height);
+
+    let mut is_origin = vec![false; len];
+    for origin in origins {
+        if origin.x < width && origin.y < height {
+            is_origin[origin.y * width + origin.x] = true;
+        }
+    }
+    let mut is_sink = vec![false; len];
+    for enemy in blocked_list {
+        for (ax, ay) in map.adjacent_tiles(enemy.x, enemy.y) {
+            is_sink[ay * width + ax] = true;
+        }
+    }
+
     // 1体の移動経路は単一の移動タイプの地形だけを通る。異なる区分の経路を混ぜず、
     // 各タイプが到達できるマスの和集合を共有の前線マスとする。
-    let mut reachable = HashSet::default();
+    let mut reachable = vec![false; len];
     for movement_type in movement_types {
-        reachable.extend(reachable_cells(input, *movement_type, origins, blocked));
+        let sub = reachable_cells_flat(
+            map,
+            &terrain_costs[movement_type.as_index()],
+            origins,
+            blocked_grid,
+        );
+        for (dst, src) in reachable.iter_mut().zip(sub) {
+            *dst |= src;
+        }
     }
-    let cells = reachable
-        .iter()
-        .copied()
-        .filter(|cell| passable(*cell) || origins.contains(cell))
-        .collect::<Vec<_>>();
-    let index_of = cells
-        .iter()
-        .enumerate()
-        .map(|(index, cell)| (*cell, index))
-        .collect::<HashMap<_, _>>();
-    let sinks = cells
-        .iter()
-        .filter(|cell| {
-            blocked.iter().any(|enemy| {
-                map.get_adjacent(enemy.x, enemy.y)
-                    .contains(&(cell.x, cell.y))
-            })
-        })
-        .copied()
-        .collect::<HashSet<_>>();
-    if sinks.is_empty() {
+
+    let mut index_of = vec![usize::MAX; len];
+    let mut cells = Vec::new();
+    let mut has_sink = false;
+    for y in 0..height {
+        for x in 0..width {
+            let idx = y * width + x;
+            if !reachable[idx] {
+                continue;
+            }
+            let passable = !blocked_grid[idx]
+                && movement_types
+                    .iter()
+                    .any(|mt| terrain_costs[mt.as_index()][map.tiles[idx].as_index()].is_some());
+            if passable || is_origin[idx] {
+                let node_idx = cells.len();
+                index_of[idx] = node_idx;
+                cells.push((x, y, idx));
+                if is_sink[idx] {
+                    has_sink = true;
+                }
+            }
+        }
+    }
+    if !has_sink {
         return 0;
     }
+
     // 頂点 v を v_in = 2v, v_out = 2v+1 に分け、v_in→v_out の容量を1にする。
     const INFINITE: u32 = u32::MAX / 4;
     let source = cells.len() * 2;
     let sink = source + 1;
     let mut graph = FlowGraph::new(sink + 1);
-    for (index, cell) in cells.iter().enumerate() {
-        graph.add_edge(index * 2, index * 2 + 1, 1);
-        if origins.contains(cell) {
-            graph.add_edge(source, index * 2, INFINITE);
+    for (node_idx, &(x, y, flat_idx)) in cells.iter().enumerate() {
+        graph.add_edge(node_idx * 2, node_idx * 2 + 1, 1);
+        if is_origin[flat_idx] {
+            graph.add_edge(source, node_idx * 2, INFINITE);
         }
-        if sinks.contains(cell) {
-            graph.add_edge(index * 2 + 1, sink, INFINITE);
+        if is_sink[flat_idx] {
+            graph.add_edge(node_idx * 2 + 1, sink, INFINITE);
         }
-        for (x, y) in map.get_adjacent(cell.x, cell.y) {
-            if let Some(next) = index_of.get(&GridPosition { x, y }) {
-                graph.add_edge(index * 2 + 1, next * 2, INFINITE);
+        for (ax, ay) in map.adjacent_tiles(x, y) {
+            let next = index_of[ay * width + ax];
+            if next != usize::MAX {
+                graph.add_edge(node_idx * 2 + 1, next * 2, INFINITE);
             }
         }
     }
     graph.max_flow(source, sink).min(INFINITE)
 }
 
-/// 前線の幅の計算に使う、隣接リスト表現の最大流（Edmonds-Karp）。
+/// 前線の幅の計算に使う、隣接リスト表現の最大流（Dinic法）。
 struct FlowGraph {
     /// (行き先, 残容量, 逆辺の添字)
     edges: Vec<Vec<(usize, u32, usize)>>,
@@ -2780,122 +3937,224 @@ impl FlowGraph {
     }
 
     fn max_flow(&mut self, source: usize, sink: usize) -> u32 {
+        let n = self.edges.len();
+        let mut level = vec![u32::MAX; n];
+        let mut it = vec![0_usize; n];
+        let mut queue = std::collections::VecDeque::new();
         let mut total = 0_u32;
         loop {
-            // 幅優先で増加路を探し、各ノードへ来た辺を記録する。
-            let mut came_from: Vec<Option<(usize, usize)>> = vec![None; self.edges.len()];
-            let mut queue = std::collections::VecDeque::from([source]);
+            level.fill(u32::MAX);
+            level[source] = 0;
+            queue.clear();
+            queue.push_back(source);
             while let Some(node) = queue.pop_front() {
-                if node == sink {
-                    break;
-                }
-                for (edge_index, &(next, capacity, _)) in self.edges[node].iter().enumerate() {
-                    if capacity > 0 && next != source && came_from[next].is_none() {
-                        came_from[next] = Some((node, edge_index));
+                let next_level = level[node] + 1;
+                for &(next, capacity, _) in &self.edges[node] {
+                    if capacity > 0 && level[next] == u32::MAX {
+                        level[next] = next_level;
                         queue.push_back(next);
                     }
                 }
             }
-            if came_from[sink].is_none() {
+            if level[sink] == u32::MAX {
                 return total;
             }
-            let mut bottleneck = u32::MAX;
-            let mut node = sink;
-            while let Some((previous, edge_index)) = came_from[node] {
-                bottleneck = bottleneck.min(self.edges[previous][edge_index].1);
-                node = previous;
+            it.fill(0);
+            loop {
+                let pushed = self.dfs(source, sink, u32::MAX, &level, &mut it);
+                if pushed == 0 {
+                    break;
+                }
+                total = total.saturating_add(pushed);
             }
-            let mut node = sink;
-            while let Some((previous, edge_index)) = came_from[node] {
-                let (_, _, reverse) = self.edges[previous][edge_index];
-                self.edges[previous][edge_index].1 -= bottleneck;
-                self.edges[node][reverse].1 += bottleneck;
-                node = previous;
+        }
+    }
+
+    fn dfs(&mut self, v: usize, sink: usize, pushed: u32, level: &[u32], it: &mut [usize]) -> u32 {
+        if v == sink || pushed == 0 {
+            return pushed;
+        }
+        while it[v] < self.edges[v].len() {
+            let idx = it[v];
+            let (to, cap, rev) = self.edges[v][idx];
+            if cap > 0 && level[v] + 1 == level[to] {
+                let tr = self.dfs(to, sink, pushed.min(cap), level, it);
+                if tr > 0 {
+                    self.edges[v][idx].1 -= tr;
+                    self.edges[to][rev].1 += tr;
+                    return tr;
+                }
             }
-            total = total.saturating_add(bottleneck);
+            it[v] += 1;
+        }
+        0
+    }
+}
+
+/// `SimulationCatalog` 構築中に `ApproachMap` の探索結果と占有グリッドを共有するキャッシュ。
+///
+/// 同一 `(movement_type, origin)` の別兵種や、複数の運搬砲台候補から見た敵ごとの
+/// `unblocked` 経路表を 1 回だけ計算して再利用する。
+struct ApproachCache {
+    width: usize,
+    height: usize,
+    blocked_grid: Arc<[bool]>,
+    empty_blocked: Arc<[bool]>,
+    owned_city_grid: Vec<bool>,
+    terrain_costs: [[Option<u32>; Terrain::COUNT]; MovementType::COUNT],
+    blocked: HashMap<(MovementType, GridPosition), Arc<[u32]>>,
+    unblocked: HashMap<(MovementType, GridPosition), Arc<[u32]>>,
+}
+
+impl ApproachCache {
+    fn new(input: &RollingPlanInput) -> Self {
+        let width = input.map.width;
+        let height = input.map.height;
+        let len = width.saturating_mul(height);
+        let mut blocked_grid = vec![false; len];
+        for enemy in &input.enemies {
+            if enemy.available_turn == 0 && enemy.position.x < width && enemy.position.y < height {
+                blocked_grid[enemy.position.y * width + enemy.position.x] = true;
+            }
+        }
+        let mut owned_city_grid = vec![false; len];
+        for city in &input.owned_cities {
+            if city.x < width && city.y < height {
+                owned_city_grid[city.y * width + city.x] = true;
+            }
+        }
+        let mut terrain_costs = [[None; Terrain::COUNT]; MovementType::COUNT];
+        for mt in [
+            MovementType::Infantry,
+            MovementType::Tank,
+            MovementType::Artillery,
+            MovementType::ArmoredCar,
+            MovementType::Air,
+            MovementType::Ship,
+        ] {
+            terrain_costs[mt.as_index()] =
+                crate::systems::movement::terrain_valid_movement_cost_table(&input.master_data, mt);
+        }
+        Self {
+            width,
+            height,
+            blocked_grid: Arc::from(blocked_grid),
+            empty_blocked: Arc::from(vec![false; len]),
+            owned_city_grid,
+            terrain_costs,
+            blocked: HashMap::default(),
+            unblocked: HashMap::default(),
+        }
+    }
+
+    #[inline]
+    fn is_owned_city(&self, pos: GridPosition) -> bool {
+        pos.x < self.width
+            && pos.y < self.height
+            && self.owned_city_grid[pos.y * self.width + pos.x]
+    }
+
+    fn costs_unblocked(
+        &mut self,
+        map: &Map,
+        movement_type: MovementType,
+        origin: GridPosition,
+    ) -> Arc<[u32]> {
+        let key = (movement_type, origin);
+        if let Some(cached) = self.unblocked.get(&key) {
+            return Arc::clone(cached);
+        }
+        let table = &self.terrain_costs[movement_type.as_index()];
+        let computed: Arc<[u32]> =
+            Arc::from(movement_costs_flat(map, table, origin, &self.empty_blocked));
+        self.unblocked.insert(key, Arc::clone(&computed));
+        computed
+    }
+
+    fn approach_blocked(
+        &mut self,
+        map: &Map,
+        movement_type: MovementType,
+        origin: GridPosition,
+    ) -> ApproachMap {
+        let key = (movement_type, origin);
+        let costs = if let Some(cached) = self.blocked.get(&key) {
+            Arc::clone(cached)
+        } else {
+            let table = &self.terrain_costs[movement_type.as_index()];
+            let computed: Arc<[u32]> =
+                Arc::from(movement_costs_flat(map, table, origin, &self.blocked_grid));
+            self.blocked.insert(key, Arc::clone(&computed));
+            computed
+        };
+        let unblocked_costs = self.costs_unblocked(map, movement_type, origin);
+        ApproachMap {
+            width: self.width,
+            height: self.height,
+            blocked: Arc::clone(&self.blocked_grid),
+            costs,
+            unblocked_costs,
+        }
+    }
+
+    fn approach_unblocked(
+        &mut self,
+        map: &Map,
+        movement_type: MovementType,
+        origin: GridPosition,
+    ) -> ApproachMap {
+        let costs = self.costs_unblocked(map, movement_type, origin);
+        ApproachMap {
+            width: self.width,
+            height: self.height,
+            blocked: Arc::clone(&self.empty_blocked),
+            unblocked_costs: Arc::clone(&costs),
+            costs,
         }
     }
 }
 
-/// 複数の出発点から、`blocked` を通らずに入れる盤面マスの集合。
-fn reachable_cells(
-    input: &RollingPlanInput,
-    movement_type: MovementType,
-    origins: &[GridPosition],
-    blocked: &HashSet<GridPosition>,
-) -> HashSet<GridPosition> {
-    let map = &input.map;
-    let mut reachable = HashSet::default();
-    let mut queue = std::collections::VecDeque::new();
-    for origin in origins {
-        if reachable.insert(*origin) {
-            queue.push_back(*origin);
-        }
-    }
-    while let Some(position) = queue.pop_front() {
-        for (x, y) in map.get_adjacent(position.x, position.y) {
-            let next = GridPosition { x, y };
-            if blocked.contains(&next) || reachable.contains(&next) {
-                continue;
-            }
-            let passable = map.get_terrain(x, y).is_some_and(|terrain| {
-                crate::systems::movement::get_valid_movement_cost(
-                    &input.master_data,
-                    movement_type,
-                    terrain,
-                )
-                .is_some()
-            });
-            if passable {
-                reachable.insert(next);
-                queue.push_back(next);
-            }
-        }
-    }
-    reachable
-}
-
-/// 1体の友軍の出発点から、地形の移動コストで測った到達コストの表。
+/// 1体の友軍の出発点から、地形の移動コストで測った到達コストの表（フラット配列）。
 ///
 /// 盤面に現在いる敵のマスは通れないものとして扱い、橋や回廊の出口に陣取った敵の
 /// 向こうへは回り込めないことを接近の見積りへ反映する。敵を避けて届かない地点だけ、
 /// 敵を無視した経路に1手番（敵を押しのける分）を足して見積もる。
 struct ApproachMap {
-    blocked: HashSet<GridPosition>,
-    costs: HashMap<GridPosition, u32>,
-    unblocked_costs: HashMap<GridPosition, u32>,
+    width: usize,
+    height: usize,
+    blocked: Arc<[bool]>,
+    costs: Arc<[u32]>,
+    unblocked_costs: Arc<[u32]>,
 }
 
 impl ApproachMap {
-    /// 敵の陣取りで塞がない経路表（敵側から自軍の位置へ近づくときに使う）。
-    fn unblocked(
-        input: &RollingPlanInput,
-        movement_type: MovementType,
-        origin: GridPosition,
-    ) -> Self {
-        let costs = movement_costs(input, movement_type, origin, &HashSet::default());
-        Self {
-            blocked: HashSet::default(),
-            unblocked_costs: costs.clone(),
-            costs,
-        }
+    #[cfg(test)]
+    fn new(input: &RollingPlanInput, stats: &UnitStats, origin: GridPosition) -> Self {
+        let mut cache = ApproachCache::new(input);
+        cache.approach_blocked(&input.map, stats.movement_type, origin)
     }
 
-    fn new(input: &RollingPlanInput, stats: &UnitStats, origin: GridPosition) -> Self {
-        let blocked = input
-            .enemies
-            .iter()
-            .filter(|enemy| enemy.available_turn == 0)
-            .map(|enemy| enemy.position)
-            .collect::<HashSet<_>>();
-        let costs = movement_costs(input, stats.movement_type, origin, &blocked);
-        let unblocked_costs =
-            movement_costs(input, stats.movement_type, origin, &HashSet::default());
-        Self {
-            blocked,
-            costs,
-            unblocked_costs,
+    #[inline]
+    fn is_blocked(&self, pos: GridPosition) -> bool {
+        pos.x < self.width && pos.y < self.height && self.blocked[pos.y * self.width + pos.x]
+    }
+
+    #[inline]
+    fn cost_at(&self, pos: GridPosition) -> Option<u32> {
+        if pos.x >= self.width || pos.y >= self.height {
+            return None;
         }
+        let v = self.costs[pos.y * self.width + pos.x];
+        (v != u32::MAX).then_some(v)
+    }
+
+    #[inline]
+    fn unblocked_cost_at(&self, pos: GridPosition) -> Option<u32> {
+        if pos.x >= self.width || pos.y >= self.height {
+            return None;
+        }
+        let v = self.unblocked_costs[pos.y * self.width + pos.x];
+        (v != u32::MAX).then_some(v)
     }
 
     /// `target` から `range` の距離にあるマスのうち、最も早く着けるマスまでの移動turn。
@@ -2908,22 +4167,29 @@ impl ApproachMap {
         (min_range, max_range): (u32, u32),
     ) -> Option<u32> {
         let movement = stats.max_movement.max(1);
-        let cells = cells_within(map, target, max_range)
-            .filter(|(cell, distance)| *distance >= min_range && !self.blocked.contains(cell))
-            .map(|(cell, _)| cell)
-            .collect::<Vec<_>>();
-        cells
-            .iter()
-            .filter_map(|cell| self.costs.get(cell))
-            .min()
-            .map(|cost| cost.div_ceil(movement))
-            .or_else(|| {
-                cells
-                    .iter()
-                    .filter_map(|cell| self.unblocked_costs.get(cell))
-                    .min()
-                    .map(|cost| cost.div_ceil(movement).saturating_add(1))
-            })
+        let mut min_blocked = u32::MAX;
+        let mut min_unblocked = u32::MAX;
+        for (cell, distance) in cells_within(map, target, max_range) {
+            if distance < min_range || self.is_blocked(cell) {
+                continue;
+            }
+            let idx = cell.y * self.width + cell.x;
+            let bc = self.costs[idx];
+            if bc < min_blocked {
+                min_blocked = bc;
+            }
+            let uc = self.unblocked_costs[idx];
+            if uc < min_unblocked {
+                min_unblocked = uc;
+            }
+        }
+        if min_blocked != u32::MAX {
+            Some(min_blocked.div_ceil(movement))
+        } else if min_unblocked != u32::MAX {
+            Some(min_unblocked.div_ceil(movement).saturating_add(1))
+        } else {
+            None
+        }
     }
 
     /// 射撃位置に着いて撃てるまでのturn。間接砲は移動した手番に撃てないため1turn足す。
@@ -2972,11 +4238,12 @@ impl ApproachMap {
     /// 橋や回廊の出口では周りのマスが少なく、敵の陣取りでさらに減る。周りの敵は
     /// 交戦中に倒れ得るため、どのマスも塞がれていても1体分は攻撃できるものとする。
     fn firing_slots(&self, map: &Map, stats: &UnitStats, target: GridPosition) -> u32 {
+        let min_r = stats.min_range.max(1);
         let slots = cells_within(map, target, stats.max_range.max(1))
             .filter(|(cell, distance)| {
-                *distance >= stats.min_range.max(1)
-                    && !self.blocked.contains(cell)
-                    && self.unblocked_costs.contains_key(cell)
+                *distance >= min_r
+                    && !self.is_blocked(*cell)
+                    && self.unblocked_cost_at(*cell).is_some()
             })
             .count();
         u32::try_from(slots).unwrap_or(u32::MAX).max(1)
@@ -2999,46 +4266,40 @@ fn cells_within(
         })
 }
 
-/// `origin` から各マスへの最小移動コスト（Dijkstra）。`blocked` のマスには入らない。
-fn movement_costs(
-    input: &RollingPlanInput,
-    movement_type: MovementType,
+/// `origin` から各マスへの最小移動コスト（Dijkstra、フラット配列）。`blocked` のマスには入らない。
+fn movement_costs_flat(
+    map: &Map,
+    terrain_costs: &[Option<u32>; Terrain::COUNT],
     origin: GridPosition,
-    blocked: &HashSet<GridPosition>,
-) -> HashMap<GridPosition, u32> {
+    blocked: &[bool],
+) -> Vec<u32> {
     use std::cmp::Reverse;
     use std::collections::BinaryHeap;
-    let map = &input.map;
-    let mut costs = HashMap::default();
-    costs.insert(origin, 0_u32);
-    let mut queue = BinaryHeap::from([(Reverse(0_u32), origin.y, origin.x)]);
+    let width = map.width;
+    let height = map.height;
+    let mut costs = vec![u32::MAX; width.saturating_mul(height)];
+    if origin.x >= width || origin.y >= height {
+        return costs;
+    }
+    costs[origin.y * width + origin.x] = 0;
+    let mut queue = BinaryHeap::with_capacity(width.saturating_mul(height) / 4);
+    queue.push((Reverse(0_u32), origin.y, origin.x));
     while let Some((Reverse(cost), y, x)) = queue.pop() {
-        if costs
-            .get(&GridPosition { x, y })
-            .is_some_and(|best| *best < cost)
-        {
+        let cur_idx = y * width + x;
+        if costs[cur_idx] < cost {
             continue;
         }
-        for (next_x, next_y) in map.get_adjacent(x, y) {
-            let next = GridPosition {
-                x: next_x,
-                y: next_y,
-            };
-            if blocked.contains(&next) {
+        for (next_x, next_y) in map.adjacent_tiles(x, y) {
+            let next_idx = next_y * width + next_x;
+            if blocked[next_idx] {
                 continue;
             }
-            let Some(step) = map.get_terrain(next_x, next_y).and_then(|terrain| {
-                crate::systems::movement::get_valid_movement_cost(
-                    &input.master_data,
-                    movement_type,
-                    terrain,
-                )
-            }) else {
+            let Some(step) = terrain_costs[map.tiles[next_idx].as_index()] else {
                 continue;
             };
             let next_cost = cost.saturating_add(step);
-            if costs.get(&next).is_none_or(|best| next_cost < *best) {
-                costs.insert(next, next_cost);
+            if next_cost < costs[next_idx] {
+                costs[next_idx] = next_cost;
                 queue.push((Reverse(next_cost), next_y, next_x));
             }
         }
@@ -3733,7 +4994,7 @@ mod tests {
             (crate::ai::code_path::CodePath::Extended, Some(4)),
         ] {
             let _guard = crate::ai::code_path::enter(path);
-            let simulated = sim_friendly(&input, &source, false);
+            let simulated = sim_friendly(&input, &source, false, None);
             assert_eq!(simulated.protection_completion_turn, expected, "{path:?}");
         }
     }
