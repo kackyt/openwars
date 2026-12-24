@@ -7,11 +7,11 @@ use super::front::NarrowFront;
 use super::landmass::label_landmasses;
 use super::test_support::spawn;
 use super::theater::MaritimeTheater;
-use super::{decide_naval_action, has_foot_pass};
+use super::{NavalDecision, decide_naval_action, decide_naval_first, has_foot_pass};
 use crate::ai::context::board::PlayerBoard;
 use crate::ai::engine::AiCommand;
 use crate::collections::HashSet;
-use crate::components::{GridPosition, PlayerId, UnitStats};
+use crate::components::{GridPosition, Health, PlayerId, UnitStats};
 use crate::resources::master_data::MasterDataRegistry;
 use crate::resources::{GridTopology, UnitType};
 use bevy_ecs::prelude::*;
@@ -158,4 +158,89 @@ fn battleships_for_the_bridge_are_bought_past_the_landing_cap_until_they_outpace
     }
     let enough = balance(&mut world);
     assert!(!enough.battleship_needed(), "{enough:?}");
+}
+
+/// 他の部隊より先に決める段で、待たせた戦艦（命令が出たら失敗）。
+fn held_ships(world: &mut World, skip: &HashSet<Entity>) -> HashSet<Entity> {
+    match decide_naval_first(world, P1, skip) {
+        NavalDecision::Hold(held) => held,
+        other => panic!("戦艦は待つはず: {other:?}"),
+    }
+}
+
+/// 他の部隊より先に決める段で、戦艦が撃つ敵（撃たなければ失敗）。
+fn first_target(world: &mut World) -> Entity {
+    match decide_naval_first(world, P1, &HashSet::default()) {
+        NavalDecision::Act(_, AiCommand::Attack { target_entity, .. }) => target_entity,
+        other => panic!("戦艦が先に撃つはず: {other:?}"),
+    }
+}
+
+/// 対岸の奥の平地 (11,6) に敵の軽歩兵、その近くに装甲車2台、撃てる所に戦艦が居る盤面。
+/// 装甲車は空いた敵の生産拠点 (11,5) へもう入れるので、軽歩兵を倒しても道は変わらない。
+fn infantry_within_reach_of_two_cars() -> (World, Entity, Entity, [Entity; 2]) {
+    let mut world = empty_map("map_37");
+    let ship = spawn(&mut world, 1, UnitType::Battleship, 8, 4);
+    let infantry = spawn(&mut world, 2, UnitType::Infantry, 11, 6);
+    let cars = [(10, 5), (12, 5)].map(|(x, y)| spawn(&mut world, 1, UnitType::Recon, x, y));
+    (world, ship, infantry, cars)
+}
+
+#[test]
+fn battleship_waits_while_others_can_destroy_the_infantry_then_shoots_the_survivor() {
+    let (mut world, ship, infantry, cars) = infantry_within_reach_of_two_cars();
+    let held = held_ships(&mut world, &HashSet::default());
+    assert!(held.contains(&ship) && held.len() == 1, "{held:?}");
+    // 装甲車が別の行動で動き終われば、残った軽歩兵を戦艦が撃つ。
+    let acted: HashSet<Entity> = cars.into_iter().collect();
+    match decide_naval_first(&mut world, P1, &acted) {
+        NavalDecision::Act(shooter, AiCommand::Attack { target_entity, .. }) => {
+            assert_eq!((shooter, target_entity), (ship, infantry));
+        }
+        other => panic!("残った軽歩兵を撃つはず: {other:?}"),
+    }
+}
+
+#[test]
+fn battleship_shoots_infantry_that_others_cannot_surely_destroy() {
+    // 1台では、乱数によらず倒しきれるとは限らない。
+    let (mut world, _, infantry, cars) = infantry_within_reach_of_two_cars();
+    world.despawn(cars[0]);
+    assert_eq!(first_target(&mut world), infantry);
+}
+
+#[test]
+fn battleship_shoots_armor_first_even_if_others_could_destroy_it() {
+    // 残りHPがわずかで装甲車でも倒せる軽戦車でも、反撃を受けない戦艦が先に撃つ。
+    let (mut world, _, infantry, _) = infantry_within_reach_of_two_cars();
+    world.despawn(infantry);
+    let tank = spawn(&mut world, 2, UnitType::Tank, 11, 6);
+    world.get_mut::<Health>(tank).unwrap().current = 5;
+    assert_eq!(first_target(&mut world), tank);
+}
+
+#[test]
+fn battleship_shoots_infantry_that_keeps_armored_cars_from_going_deeper() {
+    // 橋の出口 (8,11) を塞ぐ弱った軽歩兵。橋の上の装甲車でも倒せるが、装甲車に倒させると
+    // その手番は橋の上で終わる。戦艦が倒せば、装甲車は出口の先へ進める。
+    let mut world = empty_map("map_37");
+    spawn(&mut world, 1, UnitType::Battleship, 7, 13);
+    spawn(&mut world, 1, UnitType::Recon, 7, 11);
+    let infantry = spawn(&mut world, 2, UnitType::Infantry, 8, 11);
+    world.get_mut::<Health>(infantry).unwrap().current = 40;
+    assert_eq!(first_target(&mut world), infantry);
+}
+
+#[test]
+fn two_attackers_need_two_free_cells_next_to_the_infantry() {
+    // 軽歩兵 (11,6) の隣のうち、空いているのは (11,5) だけ。装甲車2台のどちらも入れるが、
+    // 攻撃できるのは1台なので倒しきれず、任せられない。
+    let (mut world, ship, infantry, cars) = infantry_within_reach_of_two_cars();
+    *world.get_mut::<GridPosition>(cars[0]).unwrap() = GridPosition { x: 11, y: 4 };
+    let blockers = [(12, 6), (10, 5), (10, 6), (10, 7), (11, 7)]
+        .map(|(x, y)| spawn(&mut world, 1, UnitType::SupplyTruck, x, y));
+    assert_eq!(first_target(&mut world), infantry);
+    // もう1マス空けば、2台で倒しきれるので任せる。
+    world.despawn(blockers[0]);
+    assert!(held_ships(&mut world, &HashSet::default()).contains(&ship));
 }

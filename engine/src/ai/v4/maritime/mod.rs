@@ -31,7 +31,7 @@ mod foot_pass_tests;
 pub(crate) mod test_support;
 
 pub(crate) use carrier::decide_carrier_drop;
-pub(crate) use naval_combat::decide_naval_action;
+pub(crate) use naval_combat::{NavalDecision, decide_naval_action, decide_naval_first};
 pub(crate) use production::{decide_supplementary_production, rejects_ground_purchase};
 pub(crate) use sealift::{decide_port_relief, decide_sealift_action, landing_party};
 

@@ -10,6 +10,9 @@
 //!    撃つには射程へ入るしかないので、被弾の見積もりで接近そのものは止めない。
 //! 3. 主兵装の弾切れ・燃料不足・大破のときは自軍の港へ戻って補給と修理を受ける。
 //!
+//! 歩兵と装甲車だけが渡れる隘路の盤面では、他の部隊で倒しきれる敵の歩兵しか狙えない戦艦は、
+//! 他の部隊が動き終わるまで待つ（[`handoff`]）。
+//!
 //! 撃てない戦艦の持ち場は役割で決める。
 //!
 //! - 護衛: 積荷を載せた輸送船に近い戦艦（輸送船2隻につき1隻）は、輸送船のそばに付き、
@@ -18,6 +21,8 @@
 //! - 隘路の支援: 首都同士が隘路だけで結ばれた盤面（[`super::front`]）では、残りの戦艦が
 //!   隘路の出口の敵を砲撃し、陸路の部隊を前へ通す。
 //! - それ以外: 揚陸作戦の浜の守り、なければ次の手番に撃てる敵。
+
+mod handoff;
 
 use super::theater::{NAVAL_GUN_MAX_RANGE, cells_within_ring, is_navigable, sea_distances};
 use super::threat::ThreatMap;
@@ -57,9 +62,42 @@ pub(crate) fn decide_naval_action(
     player_id: PlayerId,
     skip: &HashSet<Entity>,
 ) -> Option<(Entity, AiCommand)> {
-    let ready = ready_warships(world, player_id, skip);
+    match decide(world, player_id, skip, false) {
+        NavalDecision::Act(entity, command) => Some((entity, command)),
+        NavalDecision::Hold(_) => None,
+    }
+}
+
+/// 他の部隊より先に決める、戦艦の段の判断。
+#[derive(Debug)]
+pub(crate) enum NavalDecision {
+    /// この戦艦に命令を出す。
+    Act(Entity, AiCommand),
+    /// 今は命令を出さない。他の部隊が動き終わるまで待たせる戦艦（居なければ空）。
+    Hold(HashSet<Entity>),
+}
+
+/// [`decide_naval_action`] と同じ順で1手を決める。ただし、他の部隊で倒しきれる敵の歩兵しか
+/// 狙えない戦艦は待たせる（[`handoff`]）。
+pub(crate) fn decide_naval_first(
+    world: &mut World,
+    player_id: PlayerId,
+    skip: &HashSet<Entity>,
+) -> NavalDecision {
+    decide(world, player_id, skip, true)
+}
+
+/// 戦艦の1手を決める。`hands_off` なら、他の部隊に任せる敵の歩兵を的から外す。
+fn decide(
+    world: &mut World,
+    player_id: PlayerId,
+    skip: &HashSet<Entity>,
+    hands_off: bool,
+) -> NavalDecision {
+    let mut held = HashSet::default();
+    let mut ready = ready_warships(world, player_id, skip);
     if ready.is_empty() {
-        return None;
+        return NavalDecision::Hold(held);
     }
     let board = PlayerBoard::observe(world, player_id);
     let chart = world
@@ -97,6 +135,23 @@ pub(crate) fn decide_naval_action(
         .unwrap_or_default();
     naval.escorts = naval.assign_escorts();
 
+    // 他の部隊に任せる敵の歩兵。それしか狙えない戦艦は待たせる。
+    let left = if hands_off && naval.front_is_foot_pass {
+        naval.infantry_left_to_others(&ready, skip)
+    } else {
+        HashSet::default()
+    };
+    if !left.is_empty() {
+        held.extend(
+            board
+                .units
+                .iter()
+                .filter(|unit| ready.contains(&unit.entity) && naval.only_aims_at(unit, &left))
+                .map(|unit| unit.entity),
+        );
+        ready.retain(|entity| !held.contains(entity));
+    }
+
     let mut best_fire: Option<(u32, Entity, AiCommand)> = None;
     for unit in board
         .units
@@ -106,14 +161,14 @@ pub(crate) fn decide_naval_action(
         if naval.should_vacate_port(unit) || naval.should_vacate_berth(unit) {
             continue;
         }
-        if let Some((value, command)) = naval.best_fire(unit)
+        if let Some((value, command)) = naval.best_fire(unit, &left)
             && best_fire.as_ref().is_none_or(|(best, _, _)| value > *best)
         {
             best_fire = Some((value, unit.entity, command));
         }
     }
     if let Some((_, entity, command)) = best_fire {
-        return Some((entity, command));
+        return NavalDecision::Act(entity, command);
     }
     // 撃てる戦艦が無い場合だけ移動する。先に撃つ戦艦が居る間は位置を変えない。
     board
@@ -121,6 +176,9 @@ pub(crate) fn decide_naval_action(
         .iter()
         .filter(|unit| ready.contains(&unit.entity))
         .find_map(|unit| naval.reposition(unit).map(|command| (unit.entity, command)))
+        .map_or(NavalDecision::Hold(held), |(entity, command)| {
+            NavalDecision::Act(entity, command)
+        })
 }
 
 /// 行動可能な自軍の戦艦（搭載能力を持たない艦船）。
@@ -421,10 +479,19 @@ impl<'a> NavalBoard<'a> {
             .unwrap_or(0)
     }
 
-    /// 現在位置から移動せずに撃てる最良の標的。
-    fn best_fire(&self, unit: &BoardUnit) -> Option<(u32, AiCommand)> {
+    /// 今の位置から撃てる敵が、`left` の敵だけか。撃たずに港や停泊セルを空ける戦艦は除く。
+    fn only_aims_at(&self, unit: &BoardUnit, left: &HashSet<Entity>) -> bool {
+        !self.should_vacate_port(unit)
+            && !self.should_vacate_berth(unit)
+            && self.best_fire(unit, left).is_none()
+            && self.best_fire(unit, &HashSet::default()).is_some()
+    }
+
+    /// 現在位置から移動せずに撃てる、`left`（他の部隊に任せる敵）以外の最良の標的。
+    fn best_fire(&self, unit: &BoardUnit, left: &HashSet<Entity>) -> Option<(u32, AiCommand)> {
         self.enemies
             .iter()
+            .filter(|enemy| !left.contains(&enemy.entity))
             .filter_map(|enemy| {
                 let distance = self.distance(unit.position, enemy.position);
                 let damage = self.expected_damage(unit, enemy, enemy.position, distance);

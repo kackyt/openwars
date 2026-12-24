@@ -33,6 +33,7 @@ use crate::ai::tactics::v2::decide_action as decide_ai_action_v2;
 use crate::ai::tactics::v2::decide_action_ranked as decide_ai_action_v2_ranked;
 use crate::ai::v4::air_return::keep_return::{self, Review};
 use crate::ai::v4::ground_refuel::execution::CommandSource;
+use crate::ai::v4::maritime::NavalDecision;
 use crate::ai::v4::maritime::foot_pass_roles::Purchase;
 
 use crate::ai::squad::{MissionPhase, MissionType, SquadManager, TransportPhase};
@@ -145,12 +146,18 @@ pub(crate) fn execute_turn_step(world: &mut World, player_id: PlayerId) -> Optio
     }
     // 戦艦は移動した手番に撃てないため、汎用の戦術評価より先に射撃・位置取りを決める。
     // 他unitの攻撃より先に撃つことで、後続の直接攻撃が撃破を取りやすくなる。
-    if step.is_v4
-        && let Some((entity, command)) =
-            crate::ai::v4::maritime::decide_naval_action(world, player_id, &step.acted)
-    {
-        super::action_log::note_layer(entity, "naval");
-        return Some(issue_unit_command(world, entity, command));
+    // 他の部隊で倒しきれる敵の歩兵しか狙えない戦艦は、他の部隊が動き終わるまで待たせる。
+    let mut held_ships = HashSet::default();
+    if step.is_v4 {
+        match crate::ai::v4::maritime::decide_naval_first(world, player_id, &step.acted) {
+            NavalDecision::Act(entity, command) => {
+                super::action_log::note_layer(entity, "naval");
+                return Some(issue_unit_command(world, entity, command));
+            }
+            NavalDecision::Hold(held) => held_ships = held,
+        }
+        // 待たせている戦艦は、後の段（通常の戦術など）に渡さない。
+        step.acted.extend(held_ships.iter().copied());
     }
     // 港・空港に居座る地上部隊を退かせ、艦船・航空機の生産枠を空ける（V4）。
     if step.is_v4
@@ -361,6 +368,16 @@ pub(crate) fn execute_turn_step(world: &mut World, player_id: PlayerId) -> Optio
     {
         super::action_log::note_layer(entity, "keep_return");
         return Some(issue_transport_command(world, entity, command));
+    }
+    // 動かなかった部隊に任せたままの戦艦は、手番を終える前に撃つ（V4）。
+    if !held_ships.is_empty() {
+        step.acted.retain(|entity| !held_ships.contains(entity));
+        if let Some((entity, command)) =
+            crate::ai::v4::maritime::decide_naval_action(world, player_id, &step.acted)
+        {
+            super::action_log::note_layer(entity, "naval_after");
+            return Some(issue_unit_command(world, entity, command));
+        }
     }
     issue_production_or_end_turn(world, &step)
 }

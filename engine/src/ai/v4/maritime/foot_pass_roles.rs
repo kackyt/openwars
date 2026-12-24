@@ -528,7 +528,7 @@ fn opening_is_over(board: &PlayerBoard) -> bool {
 }
 
 /// `property` が、所有者の部隊を作れる生産拠点か。首都の生産範囲にある都市でも作れる。
-fn is_producing(board: &PlayerBoard, property: &BoardProperty) -> bool {
+pub(super) fn is_producing(board: &PlayerBoard, property: &BoardProperty) -> bool {
     let capitals: Vec<GridPosition> = board
         .properties
         .iter()
