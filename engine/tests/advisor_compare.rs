@@ -11,7 +11,7 @@ use engine::advisor::{
     KillChance, MoveFacts, MoveId, MoveInput,
 };
 use engine::ai::ai_version::AiVersion;
-use engine::components::{GridPosition, Health, PlayerId, Property};
+use engine::components::{Ammo, GridPosition, Health, PlayerId, Property};
 use engine::resources::{MatchState, Terrain, UnitType};
 use engine::session::GameSession;
 use engine::session::command::{discard_pending_commands, pending_commands};
@@ -284,4 +284,26 @@ fn facts_match_what_actually_happens() {
         }
     }
     assert!(attacks >= 10 && captures >= 5, "{attacks} {captures}");
+}
+
+/// 反撃で最後の弾を使った敵は、次の敵手番の攻撃に数えない。
+#[test]
+fn a_counterattack_uses_up_the_enemys_ammo() {
+    let attackers_after = |rounds: u32| {
+        let (mut world, _) = flat_board();
+        unit_of(&mut world, 1, (5, 5), UnitType::Infantry);
+        let target = unit_of(&mut world, 2, (5, 6), UnitType::Infantry);
+        world.get_mut::<Ammo>(target).unwrap().ammo1 = rounds;
+        let mut game = session_of(&mut world);
+        let mv = ProposedMove::Attack {
+            unit: unit_at(&game, (5, 5)),
+            to: Cell { x: 5, y: 5 },
+            target: unit_at(&game, (5, 6)),
+        };
+        let facts = facts(&mut game, mv);
+        assert_eq!(facts.combat.unwrap().counter, CounterStatus::Received);
+        facts.exposure.unwrap().attackers
+    };
+    assert_eq!(attackers_after(2), 1);
+    assert_eq!(attackers_after(1), 0);
 }

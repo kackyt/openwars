@@ -8,7 +8,7 @@ use bevy_ecs::prelude::*;
 use serde::Serialize;
 
 use super::moves::{Cell, IllegalMove, ProposedMove, validate};
-use crate::ai::v4::threat_forecast::{Assumption, forecast};
+use crate::ai::v4::threat_forecast::{Assumption, AttackedEnemy, forecast};
 use crate::components::{Ammo, Damagable, Faction, GridPosition, Health, Property, UnitStats};
 use crate::resources::master_data::MasterDataRegistry;
 use crate::resources::{DamageChart, Map, MovementType, Players, UnitRegistry};
@@ -157,25 +157,23 @@ pub(crate) fn facts(world: &mut World, mv: &ProposedMove) -> Result<MoveFacts, I
             ..Default::default()
         });
     };
-    let combat = match mv {
+    let (combat, attacked) = match mv {
         ProposedMove::Attack { target, .. } => {
-            Some(combat_facts(world, unit, to, target.0).ok_or(IllegalMove::OutOfAttackRange)?)
+            let (combat, attacked) =
+                exchange(world, unit, to, target.0).ok_or(IllegalMove::OutOfAttackRange)?;
+            (Some(combat), Some(attacked))
         }
-        _ => None,
+        _ => (None, None),
     };
     let capture = matches!(mv, ProposedMove::Capture { .. })
         .then(|| capture_facts(world, unit, to))
         .flatten();
     let exposure = match mv {
         ProposedMove::Merge { .. } | ProposedMove::Load { .. } => None,
-        ProposedMove::Attack { target, .. } => {
-            let enemy_hp = combat
-                .as_ref()
-                .map(|c| (target.0, c.enemy.after_expected.raw));
+        _ => {
             let hp = combat.as_ref().map(|c| c.own.after_expected.raw);
-            exposure(world, unit, to, hp, enemy_hp)
+            exposure(world, unit, to, hp, attacked)
         }
-        _ => exposure(world, unit, to, None, None),
     };
     Ok(MoveFacts {
         combat,
@@ -213,6 +211,16 @@ pub(super) fn combat_facts(
     from: Cell,
     target: Entity,
 ) -> Option<CombatFacts> {
+    exchange(world, unit, from, target).map(|(combat, _)| combat)
+}
+
+/// 戦闘の結果と、戦闘後の相手の見込み。
+fn exchange(
+    world: &World,
+    unit: Entity,
+    from: Cell,
+    target: Entity,
+) -> Option<(CombatFacts, AttackedEnemy)> {
     let master = world.get_resource::<MasterDataRegistry>()?;
     let chart = world.get_resource::<DamageChart>()?;
     let side = |entity: Entity| {
@@ -244,9 +252,9 @@ pub(super) fn combat_facts(
         false,
     )?;
     // 反撃は同時に解決されるので、攻撃を受ける前の相手の HP で計算する
-    let counter_damage = (!indirect)
+    let counter = (!indirect)
         .then(|| {
-            combat::get_expected_damage(
+            combat::get_detailed_expected_damage(
                 enemy_stats,
                 enemy_hp.current,
                 enemy_ammo,
@@ -258,11 +266,24 @@ pub(super) fn combat_facts(
                 true,
             )
         })
-        .filter(|damage| *damage > 0);
+        .flatten()
+        .filter(|(damage, _)| *damage > 0);
+    let counter_damage = counter.map(|(damage, _)| damage);
+    // 反撃も、使った武器の弾を 1 発減らす
+    let ammo = match counter {
+        Some((_, (1, ..))) => (enemy_ammo.0.saturating_sub(1), enemy_ammo.1),
+        Some(_) => (enemy_ammo.0, enemy_ammo.1.saturating_sub(1)),
+        None => enemy_ammo,
+    };
 
     let enemy = HpChange::after_hit(enemy_hp.current, Some(damage));
     let own = HpChange::after_hit(own_hp.current, counter_damage);
-    Some(CombatFacts {
+    let attacked = AttackedEnemy {
+        unit: target,
+        hp: enemy.after_expected.raw,
+        ammo,
+    };
+    let combat = CombatFacts {
         kill: if enemy.after_max.raw == 0 {
             KillChance::Certain
         } else if enemy.after_min.raw == 0 {
@@ -279,7 +300,8 @@ pub(super) fn combat_facts(
         received_value: own.expected_loss_value(own_hp, own_stats),
         enemy,
         own,
-    })
+    };
+    Some((combat, attacked))
 }
 
 /// 占領か修復の進み。`systems::property::capture_property_system` と同じく、表示用 HP × 10 だけ進む。
@@ -328,13 +350,13 @@ fn production_facts(world: &World, mv: &ProposedMove) -> Option<ProductionFacts>
     })
 }
 
-/// 部隊が `to` で手番を終えたときの危険。`hp` は反撃を受けた後の HP、`enemy_hp` は攻撃した相手の残り HP。
+/// 部隊が `to` で手番を終えたときの危険。`hp` は反撃を受けた後の HP、`attacked` は攻撃した相手の戦闘後の見込み。
 fn exposure(
     world: &World,
     unit: Entity,
     to: Cell,
     hp: Option<u32>,
-    enemy_hp: Option<(Entity, u32)>,
+    attacked: Option<AttackedEnemy>,
 ) -> Option<Exposure> {
     let player = world.get::<Faction>(unit)?.0;
     let hp = hp.or_else(|| world.get::<Health>(unit).map(|h| h.current))?;
@@ -345,7 +367,7 @@ fn exposure(
         unit,
         position: to.position(),
         hp,
-        enemy_hp,
+        attacked,
     };
     let threat = forecast(world, player, Some(&assumption))
         .units

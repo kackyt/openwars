@@ -169,11 +169,10 @@ pub(super) fn analyze(world: &mut World) -> Option<BoardAnalysis> {
 fn standing(world: &mut World, player: PlayerId) -> SideStanding {
     let metrics = compute_objective_metrics(world, player);
     let army_value = world
-        .iter_entities()
-        .filter(|unit| unit.get::<Faction>().is_some_and(|f| f.0 == player))
-        .filter_map(|unit| {
-            Some(unit.get::<UnitStats>()?.cost * unit.get::<Health>()?.current / 100)
-        })
+        .query::<(&Faction, &UnitStats, &Health)>()
+        .iter(world)
+        .filter(|(faction, ..)| faction.0 == player)
+        .map(|(_, stats, health)| stats.cost * health.current / 100)
         .sum();
     let ledger = world
         .get_resource::<CombatLedger>()
@@ -216,24 +215,24 @@ fn property_threats(world: &World, own: PlayerId) -> Vec<PropertyThreatView> {
 fn opportunities(world: &mut World, own: PlayerId) -> (Vec<Opportunity>, Vec<Opportunity>) {
     // 部隊のいるマス。自分のいるマスのほかには止まれない
     let occupied: HashSet<(usize, usize)> = world
-        .iter_entities()
-        .filter(|e| e.contains::<Faction>() && !e.contains::<Transporting>())
-        .filter_map(|e| e.get::<GridPosition>().map(|p| (p.x, p.y)))
+        .query_filtered::<&GridPosition, (With<Faction>, Without<Transporting>)>()
+        .iter(world)
+        .map(|at| (at.x, at.y))
         .collect();
     let capturable: HashSet<(usize, usize)> = world
-        .iter_entities()
-        .filter(|e| {
-            e.get::<Property>()
-                .is_some_and(|p| p.owner_id != Some(own) && p.max_capture_points > 0)
-        })
-        .filter_map(|e| e.get::<GridPosition>().map(|p| (p.x, p.y)))
+        .query::<(&GridPosition, &Property)>()
+        .iter(world)
+        .filter(|(_, p)| p.owner_id != Some(own) && p.max_capture_points > 0)
+        .map(|(at, _)| (at.x, at.y))
         .collect();
     let mut units: Vec<(GridPosition, Entity)> = world
-        .iter_entities()
-        .filter(|e| e.contains::<UnitStats>() && !e.contains::<Transporting>())
-        .filter(|e| e.get::<Faction>().is_some_and(|f| f.0 == own))
-        .filter(|e| e.get::<ActionCompleted>().is_some_and(|done| !done.0))
-        .filter_map(|e| Some((*e.get::<GridPosition>()?, e.id())))
+        .query_filtered::<
+            (Entity, &GridPosition, &Faction, &ActionCompleted),
+            (With<UnitStats>, Without<Transporting>),
+        >()
+        .iter(world)
+        .filter(|(_, _, faction, done)| faction.0 == own && !done.0)
+        .map(|(entity, at, ..)| (*at, entity))
         .collect();
     // 同じよさの手は、部隊の位置（行・列）が先のものを選ぶ
     units.sort_unstable_by_key(|(at, _)| (at.y, at.x));

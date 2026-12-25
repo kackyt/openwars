@@ -3,6 +3,8 @@
 //! 敵 1 部隊の攻撃は 1 回だけと数え、倒すのに必要な敵の数が少ない自軍から順に、射点の取り合いを
 //! 考えて敵を割り当てる。敵の到達は、地形・ZOC・通行止め・燃料を含む実際の移動範囲で判定し、
 //! 間接攻撃は今いる位置から届く範囲だけを数える。ダメージに乱数の上乗せは含めない。
+//! 直接攻撃と間接攻撃の両方ができる敵（射程 1〜3 など）は、助言の予測だけが両方を数える。
+//! V4 の前進は、行動を変えないために隣からの攻撃だけを数える。
 //!
 //! V4 の安全な前進（`safe_advance`）と、助言の盤面分析が使う。どちらも今の盤面のまま手番を終えた
 //! 場合の予測で、敵の生産や、敵が倒した後に空くマスは考えない。
@@ -41,13 +43,22 @@ pub(crate) struct ThreatForecast {
     pub cells: Vec<(GridPosition, u32)>,
 }
 
-/// 「この手を打った後」の仮定。`enemy_hp` が 0 の敵はいないものとして扱う。
+/// 攻撃した相手の、戦闘後の見込み。`hp` が 0 ならいないものとして扱う。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct AttackedEnemy {
+    pub unit: Entity,
+    pub hp: u32,
+    /// 反撃で使った分を引いた残弾
+    pub ammo: (u32, u32),
+}
+
+/// 「この手を打った後」の仮定。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) struct Assumption {
     pub unit: Entity,
     pub position: GridPosition,
     pub hp: u32,
-    pub enemy_hp: Option<(Entity, u32)>,
+    pub attacked: Option<AttackedEnemy>,
 }
 
 /// 次の敵手番の脅威を、敵の実際の残弾で予測する。
@@ -69,8 +80,9 @@ pub(crate) fn forecast(
             if view.entity == assumed.unit {
                 view.position = assumed.position;
                 view.hp = assumed.hp;
-            } else if let Some((_, hp)) = assumed.enemy_hp.filter(|(e, _)| *e == view.entity) {
-                view.hp = hp;
+            } else if let Some(enemy) = assumed.attacked.filter(|enemy| enemy.unit == view.entity) {
+                view.hp = enemy.hp;
+                view.ammo = enemy.ammo;
             }
         }
         all.retain(|view| view.hp > 0);
@@ -82,7 +94,7 @@ pub(crate) fn forecast(
         .filter(|u| u.owner != player && u.stats.min_range <= 1)
         .map(|enemy| (enemy.entity, reachable(map, registry, &occupied, enemy)))
         .collect();
-    let board = Board::new(
+    let mut board = Board::new(
         map,
         registry,
         chart,
@@ -91,6 +103,7 @@ pub(crate) fn forecast(
         |enemy| enemy.ammo,
         |enemy, _| reaches[&enemy.entity].clone(),
     );
+    board.add_standing_fire(map);
     let lost = board.losses();
     let units = board
         .own
@@ -131,18 +144,20 @@ fn attacked_cells(
     occupied: &HashMap<Cell, OccupantInfo>,
 ) -> BTreeSet<Cell> {
     let from = (enemy.position.x, enemy.position.y);
+    // 動かずに撃てる範囲。隣だけなら、直接攻撃の到達に含まれる
+    let range = enemy.stats.min_range.max(1)..=enemy.stats.max_range;
+    let standing = (0..map.height)
+        .flat_map(|y| (0..map.width).map(move |x| (x, y)))
+        .filter(|&(x, y)| range.contains(&map.distance(from.0, from.1, x, y)));
     let Some(reach) = reach else {
-        let range = enemy.stats.min_range..=enemy.stats.max_range;
-        return (0..map.height)
-            .flat_map(|y| (0..map.width).map(move |x| (x, y)))
-            .filter(|&(x, y)| range.contains(&map.distance(from.0, from.1, x, y)))
-            .collect();
+        return standing.collect();
     };
     reach
         .iter()
         .filter(|cell| !occupied.contains_key(cell))
         .chain(std::iter::once(&from))
         .flat_map(|&(x, y)| map.get_adjacent(x, y))
+        .chain(standing)
         .collect()
 }
 
@@ -251,6 +266,46 @@ impl<'a, A: Fn(&UnitView) -> (u32, u32)> Board<'a, A> {
             }
         }
         board
+    }
+
+    /// 直接攻撃の敵が、動かずに離れた自軍を撃つ攻撃を足す。
+    fn add_standing_fire(&mut self, map: &Map) {
+        for (e, enemy) in self.enemies.iter().enumerate() {
+            // 間接攻撃だけの敵は `new` で数えている
+            if enemy.stats.min_range > 1 {
+                continue;
+            }
+            let from = enemy.position;
+            for (t, target) in self.own.iter().enumerate() {
+                let at = target.position;
+                let distance = map.distance(from.x, from.y, at.x, at.y);
+                if !(2..=enemy.stats.max_range).contains(&distance) {
+                    continue;
+                }
+                let defense = map.get_terrain(at.x, at.y).map_or(0, |terrain| {
+                    self.registry.get_terrain_defense_bonus(terrain)
+                });
+                let damage = self.damage(enemy, target, defense, distance);
+                if damage == 0 {
+                    continue;
+                }
+                let tile = (from.x, from.y);
+                match self.options[t].iter_mut().find(|o| o.enemy == e) {
+                    // 攻撃は 1 回なので、痛い方だけを残す。同じなら射点の選択肢が増える
+                    Some(option) if option.damage > damage => {}
+                    Some(option) if option.damage == damage => option.tiles.push(tile),
+                    Some(option) => {
+                        option.damage = damage;
+                        option.tiles = vec![tile];
+                    }
+                    None => self.options[t].push(AttackOption {
+                        damage,
+                        enemy: e,
+                        tiles: vec![tile],
+                    }),
+                }
+            }
+        }
     }
 
     fn damage(&self, enemy: &UnitView, target: &UnitView, defense: u32, distance: u32) -> u32 {
@@ -450,16 +505,45 @@ mod tests {
             unit: me,
             position: at((8, 7)),
             hp: 40,
-            enemy_hp: None,
+            attacked: None,
         };
         let threats = forecast(&world, ME, Some(&assumed)).units;
         assert_eq!(threats[0].attackers, vec![enemy]);
         assert!(threats[0].predicted_loss);
-        assumed.enemy_hp = Some((enemy, 0));
+        assumed.attacked = Some(AttackedEnemy {
+            unit: enemy,
+            hp: 0,
+            ammo: (9, 0),
+        });
         assert_eq!(
             forecast(&world, ME, Some(&assumed)),
             ThreatForecast::default()
         );
+    }
+
+    #[test]
+    fn a_direct_attacker_also_fires_from_where_it_stands() {
+        let mut world = fixture();
+        let near = unit(&mut world, 2, (5, 3), 100);
+        let far = unit(&mut world, 2, (1, 5), 100);
+        let tank = unit_of(&mut world, 1, (5, 5), 100, UnitType::TankZ);
+        let threatened = |world: &World| {
+            let units = forecast(world, ME, None).units;
+            units.iter().map(|t| t.unit).collect::<Vec<_>>()
+        };
+        // 動けるなら、隣まで進んでどちらも攻撃できる
+        assert_eq!(threatened(&world), vec![near, far]);
+        // 燃料がなければ、今の位置から距離 3 までだけに届く
+        world
+            .get_mut::<crate::components::Fuel>(tank)
+            .unwrap()
+            .current = 0;
+        assert_eq!(threatened(&world), vec![near]);
+        let result = forecast(&world, ME, None);
+        assert_eq!(result.units[0].attackers, vec![tank]);
+        assert!(result.units[0].hardest_hit > 0);
+        assert!(is_attacked(&result, (5, 2)));
+        assert!(!is_attacked(&result, (5, 1)));
     }
 
     #[test]
