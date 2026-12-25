@@ -1366,6 +1366,7 @@ fn plan_force_package_with_catalog(
 ) -> Option<ForcePackagePlan> {
     #[cfg(not(target_arch = "wasm32"))]
     let trace_timing = std::env::var_os("OPENWARS_TRACE_PROD_TIMING").is_some();
+    #[cfg(not(target_arch = "wasm32"))]
     let catalog_us = 0_u64;
     if input.enemies.is_empty() {
         let search_turns = input
