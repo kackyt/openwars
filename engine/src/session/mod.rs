@@ -1,16 +1,18 @@
 //! 対局セッション。盤面とスケジュールを持ち、命令の実行と AI の 1 手を進める。
+//! 実行した命令は助言（`advisor`）の控えの盤面にも伝える。
 
 pub mod command;
 
 use bevy_ecs::prelude::*;
 
+use crate::advisor::Advisor;
 use crate::components::PlayerId;
 use crate::events::{UnitDestroyedEvent, UnitMergedEvent};
 use crate::resources::master_data::MasterDataRegistry;
 use crate::resources::{GameRng, GridTopology, MatchState, Players};
 use crate::serialize::SaveError;
 use crate::setup::SetupError;
-use command::{GameCommand, send_commands};
+use command::{GameCommand, pending_commands, send_commands};
 
 /// 命令を実行した結果。
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -31,6 +33,7 @@ pub struct AiStep {
 pub struct GameSession {
     world: World,
     schedule: Schedule,
+    advisor: Advisor,
 }
 
 impl GameSession {
@@ -47,13 +50,23 @@ impl GameSession {
         if let Some(seed) = seed {
             world.insert_resource(GameRng::new(seed));
         }
-        Ok(Self { world, schedule })
+        let advisor = Advisor::for_new_game(&world, master, map_name, topology)?;
+        Ok(Self {
+            world,
+            schedule,
+            advisor,
+        })
     }
 
     /// セーブデータから対局を復元する。
     pub fn from_save(save: &str, master: &MasterDataRegistry) -> Result<Self, SaveError> {
         let (world, schedule) = crate::serialize::import_save_data(save, master)?;
-        Ok(Self { world, schedule })
+        let advisor = Advisor::from_save(save, master)?;
+        Ok(Self {
+            world,
+            schedule,
+            advisor,
+        })
     }
 
     pub fn world(&self) -> &World {
@@ -64,10 +77,17 @@ impl GameSession {
         &mut self.world
     }
 
+    /// 対局の盤面（読み取りのみ）と助言を同時に借りる。
+    pub fn advisor_mut(&mut self) -> (&World, &mut Advisor) {
+        (&self.world, &mut self.advisor)
+    }
+
     /// 命令を送って実行する。
     pub fn submit(&mut self, commands: &[GameCommand]) -> StepOutcome {
         send_commands(&mut self.world, commands);
-        self.run_pending()
+        let outcome = run_pending(&mut self.world, &mut self.schedule);
+        self.advisor.observe(commands);
+        outcome
     }
 
     /// 手番の軍の AI を 1 手進める。
@@ -76,21 +96,23 @@ impl GameSession {
             return AiStep::default();
         };
         let acted = crate::ai::execute_ai_turn(&mut self.world, player).is_some();
-        AiStep {
-            acted,
-            outcome: self.run_pending(),
-        }
+        // 実行すると消えるので、AI が出した命令は実行の前に控える
+        let commands = pending_commands(&self.world);
+        let outcome = run_pending(&mut self.world, &mut self.schedule);
+        self.advisor.observe(&commands);
+        AiStep { acted, outcome }
     }
+}
 
-    /// 送られた命令を実行し、結果を読んでからイベントを回転させる。
-    fn run_pending(&mut self) -> StepOutcome {
-        self.schedule.run(&mut self.world);
-        let outcome = StepOutcome {
-            destroyed: destroyed_units(&self.world),
-        };
-        crate::setup::update_all_events(&mut self.world);
-        outcome
-    }
+/// 送られた命令を実行し、結果を読んでからイベントを回転させる。
+/// 対局と控えの盤面は、どちらもこの手順で実行する。
+pub(crate) fn run_pending(world: &mut World, schedule: &mut Schedule) -> StepOutcome {
+    schedule.run(world);
+    let outcome = StepOutcome {
+        destroyed: destroyed_units(world),
+    };
+    crate::setup::update_all_events(world);
+    outcome
 }
 
 /// 手番の軍。`MatchState` の添字ではなく `Players` にある実際の ID を返す。
