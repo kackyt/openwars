@@ -4,6 +4,7 @@
 //! 対局側の World を受け取る関数は `&World` だけにして、対局を変更しない。
 
 mod mirror;
+pub mod moves;
 
 use bevy_ecs::prelude::World;
 use serde::{Deserialize, Serialize};
