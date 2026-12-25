@@ -69,7 +69,7 @@ pub struct Cell {
 }
 
 impl Cell {
-    fn position(self) -> GridPosition {
+    pub(super) fn position(self) -> GridPosition {
         GridPosition {
             x: self.x,
             y: self.y,
@@ -143,6 +143,20 @@ impl ProposedMove {
             | Self::Merge { unit, .. }
             | Self::Load { unit, .. }
             | Self::Drop { unit, .. } => Some(unit.0),
+            Self::Produce { .. } | Self::EndTurn => None,
+        }
+    }
+
+    /// 行動する部隊が止まるマス。生産と手番終了は None。
+    pub(super) fn destination(&self) -> Option<Cell> {
+        match *self {
+            Self::Wait { to, .. }
+            | Self::Attack { to, .. }
+            | Self::Capture { to, .. }
+            | Self::Supply { to, .. }
+            | Self::Merge { to, .. }
+            | Self::Load { to, .. }
+            | Self::Drop { to, .. } => Some(to),
             Self::Produce { .. } | Self::EndTurn => None,
         }
     }

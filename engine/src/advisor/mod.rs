@@ -3,6 +3,8 @@
 //! 対局と同じ命令を受け取る控えの盤面を持ち、助言はその上で作る。
 //! 対局側の World を受け取る関数は `&World` だけにして、対局を変更しない。
 
+mod compare;
+mod facts;
 mod mirror;
 pub mod moves;
 mod proposal;
@@ -16,10 +18,16 @@ use crate::resources::{GridTopology, MatchState};
 use crate::serialize::SaveError;
 use crate::session::command::GameCommand;
 use crate::setup::SetupError;
+use compare::MoveList;
 use mirror::Mirror;
 use moves::IllegalMove;
 use proposal::Planner;
 
+pub use compare::{ComparedMove, MoveId, MoveInput};
+pub use facts::{
+    CaptureFacts, CombatFacts, CounterStatus, Exposure, HpChange, HpValue, KillChance, MoveFacts,
+    ProductionFacts,
+};
 pub use proposal::Proposal;
 pub use reason::{DecisionReason, MissionReason, OperationReason, ProductionReason};
 
@@ -58,6 +66,7 @@ pub struct Advisor {
     mirror: Mirror,
     version: BoardVersion,
     planner: Planner,
+    moves: MoveList,
 }
 
 impl Advisor {
@@ -81,6 +90,7 @@ impl Advisor {
             mirror,
             version: BoardVersion(0),
             planner: Planner::default(),
+            moves: MoveList::default(),
         }
     }
 
@@ -88,6 +98,7 @@ impl Advisor {
     pub fn observe(&mut self, commands: &[GameCommand]) {
         self.planner.observe(commands);
         self.mirror.apply(commands);
+        self.moves.clear();
         self.version.0 += 1;
     }
 
@@ -102,6 +113,24 @@ impl Advisor {
     pub fn propose(&mut self, real: &World) -> Result<&Proposal, AdvisorError> {
         self.ensure_playable(real)?;
         self.planner.propose(self.mirror.world_mut())
+    }
+
+    /// 1〜4 手を、事実を並べて比べる。5 手目以降は見ない。
+    pub fn compare(
+        &mut self,
+        real: &World,
+        moves: &[MoveInput],
+    ) -> Result<Vec<ComparedMove>, AdvisorError> {
+        self.ensure_playable(real)?;
+        moves
+            .iter()
+            .take(compare::MAX_COMPARED)
+            .map(|input| {
+                let mv = self.moves.resolve(input, self.version)?;
+                let world = self.mirror.world_mut();
+                Ok(self.moves.compare(world, self.version, mv))
+            })
+            .collect()
     }
 
     /// 問い合わせに応えられる状態か。

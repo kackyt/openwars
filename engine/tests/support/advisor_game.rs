@@ -1,11 +1,11 @@
 //! 助言のテストで使う対局の組み立て。
 
 use bevy_ecs::prelude::*;
-use engine::advisor::moves::{ProposedMove, validate};
+use engine::advisor::moves::{ProposedMove, UnitKey, validate};
 use engine::ai::ai_version::{AiVersion, PlayerAiSettings};
 use engine::components::{
     ActionCompleted, Ammo, CargoCapacity, Faction, Fuel, GridPosition, HasMoved, Health, PlayerId,
-    Transporting, UnitId,
+    Transporting, UnitId, UnitStats,
 };
 use engine::resources::master_data::{MasterDataRegistry, UnitName};
 use engine::resources::{GridTopology, Map, MatchState, Terrain, UnitType};
@@ -182,4 +182,22 @@ pub fn loaded_mid_turn() -> GameSession {
     let master = MasterDataRegistry::load().expect("マスターデータの読み込みに失敗");
     let save = export_save_data(game.world_mut(), "map_3").expect("書き出しに失敗");
     GameSession::from_save(&save, &master).expect("読み込みに失敗")
+}
+
+/// 組み立てた盤面から対局を始める。部隊の番号は変わるので、`unit_at` で引き直す。
+#[allow(dead_code)]
+pub fn session_of(world: &mut World) -> GameSession {
+    let master = MasterDataRegistry::load().expect("マスターデータの読み込みに失敗");
+    let save = export_save_data(world, "map_1").expect("書き出しに失敗");
+    GameSession::from_save(&save, &master).expect("読み込みに失敗")
+}
+
+/// マスにいる部隊。
+#[allow(dead_code)]
+pub fn unit_at(game: &GameSession, (x, y): (usize, usize)) -> UnitKey {
+    game.world()
+        .iter_entities()
+        .find(|e| e.contains::<UnitStats>() && e.get() == Some(&GridPosition { x, y }))
+        .map(|e| UnitKey(e.id()))
+        .expect("部隊がいない")
 }

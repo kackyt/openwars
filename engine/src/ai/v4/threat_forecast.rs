@@ -7,14 +7,6 @@
 //! V4 の安全な前進（`safe_advance`）と、助言の盤面分析が使う。どちらも今の盤面のまま手番を終えた
 //! 場合の予測で、敵の生産や、敵が倒した後に空くマスは考えない。
 
-#![cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "forecast は、続けて追加する助言の手の事実から使う"
-    )
-)]
-
 use super::capture_completion::{UnitView, occupancy, reachable, units};
 use crate::collections::{HashMap, HashSet};
 use crate::components::{GridPosition, PlayerId};
