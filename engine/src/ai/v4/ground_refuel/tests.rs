@@ -3015,3 +3015,37 @@ fn gate1_wait_already_on_own_supply_base_is_not_rewritten() {
     );
     assert_eq!(wait_dest(&out), Some((8, 1)));
 }
+
+#[test]
+fn replaced_refuel_is_recorded_with_its_own_layer() {
+    use crate::ai::command::AiCommand;
+    use crate::ai::decision_record::{DecisionLayer, capture, note_layer, note_tactics};
+    use crate::ai::runtime::turn::issue_unit_command_from;
+    use crate::ai::tactics::scoring::ActionPriority;
+    use crate::ai::v4::ground_refuel::execution::CommandSource;
+    use crate::ai::{AiVersion, PlayerAiSettings};
+
+    // 燃料の少ない部隊にその場での Wait を発行する。通常発行元の Wait だけが給油へ替わる
+    let issue = |source: CommandSource| {
+        let (mut world, unit, _) = waiting_pair();
+        let mut settings = PlayerAiSettings::new();
+        settings.set_version(PlayerId(1), AiVersion::V4);
+        world.insert_resource(settings);
+        let wait = AiCommand::Wait {
+            target_pos: GridPosition { x: 4, y: 1 },
+        };
+        capture(|| {
+            note_tactics(unit, ActionPriority::Normal, 10);
+            note_layer(unit, DecisionLayer::CapturePlan);
+            issue_unit_command_from(&mut world, unit, wait, source)
+        })
+    };
+    let (command, record) = issue(CommandSource::Normal);
+    assert!(!command.contains("x: 4, y: 1"), "{command}");
+    assert_eq!(record.layer, Some(DecisionLayer::GroundRefuel));
+    assert!(record.tactics.is_none());
+    let (command, record) = issue(CommandSource::Protected);
+    assert!(command.contains("x: 4, y: 1"), "{command}");
+    assert_eq!(record.layer, Some(DecisionLayer::CapturePlan));
+    assert!(record.tactics.is_some());
+}

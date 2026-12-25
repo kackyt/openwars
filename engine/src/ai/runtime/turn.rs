@@ -776,6 +776,26 @@ fn mark_acted(world: &mut World, entities: impl IntoIterator<Item = Entity>) {
     }
 }
 
+/// 発行直前の差し替え（着陸・給油）を通し、命令が実際に変わったときは、その理由を判断の記録に残す。
+/// どちらの差し替えも `Wait` の停止先を変えるだけなので、停止先を比べる（命令の複製や文字列化はしない）。
+fn record_replacement(
+    entity: Entity,
+    layer: DecisionLayer,
+    command: AiCommand,
+    replace: impl FnOnce(AiCommand) -> AiCommand,
+) -> AiCommand {
+    let wait_target = |command: &AiCommand| match command {
+        AiCommand::Wait { target_pos } => Some(*target_pos),
+        _ => None,
+    };
+    let before = wait_target(&command);
+    let command = replace(command);
+    if wait_target(&command) != before {
+        decision_record::note_replacement(entity, layer);
+    }
+    command
+}
+
 /// unit命令を適用して行動済みにし、ログ用の命令文字列を返す。
 fn issue_unit_command(world: &mut World, entity: Entity, command: AiCommand) -> String {
     issue_unit_command_from(world, entity, command, CommandSource::Protected)
@@ -783,17 +803,20 @@ fn issue_unit_command(world: &mut World, entity: Entity, command: AiCommand) -> 
 
 /// 発行元を指定してunit命令を適用する。通常行動（[`CommandSource::Normal`]）のWaitだけは、
 /// #117 の実行モードB/Cで給油行動へ差し替わり、差し替え後の命令が履歴・実行へ渡る。
-fn issue_unit_command_from(
+pub(crate) fn issue_unit_command_from(
     world: &mut World,
     entity: Entity,
     command: AiCommand,
     source: CommandSource,
 ) -> String {
-    let command =
-        crate::ai::v4::air_return::execution::land_instead_of_waiting(world, entity, command);
-    let command = crate::ai::v4::ground_refuel::shadow::observe_decision(
-        world, entity, command, "unit", source,
-    );
+    let command = record_replacement(entity, DecisionLayer::LandingInstead, command, |command| {
+        crate::ai::v4::air_return::execution::land_instead_of_waiting(world, entity, command)
+    });
+    let command = record_replacement(entity, DecisionLayer::GroundRefuel, command, |command| {
+        crate::ai::v4::ground_refuel::shadow::observe_decision(
+            world, entity, command, "unit", source,
+        )
+    });
     let command_text = format!("{:?}", command);
     trace_loaded_carrier_command(world, entity, "unit", &command_text);
     crate::ai::v4::gun_turn_diag::record(world, entity, "unit", &command);
@@ -808,19 +831,26 @@ fn issue_unit_command_from(
 /// 輸送Squadの命令を適用する。Dropは輸送役だけでなく降車したcargoの行動も消費するので
 /// 両方を記録し、行動済みのcargoを遊兵として数えない。ただしUnload systemは未行動cargoが
 /// 残る間は輸送役を行動完了にしないため、最後のcargoを降ろすまで輸送役は行動済みにしない。
-fn issue_transport_command(world: &mut World, entity: Entity, command: AiCommand) -> String {
-    let command =
-        crate::ai::v4::air_return::execution::land_instead_of_waiting(world, entity, command);
+pub(crate) fn issue_transport_command(
+    world: &mut World,
+    entity: Entity,
+    command: AiCommand,
+) -> String {
+    let command = record_replacement(entity, DecisionLayer::LandingInstead, command, |command| {
+        crate::ai::v4::air_return::execution::land_instead_of_waiting(world, entity, command)
+    });
     trace_loaded_carrier_command(world, entity, "transport", &format!("{:?}", command));
     crate::ai::v4::gun_turn_diag::record(world, entity, "transport", &command);
     super::action_log::record(world, entity, "transport", &command);
-    let command = crate::ai::v4::ground_refuel::shadow::observe_decision(
-        world,
-        entity,
-        command,
-        "transport",
-        CommandSource::Protected,
-    );
+    let command = record_replacement(entity, DecisionLayer::GroundRefuel, command, |command| {
+        crate::ai::v4::ground_refuel::shadow::observe_decision(
+            world,
+            entity,
+            command,
+            "transport",
+            CommandSource::Protected,
+        )
+    });
     crate::ai::v4::air_return::shadow::trace_command(world, entity, &command);
     let (dropped_cargo, transport_keeps_dropping) = match &command {
         AiCommand::Drop { cargo_entity, .. } => (

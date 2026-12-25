@@ -46,11 +46,13 @@ pub enum DecisionLayer {
     LineHolder,
     Production,
     EndTurn,
+    LandingInstead,
+    GroundRefuel,
 }
 
 impl DecisionLayer {
     /// 全ての層。
-    pub const ALL: [DecisionLayer; 34] = [
+    pub const ALL: [DecisionLayer; 36] = [
         Self::ArtilleryDuel,
         Self::EarlyRelief,
         Self::Naval,
@@ -85,6 +87,8 @@ impl DecisionLayer {
         Self::LineHolder,
         Self::Production,
         Self::EndTurn,
+        Self::LandingInstead,
+        Self::GroundRefuel,
     ];
 
     /// 診断ログに出す名前。
@@ -124,6 +128,8 @@ impl DecisionLayer {
             Self::LineHolder => "holder",
             Self::Production => "production",
             Self::EndTurn => "end_turn",
+            Self::LandingInstead => "landing_instead",
+            Self::GroundRefuel => "ground_refuel",
         }
     }
 
@@ -168,6 +174,8 @@ impl DecisionLayer {
             Self::LineHolder => "守る線の部隊を、最後に動かしました",
             Self::Production => "生産の計画に沿った購入です",
             Self::EndTurn => "動かす部隊も、作る部隊も残っていません",
+            Self::LandingInstead => "このまま待つと空港へ帰れなくなるので、今のうちに着陸します",
+            Self::GroundRefuel => "燃料を補給するため、拠点へ向かいます",
         }
     }
 }
@@ -272,6 +280,17 @@ pub(crate) fn note_global_layer(layer: DecisionLayer) {
     update(|pending| pending.layer = Some((None, layer)));
 }
 
+/// 発行の直前に命令が差し替わった手の層を記録する。元の手の層・優先度・点数は、
+/// 実際の手の理由ではないので捨てる。
+/// 診断ログの層は差し替え前の名前のままにする（実装前とログを比べられるように、
+/// [`crate::ai::runtime::action_log`] は通さない）。
+pub(crate) fn note_replacement(entity: Entity, layer: DecisionLayer) {
+    update(|pending| {
+        pending.layer = Some((Some(entity), layer));
+        pending.tactics = None;
+    });
+}
+
 /// 戦術が選んだ手の優先度と点数を記録する。
 pub(crate) fn note_tactics(entity: Entity, priority: ActionPriority, score: i32) {
     update(|pending| pending.tactics = Some((entity, TacticsChoice { priority, score })));
@@ -363,12 +382,10 @@ mod tests {
 
     #[test]
     fn every_v4_decision_is_recorded_with_its_layer() {
-        let records: Vec<_> = [("map_1", 5), ("map_6", 2)]
-            .into_iter()
-            .flat_map(|(map_name, turns)| record_game(map_name, turns))
-            .collect();
         // 小規模マップの戦術が選んだ手には、優先度と点数も残る
-        assert!(records.iter().any(|record| record.tactics.is_some()));
+        let small = record_game("map_1", 5);
+        assert!(small.iter().any(|record| record.tactics.is_some()));
+        record_game("map_6", 2);
     }
 
     #[test]
@@ -385,6 +402,8 @@ mod tests {
     fn nothing_is_recorded_outside_capture() {
         let (mut world, _) = v4_game("map_1");
         execute_ai_turn(&mut world, PlayerId(1));
+        // `capture` は開始時に記録を新しくするので、外で書いていないことは中身で直接確かめる
+        assert!(!recording());
         let ((), record) = capture(|| ());
         assert_eq!(record.layer, None);
         assert!(record.tactics.is_none());
