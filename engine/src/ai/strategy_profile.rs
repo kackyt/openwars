@@ -13,7 +13,7 @@ use bevy_ecs::prelude::*;
 /// map_1 (10x14) と map_2 (14x14) は含め、map_6 (30x22) と map_25 (30x18) は
 /// 含めない。盤面サイズは対局中に変化しないため、戦況や所有権で戦略経路が途中で
 /// 切り替わることはない。
-const SMALL_MAP_MAX_CELLS: usize = 14 * 14;
+pub(crate) const SMALL_MAP_MAX_CELLS: usize = 14 * 14;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum V4StrategyProfile {

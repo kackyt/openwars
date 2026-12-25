@@ -133,7 +133,12 @@ pub(crate) fn execute_turn_step(world: &mut World, player_id: PlayerId) -> Optio
     // 運ぶ砲台は燃料1で、工場から1歩どかすと輸送車へ乗れなくなる。隣で待つ補給輸送車も
     // どかすと乗り込みが遅れる。どちらも退避の対象から外す。
     let relief_skip = relief_skip_entities(world, &step);
+    let is_small_single_bridge = step.is_v4
+        && step.tactics == TurnTactics::SmallMapSquads
+        && crate::ai::v4::single_bridge::SingleBridgeFront::observe_world(world, player_id)
+            .is_some();
     if step.uses_v3_tactics
+        && !is_small_single_bridge
         && let Some((entity, command)) = decide_early_campaign_site_relief(
             world,
             player_id,
@@ -578,6 +583,12 @@ fn decide_normal_action(
             |(entity, command, priority)| (entity, command, CommandSource::from_priority(priority)),
         ),
         TurnTactics::SmallMapSquads => {
+            // 小規模単一橋マップは専用のフェーズ別戦術で橋突破と生産口開放を一貫制御する。
+            if let Some(action) =
+                crate::ai::v4::single_bridge::decide_action(world, step.player_id, skip)
+            {
+                return traced(world, "single_bridge", action).map(protected);
+            }
             // 確定撃破の2体の組で、削り役の後に仕上げ役を撃つ
             if let Some(action) = crate::ai::v4::capture_completion::sure_kill::continue_finish(
                 world,

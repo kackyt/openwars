@@ -72,6 +72,11 @@ pub(crate) fn select_terrain_line(
     if !theirs.iter().any(|p| our_dist.contains_key(p)) {
         return None;
     }
+    if crate::ai::v4::single_bridge::SingleBridgeFront::is_single_bridge_cut(
+        map, master, ours, theirs,
+    ) {
+        return None;
+    }
     let allowed: HashSet<_> = ground
         .keys()
         .copied()

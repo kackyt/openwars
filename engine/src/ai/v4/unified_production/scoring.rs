@@ -298,6 +298,43 @@ pub(super) fn plan_unified_production_with_mode(
         assigned_enemy_counts,
     };
 
+    // 単一橋ボトルネック（小規模マップ限定）では、渋滞を防ぎつつ
+    // 対歩兵間接・高速突破戦車をテンポよく揃える専用配分へ委譲する。
+    if let Some(bridge) = crate::ai::v4::single_bridge::SingleBridgeFront::observe_scan(scan) {
+        let purchases =
+            bridge.decide_purchases(scan, extras, &free_facilities, &available_types, scan.funds);
+        for p in purchases {
+            if let Some(&(_, stats)) = available_types.iter().find(|(ut, _)| *ut == p.unit_type) {
+                let dep = (p.role == SlotKind::Combat).then_some(PlannedDeployment {
+                    anchor: p.anchor,
+                    staging_anchor: p.anchor,
+                    posture: deployment::DeploymentPosture::Execute,
+                    slot_kind: p.role,
+                    priority_enemies: Vec::new(),
+                    threat_horizon: 4,
+                    forecast: deployment::DeploymentForecast::default(),
+                    plan_step: None,
+                    operation_binding: None,
+                });
+                alloc.record_purchase(
+                    PurchaseOrder {
+                        fac: p.fac,
+                        stats,
+                        role: p.role,
+                        purpose: PurchasePurpose::ImmediateReinforcement,
+                        op_anchor: p.anchor,
+                        deployment: dep,
+                        capture_intent: None,
+                    },
+                    &profiles,
+                );
+            }
+        }
+        alloc.plan_trace.leftover_funds = alloc.rem_funds;
+        alloc.plan_trace.uncommitted_funds = alloc.rem_funds;
+        return (alloc.commands, alloc.plan_trace);
+    }
+
     // Phase 1: 占領・空輸枠（獲れる未所有物件の到着短縮分だけ：初動の占領工場を対空枠で塞がない）
     if allow_structural_slots {
         allocate_capture_and_airlift_phase(

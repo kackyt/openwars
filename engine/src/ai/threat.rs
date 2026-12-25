@@ -78,7 +78,7 @@ pub(crate) fn expected_loss_value(total_damage: u32, my_cost: u32, my_hp: u32) -
     (effective_damage * my_cost / 100) as i32
 }
 
-fn indirect_fire_expected_damage(
+pub(crate) fn indirect_fire_expected_damage(
     map: &Map,
     tile: (usize, usize),
     my_unit_type: UnitType,

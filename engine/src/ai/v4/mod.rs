@@ -44,6 +44,7 @@ mod production_finalize;
 mod production_model;
 mod production_pipeline;
 pub mod rolling_plan;
+pub(crate) mod single_bridge;
 mod slot_demand;
 pub mod trace;
 mod unified_production;
