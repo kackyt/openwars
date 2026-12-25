@@ -5,14 +5,13 @@ mod advisor_game;
 
 use advisor_game::{flat_board, session, unit_of};
 use bevy_ecs::prelude::*;
-use engine::advisor::moves::{
-    Cell, IllegalMove, ProposedMove, UnitKey, UnitTypeKey, validate,
-};
+use engine::advisor::moves::{Cell, IllegalMove, ProposedMove, UnitKey, UnitTypeKey, validate};
 use engine::ai::ai_version::AiVersion;
 use engine::components::{
     ActionCompleted, CargoCapacity, GridPosition, HasMoved, PlayerId, Property, Transporting,
 };
-use engine::resources::{Players, Terrain, UnitType};
+use engine::resources::{MatchState, Players, Terrain, UnitType};
+use engine::session::active_player;
 use engine::session::command::{
     GameCommand, discard_pending_commands, pending_commands, send_commands,
 };
@@ -110,9 +109,10 @@ fn unrelated_command_sequences_are_not_a_move() {
 #[test]
 fn indirect_attack_after_moving_is_rejected() {
     let (mut world, _) = flat_board();
+    // 砲台の射程は 3〜6。far は 1 マス進めば射程に入る
     let gun = unit_of(&mut world, 1, (2, 2), UnitType::Artillery);
-    let near = unit_of(&mut world, 2, (4, 2), UnitType::Infantry);
-    let far = unit_of(&mut world, 2, (6, 2), UnitType::Infantry);
+    let near = unit_of(&mut world, 2, (5, 2), UnitType::Infantry);
+    let far = unit_of(&mut world, 2, (9, 2), UnitType::Infantry);
 
     let fire = |to, target| ProposedMove::Attack {
         unit: key(gun),
@@ -350,33 +350,88 @@ fn labels_name_the_units_in_japanese() {
     assert_eq!(mv.label(&world), "戦闘ヘリ (10,10) → (11,7) 装甲車を攻撃");
 }
 
-/// V4 が出す命令はすべて手に直せて、同じ命令列に戻り、実行前の盤面で合法になる。
-#[test]
-fn every_v4_command_is_a_legal_move() {
-    for map in ["map_1", "map_3", "map_6"] {
-        let mut session = session(map, 1, AiVersion::V4, AiVersion::V4);
-        for step in 0..4000 {
-            let state = session
-                .world()
-                .resource::<engine::resources::MatchState>();
-            if state.current_turn_number.0 > 6 || state.game_over.is_some() {
-                break;
-            }
-            let player = engine::session::active_player(session.world()).unwrap();
-            let acted = engine::ai::execute_ai_turn(session.world_mut(), player).is_some();
-            let commands = pending_commands(session.world());
-            // 実行は submit に任せる
-            discard_pending_commands(session.world_mut());
+/// V4 が出す命令はすべて手に直せて同じ命令列に戻り、合法性の判定は対局側の実行結果と一致する。
+///
+/// V4 は、移動済みの輸送役に別の場所での降車を命じるなど、対局側が受け付けない命令も出す。
+/// そのため「すべて合法」ではなく「合法と判定した手だけが実行される」ことを確かめる。
+/// 6 ターン目までの、受け付けられなかった命令の数を返す。
+fn check_verdicts(map: &str) -> usize {
+    let mut rejected = 0;
+    let mut session = session(map, 1, AiVersion::V4, AiVersion::V4);
+    for step in 0..4000 {
+        let state = session.world().resource::<MatchState>();
+        if state.current_turn_number.0 > 6 || state.game_over.is_some() {
+            return rejected;
+        }
+        let player = active_player(session.world()).unwrap();
+        let acted = engine::ai::execute_ai_turn(session.world_mut(), player).is_some();
+        let commands = pending_commands(session.world());
+        // 実行は submit に任せる
+        discard_pending_commands(session.world_mut());
+        if commands.is_empty() {
             // 監査だけの購入案は、手があっても命令を出さない
-            if !commands.is_empty() {
-                let context = format!("{map} step {step}: {commands:?}");
-                let mv = ProposedMove::from_commands(&commands).expect(&context);
-                assert_eq!(mv.to_commands(player), commands, "{context}");
-                assert_eq!(validate(session.world_mut(), &mv), Ok(()), "{context}");
-            } else {
-                assert!(acted, "{map} step {step}: 命令のない手番終了");
-            }
+            assert!(acted, "{map} step {step}: 命令のない手番終了");
             session.submit(&commands);
+            continue;
+        }
+        let context = format!("{map} step {step}: {commands:?}");
+        let mv = ProposedMove::from_commands(&commands).expect(&context);
+        assert_eq!(mv.to_commands(player), commands, "{context}");
+        let verdict = validate(session.world_mut(), &mv);
+        let funds = funds_of(session.world(), player);
+        session.submit(&commands);
+        assert_eq!(
+            was_executed(session.world(), player, funds, &mv),
+            verdict.is_ok(),
+            "{context}: {verdict:?}"
+        );
+        rejected += usize::from(verdict.is_err());
+    }
+    panic!("{map}: 手数の上限を超過");
+}
+
+#[test]
+fn validation_agrees_with_the_game_on_a_small_map() {
+    check_verdicts("map_1");
+}
+
+#[test]
+fn validation_agrees_with_the_game_on_an_island_map() {
+    // 受け付けられない命令の側も、少なくとも 1 件は確かめている
+    assert!(check_verdicts("map_3") > 0);
+}
+
+#[test]
+fn validation_agrees_with_the_game_on_a_standard_map() {
+    check_verdicts("map_6");
+}
+
+fn funds_of(world: &World, player: PlayerId) -> u32 {
+    let players = &world.resource::<Players>().0;
+    players.iter().find(|p| p.id == player).unwrap().funds
+}
+
+/// 手を送った後の盤面から、手が実行されたかを読む。`funds` は送る前の資金。
+fn was_executed(world: &World, player: PlayerId, funds: u32, mv: &ProposedMove) -> bool {
+    match mv {
+        ProposedMove::Drop { cargo, drop_to, .. } => {
+            world.get::<Transporting>(cargo.0).is_none()
+                && world.get::<GridPosition>(cargo.0)
+                    == Some(&GridPosition {
+                        x: drop_to.x,
+                        y: drop_to.y,
+                    })
+        }
+        ProposedMove::Produce { .. } => funds_of(world, player) < funds,
+        ProposedMove::EndTurn => active_player(world) != Some(player),
+        ProposedMove::Wait { unit, .. }
+        | ProposedMove::Attack { unit, .. }
+        | ProposedMove::Capture { unit, .. }
+        | ProposedMove::Supply { unit, .. }
+        | ProposedMove::Merge { unit, .. }
+        | ProposedMove::Load { unit, .. } => {
+            // 反撃や合流で消えた部隊も、行動はしている
+            world.get::<ActionCompleted>(unit.0).is_none_or(|a| a.0)
         }
     }
 }

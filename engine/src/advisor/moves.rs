@@ -7,8 +7,8 @@ use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::components::{
-    ActionCompleted, CargoCapacity, Faction, GridPosition, HasMoved, Health, PlayerId, Property,
-    Transporting, UnitStats,
+    ActionCompleted, CargoCapacity, Damagable, Faction, GridPosition, HasMoved, Health, PlayerId,
+    Property, Transporting, UnitStats,
 };
 use crate::events::{
     AttackUnitCommand, CapturePropertyCommand, LoadUnitCommand, MergeUnitCommand, MoveUnitCommand,
@@ -451,9 +451,7 @@ fn unit_on_board(world: &World, key: UnitKey) -> Result<Entity, IllegalMove> {
         && world.get::<Faction>(unit).is_some()
         && world.get::<GridPosition>(unit).is_some()
         && world.get::<Transporting>(unit).is_none()
-        && world
-            .get::<Health>(unit)
-            .is_some_and(|h| !h.is_destroyed());
+        && world.get::<Health>(unit).is_some_and(|h| !h.is_destroyed());
     on_board.then_some(unit).ok_or(IllegalMove::UnknownUnit)
 }
 
@@ -482,9 +480,7 @@ fn check_vacant(world: &mut World, unit: Entity, to: Cell) -> Result<(), Illegal
         .query_filtered::<(Entity, &GridPosition), (With<Faction>, Without<Transporting>)>()
         .iter(world)
         .any(|(other, position)| other != unit && *position == at);
-    (!occupied)
-        .then_some(())
-        .ok_or(IllegalMove::OutOfMoveRange)
+    (!occupied).then_some(()).ok_or(IllegalMove::OutOfMoveRange)
 }
 
 /// 対象候補に相手が含まれるかを確かめる。

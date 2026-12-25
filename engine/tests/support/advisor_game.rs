@@ -1,10 +1,10 @@
 //! 助言のテストで使う対局の組み立て。
 
-use engine::ai::ai_version::{AiVersion, PlayerAiSettings};
 use bevy_ecs::prelude::*;
+use engine::ai::ai_version::{AiVersion, PlayerAiSettings};
 use engine::components::{
     ActionCompleted, Ammo, CargoCapacity, Faction, Fuel, GridPosition, HasMoved, Health, PlayerId,
-    UnitId, UnitStats,
+    UnitId,
 };
 use engine::resources::master_data::{MasterDataRegistry, UnitName};
 use engine::resources::{GridTopology, Map, Terrain, UnitType};
@@ -26,9 +26,8 @@ pub fn session(map: &str, seed: u64, p1: AiVersion, p2: AiVersion) -> GameSessio
 #[allow(dead_code)]
 pub fn flat_board() -> (World, Schedule) {
     let master = MasterDataRegistry::load().expect("マスターデータの読み込みに失敗");
-    let (mut world, schedule) =
-        engine::setup::initialize_world_from_master_data(&master, "map_1")
-            .expect("盤面の初期化に失敗");
+    let (mut world, schedule) = engine::setup::initialize_world_from_master_data(&master, "map_1")
+        .expect("盤面の初期化に失敗");
     let entities: Vec<Entity> = world.query::<Entity>().iter(&world).collect();
     for entity in entities {
         world.despawn(entity);

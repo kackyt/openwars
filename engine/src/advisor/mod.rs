@@ -15,6 +15,7 @@ use crate::serialize::SaveError;
 use crate::session::command::GameCommand;
 use crate::setup::SetupError;
 use mirror::Mirror;
+use moves::IllegalMove;
 
 /// 盤面の版。命令を実行するたびに 1 進む。
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
@@ -36,6 +37,14 @@ pub enum AdvisorError {
     UnknownMove,
     #[error("提案できる手が見つかりません")]
     NoProposal,
+    #[error("{0}")]
+    IllegalMove(IllegalMove),
+}
+
+impl From<IllegalMove> for AdvisorError {
+    fn from(reason: IllegalMove) -> Self {
+        Self::IllegalMove(reason)
+    }
 }
 
 /// 助言を行う側。控えの盤面と盤面の版を持つ。
