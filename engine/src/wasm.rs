@@ -7,13 +7,23 @@ use crate::components::{
     ActionCompleted, Ammo, CargoCapacity, Faction, Fuel, GridPosition, Health, PlayerId, Property,
     UnitStats,
 };
+use crate::events::{
+    AttackUnitCommand, CapturePropertyCommand, LoadUnitCommand, MergeUnitCommand, MoveUnitCommand,
+    ProduceUnitCommand, SupplyUnitCommand, UnloadUnitCommand, WaitUnitCommand,
+};
 use crate::resources::master_data::MasterDataRegistry;
 use crate::resources::{Map, MatchState, Phase, Players, Terrain};
+use crate::session::command::GameCommand;
+use crate::session::{GameSession, active_player};
+
+/// 画面から受け取った部隊 ID を読む。壊れた値は None（`from_bits` と違い panic しない）。
+fn parse_unit(id: &str) -> Option<Entity> {
+    Entity::try_from_bits(id.parse().ok()?).ok()
+}
 
 #[wasm_bindgen]
 pub struct WasmEngine {
-    world: World,
-    schedule: Schedule,
+    session: GameSession,
 }
 
 #[wasm_bindgen]
@@ -28,14 +38,10 @@ impl WasmEngine {
             _ => crate::resources::GridTopology::Square,
         };
 
-        let (world, schedule) = crate::setup::initialize_world_from_master_data_with_topology(
-            &master_data,
-            map_name,
-            topology,
-        )
-        .map_err(|e| JsValue::from_str(&format!("Failed to init world: {:?}", e)))?;
+        let session = GameSession::new(&master_data, map_name, topology, None)
+            .map_err(|e| JsValue::from_str(&format!("Failed to init world: {:?}", e)))?;
 
-        Ok(WasmEngine { world, schedule })
+        Ok(WasmEngine { session })
     }
 
     /// フロントエンドから選択可能な公開バージョンはV1/V3/V4/V100/V200に限定します。
@@ -64,7 +70,8 @@ impl WasmEngine {
         };
 
         let player_exists = self
-            .world
+            .session
+            .world()
             .get_resource::<Players>()
             .is_some_and(|players| players.0.iter().any(|player| player.id.0 == player_id));
         if !player_exists {
@@ -73,10 +80,13 @@ impl WasmEngine {
             )));
         }
 
-        if !self.world.contains_resource::<PlayerAiSettings>() {
-            self.world.insert_resource(PlayerAiSettings::default());
+        if !self.session.world().contains_resource::<PlayerAiSettings>() {
+            self.session
+                .world_mut()
+                .insert_resource(PlayerAiSettings::default());
         }
-        self.world
+        self.session
+            .world_mut()
             .resource_mut::<PlayerAiSettings>()
             .set_version(PlayerId(player_id), version);
         Ok(())
@@ -85,7 +95,8 @@ impl WasmEngine {
     /// 全プレイヤーの実効AIバージョンをプレイヤーID順のJSONオブジェクトで返します。
     pub fn get_player_ai_versions(&self) -> Result<String, JsValue> {
         let players = self
-            .world
+            .session
+            .world()
             .get_resource::<Players>()
             .ok_or_else(|| JsValue::from_str("Players resource is missing"))?;
         let versions = players
@@ -94,7 +105,7 @@ impl WasmEngine {
             .map(|player| {
                 (
                     player.id.0,
-                    resolve_player_ai_version(&self.world, player.id),
+                    resolve_player_ai_version(self.session.world(), player.id),
                 )
             })
             .collect::<BTreeMap<_, _>>();
@@ -110,7 +121,7 @@ impl WasmEngine {
         let mut funds = 0;
         let mut active_player_index = 0;
 
-        if let Some(match_state) = self.world.get_resource::<MatchState>() {
+        if let Some(match_state) = self.session.world().get_resource::<MatchState>() {
             turn = match_state.current_turn_number.0;
             active_player_index = match_state.active_player_index.0;
             phase_str = match match_state.current_phase {
@@ -119,7 +130,11 @@ impl WasmEngine {
             };
         }
 
-        if let Some(players) = self.world.get_resource::<crate::resources::Players>() {
+        if let Some(players) = self
+            .session
+            .world()
+            .get_resource::<crate::resources::Players>()
+        {
             if let Some(p) = players.0.get(active_player_index) {
                 funds = p.funds;
             }
@@ -133,7 +148,7 @@ impl WasmEngine {
     }
 
     pub fn get_map(&self) -> JsValue {
-        if let Some(map) = self.world.get_resource::<Map>() {
+        if let Some(map) = self.session.world().get_resource::<Map>() {
             let width = map.width;
             let height = map.height;
 
@@ -171,7 +186,7 @@ impl WasmEngine {
 
         let mut temp_units = Vec::new();
         {
-            let mut query = self.world.query::<(
+            let mut query = self.session.world_mut().query::<(
                 Entity,
                 &GridPosition,
                 &Faction,
@@ -197,7 +212,7 @@ impl WasmEngine {
                 has_moved_opt,
                 trans_opt,
                 cargo_opt,
-            ) in query.iter(&self.world)
+            ) in query.iter(self.session.world())
             {
                 if trans_opt.is_some() {
                     continue; // 搭載されているユニットは除外
@@ -239,7 +254,8 @@ impl WasmEngine {
         } // Bevy query borrow ends here
 
         let master_data = self
-            .world
+            .session
+            .world()
             .get_resource::<crate::resources::MasterDataRegistry>();
 
         let mut units = Vec::new();
@@ -304,10 +320,11 @@ impl WasmEngine {
     pub fn get_properties(&mut self) -> JsValue {
         let mut properties = Vec::new();
         let mut query = self
-            .world
+            .session
+            .world_mut()
             .query::<(&GridPosition, &crate::components::Property)>();
 
-        for (pos, property) in query.iter(&self.world) {
+        for (pos, property) in query.iter(self.session.world()) {
             let owner_str = match property.owner_id {
                 Some(crate::components::PlayerId(1)) => "green",
                 Some(crate::components::PlayerId(2)) => "blue",
@@ -333,7 +350,8 @@ impl WasmEngine {
 
     pub fn get_terrain_defs(&self) -> JsValue {
         if let Some(master) = self
-            .world
+            .session
+            .world()
             .get_resource::<crate::resources::MasterDataRegistry>()
         {
             let mut defs = Vec::new();
@@ -351,85 +369,18 @@ impl WasmEngine {
 
     /// AIの1アクションを実行する。行動結果と、破壊されたユニットIDリストをJSONで返す。
     pub fn execute_ai_turn(&mut self) -> JsValue {
-        // PlayerIndex（0, 1）ではなく、Playersリソースから実際のPlayerId（1, 2）を取得する
-        let active_player = {
-            let idx = self
-                .world
-                .get_resource::<MatchState>()
-                .map(|ms| ms.active_player_index.0);
-            let Some(idx) = idx else {
-                return JsValue::from_str(r#"{"acted":false,"destroyed":[]}"#);
-            };
-            let pid = self
-                .world
-                .get_resource::<crate::resources::Players>()
-                .and_then(|players| players.0.get(idx).map(|p| p.id));
-            let Some(pid) = pid else {
-                return JsValue::from_str(r#"{"acted":false,"destroyed":[]}"#);
-            };
-            pid
-        };
-
-        let res = crate::ai::execute_ai_turn(&mut self.world, active_player);
-        self.schedule.run(&mut self.world);
-
-        let acted = res.is_some();
-
-        let mut destroyed = Vec::new();
-        let mut merged = Vec::new();
-
-        if let Some(events) = self
-            .world
-            .get_resource::<Events<crate::events::UnitDestroyedEvent>>()
-        {
-            let mut reader = events.get_cursor();
-            for ev in reader.read(events) {
-                destroyed.push(ev.entity);
-            }
-        }
-        if let Some(events) = self
-            .world
-            .get_resource::<Events<crate::events::UnitMergedEvent>>()
-        {
-            let mut reader = events.get_cursor();
-            for ev in reader.read(events) {
-                merged.push(ev.source_entity);
-            }
-        }
-        crate::setup::update_all_events(&mut self.world);
-
-        let mut destroyed_ids = Vec::new();
-        for entity in destroyed {
-            if !merged.contains(&entity) {
-                destroyed_ids.push(entity.to_bits().to_string());
-            }
-        }
-
-        let destroyed_json = format!(r#"["{}"]"#, destroyed_ids.join(r#"",""#));
-        let destroyed_str = if destroyed_json == r#"[""]"# {
-            "[]"
-        } else {
-            &destroyed_json
-        };
-
-        let json = format!(r#"{{"acted": {}, "destroyed": {}}}"#, acted, destroyed_str);
+        let step = self.session.step_ai();
+        let destroyed = id_array_json(&step.outcome.destroyed);
+        let json = format!(r#"{{"acted": {}, "destroyed": {}}}"#, step.acted, destroyed);
         JsValue::from_str(&json)
     }
 
     pub fn submit_end_turn_command(&mut self) -> JsValue {
-        if let Some(mut evs) = self
-            .world
-            .get_resource_mut::<Events<crate::events::NextPhaseCommand>>()
-        {
-            evs.send(crate::events::NextPhaseCommand);
-        }
-        self.schedule.run(&mut self.world);
-        crate::setup::update_all_events(&mut self.world);
-        JsValue::from_str("{}")
+        self.submit(GameCommand::NextPhase)
     }
 
     pub fn check_game_over(&self) -> JsValue {
-        if let Some(match_state) = self.world.get_resource::<MatchState>() {
+        if let Some(match_state) = self.session.world().get_resource::<MatchState>() {
             if let Some(game_over) = &match_state.game_over {
                 match game_over {
                     crate::resources::GameOverCondition::Winner(player_id) => {
@@ -445,112 +396,28 @@ impl WasmEngine {
     }
 
     pub fn get_reachable_cells(&mut self, unit_id_str: &str) -> JsValue {
-        let unit_entity_bits = unit_id_str.parse::<u64>().unwrap_or(0);
-        let target_entity = Entity::from_bits(unit_entity_bits);
-
-        let mut start_pos = None;
-        let mut mov_type = None;
-        let mut max_mov = 0;
-        let mut fuel_cur = 0;
-        let mut active_player_id = crate::components::PlayerId(1);
-        let mut u_type = crate::resources::UnitType::Infantry;
-        let mut has_moved = false;
-
-        if let Some(pos) = self.world.get::<GridPosition>(target_entity) {
-            start_pos = Some((pos.x, pos.y));
-        }
-        if let Some(stats) = self.world.get::<UnitStats>(target_entity) {
-            mov_type = Some(stats.movement_type);
-            max_mov = stats.max_movement;
-            u_type = stats.unit_type;
-        }
-        if let Some(fuel) = self.world.get::<crate::components::Fuel>(target_entity) {
-            fuel_cur = fuel.current;
-        }
-        if let Some(faction) = self.world.get::<Faction>(target_entity) {
-            active_player_id = faction.0;
-        }
-        if let Some(hm) = self.world.get::<crate::components::HasMoved>(target_entity) {
-            has_moved = hm.0;
-        }
-
-        // すでに移動済みのユニットは再移動不可（現在地のみ返却）
-        if has_moved {
-            if let Some((sx, sy)) = start_pos {
-                return JsValue::from_str(&format!(r#"[{{"x": {}, "y": {}}}]"#, sx, sy));
-            }
+        let Some(unit) = parse_unit(unit_id_str) else {
             return JsValue::from_str("[]");
-        }
-
-        let mut unit_positions = crate::collections::HashMap::default();
-        let mut q_all = self.world.query::<(
-            Entity,
-            &GridPosition,
-            &Faction,
-            &UnitStats,
-            Option<&crate::components::CargoCapacity>,
-            Option<&crate::components::Transporting>,
-        )>();
-        for (e, p, f, s, c, t) in q_all.iter(&self.world) {
-            if e == target_entity || t.is_some() {
-                continue;
-            }
-            let free_slots = c
-                .map(|c| c.max.saturating_sub(c.loaded.len() as u32))
-                .unwrap_or(0);
-            unit_positions.insert(
-                (p.x, p.y),
-                crate::systems::movement::OccupantInfo {
-                    player_id: f.0,
-                    is_transport: s.max_cargo > 0,
-                    unit_type: s.unit_type,
-                    loadable_types: s.loadable_unit_types.clone(),
-                    free_slots,
-                },
-            );
-        }
-
-        if let (Some(start), Some(m_type)) = (start_pos, mov_type) {
-            if let (Some(map), Some(master_data)) = (
-                self.world.get_resource::<Map>(),
-                self.world
-                    .get_resource::<crate::resources::master_data::MasterDataRegistry>(),
-            ) {
-                let reachable = crate::systems::movement::calculate_reachable_tiles(
-                    map,
-                    &unit_positions,
-                    start,
-                    m_type,
-                    max_mov,
-                    fuel_cur,
-                    active_player_id,
-                    u_type,
-                    master_data,
-                );
-
-                let mut coords = Vec::new();
-                for &(rx, ry) in &reachable {
-                    coords.push(format!(r#"{{"x": {}, "y": {}}}"#, rx, ry));
-                }
-                let json = format!("[{}]", coords.join(","));
-                return JsValue::from_str(&json);
-            }
-        }
-        JsValue::from_str("[]")
+        };
+        let coords: Vec<_> =
+            crate::systems::movement::reachable_tiles_for(self.session.world_mut(), unit)
+                .into_iter()
+                .map(|(x, y)| format!(r#"{{"x": {}, "y": {}}}"#, x, y))
+                .collect();
+        JsValue::from_str(&format!("[{}]", coords.join(",")))
     }
 
     /// 指定ユニットを現在のプレイヤーが操作対象として選択できるかを返します。
     pub fn is_unit_selectable(&self, unit_id_str: &str) -> bool {
-        let unit_entity_bits = unit_id_str.parse::<u64>().unwrap_or(0);
-        let unit_entity = Entity::from_bits(unit_entity_bits);
-        crate::systems::action::is_unit_selectable(&self.world, unit_entity)
+        parse_unit(unit_id_str).is_some_and(|unit| {
+            crate::systems::action::is_unit_selectable(self.session.world(), unit)
+        })
     }
 
     /// 指定ユニットが新たな移動先を選択できるかを返します。
     pub fn can_unit_move(&self, unit_id_str: &str) -> bool {
-        let unit_entity_bits = unit_id_str.parse::<u64>().unwrap_or(0);
-        let unit_entity = Entity::from_bits(unit_entity_bits);
-        crate::systems::action::can_unit_move(&self.world, unit_entity)
+        parse_unit(unit_id_str)
+            .is_some_and(|unit| crate::systems::action::can_unit_move(self.session.world(), unit))
     }
 
     pub fn get_available_actions(
@@ -559,11 +426,12 @@ impl WasmEngine {
         dest_x: i32,
         dest_y: i32,
     ) -> JsValue {
-        let unit_entity_bits = unit_id_str.parse::<u64>().unwrap_or(0);
-        let unit_entity = Entity::from_bits(unit_entity_bits);
+        let Some(unit_entity) = parse_unit(unit_id_str) else {
+            return JsValue::from_str("[]");
+        };
 
         let is_moved = crate::systems::action::is_unit_moved_at(
-            &self.world,
+            self.session.world(),
             unit_entity,
             GridPosition {
                 x: dest_x as usize,
@@ -572,7 +440,7 @@ impl WasmEngine {
         );
 
         let actions = crate::systems::action::get_available_actions_at(
-            &mut self.world,
+            self.session.world_mut(),
             unit_entity,
             crate::components::GridPosition {
                 x: dest_x as usize,
@@ -612,29 +480,19 @@ impl WasmEngine {
     }
 
     pub fn get_producible_units(&mut self, x: i32, y: i32) -> JsValue {
-        let active_player_id = if let Some(match_state) = self.world.get_resource::<MatchState>() {
-            if let Some(players) = self.world.get_resource::<Players>() {
-                players
-                    .0
-                    .get(match_state.active_player_index.0)
-                    .map(|p| p.id)
-                    .unwrap_or(crate::components::PlayerId(0))
-            } else {
-                crate::components::PlayerId(0)
-            }
-        } else {
-            crate::components::PlayerId(0)
-        };
+        let active_player_id =
+            active_player(self.session.world()).unwrap_or(crate::components::PlayerId(0));
 
         let master_data_opt = self
-            .world
+            .session
+            .world()
             .get_resource::<crate::resources::master_data::MasterDataRegistry>()
             .cloned();
 
         let mut producible = Vec::new();
         if let Some(master_data) = &master_data_opt {
             if crate::systems::production::can_produce_at_tile(
-                &mut self.world,
+                self.session.world_mut(),
                 active_player_id,
                 x as usize,
                 y as usize,
@@ -643,8 +501,11 @@ impl WasmEngine {
             .is_ok()
             {
                 let mut target_prop = None;
-                let mut q_prop = self.world.query::<(&GridPosition, &Property)>();
-                for (pos, prop) in q_prop.iter(&self.world) {
+                let mut q_prop = self
+                    .session
+                    .world_mut()
+                    .query::<(&GridPosition, &Property)>();
+                for (pos, prop) in q_prop.iter(self.session.world()) {
                     if pos.x == x as usize && pos.y == y as usize {
                         target_prop = Some(prop.clone());
                         break;
@@ -681,11 +542,12 @@ impl WasmEngine {
         dest_x: i32,
         dest_y: i32,
     ) -> JsValue {
-        let unit_entity_bits = unit_id_str.parse::<u64>().unwrap_or(0);
-        let unit_entity = Entity::from_bits(unit_entity_bits);
+        let Some(unit_entity) = parse_unit(unit_id_str) else {
+            return JsValue::from_str("[]");
+        };
 
         let is_moved = crate::systems::action::is_unit_moved_at(
-            &self.world,
+            self.session.world(),
             unit_entity,
             GridPosition {
                 x: dest_x as usize,
@@ -698,7 +560,7 @@ impl WasmEngine {
             y: dest_y as usize,
         };
         let targets = crate::systems::combat::get_attackable_targets_at(
-            &mut self.world,
+            self.session.world_mut(),
             unit_entity,
             dest_pos,
             !is_moved,
@@ -706,7 +568,7 @@ impl WasmEngine {
 
         let mut target_list = Vec::new();
         for target_entity in targets {
-            if let Some(pos) = self.world.get::<GridPosition>(target_entity) {
+            if let Some(pos) = self.session.world().get::<GridPosition>(target_entity) {
                 target_list.push(format!(
                     r#"{{"id": "{}", "x": {}, "y": {}}}"#,
                     target_entity.to_bits(),
@@ -727,14 +589,15 @@ impl WasmEngine {
         dest_x: i32,
         dest_y: i32,
     ) -> JsValue {
-        let unit_entity_bits = unit_id_str.parse::<u64>().unwrap_or(0);
-        let unit_entity = Entity::from_bits(unit_entity_bits);
+        let Some(unit_entity) = parse_unit(unit_id_str) else {
+            return JsValue::from_str("[]");
+        };
         let destination = GridPosition {
             x: dest_x as usize,
             y: dest_y as usize,
         };
         let targets = crate::systems::supply::get_suppliable_targets_at(
-            &mut self.world,
+            self.session.world_mut(),
             unit_entity,
             destination,
         );
@@ -742,118 +605,73 @@ impl WasmEngine {
         let target_list: Vec<_> = targets
             .into_iter()
             .filter_map(|target| {
-                self.world.get::<GridPosition>(target).map(|position| {
-                    format!(
-                        r#"{{"id": "{}", "x": {}, "y": {}}}"#,
-                        target.to_bits(),
-                        position.x,
-                        position.y
-                    )
-                })
+                self.session
+                    .world()
+                    .get::<GridPosition>(target)
+                    .map(|position| {
+                        format!(
+                            r#"{{"id": "{}", "x": {}, "y": {}}}"#,
+                            target.to_bits(),
+                            position.x,
+                            position.y
+                        )
+                    })
             })
             .collect();
         JsValue::from_str(&format!("[{}]", target_list.join(",")))
     }
 
     pub fn submit_move_command(&mut self, unit_id_str: &str, x: i32, y: i32) -> JsValue {
-        let unit_entity_bits = unit_id_str.parse::<u64>().unwrap_or(0);
-        let unit_entity = Entity::from_bits(unit_entity_bits);
-
-        if let Some(mut evs) = self
-            .world
-            .get_resource_mut::<Events<crate::events::MoveUnitCommand>>()
-        {
-            evs.send(crate::events::MoveUnitCommand {
-                unit_entity,
-                target_x: x as usize,
-                target_y: y as usize,
-            });
-        }
-        self.schedule.run(&mut self.world);
-        crate::setup::update_all_events(&mut self.world);
-        JsValue::from_str("{}")
+        let Some(unit_entity) = parse_unit(unit_id_str) else {
+            return JsValue::from_str("{}");
+        };
+        self.submit(GameCommand::Move(MoveUnitCommand {
+            unit_entity,
+            target_x: x as usize,
+            target_y: y as usize,
+        }))
     }
 
     pub fn submit_wait_command(&mut self, unit_id_str: &str) -> JsValue {
-        let unit_entity_bits = unit_id_str.parse::<u64>().unwrap_or(0);
-        let unit_entity = Entity::from_bits(unit_entity_bits);
-
-        if let Some(mut evs) = self
-            .world
-            .get_resource_mut::<Events<crate::events::WaitUnitCommand>>()
-        {
-            evs.send(crate::events::WaitUnitCommand { unit_entity });
-        }
-        self.schedule.run(&mut self.world);
-        crate::setup::update_all_events(&mut self.world);
-        JsValue::from_str("{}")
+        let Some(unit_entity) = parse_unit(unit_id_str) else {
+            return JsValue::from_str("{}");
+        };
+        self.submit(GameCommand::Wait(WaitUnitCommand { unit_entity }))
     }
 
     pub fn submit_attack_command(&mut self, unit_id_str: &str, target_id_str: &str) -> JsValue {
-        let unit_entity_bits = unit_id_str.parse::<u64>().unwrap_or(0);
-        let unit_entity = Entity::from_bits(unit_entity_bits);
-        let target_entity_bits = target_id_str.parse::<u64>().unwrap_or(0);
-        let target_entity = Entity::from_bits(target_entity_bits);
-
-        if let Some(mut evs) = self
-            .world
-            .get_resource_mut::<Events<crate::events::AttackUnitCommand>>()
-        {
-            evs.send(crate::events::AttackUnitCommand {
-                attacker_entity: unit_entity,
-                defender_entity: target_entity,
-            });
-        }
-        self.schedule.run(&mut self.world);
-
-        let mut destroyed = Vec::new();
-        if let Some(events) = self
-            .world
-            .get_resource::<Events<crate::events::UnitDestroyedEvent>>()
-        {
-            let mut reader = events.get_cursor();
-            for ev in reader.read(events) {
-                destroyed.push(ev.entity.to_bits().to_string());
-            }
-        }
-        crate::setup::update_all_events(&mut self.world);
-
-        let json = format!(r#"["{}"]"#, destroyed.join(r#"",""#));
-        JsValue::from_str(&if json == r#"[""]"# { "[]" } else { &json })
+        let (Some(attacker_entity), Some(defender_entity)) =
+            (parse_unit(unit_id_str), parse_unit(target_id_str))
+        else {
+            return JsValue::from_str("[]");
+        };
+        let outcome = self
+            .session
+            .submit(&[GameCommand::Attack(AttackUnitCommand {
+                attacker_entity,
+                defender_entity,
+            })]);
+        JsValue::from_str(&id_array_json(&outcome.destroyed))
     }
 
     /// 補給輸送車から指定ユニットへの補給コマンドを送信します。
     pub fn submit_supply_command(&mut self, supplier_id_str: &str, target_id_str: &str) -> JsValue {
-        let supplier_entity = Entity::from_bits(supplier_id_str.parse::<u64>().unwrap_or(0));
-        let target_entity = Entity::from_bits(target_id_str.parse::<u64>().unwrap_or(0));
-
-        if let Some(mut events) = self
-            .world
-            .get_resource_mut::<Events<crate::events::SupplyUnitCommand>>()
-        {
-            events.send(crate::events::SupplyUnitCommand {
-                supplier_entity,
-                target_entity,
-            });
-        }
-        self.schedule.run(&mut self.world);
-        crate::setup::update_all_events(&mut self.world);
-        JsValue::from_str("{}")
+        let (Some(supplier_entity), Some(target_entity)) =
+            (parse_unit(supplier_id_str), parse_unit(target_id_str))
+        else {
+            return JsValue::from_str("{}");
+        };
+        self.submit(GameCommand::Supply(SupplyUnitCommand {
+            supplier_entity,
+            target_entity,
+        }))
     }
 
     pub fn submit_capture_command(&mut self, unit_id_str: &str) -> JsValue {
-        let unit_entity_bits = unit_id_str.parse::<u64>().unwrap_or(0);
-        let unit_entity = Entity::from_bits(unit_entity_bits);
-
-        if let Some(mut evs) = self
-            .world
-            .get_resource_mut::<Events<crate::events::CapturePropertyCommand>>()
-        {
-            evs.send(crate::events::CapturePropertyCommand { unit_entity });
-        }
-        self.schedule.run(&mut self.world);
-        crate::setup::update_all_events(&mut self.world);
-        JsValue::from_str("{}")
+        let Some(unit_entity) = parse_unit(unit_id_str) else {
+            return JsValue::from_str("{}");
+        };
+        self.submit(GameCommand::Capture(CapturePropertyCommand { unit_entity }))
     }
 
     /// 自軍拠点の修復コマンドを送信します。
@@ -861,119 +679,56 @@ impl WasmEngine {
     /// # Arguments
     /// * `unit_id_str` - 修復を実行するユニットのエンティティIDの文字列表現
     pub fn submit_repair_command(&mut self, unit_id_str: &str) -> JsValue {
-        let unit_entity_bits = match unit_id_str.parse::<u64>() {
-            Ok(bits) => bits,
-            Err(_) => return JsValue::from_str(r#"{"error": "invalid unit id"}"#),
+        let Some(unit_entity) = parse_unit(unit_id_str) else {
+            return JsValue::from_str(r#"{"error": "invalid unit id"}"#);
         };
-        let unit_entity = Entity::from_bits(unit_entity_bits);
-
-        if let Some(mut evs) = self
-            .world
-            .get_resource_mut::<Events<crate::events::CapturePropertyCommand>>()
-        {
-            evs.send(crate::events::CapturePropertyCommand { unit_entity });
-        }
-        self.schedule.run(&mut self.world);
-        crate::setup::update_all_events(&mut self.world);
-        JsValue::from_str("{}")
+        self.submit(GameCommand::Capture(CapturePropertyCommand { unit_entity }))
     }
 
     pub fn submit_load_command(&mut self, unit_id_str: &str, target_id_str: &str) -> JsValue {
-        let unit_entity_bits = unit_id_str.parse::<u64>().unwrap_or(0);
-        let unit_entity = Entity::from_bits(unit_entity_bits);
-        let target_entity_bits = target_id_str.parse::<u64>().unwrap_or(0);
-        let transport_entity = Entity::from_bits(target_entity_bits);
-
-        if let Some(mut evs) = self
-            .world
-            .get_resource_mut::<Events<crate::events::LoadUnitCommand>>()
-        {
-            evs.send(crate::events::LoadUnitCommand {
-                transport_entity,
-                unit_entity,
-            });
-        }
-        self.schedule.run(&mut self.world);
-        crate::setup::update_all_events(&mut self.world);
-        JsValue::from_str("{}")
+        let (Some(unit_entity), Some(transport_entity)) =
+            (parse_unit(unit_id_str), parse_unit(target_id_str))
+        else {
+            return JsValue::from_str("{}");
+        };
+        self.submit(GameCommand::Load(LoadUnitCommand {
+            transport_entity,
+            unit_entity,
+        }))
     }
 
     pub fn submit_produce_command(&mut self, unit_type_str: &str, x: i32, y: i32) -> JsValue {
         let unit_type = crate::resources::UnitType::from_english_str(unit_type_str)
             .unwrap_or(crate::resources::UnitType::Infantry);
-
-        let active_player_id = if let Some(match_state) = self.world.get_resource::<MatchState>() {
-            if let Some(players) = self.world.get_resource::<Players>() {
-                players
-                    .0
-                    .get(match_state.active_player_index.0)
-                    .map(|p| p.id)
-                    .unwrap_or(crate::components::PlayerId(0))
-            } else {
-                crate::components::PlayerId(0)
-            }
-        } else {
-            crate::components::PlayerId(0)
-        };
-
-        if let Some(mut evs) = self
-            .world
-            .get_resource_mut::<Events<crate::events::ProduceUnitCommand>>()
-        {
-            evs.send(crate::events::ProduceUnitCommand {
-                player_id: active_player_id,
-                unit_type,
-                target_x: x as usize,
-                target_y: y as usize,
-            });
-        }
-        self.schedule.run(&mut self.world);
-        crate::setup::update_all_events(&mut self.world);
-        JsValue::from_str("{}")
-    }
-
-    pub fn end_turn(&mut self) -> JsValue {
-        if let Some(mut evs) = self
-            .world
-            .get_resource_mut::<Events<crate::events::NextPhaseCommand>>()
-        {
-            evs.send(crate::events::NextPhaseCommand);
-        }
-        self.schedule.run(&mut self.world);
-        crate::setup::update_all_events(&mut self.world);
-
-        // PhaseがEndTurnになった場合は、次のターンの処理へ遷移させる
-        let mut needs_advance = false;
-        if let Some(match_state) = self.world.get_resource::<MatchState>() {
-            if match_state.current_phase == Phase::EndTurn {
-                needs_advance = true;
-            }
-        }
-        if needs_advance {
-            crate::systems::turn_management::advance_next_phase(&mut self.world);
-        }
-
-        JsValue::from_str("{}")
+        let player_id =
+            active_player(self.session.world()).unwrap_or(crate::components::PlayerId(0));
+        self.submit(GameCommand::Produce(ProduceUnitCommand {
+            player_id,
+            unit_type,
+            target_x: x as usize,
+            target_y: y as usize,
+        }))
     }
 
     /// 指定された輸送ユニットに積載されているユニットの一覧を返します。
     /// 降車メニューの選択肢を表示するために使用します。
     pub fn get_loaded_units(&mut self, transport_id_str: &str) -> JsValue {
-        let transport_bits = transport_id_str.parse::<u64>().unwrap_or(0);
-        let transport_entity = Entity::from_bits(transport_bits);
+        let Some(transport_entity) = parse_unit(transport_id_str) else {
+            return JsValue::from_str("[]");
+        };
 
         // まず積載ユニットのエンティティIDリストを取得する（借用の分離）
         let passengers: Vec<Entity> = {
-            let mut q = self.world.query::<&CargoCapacity>();
-            q.get(&self.world, transport_entity)
+            let mut q = self.session.world_mut().query::<&CargoCapacity>();
+            q.get(self.session.world(), transport_entity)
                 .map(|c| c.loaded.clone())
                 .unwrap_or_default()
         };
 
         let mut result = Vec::new();
         for passenger in passengers {
-            let mut q_stats = self.world.query::<&UnitStats>();
-            if let Ok(stats) = q_stats.get(&self.world, passenger) {
+            let mut q_stats = self.session.world_mut().query::<&UnitStats>();
+            if let Ok(stats) = q_stats.get(self.session.world(), passenger) {
                 let unit_type_str = format!("{:?}", stats.unit_type).to_lowercase();
                 result.push(format!(
                     r#"{{"id": "{}", "type": "{}"}}"#,
@@ -989,13 +744,14 @@ impl WasmEngine {
 
     /// 指定された輸送ユニットから指定された積載ユニットを降車させることが可能なマス一覧を返します。
     pub fn get_droppable_tiles(&mut self, transport_id_str: &str, cargo_id_str: &str) -> JsValue {
-        let transport_bits = transport_id_str.parse::<u64>().unwrap_or(0);
-        let transport_entity = Entity::from_bits(transport_bits);
-        let cargo_bits = cargo_id_str.parse::<u64>().unwrap_or(0);
-        let cargo_entity = Entity::from_bits(cargo_bits);
+        let (Some(transport_entity), Some(cargo_entity)) =
+            (parse_unit(transport_id_str), parse_unit(cargo_id_str))
+        else {
+            return JsValue::from_str("[]");
+        };
 
         let tiles = crate::systems::transport::get_droppable_tiles(
-            &mut self.world,
+            self.session.world_mut(),
             transport_entity,
             cargo_entity,
         );
@@ -1016,52 +772,36 @@ impl WasmEngine {
         target_x: i32,
         target_y: i32,
     ) -> JsValue {
-        let transport_bits = transport_id_str.parse::<u64>().unwrap_or(0);
-        let transport_entity = Entity::from_bits(transport_bits);
-        let cargo_bits = cargo_id_str.parse::<u64>().unwrap_or(0);
-        let cargo_entity = Entity::from_bits(cargo_bits);
-
-        if let Some(mut evs) = self
-            .world
-            .get_resource_mut::<Events<crate::events::UnloadUnitCommand>>()
-        {
-            evs.send(crate::events::UnloadUnitCommand {
-                transport_entity,
-                cargo_entity,
-                target_x: target_x as usize,
-                target_y: target_y as usize,
-            });
-        }
-        self.schedule.run(&mut self.world);
-        crate::setup::update_all_events(&mut self.world);
-        JsValue::from_str("{}")
+        let (Some(transport_entity), Some(cargo_entity)) =
+            (parse_unit(transport_id_str), parse_unit(cargo_id_str))
+        else {
+            return JsValue::from_str("{}");
+        };
+        self.submit(GameCommand::Unload(UnloadUnitCommand {
+            transport_entity,
+            cargo_entity,
+            target_x: target_x as usize,
+            target_y: target_y as usize,
+        }))
     }
 
     /// ユニット同士を合流させるコマンドを送信します。
     /// source ユニットが target ユニットに吸収される形で合流します。
     pub fn submit_merge_command(&mut self, unit_id_str: &str, target_id_str: &str) -> JsValue {
-        let unit_bits = unit_id_str.parse::<u64>().unwrap_or(0);
-        let unit_entity = Entity::from_bits(unit_bits);
-        let target_bits = target_id_str.parse::<u64>().unwrap_or(0);
-        let target_entity = Entity::from_bits(target_bits);
-
-        if let Some(mut evs) = self
-            .world
-            .get_resource_mut::<Events<crate::events::MergeUnitCommand>>()
-        {
-            evs.send(crate::events::MergeUnitCommand {
-                source_entity: unit_entity,
-                target_entity,
-            });
-        }
-        self.schedule.run(&mut self.world);
-        crate::setup::update_all_events(&mut self.world);
-        JsValue::from_str("{}")
+        let (Some(source_entity), Some(target_entity)) =
+            (parse_unit(unit_id_str), parse_unit(target_id_str))
+        else {
+            return JsValue::from_str("{}");
+        };
+        self.submit(GameCommand::Merge(MergeUnitCommand {
+            source_entity,
+            target_entity,
+        }))
     }
 
     /// セーブデータを文字列としてエクスポートします。
     pub fn export_save_data(&mut self, map_name: &str) -> Result<String, JsValue> {
-        crate::serialize::export_save_data(&mut self.world, map_name)
+        crate::serialize::export_save_data(self.session.world_mut(), map_name)
             .map_err(|e| JsValue::from_str(&format!("セーブデータの書き出しに失敗しました: {}", e)))
     }
 
@@ -1070,12 +810,26 @@ impl WasmEngine {
         let master_data = MasterDataRegistry::load().map_err(|e| {
             JsValue::from_str(&format!("マスターデータの読み込みに失敗しました: {:?}", e))
         })?;
-        let (world, schedule) = crate::serialize::import_save_data(save_str, &master_data)
-            .map_err(|e| {
-                JsValue::from_str(&format!("セーブデータの読み込みに失敗しました: {}", e))
-            })?;
-        self.world = world;
-        self.schedule = schedule;
+        self.session = GameSession::from_save(save_str, &master_data).map_err(|e| {
+            JsValue::from_str(&format!("セーブデータの読み込みに失敗しました: {}", e))
+        })?;
         Ok(())
     }
+}
+
+impl WasmEngine {
+    /// 命令を 1 つ実行し、画面向けの空の結果を返す。
+    fn submit(&mut self, command: GameCommand) -> JsValue {
+        self.session.submit(&[command]);
+        JsValue::from_str("{}")
+    }
+}
+
+/// 部隊 ID の文字列配列を JSON にする。
+fn id_array_json(units: &[Entity]) -> String {
+    let ids: Vec<_> = units
+        .iter()
+        .map(|unit| format!(r#""{}""#, unit.to_bits()))
+        .collect();
+    format!("[{}]", ids.join(","))
 }
