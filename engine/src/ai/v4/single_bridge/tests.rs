@@ -281,6 +281,85 @@ fn excludes_other_small_maps_and_large_map_47() {
 }
 
 #[test]
+fn tiny_near_side_allows_one_mobile_purchase_without_removing_congestion_limit() {
+    let (world, master) = load_map5_world(GridTopology::Hex);
+    let mut front = SingleBridgeFront::observe_world(&world, P1).unwrap();
+    let cap = GridPosition { x: 0, y: 5 };
+    let second = GridPosition { x: 0, y: 4 };
+    front.near_side = [cap, second].into_iter().collect();
+    front.flank_batteries.clear();
+    let facs = vec![(cap, Terrain::Capital), (second, Terrain::Factory)];
+    let avail = standard_avail(&master);
+    let avail_refs: Vec<_> = avail.iter().map(|(ut, stats)| (*ut, stats)).collect();
+    let scan = build_scan_from_world(
+        &world,
+        cap,
+        1,
+        20_000,
+        5_000,
+        facs.clone(),
+        vec![second],
+        vec![],
+        vec![],
+    );
+    let purchases = front.decide_purchases(&scan, &p1_full_extras(), &facs, &avail_refs, 20_000);
+    assert_eq!(purchases.len(), 1);
+    assert_eq!(purchases[0].unit_type, UnitType::Infantry);
+
+    let occupied_scan = build_scan_from_world(
+        &world,
+        cap,
+        1,
+        20_000,
+        5_000,
+        vec![(second, Terrain::Factory)],
+        vec![second],
+        vec![(UnitType::Infantry, cap)],
+        vec![],
+    );
+    assert!(
+        front
+            .decide_purchases(
+                &occupied_scan,
+                &p1_full_extras(),
+                &[(second, Terrain::Factory)],
+                &avail_refs,
+                20_000
+            )
+            .is_empty()
+    );
+}
+
+#[test]
+fn tiny_near_side_allows_emergency_mobile_gun() {
+    let (world, master) = load_map5_world(GridTopology::Hex);
+    let mut front = SingleBridgeFront::observe_world(&world, P1).unwrap();
+    let cap = GridPosition { x: 0, y: 5 };
+    front.near_side = [cap].into_iter().collect();
+    front.flank_batteries.clear();
+    let facs = vec![(cap, Terrain::Capital)];
+    let avail = [(
+        UnitType::LightSpGun,
+        unit_stats(&master, UnitType::LightSpGun),
+    )];
+    let avail_refs: Vec<_> = avail.iter().map(|(ut, stats)| (*ut, stats)).collect();
+    let scan = build_scan_from_world(
+        &world,
+        cap,
+        6,
+        20_000,
+        5_000,
+        facs.clone(),
+        vec![],
+        vec![],
+        vec![(UnitType::Tank, front.near_entry())],
+    );
+    let purchases = front.decide_purchases(&scan, &p1_full_extras(), &facs, &avail_refs, 20_000);
+    assert_eq!(purchases.len(), 1);
+    assert_eq!(purchases[0].unit_type, UnitType::LightSpGun);
+}
+
+#[test]
 fn production_timeline_builds_batteries_then_hsg_then_md_tank() {
     let (world, master) = load_map5_world(GridTopology::Hex);
     let front = SingleBridgeFront::observe_world(&world, P1).unwrap();

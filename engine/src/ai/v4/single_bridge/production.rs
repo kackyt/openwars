@@ -84,6 +84,11 @@ fn is_mobile_ground(stats: &UnitStats) -> bool {
         && !matches!(stats.movement_type, MovementType::Air | MovementType::Ship)
 }
 
+/// 極小の自陣でも最初の機動部隊を生産し、その後は渋滞を防ぐ。
+fn mobile_capacity_reached(near_mobile: usize, near_cap: usize) -> bool {
+    near_mobile > 0 && near_mobile >= near_cap
+}
+
 /// ユニットが地上・非海空の不動ユニットかを判定する。
 fn is_immobile_ground(stats: &UnitStats) -> bool {
     stats.max_movement <= IMMOBILE_MAX_MOVEMENT
@@ -350,7 +355,7 @@ impl SingleBridgeFront {
                               purchases: &mut Vec<BridgePurchase>,
                               near_mobile: &mut usize|
          -> bool {
-            if *near_mobile >= near_cap || *rem_funds < stats.cost {
+            if mobile_capacity_reached(*near_mobile, near_cap) || *rem_funds < stats.cost {
                 return false;
             }
             let Some(fac) = pick_mobile_facility(used_facs, stats, is_indirect) else {
@@ -464,7 +469,7 @@ impl SingleBridgeFront {
             && let Some(light_stats) = anti_armor_light
         {
             if rem_funds >= light_stats.cost
-                && near_mobile < near_cap
+                && !mobile_capacity_reached(near_mobile, near_cap)
                 && let Some(fac) =
                     pick_light_gun_facility(self, scan, free_facilities, &used_facs, light_stats)
             {
