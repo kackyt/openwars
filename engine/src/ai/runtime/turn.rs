@@ -32,6 +32,7 @@ use crate::ai::tactics::small_map::squad_executor::decide_squad_action_v4_ranked
 use crate::ai::tactics::v2::decide_action as decide_ai_action_v2;
 use crate::ai::tactics::v2::decide_action_ranked as decide_ai_action_v2_ranked;
 use crate::ai::v4::air_return::keep_return::{self, Review};
+use crate::ai::v4::artillery_duel::DuelDecision;
 use crate::ai::v4::ground_refuel::execution::CommandSource;
 use crate::ai::v4::maritime::NavalDecision;
 use crate::ai::v4::maritime::foot_pass_roles::Purchase;
@@ -127,6 +128,17 @@ pub(crate) fn execute_turn_step(world: &mut World, player_id: PlayerId) -> Optio
         crate::ai::dead_end_passage::trace_turn_start(world, player_id, step.turn);
     }
     prepare_squads(world, &step);
+    // 対岸へ渡る手段が無く撃ち合いだけで決着する盤面では、間接部隊の射撃と位置取りを専用の判断で
+    // 決める（V4）。進軍や退避を前提にした後の段には、間接部隊を渡さない。
+    if step.is_v4 {
+        match crate::ai::v4::artillery_duel::decide_action(world, player_id, &step.acted) {
+            DuelDecision::Act(entity, command) => {
+                super::action_log::note_layer(entity, "artillery_duel");
+                return Some(issue_unit_command(world, entity, command));
+            }
+            DuelDecision::Hold(guns) => step.acted.extend(guns),
+        }
+    }
     crate::ai::wait_probe::stage(world, "early_production_relief");
     // 未完成の島嶼輸送パッケージが生産施設上でFormingすると、不足している次の
     // 輸送役を自分で生産不能にする。任務所属は維持したまま隣接待機地へ一歩だけ退避する。
@@ -834,13 +846,20 @@ fn issue_production_or_end_turn(world: &mut World, step: &TurnStep) -> Option<St
         |command_text: &str| last_error.is_some() && last_event.as_deref() == Some(command_text);
 
     // 歩兵と装甲車だけが渡れる隘路の盤面では、通常の生産の代わりに、役割の不足で買う。
-    if step.is_v4
-        && let Some(purchase) = crate::ai::v4::maritime::foot_pass_roles::next_purchase(
+    // 撃ち合いだけで決着する盤面でも、占領役をそろえた後は砲台へ資金を集める。
+    let special_purchase = if step.is_v4 {
+        crate::ai::v4::maritime::foot_pass_roles::next_purchase(
             world,
             step.player_id,
             &produced_sites,
         )
-    {
+        .or_else(|| {
+            crate::ai::v4::artillery_duel::next_purchase(world, step.player_id, &produced_sites)
+        })
+    } else {
+        None
+    };
+    if let Some(purchase) = special_purchase {
         if let Purchase::Buy(command) = purchase
             && !failed_last_time(&format!("{:?}", command))
         {
