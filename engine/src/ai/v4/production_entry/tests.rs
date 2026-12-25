@@ -230,3 +230,49 @@ fn empty_capture_reservation_withholds_nothing() {
     let selected = select_unified_capture_purchases(vec![planned_combat(0)], 5_000);
     assert!(selected.is_empty());
 }
+
+/// キャンペーン生産不要（noop）を記録すると、汎用生産をブロックせず同一手番の再走査を防ぐ。
+#[test]
+fn campaign_production_noop_allows_generic_without_replanning() {
+    let mut state = ProductionTurnState::default();
+    state.mark_campaign_production_noop(PLAYER, TURN);
+    assert!(state.campaign_production_planned(PLAYER));
+    assert!(!state.campaign_production_blocks_generic(PLAYER));
+    assert!(state.campaign_production_generic_budget(PLAYER).is_none());
+
+    let mut world = world_with_funds(5_000);
+    world.insert_resource(state);
+
+    let control =
+        decide_campaign_production_v4(&mut world, PLAYER, ProductionPolicy::for_current_path());
+
+    assert!(matches!(control, CampaignProductionControl::Continue));
+}
+
+/// 同一手番内で複数回呼ばれた `record_elapsed_us` は合算され、手番が変わると新しいトレースで開始する。
+#[test]
+fn production_trace_elapsed_us_accumulates_across_same_turn_calls() {
+    let mut diagnostics = ProductionTraceDiagnostics::default();
+    diagnostics.record(TURN, ProductionPlanTrace::new(PLAYER, 1_000, 100));
+    diagnostics.record_elapsed_us(PLAYER, TURN, 120);
+    diagnostics.record_elapsed_us(PLAYER, TURN, 80);
+
+    assert_eq!(
+        diagnostics
+            .by_player
+            .get(&PLAYER)
+            .unwrap()
+            .decision_elapsed_us,
+        200
+    );
+
+    diagnostics.record_elapsed_us(PLAYER, TURN + 1, 50);
+    assert_eq!(
+        diagnostics
+            .by_player
+            .get(&PLAYER)
+            .unwrap()
+            .decision_elapsed_us,
+        50
+    );
+}

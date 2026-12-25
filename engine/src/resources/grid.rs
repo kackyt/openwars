@@ -10,6 +10,31 @@ pub enum GridTopology {
     Hex,
 }
 
+/// マップ境界内の隣接セルをヒープ確保なしで保持する固定長バッファ。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AdjacentTiles {
+    buf: [(usize, usize); 6],
+    len: usize,
+}
+
+impl AdjacentTiles {
+    /// 格納済みの隣接セル座標スライスを返す（順序は `GridGeometry::neighbors` と同一）。
+    #[inline]
+    pub fn as_slice(&self) -> &[(usize, usize)] {
+        &self.buf[..self.len]
+    }
+}
+
+impl IntoIterator for AdjacentTiles {
+    type Item = (usize, usize);
+    type IntoIter = std::iter::Take<std::array::IntoIter<(usize, usize), 6>>;
+
+    #[inline]
+    fn into_iter(self) -> Self::IntoIter {
+        self.buf.into_iter().take(self.len)
+    }
+}
+
 impl GridTopology {
     /// このトポロジーに対応するジオメトリ実装を返す
     pub fn geometry(&self) -> &'static dyn GridGeometry {
@@ -20,11 +45,65 @@ impl GridTopology {
     }
 
     /// 2点間のグリッド距離（最短ステップ数）を返す
+    #[inline]
     pub fn distance(&self, a: (usize, usize), b: (usize, usize)) -> u32 {
         match self {
             GridTopology::Square => SquareGrid.distance(a, b),
             GridTopology::Hex => HexGrid.distance(a, b),
         }
+    }
+
+    /// マップ境界内の隣接セルをヒープ確保なしで返す（順序は `neighbors` と同一）。
+    #[inline]
+    pub fn neighbors_array(
+        &self,
+        x: usize,
+        y: usize,
+        width: usize,
+        height: usize,
+    ) -> AdjacentTiles {
+        let mut buf = [(0usize, 0usize); 6];
+        let mut len = 0usize;
+        match self {
+            GridTopology::Square => {
+                if x > 0 {
+                    buf[len] = (x - 1, y);
+                    len += 1;
+                }
+                if x + 1 < width {
+                    buf[len] = (x + 1, y);
+                    len += 1;
+                }
+                if y > 0 {
+                    buf[len] = (x, y - 1);
+                    len += 1;
+                }
+                if y + 1 < height {
+                    buf[len] = (x, y + 1);
+                    len += 1;
+                }
+            }
+            GridTopology::Hex => {
+                const EVEN_ROW: [(isize, isize); 6] =
+                    [(1, 0), (-1, 0), (0, -1), (-1, -1), (0, 1), (-1, 1)];
+                const ODD_ROW: [(isize, isize); 6] =
+                    [(1, 0), (-1, 0), (1, -1), (0, -1), (1, 1), (0, 1)];
+                let offsets = if y.is_multiple_of(2) {
+                    &EVEN_ROW
+                } else {
+                    &ODD_ROW
+                };
+                for &(dx, dy) in offsets {
+                    let nx = x as isize + dx;
+                    let ny = y as isize + dy;
+                    if nx >= 0 && ny >= 0 && (nx as usize) < width && (ny as usize) < height {
+                        buf[len] = (nx as usize, ny as usize);
+                        len += 1;
+                    }
+                }
+            }
+        }
+        AdjacentTiles { buf, len }
     }
 
     /// マップ境界内の隣接セルを列挙する
@@ -35,10 +114,9 @@ impl GridTopology {
         width: usize,
         height: usize,
     ) -> Vec<(usize, usize)> {
-        match self {
-            GridTopology::Square => SquareGrid.neighbors(x, y, width, height),
-            GridTopology::Hex => HexGrid.neighbors(x, y, width, height),
-        }
+        self.neighbors_array(x, y, width, height)
+            .as_slice()
+            .to_vec()
     }
 }
 

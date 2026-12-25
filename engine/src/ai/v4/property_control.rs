@@ -155,97 +155,6 @@ pub(crate) fn capture_arrival_turns(
     .map(|distance| distance.turns)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::resources::GridTopology;
-    use crate::resources::Terrain;
-
-    #[test]
-    fn produced_unit_moves_and_acts_on_the_next_phase_without_double_counting() {
-        let _code_path = crate::ai::code_path::enter(crate::ai::code_path::CodePath::Extended);
-        assert_eq!(produced_action_offset(0, 0), 1);
-        assert_eq!(produced_action_offset(0, 1), 1);
-        assert_eq!(produced_action_offset(0, 2), 2);
-        assert_eq!(produced_action_offset(3, 1), 4);
-    }
-
-    /// 到着ターンは格子距離ではなく実地形・実移動力から算出される。
-    /// 一様な平地では、格子距離 ÷ 移動力の切り上げと一致することを配線テストで確認する。
-    #[test]
-    fn capture_arrival_turns_wire_through_exact_pathfinder() {
-        let _code_path = crate::ai::code_path::enter(crate::ai::code_path::CodePath::Extended);
-        let registry = MasterDataRegistry::load().unwrap();
-        let map = Map {
-            width: 9,
-            height: 3,
-            tiles: vec![Terrain::Plains; 9 * 3],
-            topology: GridTopology::Square,
-        };
-        let mut cache = ActionTurnDistanceCache::default();
-
-        let turns = capture_arrival_turns(
-            &map,
-            &registry,
-            (0, 1),
-            (8, 1),
-            MovementType::Infantry,
-            3,
-            99,
-            PlayerId(1),
-            &mut cache,
-        )
-        .expect("平地の歩兵は目標へ到達できる");
-
-        assert_eq!(turns, map.distance(0, 1, 8, 1).div_ceil(3));
-    }
-
-    /// 完了オフセットは到着＋(占領回数-1)。
-    #[test]
-    fn completion_offset_accounts_for_capture_actions() {
-        let _code_path = crate::ai::code_path::enter(crate::ai::code_path::CodePath::Extended);
-        // 都市(200)・占領力 100 → 2 回。到着 2 → 完了オフセット 3。
-        assert_eq!(completion_offset(2, 200, 100), 3);
-        // 首都(400)・占領力 100 → 4 回。到着 0 → 完了オフセット 3。
-        assert_eq!(completion_offset(0, 400, 100), 3);
-    }
-
-    /// 占領候補は既存より早い場合だけ適合し、早いほど高得点。
-    #[test]
-    fn capture_speed_fitness_requires_improvement_over_committed() {
-        let _code_path = crate::ai::code_path::enter(crate::ai::code_path::CodePath::Extended);
-        // 未割り当て → どの候補も適合する。
-        assert!(capture_speed_fitness(3, None).is_some());
-
-        // 既存が到着 4 → 到着 3 は改善（1 手早い）。
-        assert_eq!(capture_speed_fitness(3, Some(4)), Some(1.0));
-        // 既存と同じ・遅い → 適合しない（買い増さない）。
-        assert_eq!(capture_speed_fitness(4, Some(4)), None);
-        assert_eq!(capture_speed_fitness(5, Some(4)), None);
-    }
-
-    /// 占領力は満タン 100、ダメージで 10 刻みに下がる。
-    #[test]
-    fn capture_power_derives_from_display_hp() {
-        let _code_path = crate::ai::code_path::enter(crate::ai::code_path::CodePath::Extended);
-        assert_eq!(capture_power_from_hp(100), 100);
-        assert_eq!(capture_power_from_hp(54), 60);
-        assert_eq!(capture_power_from_hp(0), 0);
-    }
-
-    /// 完了フェーズの先後判定: 同着は先手が勝つ。
-    #[test]
-    fn completion_race_tie_goes_to_first_mover() {
-        let _code_path = crate::ai::code_path::enter(crate::ai::code_path::CodePath::Extended);
-        // 後手 (order 1) vs 先手 (order 0) の同着 → 後手負け。
-        assert!(!completion_race_won(3, 1, 3, 0));
-        // 先手 vs 後手の同着 → 先手勝ち。
-        assert!(completion_race_won(3, 0, 3, 1));
-        // 早い側が勝つ。
-        assert!(completion_race_won(2, 1, 3, 0));
-    }
-}
-
 use crate::ai::v4::{
     BoardScan, CAPTURE_COMPLETION_TURNS, Entity, GridPosition, HashSet, Operation,
     ProductionAttackProjection, ReachCtx, SlotCandidate, ThreatTarget, UnitSnapshot, UnitStats,
@@ -962,4 +871,95 @@ pub(in crate::ai::v4) struct PlannedCaptureUnit {
     pub(in crate::ai::v4) stats: UnitStats,
     pub(in crate::ai::v4) facility: GridPosition,
     pub(in crate::ai::v4) target: GridPosition,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::resources::GridTopology;
+    use crate::resources::Terrain;
+
+    #[test]
+    fn produced_unit_moves_and_acts_on_the_next_phase_without_double_counting() {
+        let _code_path = crate::ai::code_path::enter(crate::ai::code_path::CodePath::Extended);
+        assert_eq!(produced_action_offset(0, 0), 1);
+        assert_eq!(produced_action_offset(0, 1), 1);
+        assert_eq!(produced_action_offset(0, 2), 2);
+        assert_eq!(produced_action_offset(3, 1), 4);
+    }
+
+    /// 到着ターンは格子距離ではなく実地形・実移動力から算出される。
+    /// 一様な平地では、格子距離 ÷ 移動力の切り上げと一致することを配線テストで確認する。
+    #[test]
+    fn capture_arrival_turns_wire_through_exact_pathfinder() {
+        let _code_path = crate::ai::code_path::enter(crate::ai::code_path::CodePath::Extended);
+        let registry = MasterDataRegistry::load().unwrap();
+        let map = Map {
+            width: 9,
+            height: 3,
+            tiles: vec![Terrain::Plains; 9 * 3],
+            topology: GridTopology::Square,
+        };
+        let mut cache = ActionTurnDistanceCache::default();
+
+        let turns = capture_arrival_turns(
+            &map,
+            &registry,
+            (0, 1),
+            (8, 1),
+            MovementType::Infantry,
+            3,
+            99,
+            PlayerId(1),
+            &mut cache,
+        )
+        .expect("平地の歩兵は目標へ到達できる");
+
+        assert_eq!(turns, map.distance(0, 1, 8, 1).div_ceil(3));
+    }
+
+    /// 完了オフセットは到着＋(占領回数-1)。
+    #[test]
+    fn completion_offset_accounts_for_capture_actions() {
+        let _code_path = crate::ai::code_path::enter(crate::ai::code_path::CodePath::Extended);
+        // 都市(200)・占領力 100 → 2 回。到着 2 → 完了オフセット 3。
+        assert_eq!(completion_offset(2, 200, 100), 3);
+        // 首都(400)・占領力 100 → 4 回。到着 0 → 完了オフセット 3。
+        assert_eq!(completion_offset(0, 400, 100), 3);
+    }
+
+    /// 占領候補は既存より早い場合だけ適合し、早いほど高得点。
+    #[test]
+    fn capture_speed_fitness_requires_improvement_over_committed() {
+        let _code_path = crate::ai::code_path::enter(crate::ai::code_path::CodePath::Extended);
+        // 未割り当て → どの候補も適合する。
+        assert!(capture_speed_fitness(3, None).is_some());
+
+        // 既存が到着 4 → 到着 3 は改善（1 手早い）。
+        assert_eq!(capture_speed_fitness(3, Some(4)), Some(1.0));
+        // 既存と同じ・遅い → 適合しない（買い増さない）。
+        assert_eq!(capture_speed_fitness(4, Some(4)), None);
+        assert_eq!(capture_speed_fitness(5, Some(4)), None);
+    }
+
+    /// 占領力は満タン 100、ダメージで 10 刻みに下がる。
+    #[test]
+    fn capture_power_derives_from_display_hp() {
+        let _code_path = crate::ai::code_path::enter(crate::ai::code_path::CodePath::Extended);
+        assert_eq!(capture_power_from_hp(100), 100);
+        assert_eq!(capture_power_from_hp(54), 60);
+        assert_eq!(capture_power_from_hp(0), 0);
+    }
+
+    /// 完了フェーズの先後判定: 同着は先手が勝つ。
+    #[test]
+    fn completion_race_tie_goes_to_first_mover() {
+        let _code_path = crate::ai::code_path::enter(crate::ai::code_path::CodePath::Extended);
+        // 後手 (order 1) vs 先手 (order 0) の同着 → 後手負け。
+        assert!(!completion_race_won(3, 1, 3, 0));
+        // 先手 vs 後手の同着 → 先手勝ち。
+        assert!(completion_race_won(3, 0, 3, 1));
+        // 早い側が勝つ。
+        assert!(completion_race_won(2, 1, 3, 0));
+    }
 }

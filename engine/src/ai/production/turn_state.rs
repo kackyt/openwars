@@ -93,6 +93,20 @@ impl ProductionTurnState {
     pub(crate) fn campaign_production_planned(&self, player_id: PlayerId) -> bool {
         self.player_id == Some(player_id) && self.campaign_production_planned
     }
+    /// 今手番のキャンペーン生産が不要（不足なし・すべて陸続き到達可能）と確定したことを記録する。
+    /// 同一手番内の 2 回目以降の `decide_production_v4` 呼び出しで `BoardScan::collect` を
+    /// 繰り返さないために使う。手番境界で `ProductionTurnState` ごと破棄される。
+    pub(crate) fn mark_campaign_production_noop(&mut self, player_id: PlayerId, turn: u32) {
+        if self.player_id != Some(player_id) {
+            self.clear();
+            self.player_id = Some(player_id);
+        }
+        self.planned_turn = turn;
+        self.campaign_production_planned = true;
+        self.campaign_production_commands.clear();
+        self.campaign_production_blocks_generic = false;
+        self.campaign_production_generic_budget = None;
+    }
     #[cfg(test)]
     pub(crate) fn take_campaign_production_command(
         &mut self,

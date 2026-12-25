@@ -6,7 +6,9 @@
 use crate::collections::{HashMap, HashSet};
 use crate::components::{GridPosition, PlayerId};
 use crate::resources::{Map, MovementType, master_data::MasterDataRegistry};
-use crate::systems::movement::{OccupantInfo, get_valid_movement_cost, is_enemy_zoc};
+use crate::systems::movement::{
+    OccupantInfo, get_valid_movement_cost, is_enemy_zoc, terrain_valid_movement_cost_table,
+};
 use bevy_ecs::prelude::*;
 use std::collections::{BinaryHeap, VecDeque};
 use std::sync::Arc;
@@ -70,33 +72,24 @@ impl TerrainConnectivity {
             return false;
         }
         let components = self.components.entry(movement_type).or_insert_with(|| {
+            let terrain_costs = terrain_valid_movement_cost_table(registry, movement_type);
             let mut result = vec![None; map.width * map.height];
             let mut next_component = 0;
             for y in 0..map.height {
                 for x in 0..map.width {
                     let index = y * map.width + x;
                     if result[index].is_some()
-                        || map
-                            .get_terrain(x, y)
-                            .and_then(|terrain| {
-                                get_valid_movement_cost(registry, movement_type, terrain)
-                            })
-                            .is_none()
+                        || terrain_costs[map.tiles[index].as_index()].is_none()
                     {
                         continue;
                     }
                     let mut queue = VecDeque::from([(x, y)]);
                     result[index] = Some(next_component);
                     while let Some(position) = queue.pop_front() {
-                        for adjacent in map.get_adjacent(position.0, position.1) {
+                        for adjacent in map.adjacent_tiles(position.0, position.1) {
                             let adjacent_index = adjacent.1 * map.width + adjacent.0;
                             if result[adjacent_index].is_some()
-                                || map
-                                    .get_terrain(adjacent.0, adjacent.1)
-                                    .and_then(|terrain| {
-                                        get_valid_movement_cost(registry, movement_type, terrain)
-                                    })
-                                    .is_none()
+                                || terrain_costs[map.tiles[adjacent_index].as_index()].is_none()
                             {
                                 continue;
                             }
@@ -260,7 +253,7 @@ struct ActionSourceCacheKey {
 }
 
 type ActionPathCost = (u32, u32, u32, u32);
-type ActionSourceDistances = Arc<HashMap<(usize, usize), ActionPathCost>>;
+type ActionSourceDistances = Arc<Vec<Option<ActionPathCost>>>;
 
 /// 射程帯への正確な行動ターン距離を同一分析中に再利用するキャッシュ。
 #[derive(Default)]
@@ -382,6 +375,7 @@ pub fn calculate_source_turn_distances_cached(
         });
     }
 
+    let terrain_costs = terrain_valid_movement_cost_table(registry, movement_type);
     while let Some(State { cost, position }) = heap.pop() {
         if cost > *costs.get(&position).unwrap_or(&u32::MAX) {
             continue;
@@ -394,11 +388,11 @@ pub fn calculate_source_turn_distances_cached(
         {
             continue;
         }
-        for next_position in map.get_adjacent(position.0, position.1) {
+        for next_position in map.adjacent_tiles(position.0, position.1) {
             let Some(terrain) = map.get_terrain(next_position.0, next_position.1) else {
                 continue;
             };
-            let Some(move_cost) = get_valid_movement_cost(registry, movement_type, terrain) else {
+            let Some(move_cost) = terrain_costs[terrain.as_index()] else {
                 continue;
             };
             let next_cost = cost.saturating_add(move_cost);
@@ -654,53 +648,87 @@ pub(super) fn calculate_action_distance_with_policy(
         return None;
     }
 
-    let mut firing_positions = HashSet::default();
-    for dx in -(interaction_max_range as i32)..=(interaction_max_range as i32) {
-        for dy in -(interaction_max_range as i32)..=(interaction_max_range as i32) {
-            let nx = target.0 as i32 + dx;
-            let ny = target.1 as i32 + dy;
-            if nx < 0 || nx >= map.width as i32 || ny < 0 || ny >= map.height as i32 {
-                continue;
-            }
-            let position = (nx as usize, ny as usize);
-            let range = map.distance(position.0, position.1, target.0, target.1);
-            if range < interaction_min_range || range > interaction_max_range {
-                continue;
-            }
-            let Some(terrain_cost) = map
-                .get_terrain(position.0, position.1)
-                .and_then(|terrain| get_valid_movement_cost(registry, movement_type, terrain))
-            else {
-                continue;
-            };
-            if terrain_cost > max_mp && position != start {
-                continue;
-            }
-            // 射撃位置では合流・搭載を行わないため、自分の開始位置以外の占有マスは除外する。
-            if position != start && unit_positions.contains_key(&position) {
-                continue;
-            }
-            firing_positions.insert(position);
+    // 地形コスト表は探索ループの外で1回だけ構築する。
+    let terrain_costs = terrain_valid_movement_cost_table(registry, movement_type);
+    // 射程0-0（到達判定専用）では HashSet を確保せず対象セルだけ直接検証する。
+    let single_target_valid = if interaction_min_range == 0 && interaction_max_range == 0 {
+        let valid = map
+            .get_terrain(target.0, target.1)
+            .and_then(|terrain| terrain_costs[terrain.as_index()])
+            .is_some_and(|cost| cost <= max_mp || target == start)
+            && (target == start || !unit_positions.contains_key(&target));
+        if valid && start == target && !policy.must_leave_start {
+            let result = Some(ActionTurnDistance {
+                turns: 0,
+                used_mp: 0,
+                used_fuel: 0,
+                requires_movement: false,
+                firing_position: GridPosition {
+                    x: start.0,
+                    y: start.1,
+                },
+            });
+            cache.cache.insert(cache_key, result);
+            return result;
         }
-    }
+        if !valid || max_mp == 0 {
+            cache.cache.insert(cache_key, None);
+            return None;
+        }
+        true
+    } else {
+        false
+    };
 
-    if firing_positions.contains(&start) && !policy.must_leave_start {
-        let result = Some(ActionTurnDistance {
-            turns: 0,
-            used_mp: 0,
-            used_fuel: 0,
-            requires_movement: false,
-            firing_position: GridPosition {
-                x: start.0,
-                y: start.1,
-            },
-        });
-        cache.cache.insert(cache_key, result);
-        return result;
-    }
-    if firing_positions.is_empty() || max_mp == 0 {
-        cache.cache.insert(cache_key, None);
-        return None;
+    let mut firing_positions = HashSet::default();
+    if !single_target_valid {
+        for dx in -(interaction_max_range as i32)..=(interaction_max_range as i32) {
+            for dy in -(interaction_max_range as i32)..=(interaction_max_range as i32) {
+                let nx = target.0 as i32 + dx;
+                let ny = target.1 as i32 + dy;
+                if nx < 0 || nx >= map.width as i32 || ny < 0 || ny >= map.height as i32 {
+                    continue;
+                }
+                let position = (nx as usize, ny as usize);
+                let range = map.distance(position.0, position.1, target.0, target.1);
+                if range < interaction_min_range || range > interaction_max_range {
+                    continue;
+                }
+                let Some(terrain_cost) = map
+                    .get_terrain(position.0, position.1)
+                    .and_then(|terrain| terrain_costs[terrain.as_index()])
+                else {
+                    continue;
+                };
+                if terrain_cost > max_mp && position != start {
+                    continue;
+                }
+                // 射撃位置では合流・搭載を行わないため、自分の開始位置以外の占有マスは除外する。
+                if position != start && unit_positions.contains_key(&position) {
+                    continue;
+                }
+                firing_positions.insert(position);
+            }
+        }
+
+        if firing_positions.contains(&start) && !policy.must_leave_start {
+            let result = Some(ActionTurnDistance {
+                turns: 0,
+                used_mp: 0,
+                used_fuel: 0,
+                requires_movement: false,
+                firing_position: GridPosition {
+                    x: start.0,
+                    y: start.1,
+                },
+            });
+            cache.cache.insert(cache_key, result);
+            return result;
+        }
+        if firing_positions.is_empty() || max_mp == 0 {
+            cache.cache.insert(cache_key, None);
+            return None;
+        }
     }
 
     let source_key = ActionSourceCacheKey {
@@ -712,11 +740,12 @@ pub(super) fn calculate_action_distance_with_policy(
         player_id,
         respect_enemy_zoc: policy.respect_enemy_zoc,
     };
+    let width = map.width;
     let best_by_position = if let Some(cached) = cache.source_cache.get(&source_key) {
         Arc::clone(cached)
     } else {
         let mut heap = BinaryHeap::new();
-        let mut best_by_position = HashMap::default();
+        let mut best_by_position = vec![None; width * map.height];
         let start_state = ActionState {
             turns: 0,
             mp_in_turn: 0,
@@ -725,7 +754,7 @@ pub(super) fn calculate_action_distance_with_policy(
             position: start,
         };
         heap.push(start_state);
-        best_by_position.insert(start, (0, 0, 0, 0));
+        best_by_position[start.1 * width + start.0] = Some((0, 0, 0, 0));
 
         while let Some(state) = heap.pop() {
             let state_cost = (
@@ -734,9 +763,8 @@ pub(super) fn calculate_action_distance_with_policy(
                 state.total_mp,
                 state.used_fuel,
             );
-            if best_by_position
-                .get(&state.position)
-                .is_some_and(|best| state_cost > *best)
+            if best_by_position[state.position.1 * width + state.position.0]
+                .is_some_and(|best| state_cost > best)
             {
                 continue;
             }
@@ -753,7 +781,7 @@ pub(super) fn calculate_action_distance_with_policy(
                     state.position.1,
                 );
 
-            for next_position in map.get_adjacent(state.position.0, state.position.1) {
+            for next_position in map.adjacent_tiles(state.position.0, state.position.1) {
                 if unit_positions
                     .get(&next_position)
                     .is_some_and(|occupant| occupant.player_id != player_id)
@@ -762,7 +790,7 @@ pub(super) fn calculate_action_distance_with_policy(
                 }
                 let Some(move_cost) = map
                     .get_terrain(next_position.0, next_position.1)
-                    .and_then(|terrain| get_valid_movement_cost(registry, movement_type, terrain))
+                    .and_then(|terrain| terrain_costs[terrain.as_index()])
                 else {
                     continue;
                 };
@@ -793,11 +821,9 @@ pub(super) fn calculate_action_distance_with_policy(
                     next_state.total_mp,
                     next_state.used_fuel,
                 );
-                if best_by_position
-                    .get(&next_position)
-                    .is_none_or(|current| next_cost < *current)
-                {
-                    best_by_position.insert(next_position, next_cost);
+                let next_idx = next_position.1 * width + next_position.0;
+                if best_by_position[next_idx].is_none_or(|current| next_cost < current) {
+                    best_by_position[next_idx] = Some(next_cost);
                     heap.push(next_state);
                 }
             }
@@ -809,18 +835,22 @@ pub(super) fn calculate_action_distance_with_policy(
         calculated
     };
     let mut best_result: Option<ActionTurnDistance> = None;
-    for firing_position in firing_positions {
+    let mut consider_firing_position = |firing_position: (usize, usize)| {
         if policy.must_leave_start && firing_position == start {
-            continue;
+            return;
         }
-        if let Some((turns, _, total_mp, used_fuel)) = best_by_position.get(&firing_position) {
+        if let Some((turns, _, total_mp, used_fuel)) = best_by_position
+            .get(firing_position.1 * width + firing_position.0)
+            .copied()
+            .flatten()
+        {
             let firing_distance =
                 map.distance(firing_position.0, firing_position.1, target.0, target.1);
-            let indirect_setup = u32::from(*turns > 0 && firing_distance > 1);
+            let indirect_setup = u32::from(turns > 0 && firing_distance > 1);
             let candidate = ActionTurnDistance {
                 turns: turns.saturating_add(indirect_setup),
-                used_mp: *total_mp,
-                used_fuel: *used_fuel,
+                used_mp: total_mp,
+                used_fuel,
                 requires_movement: true,
                 firing_position: GridPosition {
                     x: firing_position.0,
@@ -850,6 +880,13 @@ pub(super) fn calculate_action_distance_with_policy(
             if replace {
                 best_result = Some(candidate);
             }
+        }
+    };
+    if single_target_valid {
+        consider_firing_position(target);
+    } else {
+        for firing_position in firing_positions {
+            consider_firing_position(firing_position);
         }
     }
 
@@ -1044,6 +1081,7 @@ fn calculate_all_turn_distances_to_range(
         }
     }
 
+    let terrain_costs = terrain_valid_movement_cost_table(registry, movement_type);
     while let Some(State { cost, position }) = heap.pop() {
         if cost > *dist.get(&position).unwrap_or(&u32::MAX) {
             continue;
@@ -1053,8 +1091,7 @@ fn calculate_all_turn_distances_to_range(
         let Some(pos_terrain) = map.get_terrain(position.0, position.1) else {
             continue;
         };
-        let Some(mut move_cost) = get_valid_movement_cost(registry, movement_type, pos_terrain)
-        else {
+        let Some(mut move_cost) = terrain_costs[pos_terrain.as_index()] else {
             continue;
         };
         // 1マスの進入costが移動力を超える地形（例: 移動力4の戦車にとっての川=6）には、
@@ -1073,13 +1110,13 @@ fn calculate_all_turn_distances_to_range(
             move_cost += pass_cost;
         }
 
-        for next_pos in map.get_adjacent(position.0, position.1) {
+        for next_pos in map.adjacent_tiles(position.0, position.1) {
             let Some(next_terrain) = map.get_terrain(next_pos.0, next_pos.1) else {
                 continue;
             };
 
             // 順方向の移動元(next_pos)自体が進入可能かどうかのチェック
-            if get_valid_movement_cost(registry, movement_type, next_terrain).is_none() {
+            if terrain_costs[next_terrain.as_index()].is_none() {
                 continue;
             }
 

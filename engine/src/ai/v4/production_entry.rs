@@ -235,6 +235,11 @@ pub fn refresh_route_posture_for_forced_production(world: &mut World, player_id:
 /// `decide_production` から `AiVersion::uses_operation_driven_production()` が
 /// true のときだけ委譲される。V1/V2/V3 の経路には一切影響しない。
 pub fn decide_production_v4(world: &mut World, player_id: PlayerId) -> Vec<ProduceUnitCommand> {
+    #[cfg(not(target_arch = "wasm32"))]
+    let decision_started = std::time::Instant::now();
+    #[cfg(not(target_arch = "wasm32"))]
+    let trace_timing = std::env::var_os("OPENWARS_TRACE_PROD_TIMING").is_some();
+
     let policy = ProductionPolicy::for_current_path();
     let turn = world
         .get_resource::<crate::resources::MatchState>()
@@ -252,10 +257,35 @@ pub fn decide_production_v4(world: &mut World, player_id: PlayerId) -> Vec<Produ
         });
     }
 
-    let campaign_control = decide_campaign_production_v4(world, player_id, policy);
+    #[cfg(not(target_arch = "wasm32"))]
+    let campaign_started = std::time::Instant::now();
+    let (campaign_control, cached_scan) =
+        decide_campaign_production_v4_with_scan(world, player_id, policy);
+    #[cfg(not(target_arch = "wasm32"))]
+    let campaign_us = campaign_started.elapsed().as_micros() as u64;
     let campaign_surplus = match campaign_control {
-        CampaignProductionControl::Command(command) => return vec![command],
-        CampaignProductionControl::BlockGeneric => return Vec::new(),
+        CampaignProductionControl::Command(command) => {
+            #[cfg(not(target_arch = "wasm32"))]
+            world
+                .get_resource_or_insert_with(ProductionTraceDiagnostics::default)
+                .record_elapsed_us(
+                    player_id,
+                    turn,
+                    decision_started.elapsed().as_micros() as u64,
+                );
+            return vec![command];
+        }
+        CampaignProductionControl::BlockGeneric => {
+            #[cfg(not(target_arch = "wasm32"))]
+            world
+                .get_resource_or_insert_with(ProductionTraceDiagnostics::default)
+                .record_elapsed_us(
+                    player_id,
+                    turn,
+                    decision_started.elapsed().as_micros() as u64,
+                );
+            return Vec::new();
+        }
         CampaignProductionControl::ContinueWithSurplus(budget) => Some(budget),
         CampaignProductionControl::Continue => None,
     };
@@ -264,16 +294,42 @@ pub fn decide_production_v4(world: &mut World, player_id: PlayerId) -> Vec<Produ
         .remove_resource::<V4ProductionTurnPlan>()
         .unwrap_or_default();
     if turn_plan.player_id == Some(player_id) && turn_plan.turn == turn {
-        return issue_from_turn_plan(world, turn, turn_plan);
+        let issued = issue_from_turn_plan(world, turn, turn_plan);
+        #[cfg(not(target_arch = "wasm32"))]
+        world
+            .get_resource_or_insert_with(ProductionTraceDiagnostics::default)
+            .record_elapsed_us(
+                player_id,
+                turn,
+                decision_started.elapsed().as_micros() as u64,
+            );
+        return issued;
     }
 
-    let prepared = strategy_pipeline::prepare_production_scan(world, player_id);
-    let queries = board_scan::BoardScanQueries::prepare(world);
-    let Some(mut scan) = BoardScan::collect(world, player_id, prepared.as_ref(), &queries, policy)
-    else {
+    #[cfg(not(target_arch = "wasm32"))]
+    let scan_started = std::time::Instant::now();
+    let collected_scan = match cached_scan {
+        Some(scan) => Some(scan),
+        None => {
+            let prepared = strategy_pipeline::prepare_production_scan(world, player_id);
+            let queries = board_scan::BoardScanQueries::prepare(world);
+            BoardScan::collect(world, player_id, prepared.as_ref(), &queries, policy)
+        }
+    };
+    let Some(mut scan) = collected_scan else {
         world.insert_resource(turn_plan);
+        #[cfg(not(target_arch = "wasm32"))]
+        world
+            .get_resource_or_insert_with(ProductionTraceDiagnostics::default)
+            .record_elapsed_us(
+                player_id,
+                turn,
+                decision_started.elapsed().as_micros() as u64,
+            );
         return Vec::new();
     };
+    #[cfg(not(target_arch = "wasm32"))]
+    let scan_us = scan_started.elapsed().as_micros() as u64;
     // 遂行する進軍路の配分案を、地域の状況が変わるまで持ち越す。比べる進軍路が無くなれば
     // 要衝の指示も消し、Squadへ古い要衝を渡さない。生産も攻めの進軍路の砲台を揃えるのに
     // 配分案を読むので、走査結果には残しておく。
@@ -313,10 +369,20 @@ pub fn decide_production_v4(world: &mut World, player_id: PlayerId) -> Vec<Produ
         plan_contract::PlanContractRegistry::default()
     };
     rolling_registry.reconcile_produced_steps(player_id, &produced_plan_steps);
+    #[cfg(not(target_arch = "wasm32"))]
+    let extras_us: u64;
+    #[cfg(not(target_arch = "wasm32"))]
+    let plan_started = std::time::Instant::now();
     let (planned, mut plan_trace) = if policy.unified_production() {
         let recent_enemy =
             enemy_forecast::recent_observed_enemy_productions(world, player_id, turn, 3);
+        #[cfg(not(target_arch = "wasm32"))]
+        let extras_started = std::time::Instant::now();
         let extras = unified_production::collect_board_extras(world, player_id);
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            extras_us = extras_started.elapsed().as_micros() as u64;
+        }
         unified_production::plan_unified_production(
             &scan,
             &extras,
@@ -327,9 +393,15 @@ pub fn decide_production_v4(world: &mut World, player_id: PlayerId) -> Vec<Produ
         )
     } else {
         // 標準経路は作戦生産の必須枠を優先したうえで、残余の工場・資金から統合生産の占領役を確保する
+        #[cfg(not(target_arch = "wasm32"))]
+        let extras_started = std::time::Instant::now();
         let unified_extras = policy
             .reserves_unified_capture()
             .then(|| unified_production::collect_board_extras(world, player_id));
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            extras_us = extras_started.elapsed().as_micros() as u64;
+        }
         let input = production_pipeline::ProductionInputs {
             policy,
             scan: &scan,
@@ -346,11 +418,15 @@ pub fn decide_production_v4(world: &mut World, player_id: PlayerId) -> Vec<Produ
             &mut contract_registry,
         )
     };
+    #[cfg(not(target_arch = "wasm32"))]
+    let plan_us = plan_started.elapsed().as_micros() as u64;
     plan_trace.enemy_production_forecast = enemy_production_forecast;
     if policy.uses_joint_capture() {
         world.insert_resource(contract_registry);
     }
-    commit_turn_production(
+    #[cfg(not(target_arch = "wasm32"))]
+    let commit_started = std::time::Instant::now();
+    let issued = commit_turn_production(
         world,
         player_id,
         turn,
@@ -359,7 +435,31 @@ pub fn decide_production_v4(world: &mut World, player_id: PlayerId) -> Vec<Produ
         plan_trace,
         rolling_registry,
         turn_plan,
-    )
+    );
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let commit_us = commit_started.elapsed().as_micros() as u64;
+        let total_us = decision_started.elapsed().as_micros() as u64;
+        world
+            .get_resource_or_insert_with(ProductionTraceDiagnostics::default)
+            .record_elapsed_us(player_id, turn, total_us);
+        if trace_timing {
+            eprintln!(
+                "PROD_TIMING P{} T{} total_us={} campaign_us={} scan_us={} extras_us={} plan_us={} commit_us={} free_fac={} funds={}",
+                player_id.0,
+                turn,
+                total_us,
+                campaign_us,
+                scan_us,
+                extras_us,
+                plan_us,
+                commit_us,
+                scan.free_facilities.len(),
+                scan.funds,
+            );
+        }
+    }
+    issued
 }
 
 /// 生産計画を実Entityの戦闘・損耗・目標HP・拠点占領へ接続する予実集計。
@@ -469,11 +569,22 @@ pub(in crate::ai::v4) fn observe_plan_execution(world: &mut World, player_id: Pl
 /// 生産APIは1命令ごとに呼ばれるため、V3と同じcache queueへ完全パッケージを保存し、
 /// shortfallの再計算による二重発注を防ぐ。高優先行を完成できないときはgenericを
 /// blockし、輸送・積荷・戦闘戦力の一部だけを逐次投入しない。
+#[cfg(test)]
 pub(in crate::ai::v4) fn decide_campaign_production_v4(
     world: &mut World,
     player_id: PlayerId,
     policy: ProductionPolicy,
 ) -> CampaignProductionControl {
+    decide_campaign_production_v4_with_scan(world, player_id, policy).0
+}
+
+/// キャンペーン生産を判定し、World を変更せず `Continue` / `ContinueWithSurplus` を返す場合は
+/// 収集済みの `BoardScan` を後段の `decide_production_v4` へ引き継いで再走査を避ける。
+fn decide_campaign_production_v4_with_scan(
+    world: &mut World,
+    player_id: PlayerId,
+    policy: ProductionPolicy,
+) -> (CampaignProductionControl, Option<BoardScan>) {
     let turn = world
         .get_resource::<crate::resources::MatchState>()
         .map_or(0, |state| state.current_turn_number.0);
@@ -488,7 +599,7 @@ pub(in crate::ai::v4) fn decide_campaign_production_v4(
         let blocks_generic = cache.campaign_production_blocks_generic(player_id);
         let generic_budget = cache.campaign_production_generic_budget(player_id);
         world.insert_resource(cache);
-        return match next {
+        let control = match next {
             Some(command) => {
                 mark_campaign_production_issued(world, player_id, turn, &command);
                 CampaignProductionControl::Command(command)
@@ -499,6 +610,7 @@ pub(in crate::ai::v4) fn decide_campaign_production_v4(
             }
             None => CampaignProductionControl::Continue,
         };
+        return (control, None);
     }
 
     let mut shortfalls = world
@@ -507,14 +619,14 @@ pub(in crate::ai::v4) fn decide_campaign_production_v4(
         .map(|portfolio| portfolio.aggregate_missing_requirements())
         .unwrap_or_default();
     if shortfalls.is_empty() {
-        return CampaignProductionControl::Continue;
+        return (CampaignProductionControl::Continue, None);
     }
 
     let prepared = strategy_pipeline::prepare_production_scan(world, player_id);
     let queries = board_scan::BoardScanQueries::prepare(world);
     let Some(scan) = BoardScan::collect(world, player_id, prepared.as_ref(), &queries, policy)
     else {
-        return CampaignProductionControl::BlockGeneric;
+        return (CampaignProductionControl::BlockGeneric, None);
     };
 
     // 陸続きで自力到達できる前線まで島campaign専用生産へ通すと、占領枠を
@@ -525,7 +637,14 @@ pub(in crate::ai::v4) fn decide_campaign_production_v4(
     let mut reach = ReachCtx::default();
     shortfalls.retain(|shortfall| !has_direct_capture_route(&scan, &mut reach, shortfall));
     if shortfalls.is_empty() {
-        return CampaignProductionControl::Continue;
+        // 陸続き到達可能で今手番のキャンペーン専用生産が不要と確定したため、
+        // 同一手番内の後続 `decide_production_v4` 呼び出しでの再走査を防ぐ。
+        let mut cache = world
+            .remove_resource::<ProductionTurnState>()
+            .unwrap_or_default();
+        cache.mark_campaign_production_noop(player_id, turn);
+        world.insert_resource(cache);
+        return (CampaignProductionControl::Continue, Some(scan));
     }
 
     // 航空掃討は後段のrolling planへ委譲する。一方、敵領Assaultで輸送・配置枠まで
@@ -580,7 +699,7 @@ pub(in crate::ai::v4) fn decide_campaign_production_v4(
     let generic_budget = cache.campaign_production_generic_budget(player_id);
     world.insert_resource(cache);
 
-    match next {
+    let control = match next {
         Some(command) => {
             mark_campaign_production_issued(world, player_id, turn, &command);
             CampaignProductionControl::Command(command)
@@ -590,7 +709,8 @@ pub(in crate::ai::v4) fn decide_campaign_production_v4(
             CampaignProductionControl::ContinueWithSurplus(generic_budget.unwrap_or(0))
         }
         None => CampaignProductionControl::Continue,
-    }
+    };
+    (control, Some(scan))
 }
 
 /// campaign専用列から発行する命令を取り出し、取り消した命令の発注記録を同じ手番に解放する。

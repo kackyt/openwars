@@ -41,10 +41,18 @@ pub(in crate::ai::v4) fn plan_production_with_registry(
     plan_registry: &mut V4RollingPlanRegistry,
     contract_registry: &mut plan_contract::PlanContractRegistry,
 ) -> (Vec<PlannedProduction>, ProductionPlanTrace) {
+    #[cfg(not(target_arch = "wasm32"))]
+    let trace_timing = std::env::var_os("OPENWARS_TRACE_PROD_TIMING").is_some();
+    #[cfg(not(target_arch = "wasm32"))]
+    let ops_started = std::time::Instant::now();
     let mut state = prepare_operations(input, plan_registry, contract_registry);
+    #[cfg(not(target_arch = "wasm32"))]
+    let ops_us = ops_started.elapsed().as_micros() as u64;
     if input.policy == ProductionPolicy::Standard
         && front_force::front_force_applies(input, &mut state)
     {
+        #[cfg(not(target_arch = "wasm32"))]
+        let ff_started = std::time::Instant::now();
         // 地上部隊だけで戦う盤面では、作戦ごとの部隊計画に代えて、主戦場を軸にした
         // 前線の編成で買う。運ぶ手段の無い既存の砲台へ輸送車を付け、占領の需要（作戦の占領枠と
         // 統合生産の占領役）を確保してから、中心の部隊と残りの資金の補充を買い、この手番の砲台へ
@@ -69,6 +77,17 @@ pub(in crate::ai::v4) fn plan_production_with_registry(
         }
         front_force::allocate_front_force(input, &mut state, plan_registry);
         allocate_artillery_carriers(input, &mut state);
+        #[cfg(not(target_arch = "wasm32"))]
+        if trace_timing {
+            eprintln!(
+                "PROD_PIPE P{} T{} mode=front_force ops_us={} ff_us={} ops={}",
+                input.player_id.0,
+                input.turn,
+                ops_us,
+                ff_started.elapsed().as_micros(),
+                state.operations.len()
+            );
+        }
         return finalize_turn_production(input, state, plan_registry, None);
     }
     if state.operations.is_empty() {
@@ -82,14 +101,22 @@ pub(in crate::ai::v4) fn plan_production_with_registry(
         // 運ぶ手段の無い既存の砲台へ、作戦枠より先に補給輸送車を付ける。
         allocate_artillery_carriers(input, &mut state);
     }
+    #[cfg(not(target_arch = "wasm32"))]
+    let slot_started = std::time::Instant::now();
     allocate_operation_slots(input, &mut state, plan_registry, contract_registry);
+    #[cfg(not(target_arch = "wasm32"))]
+    let slot_us = slot_started.elapsed().as_micros() as u64;
     if ferries_artillery {
         // この手番に計画が買った砲台へ、残額で補給輸送車を付ける。
         allocate_artillery_carriers(input, &mut state);
     }
     // 作戦の必須枠（砲台・輸送車・主力）を優先したうえで、残った工場と資金から
     // 統合生産の占領役・空輸機を動的に確保する。
+    #[cfg(not(target_arch = "wasm32"))]
+    let unified_started = std::time::Instant::now();
     allocate_unified_captures(input, &mut state, plan_registry);
+    #[cfg(not(target_arch = "wasm32"))]
+    let unified_us = unified_started.elapsed().as_micros() as u64;
     let surplus = if input.policy.allocates_surplus() {
         let budget = allocate_immediate_reinforcements(input, &mut state, plan_registry);
         allocate_surplus_mobilization(input, &mut state, &budget);
@@ -97,6 +124,18 @@ pub(in crate::ai::v4) fn plan_production_with_registry(
     } else {
         None
     };
+    #[cfg(not(target_arch = "wasm32"))]
+    if trace_timing {
+        eprintln!(
+            "PROD_PIPE P{} T{} mode=standard ops_us={} slot_us={} unified_us={} ops={}",
+            input.player_id.0,
+            input.turn,
+            ops_us,
+            slot_us,
+            unified_us,
+            state.operations.len()
+        );
+    }
     finalize_turn_production(input, state, plan_registry, surplus)
 }
 

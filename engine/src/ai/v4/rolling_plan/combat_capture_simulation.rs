@@ -1126,7 +1126,7 @@ impl ForcePackagePlan {
 impl SimulationCatalog {
     pub(super) fn new_extended(input: &RollingPlanInput) -> Self {
         // 共通初期化を使い、生産unitにだけ契約と実経路の射撃予測を追加する。
-        Self::new_with_production_initializer(input, |option_index, option| {
+        Self::new_with_production_initializer(input, None, |option_index, option, _| {
             let mut simulated =
                 sim_production_friendly(input, option, option.capture_target.is_none());
             simulated.purchase = Some(option.purchase);

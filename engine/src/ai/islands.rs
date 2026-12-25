@@ -11,10 +11,13 @@ pub struct Island {
     pub tiles: HashSet<GridPosition>,
 }
 
-/// マップ上の島一覧の実体。`IslandMap` が `Arc` で共有保持する。
+/// マップ上の陸地クラスター一覧の実体。`IslandMap` が `Arc` で共有保持する。
 #[derive(Debug, Clone, Default)]
 pub struct IslandMapInner {
     pub islands: Vec<Island>,
+    width: usize,
+    height: usize,
+    tile_to_island: Vec<Option<usize>>,
 }
 
 /// マップ上の陸地クラスター一覧。`Arc` 共有により探索中の `clone()` を O(1) に抑える。
@@ -38,11 +41,18 @@ impl std::ops::DerefMut for IslandMap {
 impl IslandMap {
     /// 島リストから `IslandMap` を構築する。
     pub fn from_islands(islands: Vec<Island>) -> Self {
-        Self(std::sync::Arc::new(IslandMapInner { islands }))
+        Self(std::sync::Arc::new(IslandMapInner {
+            islands,
+            width: 0,
+            height: 0,
+            tile_to_island: Vec::new(),
+        }))
     }
     /// マップ全体を走査し、海（Sea）以外の連続するマスを1つの「島」として認識する
     pub fn analyze(map: &Map) -> Self {
-        let mut visited = vec![false; map.width * map.height];
+        let len = map.width.saturating_mul(map.height);
+        let mut visited = vec![false; len];
+        let mut tile_to_island = vec![None; len];
         let mut islands = Vec::new();
         let mut next_id = 0;
 
@@ -65,16 +75,18 @@ impl IslandMap {
                 let mut queue = VecDeque::new();
                 queue.push_back((x, y));
                 visited[idx] = true;
+                tile_to_island[idx] = Some(next_id);
 
                 while let Some((cx, cy)) = queue.pop_front() {
                     island_tiles.insert(GridPosition { x: cx, y: cy });
 
-                    for (nx, ny) in map.get_adjacent(cx, cy) {
+                    for (nx, ny) in map.adjacent_tiles(cx, cy) {
                         let n_idx = ny * map.width + nx;
                         if !visited[n_idx]
                             && map.get_terrain(nx, ny).is_some_and(|t| t != Terrain::Sea)
                         {
                             visited[n_idx] = true;
+                            tile_to_island[n_idx] = Some(next_id);
                             queue.push_back((nx, ny));
                         }
                     }
@@ -88,11 +100,28 @@ impl IslandMap {
             }
         }
 
-        Self::from_islands(islands)
+        Self(std::sync::Arc::new(IslandMapInner {
+            islands,
+            width: map.width,
+            height: map.height,
+            tile_to_island,
+        }))
     }
 
     /// 指定した座標が属する島を返す
+    #[inline]
     pub fn get_island_at(&self, pos: &GridPosition) -> Option<&Island> {
+        // O(1) ルックアップ用のインデックス表が構築されており、座標がマップ範囲内であれば高速に島を取得する
+        if !self.tile_to_island.is_empty() && pos.x < self.width && pos.y < self.height {
+            let idx = pos.y * self.width + pos.x;
+            return self
+                .tile_to_island
+                .get(idx)
+                .copied()
+                .flatten()
+                .and_then(|id| self.islands.get(id));
+        }
+        // `from_islands` で構築された場合や範囲外座標では、従来の線形走査へフォールバックする
         self.islands
             .iter()
             .find(|island| island.tiles.contains(pos))
