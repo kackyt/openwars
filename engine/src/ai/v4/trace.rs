@@ -341,6 +341,20 @@ impl ProductionTraceDiagnostics {
     }
 }
 
+/// 敵の実生産観測から作る、次手番1回分の予測と既済予測の誤差。
+///
+/// 予測は現在の必須戦力や資金予約には使わない。まず対戦ログで誤差を測り、
+/// 予測器が追随できていることを確認するための診断値である。
+#[derive(Debug, Clone, Copy, Default)]
+pub struct EnemyProductionForecastTrace {
+    pub expected_units_next_turn: u32,
+    pub expected_cost_next_turn: u32,
+    pub dominant_unit_type: Option<UnitType>,
+    pub evaluated_samples: u32,
+    pub mean_absolute_unit_error: u32,
+    pub mean_absolute_cost_error: u32,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -411,18 +425,4 @@ mod tests {
         assert_eq!(trace.funds, 8_000);
         assert!(trace.steps.is_empty());
     }
-}
-
-/// 敵の実生産観測から作る、次手番1回分の予測と既済予測の誤差。
-///
-/// 予測は現在の必須戦力や資金予約には使わない。まず対戦ログで誤差を測り、
-/// 予測器が追随できていることを確認するための診断値である。
-#[derive(Debug, Clone, Copy, Default)]
-pub struct EnemyProductionForecastTrace {
-    pub expected_units_next_turn: u32,
-    pub expected_cost_next_turn: u32,
-    pub dominant_unit_type: Option<UnitType>,
-    pub evaluated_samples: u32,
-    pub mean_absolute_unit_error: u32,
-    pub mean_absolute_cost_error: u32,
 }

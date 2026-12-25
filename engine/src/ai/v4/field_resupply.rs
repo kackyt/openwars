@@ -572,7 +572,7 @@ pub(crate) fn decide_field_resupply(
             .units
             .iter()
             .find(|unit| unit.entity == *truck)
-            .is_some_and(&eligible_truck)
+            .is_some_and(eligible_truck)
             && board
                 .units
                 .iter()

@@ -156,7 +156,7 @@ pub(in crate::ai::v4) fn movement_step_distances(
             get_valid_movement_cost(master_data, movement_type, terrain).is_some()
         }
     };
-    if !map.get_terrain(start.x, start.y).is_some_and(&can_step) {
+    if !map.get_terrain(start.x, start.y).is_some_and(can_step) {
         return distances;
     }
     distances.insert(start, 0);
@@ -165,7 +165,7 @@ pub(in crate::ai::v4) fn movement_step_distances(
         let distance = distances[&position];
         for (x, y) in map.get_adjacent(position.x, position.y) {
             let adjacent = GridPosition { x, y };
-            if distances.contains_key(&adjacent) || !map.get_terrain(x, y).is_some_and(&can_step) {
+            if distances.contains_key(&adjacent) || !map.get_terrain(x, y).is_some_and(can_step) {
                 continue;
             }
             distances.insert(adjacent, distance.saturating_add(1));
