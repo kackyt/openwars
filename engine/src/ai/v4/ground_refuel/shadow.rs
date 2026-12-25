@@ -28,7 +28,7 @@ use crate::components::{Faction, Fuel, GridPosition, Health, PlayerId, Property,
 use crate::resources::{DamageChart, MatchState};
 use crate::systems::movement::calculate_reachable_tile_costs_and_fuel;
 use crate::systems::turn_management::can_resupply_on_terrain;
-use bevy_ecs::prelude::{Entity, World};
+use bevy_ecs::prelude::{Entity, Resource, World};
 use bevy_ecs::world::WorldId;
 use serde_json::{Value, json};
 use std::cell::{Cell as StdCell, RefCell};
@@ -100,11 +100,11 @@ impl TurnProfile {
     }
 }
 
-/// 手番単位で保持する給油計画と仮予約（World にリソースを挿入しない）。
+/// 手番単位で保持する給油計画と仮予約。
+/// 対局の盤面と助言用の控えの盤面が互いの計画を捨てないように、World ごとに持つ。
+#[derive(Resource)]
 #[cfg_attr(test, allow(dead_code))]
 pub(crate) struct TurnRefuelPlan {
-    /// 計画を作った World。対局の読み込み等で World が替わったら同じ手番でも再利用しない。
-    world_id: Option<WorldId>,
     player_id: u32,
     turn: u32,
     step: u32,
@@ -134,7 +134,6 @@ pub(crate) struct TurnRefuelPlan {
 impl TurnRefuelPlan {
     pub(crate) fn new(player_id: u32, turn: u32) -> Self {
         Self {
-            world_id: None,
             player_id,
             turn,
             step: 0,
@@ -152,14 +151,9 @@ impl TurnRefuelPlan {
         }
     }
 
-    fn in_world(mut self, world_id: WorldId) -> Self {
-        self.world_id = Some(world_id);
-        self
-    }
-
-    /// 同じ World・陣営・手番の計画か。
-    fn is_for(&self, world_id: WorldId, player: u32, turn: u32) -> bool {
-        self.world_id == Some(world_id) && self.player_id == player && self.turn == turn
+    /// 同じ陣営・手番の計画か。
+    fn is_for(&self, player: u32, turn: u32) -> bool {
+        self.player_id == player && self.turn == turn
     }
 
     pub(crate) fn with_policy(mut self, policy: Policy) -> Self {
@@ -579,31 +573,17 @@ fn count_owned_properties(world: &mut World, player: PlayerId) -> usize {
 }
 
 thread_local! {
-    static PLAN: RefCell<Option<TurnRefuelPlan>> = const { RefCell::new(None) };
     /// A + gate1 で手番開始ログを出した (player, turn)。
     static GATE1_LOGGED: StdCell<Option<(WorldId, u32, u32)>> = const { StdCell::new(None) };
     /// Gate 1: 命令を発行したが、実行後の到着・燃料をまだ記録していない部隊と発行手番。
     static EXECUTED: RefCell<Vec<(WorldId, Entity, u32)>> = const { RefCell::new(Vec::new()) };
 }
 
-/// テスト用: スレッドに残った手番計画と記録待ちを捨てる。
+/// テスト用: スレッドに残った記録待ちを捨てる。
 #[cfg(test)]
 pub(crate) fn clear_state_for_test() {
-    PLAN.with(|slot| *slot.borrow_mut() = None);
     GATE1_LOGGED.with(|c| c.set(None));
     EXECUTED.with(|r| r.borrow_mut().clear());
-}
-
-/// テスト用: 保持している手番計画を作った World。
-#[cfg(test)]
-pub(crate) fn plan_world_for_test() -> Option<WorldId> {
-    PLAN.with(|slot| slot.borrow().as_ref().and_then(|plan| plan.world_id))
-}
-
-/// テスト用: 手番計画が作られているか。
-#[cfg(test)]
-pub(crate) fn plan_exists_for_test() -> bool {
-    PLAN.with(|slot| slot.borrow().is_some())
 }
 
 /// 手番計画が保持している予約（部隊 → 給油先と到着手番オフセット）。
@@ -850,17 +830,16 @@ pub(crate) fn observe_turn_start(world: &mut World, player: PlayerId) {
     let turn = current_turn(world);
     flush_executed_records(world, m);
     let already_logged = if plan_active {
-        PLAN.with(|slot| {
-            let mut guard = slot.borrow_mut();
-            if let Some(prev) = guard.as_ref() {
-                if prev.is_for(world.id(), player.0, turn) {
-                    return true;
-                }
+        let previous = world.get_resource::<TurnRefuelPlan>();
+        if previous.is_some_and(|plan| plan.is_for(player.0, turn)) {
+            true
+        } else {
+            if let Some(prev) = previous {
                 prev.profile.emit(prev.player_id, prev.turn);
             }
-            *guard = Some(TurnRefuelPlan::new(player.0, turn).in_world(world.id()));
+            world.insert_resource(TurnRefuelPlan::new(player.0, turn));
             false
-        })
+        }
     } else {
         {
             let key = Some((world.id(), player.0, turn));
@@ -994,21 +973,15 @@ pub(crate) fn apply_decision(
     let prof_on = profile_enabled();
 
     // 手番初回（または占領コマンド後）だけ計画を作成し、それ以外はキャッシュを参照する。
-    let mut plan = PLAN.with(|slot| {
-        let mut guard = slot.borrow_mut();
-        match guard.take() {
-            Some(p) if p.is_for(world.id(), player.0, turn) => p,
-            Some(prev) => {
+    let mut plan = match world.remove_resource::<TurnRefuelPlan>() {
+        Some(plan) if plan.is_for(player.0, turn) => plan,
+        previous => {
+            if let Some(prev) = previous {
                 prev.profile.emit(prev.player_id, prev.turn);
-                TurnRefuelPlan::new(player.0, turn)
-                    .in_world(world.id())
-                    .with_policy(policy)
             }
-            None => TurnRefuelPlan::new(player.0, turn)
-                .in_world(world.id())
-                .with_policy(policy),
+            TurnRefuelPlan::new(player.0, turn).with_policy(policy)
         }
-    });
+    };
 
     plan.step += 1;
     plan.profile.calls += 1;
@@ -1103,7 +1076,7 @@ pub(crate) fn apply_decision(
 
     // Silent モードでは JSON 生成・stderr 出力せず、判断更新済みの計画を戻して終了する。
     if m == ShadowMode::Silent || m == ShadowMode::Off {
-        PLAN.with(|slot| *slot.borrow_mut() = Some(plan));
+        world.insert_resource(plan);
         return final_command;
     }
     if m == ShadowMode::Gate1 {
@@ -1122,7 +1095,7 @@ pub(crate) fn apply_decision(
                 slots_before: &slots_before,
             },
         );
-        PLAN.with(|slot| *slot.borrow_mut() = Some(plan));
+        world.insert_resource(plan);
         return final_command;
     }
 
@@ -1232,7 +1205,7 @@ pub(crate) fn apply_decision(
     });
     eprintln!("GRF_STEP {line}");
 
-    PLAN.with(|slot| *slot.borrow_mut() = Some(plan));
+    world.insert_resource(plan);
     final_command
 }
 

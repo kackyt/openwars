@@ -755,7 +755,7 @@ fn guard_posts(
 
 /// その手番に運搬の判断が尽きたことの記録。
 #[derive(Resource, Debug, Clone, Copy)]
-struct ArtilleryFerryIdle {
+pub(in crate::ai::v4) struct ArtilleryFerryIdle {
     player_id: PlayerId,
     turn: u32,
 }

@@ -284,6 +284,13 @@ pub struct ProductionTraceDiagnostics {
 }
 
 impl ProductionTraceDiagnostics {
+    /// `turn` に立てた生産計画の記録。前の手番の記録しかなければ None。
+    pub fn plan_for_turn(&self, player_id: PlayerId, turn: u32) -> Option<&ProductionPlanTrace> {
+        (self.has_plan_turns.get(&player_id) == Some(&turn))
+            .then(|| self.by_player.get(&player_id))
+            .flatten()
+    }
+
     /// 1手番中の生産判断を集約する。
     ///
     /// AI は施設ごとに1命令ずつ返るため、`decide_production_v4` が同じ手番に複数回

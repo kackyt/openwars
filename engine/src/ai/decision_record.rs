@@ -11,6 +11,7 @@ use std::cell::RefCell;
 
 /// 手を決めた判断の層。
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum DecisionLayer {
     ArtilleryDuel,
     EarlyRelief,
@@ -182,7 +183,6 @@ impl DecisionLayer {
 
 impl ActionPriority {
     /// 利用者に示す説明。通常の位置取りや攻撃（`Normal`）には、層の説明以上の理由がない。
-    #[cfg_attr(not(test), expect(dead_code, reason = "助言の理由の組み立てで使う"))]
     pub(crate) fn description(self) -> Option<&'static str> {
         Some(match self {
             Self::Normal => return None,
@@ -204,7 +204,6 @@ impl ActionPriority {
 
 /// 戦術が選んだ手の評価。
 #[derive(Clone, Copy, Debug)]
-#[cfg_attr(not(test), expect(dead_code, reason = "助言の理由の組み立てで使う"))]
 pub(crate) struct TacticsChoice {
     pub priority: ActionPriority,
     pub score: i32,
@@ -212,7 +211,6 @@ pub(crate) struct TacticsChoice {
 
 /// 1 手の判断の記録。
 #[derive(Clone, Copy, Debug, Default)]
-#[cfg_attr(not(test), expect(dead_code, reason = "助言の理由の組み立てで使う"))]
 pub(crate) struct DecisionRecord {
     pub layer: Option<DecisionLayer>,
     pub tactics: Option<TacticsChoice>,
@@ -233,7 +231,6 @@ thread_local! {
 
 /// `run` の中で AI が決めた手の記録を、戻り値と一緒に返す。
 /// 入れ子にした場合、内側で決めた手は内側の記録にだけ入る。
-#[cfg_attr(not(test), expect(dead_code, reason = "助言の提案で使う"))]
 pub(crate) fn capture<T>(run: impl FnOnce() -> T) -> (T, DecisionRecord) {
     /// 外側の記録へ戻す。`run` が panic しても戻るように、drop で行う。
     struct Restore(Option<Pending>);

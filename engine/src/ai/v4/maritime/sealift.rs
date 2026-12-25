@@ -209,7 +209,7 @@ pub(crate) fn decide_port_relief(
 
 /// その手番に輸送の判断が尽きたことの記録。
 #[derive(Resource, Debug, Clone, Copy)]
-struct SealiftIdle {
+pub(in crate::ai::v4) struct SealiftIdle {
     player_id: PlayerId,
     turn: u32,
 }

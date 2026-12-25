@@ -132,3 +132,18 @@ pub use capital_route::commitment::capital_route_diagnostics_for_player;
 
 #[cfg(test)]
 use production_pipeline::plan_production;
+
+/// V4 が 1 手番の間だけ使う計画と「この手番はもう試した」という印を捨てる。
+///
+/// 生産実績の観測済みの印（`V4ProductionObservationCache`）は、同じ手番に二重に数えない
+/// ためのものなので残す。
+pub(crate) fn reset_turn_plan(world: &mut World) {
+    world.remove_resource::<production_model::V4ProductionTurnPlan>();
+    world.remove_resource::<artillery_ferry::ArtilleryFerryIdle>();
+    world.remove_resource::<artillery_ferry::FerryDeferred>();
+    world.remove_resource::<maritime::sealift::SealiftIdle>();
+    world.remove_resource::<air_return::keep_return::HeldAircraft>();
+    world.remove_resource::<capture_completion::sure_kill::PendingFinish>();
+    world.remove_resource::<home_defense::HomeDefenseRegistry>();
+    world.remove_resource::<ground_refuel::shadow::TurnRefuelPlan>();
+}

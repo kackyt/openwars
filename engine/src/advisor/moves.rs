@@ -123,7 +123,30 @@ pub enum ProposedMove {
     EndTurn,
 }
 
+impl From<GridPosition> for Cell {
+    fn from(position: GridPosition) -> Self {
+        Self {
+            x: position.x,
+            y: position.y,
+        }
+    }
+}
+
 impl ProposedMove {
+    /// 行動する部隊。生産と手番終了は None。
+    pub fn actor(&self) -> Option<Entity> {
+        match self {
+            Self::Wait { unit, .. }
+            | Self::Attack { unit, .. }
+            | Self::Capture { unit, .. }
+            | Self::Supply { unit, .. }
+            | Self::Merge { unit, .. }
+            | Self::Load { unit, .. }
+            | Self::Drop { unit, .. } => Some(unit.0),
+            Self::Produce { .. } | Self::EndTurn => None,
+        }
+    }
+
     /// 対局へ送る命令列にする。V4 の発行口（`ai::runtime::issue`）と同じく、
     /// 部隊の手は移動しない場合も `Move` を先に送る。
     pub fn to_commands(&self, player: PlayerId) -> Vec<GameCommand> {

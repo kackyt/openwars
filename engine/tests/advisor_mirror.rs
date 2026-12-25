@@ -3,13 +3,11 @@
 #[path = "support/advisor_game.rs"]
 mod advisor_game;
 
-use advisor_game::session;
+use advisor_game::{has_acted_and_loaded_units, loaded_mid_turn, session};
 use engine::advisor::{AdvisorError, BoardVersion};
 use engine::ai::ai_version::AiVersion;
-use engine::components::{ActionCompleted, Health, Transporting};
-use engine::resources::master_data::MasterDataRegistry;
+use engine::components::Health;
 use engine::resources::{MatchState, PlayerIndex, Players};
-use engine::serialize::export_save_data;
 use engine::session::GameSession;
 use engine::session::command::GameCommand;
 
@@ -27,17 +25,6 @@ fn version(game: &mut GameSession) -> BoardVersion {
 fn sync(game: &mut GameSession) -> Result<(), AdvisorError> {
     let (real, advisor) = game.advisor_mut();
     advisor.check_sync(real)
-}
-
-/// 行動済みの部隊と搭載中の部隊の両方が盤上にあるか。
-fn has_acted_and_loaded_units(game: &GameSession) -> bool {
-    let mut units = game.world().iter_entities();
-    let acted = units.any(|e| e.get::<ActionCompleted>().is_some_and(|done| done.0));
-    let loaded = game
-        .world()
-        .iter_entities()
-        .any(|e| e.contains::<Transporting>());
-    acted && loaded
 }
 
 #[test]
@@ -58,19 +45,7 @@ fn mirror_follows_every_step_of_ai_games() {
 
 #[test]
 fn mirror_follows_a_game_loaded_in_the_middle_of_a_turn() {
-    let master = MasterDataRegistry::load().unwrap();
-    let mut game = session("map_3", 1, AiVersion::V4, AiVersion::V4);
-    // 4 ターン目以降で、行動済みの部隊と搭載中の部隊がある手番の途中まで進める
-    let mut steps = 0;
-    while turn(&game) < 4 || !has_acted_and_loaded_units(&game) {
-        assert!(steps < MAX_STEPS, "目的の盤面にならなかった");
-        game.step_ai();
-        steps += 1;
-    }
-    assert_eq!(turn(&game), 4);
-
-    let save = export_save_data(game.world_mut(), "map_3").expect("書き出しに失敗");
-    let mut loaded = GameSession::from_save(&save, &master).expect("読み込みに失敗");
+    let mut loaded = loaded_mid_turn();
     assert!(has_acted_and_loaded_units(&loaded));
     assert_eq!(sync(&mut loaded), Ok(()));
 

@@ -2630,7 +2630,7 @@ fn gate1_mode_a_with_gate1_log_does_not_run_the_plan() {
         "unit",
         CommandSource::Normal,
     );
-    assert!(!super::shadow::plan_exists_for_test());
+    assert!(!world.contains_resource::<super::shadow::TurnRefuelPlan>());
 }
 
 /// 実行後の到着・燃料は、イベント反映後の盤面を次のステップ冒頭で読むため、同じ手番内で確実に得られる。
@@ -2657,9 +2657,21 @@ fn gate1_post_record_reads_the_board_after_execution_in_the_same_turn() {
     assert!(super::shadow::drain_executed(&world).is_empty());
 }
 
-/// 同じ陣営・手番でも別の World（読み込み直した対局など）の計画・記録は再利用しない。
+/// 盤面が持つ手番計画で、給油先を予約している部隊。
+fn reserved_units(world: &World) -> Vec<Entity> {
+    let mut units: Vec<_> = world
+        .resource::<super::shadow::TurnRefuelPlan>()
+        .reservations
+        .keys()
+        .copied()
+        .collect();
+    units.sort_unstable();
+    units
+}
+
+/// 同じ陣営・手番でも、計画・記録は World ごとに分かれる（読み込み直した対局、助言用の控えの盤面）。
 #[test]
-fn turn_plan_is_not_reused_across_worlds_with_the_same_turn() {
+fn turn_plan_is_kept_separately_for_each_world() {
     clear_state_for_test();
     let env = gate_env(ExecMode::B);
     let (mut first, a, _) = waiting_pair();
@@ -2673,7 +2685,8 @@ fn turn_plan_is_not_reused_across_worlds_with_the_same_turn() {
         env,
     );
     assert_eq!(wait_dest(&first_command), Some((0, 1)));
-    assert_eq!(super::shadow::plan_world_for_test(), Some(first.id()));
+    let first_reserved = reserved_units(&first);
+    assert!(!first_reserved.is_empty());
 
     // 同じ陣営・手番・Entity番号を持つ別の盤面では、新しく計画を作り直す。
     let (mut second, second_a, _) = waiting_pair();
@@ -2688,7 +2701,10 @@ fn turn_plan_is_not_reused_across_worlds_with_the_same_turn() {
         env,
     );
     assert_eq!(wait_dest(&second_command), Some((0, 1)));
-    assert_eq!(super::shadow::plan_world_for_test(), Some(second.id()));
+    assert_eq!(reserved_units(&second), first_reserved);
+    // 別の盤面で計画を作っても、元の盤面の計画は残る。
+    second.remove_resource::<super::shadow::TurnRefuelPlan>();
+    assert_eq!(reserved_units(&first), first_reserved);
 
     // 別の World で発行した実行後記録は、新しい盤面の部隊として出力しない。
     clear_state_for_test();

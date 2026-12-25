@@ -5,24 +5,30 @@
 
 mod mirror;
 pub mod moves;
+mod proposal;
+mod reason;
 
 use bevy_ecs::prelude::World;
 use serde::{Deserialize, Serialize};
 
-use crate::resources::GridTopology;
 use crate::resources::master_data::MasterDataRegistry;
+use crate::resources::{GridTopology, MatchState};
 use crate::serialize::SaveError;
 use crate::session::command::GameCommand;
 use crate::setup::SetupError;
 use mirror::Mirror;
 use moves::IllegalMove;
+use proposal::Planner;
+
+pub use proposal::Proposal;
+pub use reason::{DecisionReason, MissionReason, OperationReason, ProductionReason};
 
 /// 盤面の版。命令を実行するたびに 1 進む。
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub struct BoardVersion(pub u64);
 
 /// 助言の問い合わせに応えられない理由。
-#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+#[derive(Clone, Debug, thiserror::Error, PartialEq, Eq)]
 pub enum AdvisorError {
     #[error("盤面が変わりました。もう一度聞いてください")]
     StaleBoard {
@@ -51,6 +57,7 @@ impl From<IllegalMove> for AdvisorError {
 pub struct Advisor {
     mirror: Mirror,
     version: BoardVersion,
+    planner: Planner,
 }
 
 impl Advisor {
@@ -73,11 +80,13 @@ impl Advisor {
         Self {
             mirror,
             version: BoardVersion(0),
+            planner: Planner::default(),
         }
     }
 
     /// 対局側で実行した命令を控えの盤面にも適用し、版を 1 つ進める。
     pub fn observe(&mut self, commands: &[GameCommand]) {
+        self.planner.observe(commands);
         self.mirror.apply(commands);
         self.version.0 += 1;
     }
@@ -85,6 +94,25 @@ impl Advisor {
     /// 現在の盤面の版。
     pub fn version(&self) -> BoardVersion {
         self.version
+    }
+
+    /// V4 が次に打つ手を、実行せずに理由つきで返す。同じ版の間は同じ答えを返す。
+    ///
+    /// 計画は、聞かれた手番にだけ控えの盤面で立てる。
+    pub fn propose(&mut self, real: &World) -> Result<&Proposal, AdvisorError> {
+        self.ensure_playable(real)?;
+        self.planner.propose(self.mirror.world_mut())
+    }
+
+    /// 問い合わせに応えられる状態か。
+    fn ensure_playable(&self, real: &World) -> Result<(), AdvisorError> {
+        if real
+            .get_resource::<MatchState>()
+            .is_some_and(|state| state.game_over.is_some())
+        {
+            return Err(AdvisorError::GameOver);
+        }
+        self.check_sync(real)
     }
 
     /// 控えの盤面が対局と一致することを確かめる。

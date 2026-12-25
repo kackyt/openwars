@@ -51,6 +51,11 @@ impl Mirror {
         Self { world, schedule }
     }
 
+    /// 控えの盤面。助言の計画と見積もりに使う。
+    pub(super) fn world_mut(&mut self) -> &mut World {
+        &mut self.world
+    }
+
     /// 対局側で実行した命令を、同じ手順で実行する。
     pub(super) fn apply(&mut self, commands: &[GameCommand]) {
         send_commands(&mut self.world, commands);
