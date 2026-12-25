@@ -20,48 +20,79 @@ use crate::ai::v4::*;
 /// 生産できる空港と港のすべてで最も高い部隊を買っても資金が足りるとき、生産の上限は資金ではなく
 /// 枠にある。工場は数えない（海で隔てられた盤面では、工場の部隊は運べる数しか買えない）。
 pub(crate) fn scarce(world: &mut World, player: PlayerId) -> HashSet<GridPosition> {
-    let funds = world.get_resource::<Players>().and_then(|players| {
-        let own = players.0.iter().find(|candidate| candidate.id == player)?;
-        Some(own.funds)
-    });
-    let (Some(funds), Some(units)) = (funds, world.get_resource::<UnitRegistry>()) else {
+    // 盤面の観測は重いので、空港1つ分の資金も無ければ観測しない。
+    let Some(budget) = SlotBudget::observe(world, player) else {
         return HashSet::default();
     };
-    let dearest = |movement: MovementType| {
-        units
+    budget.scarce_airports(&PlayerBoard::observe(world, player))
+}
+
+/// [`scarce`] と同じ判定を、呼び出し側が観測済みの盤面で行う。
+pub(crate) fn scarce_on(world: &World, board: &PlayerBoard) -> HashSet<GridPosition> {
+    SlotBudget::observe(world, board.player)
+        .map(|budget| budget.scarce_airports(board))
+        .unwrap_or_default()
+}
+
+/// 枠が足りるかを判定する、資金と枠1つ分の価格。
+struct SlotBudget {
+    funds: u32,
+    /// 最も高い航空機と艦船の価格。
+    aircraft: u32,
+    ship: u32,
+}
+
+impl SlotBudget {
+    /// 空港1つ分の資金も無ければ、枠は足りているので None。
+    fn observe(world: &World, player: PlayerId) -> Option<Self> {
+        let players = world.get_resource::<Players>()?;
+        let funds = players
             .0
-            .values()
-            .filter(|stats| stats.movement_type == movement)
-            .map(|stats| stats.cost)
-            .max()
-            .unwrap_or(0)
-    };
-    let (aircraft, ship) = (dearest(MovementType::Air), dearest(MovementType::Ship));
-    // 盤面の観測は重いので、空港1つ分の資金も無ければ見ない。
-    if aircraft == 0 || funds < aircraft {
-        return HashSet::default();
-    }
-    let board = PlayerBoard::observe(world, player);
-    let producing = |terrain: Terrain| -> HashSet<GridPosition> {
-        board
-            .properties
             .iter()
-            .filter(|property| {
-                property.owner == Some(player)
-                    && property.terrain == terrain
-                    && board.is_producing(property)
-            })
-            .map(|property| property.position)
-            .collect()
-    };
-    let airports = producing(Terrain::Airport);
-    let capacity = (airports.len() as u32)
-        .saturating_mul(aircraft)
-        .saturating_add((producing(Terrain::Port).len() as u32).saturating_mul(ship));
-    if funds < capacity || !MaritimeTheater::observe(&board, player).capitals_separated_by_sea {
-        return HashSet::default();
+            .find(|candidate| candidate.id == player)?
+            .funds;
+        let units = world.get_resource::<UnitRegistry>()?;
+        let dearest = |movement: MovementType| {
+            units
+                .0
+                .values()
+                .filter(|stats| stats.movement_type == movement)
+                .map(|stats| stats.cost)
+                .max()
+        };
+        let aircraft = dearest(MovementType::Air).filter(|price| *price > 0)?;
+        (funds >= aircraft).then(|| Self {
+            funds,
+            aircraft,
+            ship: dearest(MovementType::Ship).unwrap_or(0),
+        })
     }
-    airports
+
+    fn scarce_airports(&self, board: &PlayerBoard) -> HashSet<GridPosition> {
+        let mut airports = HashSet::default();
+        let mut capacity = 0_u32;
+        for property in &board.properties {
+            let price = match property.terrain {
+                Terrain::Airport => self.aircraft,
+                Terrain::Port => self.ship,
+                _ => continue,
+            };
+            if property.owner != Some(board.player) || !board.is_producing(property) {
+                continue;
+            }
+            capacity = capacity.saturating_add(price);
+            if property.terrain == Terrain::Airport {
+                airports.insert(property.position);
+            }
+        }
+        if airports.is_empty()
+            || self.funds < capacity
+            || !MaritimeTheater::observe(board, board.player).capitals_separated_by_sea
+        {
+            return HashSet::default();
+        }
+        airports
+    }
 }
 
 /// 枠の足りない空港 `scarce` で買う戦闘機体を、1機あたりの戦力が最も大きい機種へ替える。
@@ -237,10 +268,13 @@ mod tests {
         // 中央の島の空港は、所有していても生産圏の外なので枠に数えない。
         take_property(&mut world, 1, (8, 9));
         // 最も高い航空機は重戦闘機（26,000）。空港2つで52,000。
+        let board = PlayerBoard::observe(&mut world, P1);
         set_funds(&mut world, P1, 51_999);
         assert!(scarce(&mut world, P1).is_empty());
+        assert!(scarce_on(&world, &board).is_empty());
         set_funds(&mut world, P1, 52_000);
         assert_eq!(scarce(&mut world, P1), HashSet::from_iter(HOME));
+        assert_eq!(scarce_on(&world, &board), HashSet::from_iter(HOME));
     }
 
     #[test]

@@ -398,11 +398,11 @@ struct SealiftContext {
 
 impl SealiftContext {
     fn observe(world: &mut World, player_id: PlayerId, skip: &HashSet<Entity>) -> Self {
-        let scarce_airports = airport_slots::scarce(world, player_id)
+        let board = PlayerBoard::observe(world, player_id);
+        let scarce_airports = airport_slots::scarce_on(world, &board)
             .into_iter()
             .map(|site| (site.x, site.y))
             .collect();
-        let board = PlayerBoard::observe(world, player_id);
         let landmasses = Landmasses::observe_for_sealift(&board, player_id);
         let chart = world
             .get_resource::<DamageChart>()
