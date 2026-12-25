@@ -40,6 +40,8 @@ pub(crate) struct TacticalBoard {
     pub(crate) enemies: Vec<EnemyThreatInfo>,
     /// 給油の要る（満タンでない）自軍航空機の位置と残燃料。
     pub(crate) refueling_aircraft: Vec<(GridPosition, u32)>,
+    /// 生産の枠が足りず、修理や待機に使わない自軍の空港（V4）。
+    pub(crate) scarce_airports: HashSet<GridPosition>,
     /// 敵の占領役の位置と移動力。
     pub(crate) enemy_capturers: Vec<(GridPosition, u32)>,
     pub(crate) squads: SquadRoles,
@@ -249,6 +251,11 @@ impl TacticalBoard {
             .collect();
         let enemies = observe_enemies(world, player_id, &properties, &unit_costs, &registry);
         let (refueling_aircraft, enemy_capturers) = observe_airport_users(world, player_id);
+        let scarce_airports = if ai_version.uses_operation_driven_production() {
+            crate::ai::v4::airport_slots::scarce(world, player_id)
+        } else {
+            HashSet::default()
+        };
         let damage_chart = world.resource::<DamageChart>().clone();
         Self {
             player_id,
@@ -263,6 +270,7 @@ impl TacticalBoard {
             unit_costs,
             enemies,
             refueling_aircraft,
+            scarce_airports,
             enemy_capturers,
             squads,
             action_targets,
@@ -294,6 +302,7 @@ impl TacticalBoard {
                         .can_repair_on_terrain(stats.unit_type, *terrain)
             })
             .map(|(position, ..)| *position)
+            .filter(|position| !self.scarce_airports.contains(position))
     }
 
     /// 生産可能範囲の基準になる自軍所有の首都。

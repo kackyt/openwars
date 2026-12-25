@@ -373,7 +373,7 @@ pub fn decide_production_v4(world: &mut World, player_id: PlayerId) -> Vec<Produ
     let extras_us: u64;
     #[cfg(not(target_arch = "wasm32"))]
     let plan_started = std::time::Instant::now();
-    let (planned, mut plan_trace) = if policy.unified_production() {
+    let (mut planned, mut plan_trace) = if policy.unified_production() {
         let recent_enemy =
             enemy_forecast::recent_observed_enemy_productions(world, player_id, turn, 3);
         #[cfg(not(target_arch = "wasm32"))]
@@ -421,6 +421,9 @@ pub fn decide_production_v4(world: &mut World, player_id: PlayerId) -> Vec<Produ
     #[cfg(not(target_arch = "wasm32"))]
     let plan_us = plan_started.elapsed().as_micros() as u64;
     plan_trace.enemy_production_forecast = enemy_production_forecast;
+    // 空港の枠が生産の上限になっている局面では、費用ではなく1機の強さで機種を選ぶ。
+    let scarce_airports = airport_slots::scarce(world, player_id);
+    airport_slots::strengthen_purchases(&scan, &scarce_airports, &mut planned, &mut plan_trace);
     if policy.uses_joint_capture() {
         world.insert_resource(contract_registry);
     }

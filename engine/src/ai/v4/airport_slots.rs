@@ -1,0 +1,357 @@
+//! 本拠の空港の生産枠。
+//!
+//! 首都同士が海で隔てられた盤面では、陸路で敵へ届く部隊が無く、戦力になる購入は航空機と艦船に
+//! 限られる。空港1つで買える航空機は1手番に1機なので、資金が余ると、収入ではなく空港の数が
+//! 生産の上限になる（map_18 は港が無く、本拠の空港2つだけが上限を決める）。この局面では、
+//!
+//! - 本拠の空港に自軍機が居座ると、その手番の航空機を1機買えない。修理や乗船待ちには使わない
+//!   （[`scarce`]）。燃料切れは墜落につながるので、給油には使ってよい。
+//! - 費用に見合う安い機体で枠を使うと、資金が余ったまま戦力が増えない。1機の強さで機種を選ぶ
+//!   （[`strengthen_purchases`]）。
+//!
+//! 小規模マップの戦術が、枠の足りない手番に自軍の生産施設を修理先から外すのと同じ考え方である。
+
+use crate::ai::context::board::PlayerBoard;
+use crate::ai::v4::maritime::theater::MaritimeTheater;
+use crate::ai::v4::*;
+
+/// 資金に対して枠の足りない、生産できる自軍の空港。足りていれば空。
+///
+/// 生産できる空港と港のすべてで最も高い部隊を買っても資金が足りるとき、生産の上限は資金ではなく
+/// 枠にある。工場は数えない（海で隔てられた盤面では、工場の部隊は運べる数しか買えない）。
+pub(crate) fn scarce(world: &mut World, player: PlayerId) -> HashSet<GridPosition> {
+    let funds = world.get_resource::<Players>().and_then(|players| {
+        let own = players.0.iter().find(|candidate| candidate.id == player)?;
+        Some(own.funds)
+    });
+    let (Some(funds), Some(units)) = (funds, world.get_resource::<UnitRegistry>()) else {
+        return HashSet::default();
+    };
+    let dearest = |movement: MovementType| {
+        units
+            .0
+            .values()
+            .filter(|stats| stats.movement_type == movement)
+            .map(|stats| stats.cost)
+            .max()
+            .unwrap_or(0)
+    };
+    let (aircraft, ship) = (dearest(MovementType::Air), dearest(MovementType::Ship));
+    // 盤面の観測は重いので、空港1つ分の資金も無ければ見ない。
+    if aircraft == 0 || funds < aircraft {
+        return HashSet::default();
+    }
+    let board = PlayerBoard::observe(world, player);
+    let producing = |terrain: Terrain| -> HashSet<GridPosition> {
+        board
+            .properties
+            .iter()
+            .filter(|property| {
+                property.owner == Some(player)
+                    && property.terrain == terrain
+                    && board.is_producing(property)
+            })
+            .map(|property| property.position)
+            .collect()
+    };
+    let airports = producing(Terrain::Airport);
+    let capacity = (airports.len() as u32)
+        .saturating_mul(aircraft)
+        .saturating_add((producing(Terrain::Port).len() as u32).saturating_mul(ship));
+    if funds < capacity || !MaritimeTheater::observe(&board, player).capitals_separated_by_sea {
+        return HashSet::default();
+    }
+    airports
+}
+
+/// 枠の足りない空港 `scarce` で買う戦闘機体を、1機あたりの戦力が最も大きい機種へ替える。
+///
+/// 計画は費用に見合う機種を選ぶので、資金が余っていても安い機体で枠を使う。費用が増える分、空港の
+/// 購入を先に出し、資金を超える残りの購入は取り下げる。
+pub(in crate::ai::v4) fn strengthen_purchases(
+    scan: &BoardScan,
+    scarce: &HashSet<GridPosition>,
+    planned: &mut Vec<PlannedProduction>,
+    trace: &mut ProductionPlanTrace,
+) {
+    let takes_slot = |purchase: &PlannedProduction| {
+        matches!(purchase.role, SlotKind::Combat | SlotKind::Intercept)
+            && scarce.contains(&facility_of(purchase))
+    };
+    if !planned.iter().any(takes_slot) {
+        return;
+    }
+    // それぞれの中では計画の順を保つ。
+    planned.sort_by_key(|purchase| !takes_slot(purchase));
+    let mut targets = RemainingTargets::new(scan);
+    let mut funds = scan.funds;
+    planned.retain_mut(|purchase| {
+        if takes_slot(purchase) {
+            if let Some((unit_type, cost)) = targets.stronger_aircraft(purchase, funds) {
+                replace_unit(purchase, unit_type, cost, trace);
+            }
+            targets.engage(purchase);
+        }
+        let affordable = purchase.cost <= funds;
+        if affordable {
+            funds -= purchase.cost;
+        }
+        affordable
+    });
+}
+
+fn facility_of(purchase: &PlannedProduction) -> GridPosition {
+    GridPosition {
+        x: purchase.command.target_x,
+        y: purchase.command.target_y,
+    }
+}
+
+/// 購入の兵種を替える。元の計画の工程とは別の部隊になるので、工程との対応は外す。
+fn replace_unit(
+    purchase: &mut PlannedProduction,
+    new_type: UnitType,
+    new_cost: u32,
+    trace: &mut ProductionPlanTrace,
+) {
+    let site = facility_of(purchase);
+    purchase.command.unit_type = new_type;
+    purchase.cost = new_cost;
+    purchase.purpose = PurchasePurpose::OperationSlot;
+    if let Some(deployment) = &mut purchase.deployment {
+        deployment.plan_step = None;
+    }
+    // 診断の記録を、実際に出す購入とそろえる。
+    for step in &mut trace.steps {
+        if let ProductionDecision::Produced {
+            unit_type,
+            cost,
+            facility,
+        }
+        | ProductionDecision::ProducedImmediateReinforcement {
+            unit_type,
+            cost,
+            facility,
+        } = &mut step.decision
+            && *facility == site
+        {
+            *unit_type = new_type;
+            *cost = new_cost;
+        }
+    }
+}
+
+/// この手番に買う機体が狙う敵の、残りのHP。同じ敵へ重ねて買わないように差し引いていく。
+struct RemainingTargets<'a> {
+    scan: &'a BoardScan,
+    hp: HashMap<Entity, u32>,
+}
+
+impl<'a> RemainingTargets<'a> {
+    fn new(scan: &'a BoardScan) -> Self {
+        let hp = scan
+            .enemy_units
+            .iter()
+            .filter_map(|unit| Some((unit.entity?, unit.hp)))
+            .collect();
+        Self { scan, hp }
+    }
+
+    /// `attacker` が、購入の狙う敵へ与える最も価値の大きい1発（損害価値、標的、与ダメージ）。
+    ///
+    /// 1機が1手番に撃てるのは1体なので、複数の敵への損害は足し合わせない。足すと、どの敵にも
+    /// 中程度に効く安い機体が、敵を確実に減らせる機体より良く見える。
+    fn best_shot(
+        &self,
+        purchase: &PlannedProduction,
+        attacker: UnitType,
+    ) -> Option<(u64, Entity, u32)> {
+        purchase
+            .deployment
+            .iter()
+            .flat_map(|deployment| &deployment.priority_enemies)
+            .filter_map(|enemy| {
+                let target = self
+                    .scan
+                    .enemy_units
+                    .iter()
+                    .find(|unit| unit.entity == Some(*enemy))?;
+                let damage = best_damage(&self.scan.damage_chart, attacker, target.stats.unit_type)
+                    .min(*self.hp.get(enemy)?);
+                let value = u64::from(damage) * u64::from(target.stats.cost);
+                (value > 0).then_some((value, *enemy, damage))
+            })
+            .max_by_key(|(value, enemy, _)| (*value, std::cmp::Reverse(*enemy)))
+    }
+
+    /// 計画の機種より価値の大きい1発を撃てる、`funds` 以内の機種。無ければ None。
+    fn stronger_aircraft(
+        &self,
+        purchase: &PlannedProduction,
+        funds: u32,
+    ) -> Option<(UnitType, u32)> {
+        let value = |unit_type| {
+            self.best_shot(purchase, unit_type)
+                .map_or(0, |(value, ..)| value)
+        };
+        let planned = value(purchase.command.unit_type);
+        self.scan
+            .available_types
+            .iter()
+            .filter(|(unit_type, stats)| {
+                stats.movement_type == MovementType::Air
+                    && stats.max_cargo == 0
+                    && stats.cost <= funds
+                    && self.scan.can_produce(Terrain::Airport, *unit_type)
+            })
+            .map(|(unit_type, stats)| (value(*unit_type), stats.cost, *unit_type))
+            .filter(|(value, ..)| *value > planned)
+            .max_by_key(|(value, cost, _)| (*value, std::cmp::Reverse(*cost)))
+            .map(|(_, cost, unit_type)| (unit_type, cost))
+    }
+
+    /// 買う機体の最も価値の大きい1発分を、標的の残りHPから差し引く。
+    fn engage(&mut self, purchase: &PlannedProduction) {
+        if let Some((_, enemy, damage)) = self.best_shot(purchase, purchase.command.unit_type)
+            && let Some(hp) = self.hp.get_mut(&enemy)
+        {
+            *hp = hp.saturating_sub(damage);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ai::v4::maritime::test_support::{empty_map, set_funds, spawn, take_property};
+
+    const P1: PlayerId = PlayerId(1);
+    /// map_18 のプレイヤー1の、首都の生産範囲にある空港。
+    const HOME: [GridPosition; 2] = [GridPosition { x: 6, y: 2 }, GridPosition { x: 6, y: 3 }];
+    /// 同じく、首都の生産範囲にある工場。
+    const FACTORY: GridPosition = GridPosition { x: 4, y: 3 };
+
+    #[test]
+    fn home_airports_are_scarce_once_funds_fill_every_slot() {
+        let mut world = empty_map("map_18");
+        // 中央の島の空港は、所有していても生産圏の外なので枠に数えない。
+        take_property(&mut world, 1, (8, 9));
+        // 最も高い航空機は重戦闘機（26,000）。空港2つで52,000。
+        set_funds(&mut world, P1, 51_999);
+        assert!(scarce(&mut world, P1).is_empty());
+        set_funds(&mut world, P1, 52_000);
+        assert_eq!(scarce(&mut world, P1), HashSet::from_iter(HOME));
+    }
+
+    #[test]
+    fn airports_are_not_scarce_where_ground_units_can_reach_the_enemy() {
+        // 陸続きの盤面では、余った資金を工場の地上部隊へ回せる。
+        let mut world = empty_map("map_6");
+        set_funds(&mut world, P1, 99_999);
+        assert!(scarce(&mut world, P1).is_empty());
+    }
+
+    #[test]
+    fn bundled_maps_whose_airports_can_become_scarce() {
+        // 資金の上限（99,999）でも空港と港の枠を埋めきれない盤面は、対象にならない。
+        let affected: Vec<String> = (1..=56)
+            .map(|number| format!("map_{number}"))
+            .filter(|name| {
+                let mut world = empty_map(name);
+                [P1, PlayerId(2)].into_iter().any(|player| {
+                    set_funds(&mut world, player, 99_999);
+                    !scarce(&mut world, player).is_empty()
+                })
+            })
+            .collect();
+        assert_eq!(
+            affected,
+            ["map_3", "map_9", "map_18", "map_46", "map_53", "map_55"]
+        );
+    }
+
+    /// 敵の中戦車と爆撃機が居る map_18 で、本拠の空港2つに戦闘ヘリ、工場に対空ミサイルを買う計画。
+    /// 機種を強化した後の購入（兵種と施設）を返す。
+    fn strengthened(funds: u32, scarce: &HashSet<GridPosition>) -> Vec<(UnitType, GridPosition)> {
+        let mut world = empty_map("map_18");
+        set_funds(&mut world, P1, funds);
+        let enemies = vec![
+            spawn(&mut world, 2, UnitType::MdTank, 8, 8),
+            spawn(&mut world, 2, UnitType::Bomber, 9, 7),
+        ];
+        let prepared = strategy_pipeline::prepare_production_scan(&mut world, P1);
+        let queries = board_scan::BoardScanQueries::prepare(&mut world);
+        let policy = ProductionPolicy::Standard;
+        let scan = BoardScan::collect(&world, P1, prepared.as_ref(), &queries, policy).unwrap();
+        let purchase = |unit_type, cost, site: GridPosition| PlannedProduction {
+            command: ProduceUnitCommand {
+                player_id: P1,
+                target_x: site.x,
+                target_y: site.y,
+                unit_type,
+            },
+            role: SlotKind::Combat,
+            cost,
+            purpose: PurchasePurpose::OperationSlot,
+            deployment: Some(PlannedDeployment {
+                anchor: site,
+                staging_anchor: site,
+                posture: deployment::DeploymentPosture::Execute,
+                slot_kind: SlotKind::Combat,
+                priority_enemies: enemies.clone(),
+                threat_horizon: 1,
+                forecast: deployment::DeploymentForecast::default(),
+                plan_step: None,
+                operation_binding: None,
+            }),
+            capture_intent: None,
+        };
+        let mut planned = vec![
+            purchase(UnitType::Missiles, 12_000, FACTORY),
+            purchase(UnitType::Bcopters, 7_500, HOME[0]),
+            purchase(UnitType::Bcopters, 7_500, HOME[1]),
+        ];
+        let mut trace = ProductionPlanTrace::new(P1, scan.funds, scan.free_facilities.len());
+        strengthen_purchases(&scan, scarce, &mut planned, &mut trace);
+        planned
+            .iter()
+            .map(|purchase| (purchase.command.unit_type, facility_of(purchase)))
+            .collect()
+    }
+
+    #[test]
+    fn scarce_slots_buy_the_strongest_aircraft_against_different_enemies() {
+        // 爆撃機(22,000)へは重戦闘機が87、中戦車(18,000)へは爆撃機が86を与える。
+        assert_eq!(
+            strengthened(60_000, &HashSet::from_iter(HOME)),
+            [
+                (UnitType::HeavyFighter, HOME[0]),
+                (UnitType::Bomber, HOME[1]),
+                (UnitType::Missiles, FACTORY),
+            ]
+        );
+    }
+
+    #[test]
+    fn purchases_beyond_the_funds_are_dropped_after_the_airports() {
+        assert_eq!(
+            strengthened(52_000, &HashSet::from_iter(HOME)),
+            [
+                (UnitType::HeavyFighter, HOME[0]),
+                (UnitType::Bomber, HOME[1]),
+            ]
+        );
+    }
+
+    #[test]
+    fn plan_is_kept_while_funds_are_the_limit() {
+        assert_eq!(
+            strengthened(60_000, &HashSet::default()),
+            [
+                (UnitType::Missiles, FACTORY),
+                (UnitType::Bcopters, HOME[0]),
+                (UnitType::Bcopters, HOME[1]),
+            ]
+        );
+    }
+}

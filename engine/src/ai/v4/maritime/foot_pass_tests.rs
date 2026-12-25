@@ -5,6 +5,7 @@
 use super::force_balance::{BATTLESHIPS_PER_PORT, LandingForceBalance};
 use super::front::NarrowFront;
 use super::landmass::label_landmasses;
+pub(super) use super::test_support::empty_map;
 use super::test_support::spawn;
 use super::theater::MaritimeTheater;
 use super::{NavalDecision, decide_naval_action, decide_naval_first, has_foot_pass};
@@ -12,32 +13,12 @@ use crate::ai::context::board::PlayerBoard;
 use crate::ai::engine::AiCommand;
 use crate::collections::HashSet;
 use crate::components::{GridPosition, Health, PlayerId, UnitStats};
-use crate::resources::master_data::MasterDataRegistry;
 use crate::resources::{GridTopology, UnitType};
 use bevy_ecs::prelude::*;
 
 const P1: PlayerId = PlayerId(1);
 /// 敵の首都。ここの砲台（射程3〜6）は橋の出口 (8,11) を撃てる。
 const ENEMY_CAPITAL: (usize, usize) = (11, 8);
-
-/// 初期部隊を除いた実マップの World。
-pub(super) fn empty_map(name: &str) -> World {
-    let data = MasterDataRegistry::load().unwrap();
-    let (mut world, _) = crate::setup::initialize_world_from_master_data_with_topology(
-        &data,
-        name,
-        GridTopology::Hex,
-    )
-    .unwrap();
-    let initial = world
-        .query_filtered::<Entity, With<UnitStats>>()
-        .iter(&world)
-        .collect::<Vec<_>>();
-    for unit in initial {
-        world.despawn(unit);
-    }
-    world
-}
 
 fn distance(a: GridPosition, b: (usize, usize)) -> u32 {
     GridTopology::Hex.distance((a.x, a.y), b)
