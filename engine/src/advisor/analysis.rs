@@ -1,0 +1,335 @@
+//! 盤面分析。手番の軍から見た今の形勢、次の敵手番の危険、この手番の好機をまとめる。
+//!
+//! 「今どうなっているか」だけを返し、「どう動くか」は候補一覧に任せる。
+
+use std::cmp::Reverse;
+
+use bevy_ecs::prelude::*;
+use serde::Serialize;
+
+use super::facts::{CombatFacts, HpChange, KillChance, capture_facts, combat_facts};
+use super::moves::{Cell, ProposedMove, UnitKey, validate};
+use crate::ai::eval::{BoardMetrics, compute_objective_metrics, evaluate_board_with_metrics};
+use crate::ai::v4::property_control::capture_threats;
+use crate::ai::v4::threat_forecast::forecast;
+use crate::collections::{HashMap, HashSet};
+use crate::components::{
+    ActionCompleted, Faction, GridPosition, HasMoved, Health, PlayerId, Property, Transporting,
+    UnitStats,
+};
+use crate::resources::{CombatLedger, Players};
+use crate::session::active_player;
+use crate::systems::{combat, movement};
+
+/// 占領される危険のある拠点として挙げる、占領完了までの手番数の上限。
+const CAPTURE_HORIZON: u32 = 5;
+
+/// 予測と評価点の前提。画面と LLM の両方に伝える。
+const ASSUMPTIONS: [&str; 3] = [
+    "危険は、今の盤面のまま手番を終えた場合の予測です",
+    "敵 1 部隊の攻撃は、1 手番に 1 回として割り当てています",
+    "V4 の評価点は勝率ではありません",
+];
+
+/// 1 つの軍の形勢。
+#[derive(Clone, PartialEq, Eq, Debug, Serialize)]
+pub struct SideStanding {
+    pub player: u32,
+    /// 1 手番の収入
+    pub income: i32,
+    pub properties: i32,
+    /// 部隊の費用 × HP の合計（G）。搭載中の部隊も含む
+    pub army_value: u32,
+    /// 支配しているマスの数
+    pub zoc_area: i32,
+    /// 開始からの与損害と被損害（G）
+    pub value_dealt: i64,
+    pub value_received: i64,
+}
+
+/// 次の敵手番に攻撃が届く自軍部隊。
+#[derive(Clone, PartialEq, Eq, Debug, Serialize)]
+pub struct UnitThreatView {
+    pub unit: UnitKey,
+    pub at: Cell,
+    pub attackers: Vec<UnitKey>,
+    /// この部隊だけを狙った場合に、倒すのに必要な最小の敵の数。全員でも倒せなければ None
+    pub attackers_to_kill: Option<u32>,
+    /// 一番痛い 1 発を受けたときの HP
+    pub hardest_hit: HpChange,
+    /// 敵を全軍に割り当てたとき、倒されそうか
+    pub predicted_loss: bool,
+}
+
+/// 次の敵手番に攻撃が届くマスと、届く敵の数。
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize)]
+pub struct ThreatCell {
+    pub x: usize,
+    pub y: usize,
+    pub attackers: u32,
+}
+
+/// 占領されそうな自軍の拠点。
+#[derive(Clone, PartialEq, Eq, Debug, Serialize)]
+pub struct PropertyThreatView {
+    pub at: Cell,
+    pub terrain: &'static str,
+    /// いちばん早く占領を終える敵
+    pub by: UnitKey,
+    /// 占領完了までの手番数。次の敵手番を 1 と数える
+    pub turns: u32,
+}
+
+/// この手番に撃破しうる攻撃か、できる占領。
+#[derive(Clone, PartialEq, Eq, Debug, Serialize)]
+pub struct Opportunity {
+    #[serde(rename = "move")]
+    pub mv: ProposedMove,
+    pub label: String,
+    /// 撃破の見込み。占領は None
+    pub kill: Option<KillChance>,
+}
+
+/// 手番の軍から見た盤面の分析。
+#[derive(Clone, Debug, Serialize)]
+pub struct BoardAnalysis {
+    pub own: SideStanding,
+    pub enemy: SideStanding,
+    /// V4 の評価点と内訳。勝率ではない
+    pub v4_score: BoardMetrics,
+    /// 危険の大きい順
+    pub unit_threats: Vec<UnitThreatView>,
+    pub threat_cells: Vec<ThreatCell>,
+    pub property_threats: Vec<PropertyThreatView>,
+    /// 敵ごとに、いちばんよい攻撃
+    pub kills: Vec<Opportunity>,
+    /// 拠点ごとに、いちばん早く終わる占領
+    pub captures: Vec<Opportunity>,
+    pub assumptions: Vec<&'static str>,
+}
+
+/// 控えの盤面を分析する。手番の軍と相手がいなければ None。
+pub(super) fn analyze(world: &mut World) -> Option<BoardAnalysis> {
+    let own = active_player(world)?;
+    let enemy = world
+        .get_resource::<Players>()?
+        .0
+        .iter()
+        .map(|player| player.id)
+        .find(|id| *id != own)?;
+    let threats = forecast(world, own, None);
+    let mut unit_threats: Vec<_> = threats
+        .units
+        .into_iter()
+        .filter_map(|threat| {
+            let at = *world.get::<GridPosition>(threat.unit)?;
+            let hp = world.get::<Health>(threat.unit)?.current;
+            let cost = world.get::<UnitStats>(threat.unit)?.cost;
+            let view = UnitThreatView {
+                unit: UnitKey(threat.unit),
+                at: at.into(),
+                attackers: threat.attackers.into_iter().map(UnitKey).collect(),
+                attackers_to_kill: threat.attackers_to_kill,
+                hardest_hit: HpChange::after_hit(hp, Some(threat.hardest_hit)),
+                predicted_loss: threat.predicted_loss,
+            };
+            Some((cost, view))
+        })
+        .collect();
+    unit_threats.sort_by_key(|(cost, view)| {
+        (
+            !view.predicted_loss,
+            view.attackers_to_kill.unwrap_or(u32::MAX),
+            Reverse(*cost),
+            (view.at.y, view.at.x),
+        )
+    });
+    let (kills, captures) = opportunities(world, own);
+    Some(BoardAnalysis {
+        own: standing(world, own),
+        enemy: standing(world, enemy),
+        v4_score: evaluate_board_with_metrics(world, own, None),
+        unit_threats: unit_threats.into_iter().map(|(_, view)| view).collect(),
+        threat_cells: threats
+            .cells
+            .into_iter()
+            .map(|(at, attackers)| ThreatCell {
+                x: at.x,
+                y: at.y,
+                attackers,
+            })
+            .collect(),
+        property_threats: property_threats(world, own),
+        kills,
+        captures,
+        assumptions: ASSUMPTIONS.to_vec(),
+    })
+}
+
+fn standing(world: &mut World, player: PlayerId) -> SideStanding {
+    let metrics = compute_objective_metrics(world, player);
+    let army_value = world
+        .iter_entities()
+        .filter(|unit| unit.get::<Faction>().is_some_and(|f| f.0 == player))
+        .filter_map(|unit| {
+            Some(unit.get::<UnitStats>()?.cost * unit.get::<Health>()?.current / 100)
+        })
+        .sum();
+    let ledger = world
+        .get_resource::<CombatLedger>()
+        .and_then(|ledger| ledger.records.get(&player));
+    SideStanding {
+        player: player.0,
+        income: metrics.income_per_turn,
+        properties: metrics.owned_properties,
+        army_value,
+        zoc_area: metrics.zoc_area,
+        value_dealt: ledger.map_or(0, |record| record.value_dealt),
+        value_received: ledger.map_or(0, |record| record.value_received),
+    }
+}
+
+fn property_threats(world: &World, own: PlayerId) -> Vec<PropertyThreatView> {
+    let terrains: HashMap<GridPosition, &'static str> = world
+        .iter_entities()
+        .filter_map(|e| {
+            Some((
+                *e.get::<GridPosition>()?,
+                e.get::<Property>()?.terrain.as_str(),
+            ))
+        })
+        .collect();
+    capture_threats(world, own, CAPTURE_HORIZON)
+        .into_iter()
+        .filter_map(|threat| {
+            Some(PropertyThreatView {
+                at: threat.property.into(),
+                terrain: terrains.get(&threat.property)?,
+                by: UnitKey(threat.unit),
+                turns: threat.turns,
+            })
+        })
+        .collect()
+}
+
+/// この手番に撃破しうる攻撃（敵ごとに 1 手）と、できる占領（拠点ごとに 1 手）。
+fn opportunities(world: &mut World, own: PlayerId) -> (Vec<Opportunity>, Vec<Opportunity>) {
+    // 部隊のいるマス。自分のいるマスのほかには止まれない
+    let occupied: HashSet<(usize, usize)> = world
+        .iter_entities()
+        .filter(|e| e.contains::<Faction>() && !e.contains::<Transporting>())
+        .filter_map(|e| e.get::<GridPosition>().map(|p| (p.x, p.y)))
+        .collect();
+    let capturable: HashSet<(usize, usize)> = world
+        .iter_entities()
+        .filter(|e| {
+            e.get::<Property>()
+                .is_some_and(|p| p.owner_id != Some(own) && p.max_capture_points > 0)
+        })
+        .filter_map(|e| e.get::<GridPosition>().map(|p| (p.x, p.y)))
+        .collect();
+    let mut units: Vec<(GridPosition, Entity)> = world
+        .iter_entities()
+        .filter(|e| e.contains::<UnitStats>() && !e.contains::<Transporting>())
+        .filter(|e| e.get::<Faction>().is_some_and(|f| f.0 == own))
+        .filter(|e| e.get::<ActionCompleted>().is_some_and(|done| !done.0))
+        .filter_map(|e| Some((*e.get::<GridPosition>()?, e.id())))
+        .collect();
+    // 同じよさの手は、部隊の位置（行・列）が先のものを選ぶ
+    units.sort_unstable_by_key(|(at, _)| (at.y, at.x));
+
+    let mut kills: HashMap<Entity, (KillKey, ProposedMove)> = HashMap::default();
+    let mut captures: HashMap<(usize, usize), (u32, ProposedMove)> = HashMap::default();
+    for (from, entity) in units {
+        let unit = UnitKey(entity);
+        let has_moved = world.get::<HasMoved>(entity).is_some_and(|m| m.0);
+        let can_capture = world
+            .get::<UnitStats>(entity)
+            .is_some_and(|stats| stats.can_capture);
+        for (x, y) in movement::reachable_tiles_for(world, entity) {
+            let at = GridPosition { x, y };
+            if at != from && occupied.contains(&(x, y)) {
+                continue;
+            }
+            let to = Cell { x, y };
+            let still = !has_moved && at == from;
+            for target in combat::get_attackable_targets_at(world, entity, at, still) {
+                let Some(combat) = combat_facts(world, entity, to, target) else {
+                    continue;
+                };
+                if combat.kill == KillChance::Impossible {
+                    continue;
+                }
+                let key = kill_key(&combat);
+                if kills.get(&target).is_none_or(|(best, _)| key > *best) {
+                    let target_key = UnitKey(target);
+                    let mv = ProposedMove::Attack {
+                        unit,
+                        to,
+                        target: target_key,
+                    };
+                    kills.insert(target, (key, mv));
+                }
+            }
+            if can_capture
+                && capturable.contains(&(x, y))
+                && let Some(capture) = capture_facts(world, entity, to)
+            {
+                let turns = capture.turns_to_complete;
+                if captures.get(&(y, x)).is_none_or(|(best, _)| turns < *best) {
+                    captures.insert((y, x), (turns, ProposedMove::Capture { unit, to }));
+                }
+            }
+        }
+    }
+
+    let mut kills: Vec<_> = kills
+        .into_iter()
+        .map(|(target, (key, mv))| {
+            let at = world.get::<GridPosition>(target).map(|p| (p.y, p.x));
+            ((Reverse(key), at), mv, key.0)
+        })
+        .collect();
+    kills.sort_unstable_by_key(|(order, ..)| *order);
+    let mut captures: Vec<_> = captures
+        .into_iter()
+        .map(|(at, (turns, mv))| ((turns, at), mv))
+        .collect();
+    captures.sort_unstable_by_key(|(order, _)| *order);
+
+    let mut describe = |mv: ProposedMove, kill: Option<KillChance>| {
+        validate(world, &mv).ok()?;
+        Some(Opportunity {
+            label: mv.label(world),
+            mv,
+            kill,
+        })
+    };
+    let kills = kills
+        .into_iter()
+        .filter_map(|(_, mv, certain)| {
+            let chance = if certain {
+                KillChance::Certain
+            } else {
+                KillChance::Possible
+            };
+            describe(mv, Some(chance))
+        })
+        .collect();
+    let captures = captures
+        .into_iter()
+        .filter_map(|(_, mv)| describe(mv, None))
+        .collect();
+    (kills, captures)
+}
+
+/// 攻撃のよさ（確定撃破か、与える損害、受ける損害の少なさ）。
+type KillKey = (bool, u32, Reverse<u32>);
+
+fn kill_key(combat: &CombatFacts) -> KillKey {
+    (
+        combat.kill == KillChance::Certain,
+        combat.dealt_value,
+        Reverse(combat.received_value),
+    )
+}

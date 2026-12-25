@@ -51,7 +51,7 @@ pub struct HpChange {
 
 impl HpChange {
     /// 基礎ダメージを受けたときの変化。攻撃を受けない（`None`）なら変わらない。
-    fn after_hit(before: u32, base: Option<u32>) -> Self {
+    pub(super) fn after_hit(before: u32, base: Option<u32>) -> Self {
         let left = |bonus: u32| {
             HpValue::new(base.map_or(before, |damage| before.saturating_sub(damage + bonus)))
         };
@@ -207,7 +207,12 @@ fn terrain_bonus(world: &World, at: GridPosition) -> u32 {
 }
 
 /// `unit` が `from` から `target` を攻撃した結果。武器が届かなければ None。
-fn combat_facts(world: &World, unit: Entity, from: Cell, target: Entity) -> Option<CombatFacts> {
+pub(super) fn combat_facts(
+    world: &World,
+    unit: Entity,
+    from: Cell,
+    target: Entity,
+) -> Option<CombatFacts> {
     let master = world.get_resource::<MasterDataRegistry>()?;
     let chart = world.get_resource::<DamageChart>()?;
     let side = |entity: Entity| {
@@ -278,7 +283,7 @@ fn combat_facts(world: &World, unit: Entity, from: Cell, target: Entity) -> Opti
 }
 
 /// 占領か修復の進み。`systems::property::capture_property_system` と同じく、表示用 HP × 10 だけ進む。
-fn capture_facts(world: &World, unit: Entity, at: Cell) -> Option<CaptureFacts> {
+pub(super) fn capture_facts(world: &World, unit: Entity, at: Cell) -> Option<CaptureFacts> {
     let power = world.get::<Health>(unit)?.get_display_hp() * 10;
     let owner = world.get::<Faction>(unit)?.0;
     let property = world.iter_entities().find_map(|entity| {

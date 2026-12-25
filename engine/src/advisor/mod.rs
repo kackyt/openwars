@@ -3,6 +3,7 @@
 //! 対局と同じ命令を受け取る控えの盤面を持ち、助言はその上で作る。
 //! 対局側の World を受け取る関数は `&World` だけにして、対局を変更しない。
 
+mod analysis;
 mod candidates;
 mod compare;
 mod facts;
@@ -25,6 +26,9 @@ use mirror::Mirror;
 use moves::IllegalMove;
 use proposal::Planner;
 
+pub use analysis::{
+    BoardAnalysis, Opportunity, PropertyThreatView, SideStanding, ThreatCell, UnitThreatView,
+};
 pub use candidates::{Candidate, DEFAULT_CANDIDATES, MAX_CANDIDATES};
 pub use compare::{ComparedMove, MoveId, MoveInput};
 pub use facts::{
@@ -72,6 +76,7 @@ pub struct Advisor {
     moves: MoveList,
     /// 今の版の、提案のほかに勧められる手
     alternatives: Option<Alternatives>,
+    analysis: Option<BoardAnalysis>,
 }
 
 impl Advisor {
@@ -97,6 +102,7 @@ impl Advisor {
             planner: Planner::default(),
             moves: MoveList::default(),
             alternatives: None,
+            analysis: None,
         }
     }
 
@@ -106,6 +112,7 @@ impl Advisor {
         self.mirror.apply(commands);
         self.moves.clear();
         self.alternatives = None;
+        self.analysis = None;
         self.version.0 += 1;
     }
 
@@ -120,6 +127,15 @@ impl Advisor {
     pub fn propose(&mut self, real: &World) -> Result<&Proposal, AdvisorError> {
         self.ensure_playable(real)?;
         self.planner.propose(self.mirror.world_mut())
+    }
+
+    /// 手番の軍から見た今の盤面の分析。同じ版の間は同じ答えを返す。
+    pub fn analyze(&mut self, real: &World) -> Result<&BoardAnalysis, AdvisorError> {
+        self.ensure_playable(real)?;
+        if self.analysis.is_none() {
+            self.analysis = analysis::analyze(self.mirror.world_mut());
+        }
+        self.analysis.as_ref().ok_or(AdvisorError::NoProposal)
     }
 
     /// 上位の候補を、事実を添えて返す。1 番目は [`Self::propose`] の手。`limit` は 1〜10 に丸める。

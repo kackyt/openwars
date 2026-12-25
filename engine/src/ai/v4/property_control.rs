@@ -10,9 +10,10 @@
 use super::board_scan::scanned_occupants;
 use crate::ai::turn_distance::{ActionTurnDistanceCache, calculate_action_distance_to_range};
 use crate::collections::HashMap;
-use crate::components::PlayerId;
+use crate::components::{Faction, Fuel, Health, PlayerId, Property, Transporting};
 use crate::resources::master_data::MasterDataRegistry;
 use crate::resources::{Map, MovementType};
+use bevy_ecs::prelude::World;
 /// 行動フェーズ。`(round, player_order)` の辞書順で比較する。
 ///
 /// `round` はターン番号、`player_order` はそのラウンド内の手番順（0 が先手、1 が後手）。
@@ -153,6 +154,102 @@ pub(crate) fn capture_arrival_turns(
         cache,
     )
     .map(|distance| distance.turns)
+}
+
+/// 相手に占領されうる拠点と、いちばん早く占領を終える部隊。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct CaptureThreat {
+    pub property: GridPosition,
+    pub unit: Entity,
+    /// 占領完了までの手番数。次の相手の手番を 1 と数える
+    pub turns: u32,
+}
+
+/// `owner` の拠点のうち、相手が `within_turns` 手番以内に占領を終えられるもの。
+/// 手番数、行、列の順に並べる。
+///
+/// 到着は [`capture_arrival_turns`] と同じく地形・移動力・燃料だけで測り、部隊による妨害は
+/// 考えない。占領値は今の値を使う。搭載中の部隊は含めない。
+pub(crate) fn capture_threats(
+    world: &World,
+    owner: PlayerId,
+    within_turns: u32,
+) -> Vec<CaptureThreat> {
+    let (Some(map), Some(registry)) = (
+        world.get_resource::<Map>(),
+        world.get_resource::<MasterDataRegistry>(),
+    ) else {
+        return Vec::new();
+    };
+    let mut capturers: Vec<_> = world
+        .iter_entities()
+        .filter(|unit| !unit.contains::<Transporting>())
+        .filter_map(|unit| {
+            let faction = unit.get::<Faction>()?.0;
+            let stats = unit.get::<UnitStats>()?;
+            let hp = unit.get::<Health>()?.current;
+            let fuel = unit.get::<Fuel>().map_or(stats.max_fuel, |f| f.current);
+            (faction != owner && stats.can_capture && hp > 0).then_some((
+                *unit.get::<GridPosition>()?,
+                unit.id(),
+                faction,
+                stats,
+                hp,
+                fuel,
+            ))
+        })
+        .collect();
+    // 同じ手番数なら、位置（行・列）の順で先の部隊を選ぶ
+    capturers.sort_unstable_by_key(|(position, ..)| (position.y, position.x));
+
+    let mut cache = ActionTurnDistanceCache::default();
+    let mut threats: Vec<_> = world
+        .iter_entities()
+        .filter_map(|entity| {
+            let property = entity.get::<Property>()?;
+            let at = *entity.get::<GridPosition>()?;
+            if property.owner_id != Some(owner) || property.max_capture_points == 0 {
+                return None;
+            }
+            capturers
+                .iter()
+                .filter_map(|&(from, unit, faction, stats, hp, fuel)| {
+                    let arrival = if from == at {
+                        0
+                    } else {
+                        // 燃料 0 は経路計算では「制限なし」の意味になるので、ここで除く
+                        let distance = map.distance(from.x, from.y, at.x, at.y);
+                        if fuel == 0 || distance > within_turns.saturating_mul(stats.max_movement) {
+                            return None;
+                        }
+                        capture_arrival_turns(
+                            map,
+                            registry,
+                            (from.x, from.y),
+                            (at.x, at.y),
+                            stats.movement_type,
+                            stats.max_movement,
+                            fuel,
+                            faction,
+                            &mut cache,
+                        )?
+                    };
+                    let turns = completion_offset(
+                        arrival.max(1),
+                        property.capture_points,
+                        capture_power_from_hp(hp),
+                    );
+                    (turns <= within_turns).then_some(CaptureThreat {
+                        property: at,
+                        unit,
+                        turns,
+                    })
+                })
+                .min_by_key(|threat| threat.turns)
+        })
+        .collect();
+    threats.sort_unstable_by_key(|t| (t.turns, t.property.y, t.property.x));
+    threats
 }
 
 use crate::ai::v4::{
