@@ -7,7 +7,7 @@ use crate::ai::v4::maritime::test_support::spawn;
 use crate::components::{Ammo, Fuel, Health};
 use crate::resources::{GridTopology, Players, UnitType};
 
-const P1: PlayerId = PlayerId(1);
+pub(super) const P1: PlayerId = PlayerId(1);
 const P2: PlayerId = PlayerId(2);
 /// 先攻の生産拠点のうち、最も前線に近い都市。砲台はここから敵の生産拠点4か所を撃てる。
 const FRONT_CITY: Cell = (3, 6);
@@ -21,7 +21,7 @@ fn world_of(name: &str) -> World {
 }
 
 /// 両軍が自分の陸地の拠点をすべて占領し終えた map_29。
-fn divided_world() -> World {
+pub(super) fn divided_world() -> World {
     let mut world = world_of("map_29");
     for player in [P1, P2] {
         let land = Duel::observe(&mut world, player).unwrap().field.own_land;
@@ -315,4 +315,28 @@ fn spare_artillery_goes_after_enemies_hiding_out_of_range() {
         posts.iter().any(|post| duel.distance(*post, hidden) <= 6),
         "撃てる所へ動くはず: {posts:?}"
     );
+}
+
+/// 行動済みの砲台は追い撃ちできない。残った敵をその砲台に任せて動かず、未行動の砲台が撃つ。
+#[test]
+fn artillery_does_not_leave_the_target_to_guns_that_have_already_acted() {
+    let mut world = divided_world();
+    let fired = spawn(
+        &mut world,
+        1,
+        UnitType::Artillery,
+        FRONT_CITY.0,
+        FRONT_CITY.1,
+    );
+    let waiting = spawn(&mut world, 1, UnitType::Artillery, 2, 5);
+    let wounded = spawn(&mut world, 2, UnitType::Artillery, 7, 6);
+    world.get_mut::<Health>(wounded).unwrap().current = 40;
+    // 射程外にも敵が残っているので、この手番に全滅はさせられない。
+    spawn(&mut world, 2, UnitType::Infantry, 9, 10);
+    let acted = HashSet::from_iter([fired]);
+    let DuelDecision::Act(shooter, command) = decide_action(&mut world, P1, &acted) else {
+        panic!("撃つはず");
+    };
+    assert_eq!(shooter, waiting);
+    assert_eq!(target_of(Some((shooter, command))), wounded);
 }

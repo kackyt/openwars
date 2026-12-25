@@ -6,7 +6,7 @@
 use super::field::Cell;
 use super::{Duel, Foe, Gun, is_gun, move_to};
 use crate::ai::command::AiCommand;
-use crate::collections::HashMap;
+use crate::collections::{HashMap, HashSet};
 use crate::components::UnitStats;
 use crate::systems::movement::calculate_reachable_tile_costs_and_fuel;
 use bevy_ecs::prelude::Entity;
@@ -182,6 +182,16 @@ impl<'a> Outlook<'a> {
             )
     }
 
+    /// ほかの間接部隊が `turn` 手番後の射撃まで終えたときの、`index` 番目の敵のHP。
+    ///
+    /// 見積もりの長さはほかの部隊の弾数で決まる。それより先の手番では、最後のHPのまま変わらない。
+    fn foe_hp(&self, turn: u32, index: usize) -> u32 {
+        self.left
+            .get(turn as usize)
+            .or(self.left.last())
+            .map_or(self.foes[index].foe.hp, |left| left[index])
+    }
+
     /// `first` 手番後から `cell` で撃つときの、期間全体で敵が失う価値。失った後に残る手番数で重みを付ける。
     ///
     /// ほかの間接部隊が撃った後に残る敵のうち、最も価値の大きい標的を毎手番撃つ。敵の間接部隊は、
@@ -222,12 +232,8 @@ impl<'a> Outlook<'a> {
         for turn in 0..horizon {
             // 削られた敵は、残りの期間ずっと撃つ力が落ちたままになる。
             let lasting = u64::from(horizon - turn);
-            let left = |index: usize, shot: &[u32]| {
-                self.left
-                    .get(turn as usize)
-                    .map_or(self.foes[index].foe.hp, |left| left[index])
-                    .saturating_sub(shot[index])
-            };
+            let left =
+                |index: usize, shot: &[u32]| self.foe_hp(turn, index).saturating_sub(shot[index]);
             if supplied && turn >= first.max(1) {
                 hp = (hp + PROPERTY_REPAIR_HP).min(100);
             }
@@ -271,6 +277,7 @@ impl<'a> Outlook<'a> {
 }
 
 /// `guns` が毎手番、価値の大きい順に1発ずつ撃つときの、手番ごとの敵の残りHP。
+/// 行動済みの部隊は、次の手番から撃つ。
 fn volleys(duel: &Duel, guns: &[&Gun], targets: &[Target], horizon: u32) -> Vec<Vec<u32>> {
     let power: Vec<Vec<u32>> = guns
         .iter()
@@ -291,8 +298,10 @@ fn volleys(duel: &Duel, guns: &[&Gun], targets: &[Target], horizon: u32) -> Vec<
         .collect();
     let mut left: Vec<u32> = targets.iter().map(|target| target.foe.hp).collect();
     (0..horizon)
-        .map(|_| {
-            let mut waiting: Vec<usize> = (0..guns.len()).collect();
+        .map(|turn| {
+            let mut waiting: Vec<usize> = (0..guns.len())
+                .filter(|&gun| turn > 0 || guns[gun].ready)
+                .collect();
             while let Some((_, _, gun, target)) = waiting
                 .iter()
                 .flat_map(|&gun| (0..targets.len()).map(move |target| (gun, target)))
@@ -374,11 +383,54 @@ fn travel(duel: &Duel, gun: &Gun, resupplied: bool) -> HashMap<Cell, (u32, Cell)
             .collect();
         // 2手番目から先は、ほかの間接部隊だけが居続けるとみなす。
         if turns == 1 {
-            occupancy.retain(|cell, _| {
-                duel.deployed()
-                    .any(|unit| super::cell_of(unit) == *cell && is_gun(&unit.stats))
-            });
+            let guns: HashSet<Cell> = duel
+                .deployed()
+                .filter(|unit| is_gun(&unit.stats))
+                .map(super::cell_of)
+                .collect();
+            occupancy.retain(|cell, _| guns.contains(cell));
         }
     }
     found
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::tests::{P1, divided_world};
+    use super::*;
+    use crate::ai::v4::maritime::test_support::spawn;
+    use crate::resources::UnitType;
+
+    /// 弾数の少ない部隊の射撃だけを見積もった後の手番でも、倒した敵は生き返らない。
+    #[test]
+    fn enemies_stay_dead_beyond_the_forecast_of_shorter_lived_guns() {
+        let mut world = divided_world();
+        // ロケットの見積もりは8手番、砲台は10手番。
+        spawn(&mut world, 1, UnitType::Rockets, 4, 5);
+        spawn(&mut world, 2, UnitType::Infantry, 7, 5);
+        let duel = Duel::observe(&mut world, P1).unwrap();
+        let guns = duel.guns(&HashSet::default());
+        let outlook = Outlook::new(&duel, &guns, &duel.foes(), None);
+        let artillery = duel.units.get_stats(UnitType::Artillery).unwrap();
+        assert!(horizon(artillery) > horizon(&guns[0].stats));
+        for turn in 5..horizon(artillery) {
+            assert_eq!(outlook.foe_hp(turn, 0), 0, "{turn}手番後");
+        }
+    }
+
+    /// 行動済みの部隊は、この手番にはもう撃てない。次の手番から射撃に加わる。
+    #[test]
+    fn guns_that_have_acted_join_the_forecast_from_the_next_turn() {
+        let mut world = divided_world();
+        let gun = spawn(&mut world, 1, UnitType::Artillery, 3, 6);
+        spawn(&mut world, 2, UnitType::Artillery, 7, 6);
+        let duel = Duel::observe(&mut world, P1).unwrap();
+        let hp = |acted: HashSet<Entity>, turn| {
+            let guns = duel.guns(&acted);
+            Outlook::new(&duel, &guns, &duel.foes(), None).foe_hp(turn, 0)
+        };
+        assert!(hp(HashSet::default(), 0) < 100);
+        assert_eq!(hp(HashSet::from_iter([gun]), 0), 100);
+        assert!(hp(HashSet::from_iter([gun]), 1) < 100);
+    }
 }
