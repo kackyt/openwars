@@ -25,55 +25,110 @@ pub(crate) const CAPTURE_SCORE: i32 = 10_000;
 /// (優先度, score)。辞書式に比べる。
 pub(crate) type Rank = (ActionPriority, i32);
 
+/// 部隊ごとに残す上位の手の数（[`crate::ai::decision_record::with_runners_up`] の中だけ）。
+const KEPT_PER_UNIT: usize = 3;
+
 /// 評価済み候補の最良。同点は先に評価した候補を残す。
-#[derive(Default)]
-pub(crate) struct BestAction(Option<(Rank, AiCommand)>);
+pub(crate) struct BestAction {
+    best: Option<(Rank, AiCommand)>,
+    /// 最良を含む上位の手（順位の高い順）。候補一覧を作るときだけ `Some`
+    top: Option<Vec<(Rank, AiCommand)>>,
+}
+
+impl Default for BestAction {
+    fn default() -> Self {
+        Self {
+            best: None,
+            top: crate::ai::decision_record::keeps_runners_up().then(Vec::new),
+        }
+    }
+}
 
 impl BestAction {
     pub(crate) fn offer(&mut self, rank: Rank, command: impl FnOnce() -> AiCommand) {
-        if self.0.as_ref().is_none_or(|(best, _)| rank > *best) {
-            self.0 = Some((rank, command()));
+        let is_best = self.best.as_ref().is_none_or(|(best, _)| rank > *best);
+        if let Some(top) = &mut self.top {
+            // 同点は先に評価した候補を前に置く（最良の選び方と同じ）
+            let at = top.partition_point(|(kept, _)| *kept >= rank);
+            if at < KEPT_PER_UNIT {
+                let command = command();
+                if is_best {
+                    self.best = Some((rank, command.clone()));
+                }
+                top.insert(at, (rank, command));
+                top.truncate(KEPT_PER_UNIT);
+            }
+        } else if is_best {
+            self.best = Some((rank, command()));
         }
     }
 
     /// 優先度・scoreを比べずに置き換える（後段の規則で選択を上書きする場合）。
     pub(crate) fn replace(&mut self, rank: Rank, command: AiCommand) {
-        self.0 = Some((rank, command));
+        self.best = Some((rank, command));
     }
 
     /// 最良候補の (優先度, score)。診断出力用。
     pub(crate) fn rank(&self) -> Option<Rank> {
-        self.0.as_ref().map(|(rank, _)| *rank)
+        self.best.as_ref().map(|(rank, _)| *rank)
     }
 
     pub(crate) fn command(&self) -> Option<&AiCommand> {
-        self.0.as_ref().map(|(_, command)| command)
+        self.best.as_ref().map(|(_, command)| command)
+    }
+
+    /// 残した上位の手を取り出す。`replace` された最良の手は含まないことがある。
+    pub(crate) fn take_top(&mut self) -> Vec<(Rank, AiCommand)> {
+        self.top.take().unwrap_or_default()
     }
 
     pub(crate) fn into_inner(self) -> Option<(Rank, AiCommand)> {
-        self.0
+        self.best
     }
+}
+
+/// 評価だけした 1 手（助言の候補一覧に使う）。
+#[derive(Clone, Debug)]
+pub(crate) struct RankedCommand {
+    pub entity: Entity,
+    pub rank: Rank,
+    pub command: AiCommand,
 }
 
 /// 全unitを通じた最良の1手。
 #[derive(Default)]
-pub(crate) struct BestUnitAction(Option<(Rank, Entity, AiCommand)>);
+pub(crate) struct BestUnitAction {
+    best: Option<(Rank, Entity, AiCommand)>,
+    /// 部隊ごとの上位の手。候補一覧を作るときだけ入る
+    ranked: Vec<RankedCommand>,
+}
 
 impl BestUnitAction {
-    pub(crate) fn offer(&mut self, entity: Entity, unit_best: BestAction) {
+    pub(crate) fn offer(&mut self, entity: Entity, mut unit_best: BestAction) {
+        let top = unit_best.take_top();
+        self.ranked
+            .extend(top.into_iter().map(|(rank, command)| RankedCommand {
+                entity,
+                rank,
+                command,
+            }));
         if let Some((rank, command)) = unit_best.into_inner()
             && self
-                .0
+                .best
                 .as_ref()
                 .is_none_or(|(best_rank, ..)| rank > *best_rank)
         {
-            self.0 = Some((rank, entity, command));
+            self.best = Some((rank, entity, command));
         }
+    }
+
+    pub(crate) fn into_ranked(self) -> Vec<RankedCommand> {
+        self.ranked
     }
 
     /// 観測用の読取口。候補の再評価やcommand生成は行わない。
     pub(crate) fn evaluated_choice(&self) -> Option<(Rank, Entity, &AiCommand)> {
-        self.0
+        self.best
             .as_ref()
             .map(|(rank, entity, command)| (*rank, *entity, command))
     }
@@ -85,7 +140,7 @@ impl BestUnitAction {
         world: &mut World,
         board: &TacticalBoard,
     ) -> Option<(Entity, AiCommand, ActionPriority)> {
-        let (rank, entity, command) = self.0?;
+        let (rank, entity, command) = self.best?;
         report_evaluated_action(world, board, entity, &command, rank.1);
         Some((entity, command, rank.0))
     }

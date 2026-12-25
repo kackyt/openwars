@@ -7,7 +7,7 @@
 use crate::ai::tactics::scoring::ActionPriority;
 use bevy_ecs::prelude::*;
 use serde::Serialize;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 /// 手を決めた判断の層。
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize)]
@@ -303,6 +303,31 @@ pub(crate) fn discard(entity: Entity) {
             pending.tactics = None;
         }
     });
+}
+
+thread_local! {
+    /// [`with_runners_up`] の中だけ true。
+    static KEEPS_RUNNERS_UP: Cell<bool> = const { Cell::new(false) };
+}
+
+/// `run` の中で戦術が評価した部隊ごとに、上位の手を残させる（助言の候補一覧に使う）。
+/// 外では最良の手だけを残し、次点の命令は作らない。
+pub(crate) fn with_runners_up<T>(run: impl FnOnce() -> T) -> T {
+    /// `run` が panic しても戻るように、drop で戻す。
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            KEEPS_RUNNERS_UP.set(self.0);
+        }
+    }
+
+    let _restore = Restore(KEEPS_RUNNERS_UP.replace(true));
+    run()
+}
+
+/// 部隊ごとの上位の手を残すか。
+pub(crate) fn keeps_runners_up() -> bool {
+    KEEPS_RUNNERS_UP.get()
 }
 
 /// 記録中か。

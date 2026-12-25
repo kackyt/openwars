@@ -3,6 +3,7 @@
 //! 対局と同じ命令を受け取る控えの盤面を持ち、助言はその上で作る。
 //! 対局側の World を受け取る関数は `&World` だけにして、対局を変更しない。
 
+mod candidates;
 mod compare;
 mod facts;
 mod mirror;
@@ -18,11 +19,13 @@ use crate::resources::{GridTopology, MatchState};
 use crate::serialize::SaveError;
 use crate::session::command::GameCommand;
 use crate::setup::SetupError;
+use candidates::Alternatives;
 use compare::MoveList;
 use mirror::Mirror;
 use moves::IllegalMove;
 use proposal::Planner;
 
+pub use candidates::{Candidate, DEFAULT_CANDIDATES, MAX_CANDIDATES};
 pub use compare::{ComparedMove, MoveId, MoveInput};
 pub use facts::{
     CaptureFacts, CombatFacts, CounterStatus, Exposure, HpChange, HpValue, KillChance, MoveFacts,
@@ -67,6 +70,8 @@ pub struct Advisor {
     version: BoardVersion,
     planner: Planner,
     moves: MoveList,
+    /// 今の版の、提案のほかに勧められる手
+    alternatives: Option<Alternatives>,
 }
 
 impl Advisor {
@@ -91,6 +96,7 @@ impl Advisor {
             version: BoardVersion(0),
             planner: Planner::default(),
             moves: MoveList::default(),
+            alternatives: None,
         }
     }
 
@@ -99,6 +105,7 @@ impl Advisor {
         self.planner.observe(commands);
         self.mirror.apply(commands);
         self.moves.clear();
+        self.alternatives = None;
         self.version.0 += 1;
     }
 
@@ -115,6 +122,22 @@ impl Advisor {
         self.planner.propose(self.mirror.world_mut())
     }
 
+    /// 上位の候補を、事実を添えて返す。1 番目は [`Self::propose`] の手。`limit` は 1〜10 に丸める。
+    pub fn candidates(
+        &mut self,
+        real: &World,
+        limit: usize,
+    ) -> Result<Vec<Candidate>, AdvisorError> {
+        self.ensure_playable(real)?;
+        let proposal = self.planner.propose(self.mirror.world_mut())?.clone();
+        let ranked = self.alternatives(&proposal).candidates(&proposal, limit);
+        let world = self.mirror.world_mut();
+        ranked
+            .into_iter()
+            .map(|ranked| ranked.describe(world, &mut self.moves, self.version))
+            .collect()
+    }
+
     /// 1〜4 手を、事実を並べて比べる。5 手目以降は見ない。
     pub fn compare(
         &mut self,
@@ -122,15 +145,35 @@ impl Advisor {
         moves: &[MoveInput],
     ) -> Result<Vec<ComparedMove>, AdvisorError> {
         self.ensure_playable(real)?;
-        moves
+        let moves = moves
             .iter()
             .take(compare::MAX_COMPARED)
-            .map(|input| {
-                let mv = self.moves.resolve(input, self.version)?;
-                let world = self.mirror.world_mut();
-                Ok(self.moves.compare(world, self.version, mv))
+            .map(|input| self.moves.resolve(input, self.version))
+            .collect::<Result<Vec<_>, _>>()?;
+        // 順位は、既定の件数の候補一覧のもの。提案できる手がなければ付けない
+        let listed = match self.planner.propose(self.mirror.world_mut()) {
+            Ok(proposal) => {
+                let proposal = proposal.clone();
+                self.alternatives(&proposal)
+                    .candidates(&proposal, DEFAULT_CANDIDATES)
+            }
+            Err(_) => Vec::new(),
+        };
+        let world = self.mirror.world_mut();
+        Ok(moves
+            .into_iter()
+            .map(|mv| {
+                let rank = listed.iter().find(|c| c.mv == mv).map(|c| c.rank);
+                self.moves.compare(world, self.version, mv, rank)
             })
-            .collect()
+            .collect())
+    }
+
+    /// 提案のほかに勧められる手。同じ版の間は使い回す。
+    fn alternatives(&mut self, proposal: &Proposal) -> &Alternatives {
+        let world = self.mirror.world_mut();
+        self.alternatives
+            .get_or_insert_with(|| Alternatives::collect(world, proposal))
     }
 
     /// 問い合わせに応えられる状態か。

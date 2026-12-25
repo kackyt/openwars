@@ -6,6 +6,7 @@ use bevy_ecs::prelude::*;
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
+use crate::ai::command::AiCommand;
 use crate::components::{
     ActionCompleted, CargoCapacity, Damagable, Faction, GridPosition, HasMoved, Health, PlayerId,
     Property, Transporting, UnitStats,
@@ -322,6 +323,63 @@ impl ProposedMove {
                 (actor == unit.0).then_some(mv)
             }
             _ => None,
+        }
+    }
+
+    /// AI が評価した命令を手として読む。
+    pub(super) fn from_ai(unit: Entity, command: &AiCommand) -> Self {
+        let unit = UnitKey(unit);
+        match *command {
+            AiCommand::Attack {
+                target_pos,
+                target_entity,
+            } => Self::Attack {
+                unit,
+                to: target_pos.into(),
+                target: UnitKey(target_entity),
+            },
+            AiCommand::Capture { target_pos } => Self::Capture {
+                unit,
+                to: target_pos.into(),
+            },
+            AiCommand::Wait { target_pos } => Self::Wait {
+                unit,
+                to: target_pos.into(),
+            },
+            AiCommand::Merge {
+                target_pos,
+                target_entity,
+            } => Self::Merge {
+                unit,
+                to: target_pos.into(),
+                target: UnitKey(target_entity),
+            },
+            AiCommand::Load {
+                target_pos,
+                transport_entity,
+            } => Self::Load {
+                unit,
+                to: target_pos.into(),
+                transport: UnitKey(transport_entity),
+            },
+            AiCommand::Drop {
+                transport_target_pos,
+                cargo_drop_pos,
+                cargo_entity,
+            } => Self::Drop {
+                unit,
+                to: transport_target_pos.into(),
+                cargo: UnitKey(cargo_entity),
+                drop_to: cargo_drop_pos.into(),
+            },
+            AiCommand::Supply {
+                target_pos,
+                target_entity,
+            } => Self::Supply {
+                unit,
+                to: target_pos.into(),
+                target: UnitKey(target_entity),
+            },
         }
     }
 

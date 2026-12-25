@@ -242,7 +242,7 @@ pub(super) fn evaluate_actions(
         .filter_map(|unit| {
             let entity = unit.state.entity;
             let origin = unit.state.position;
-            let best = evaluate_unit(
+            let mut best = evaluate_unit(
                 world,
                 board,
                 &context,
@@ -252,6 +252,7 @@ pub(super) fn evaluate_actions(
                 &unit,
                 distances,
             );
+            let top = best.take_top();
             let (rank, command) = best.into_inner()?;
             Some(EvaluatedAction {
                 entity,
@@ -259,6 +260,7 @@ pub(super) fn evaluate_actions(
                 command,
                 rank,
                 movement: None,
+                top,
             })
         })
         .collect()

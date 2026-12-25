@@ -91,6 +91,7 @@ impl MoveList {
         world: &mut World,
         version: BoardVersion,
         mv: ProposedMove,
+        candidate_rank: Option<u32>,
     ) -> ComparedMove {
         let label = mv.label(world);
         let (move_id, facts, illegal) = match facts(world, &mv) {
@@ -102,7 +103,7 @@ impl MoveList {
             label,
             facts,
             illegal,
-            candidate_rank: None,
+            candidate_rank,
         }
     }
 }

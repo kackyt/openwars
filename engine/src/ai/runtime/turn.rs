@@ -29,6 +29,7 @@ use crate::ai::runtime::state::AiTurnProgress;
 use crate::ai::tactics::relief::{
     decide_early_campaign_site_relief, decide_forming_campaign_site_relief,
 };
+use crate::ai::tactics::scoring::RankedCommand;
 use crate::ai::tactics::small_map::squad_executor::decide_squad_action_v4_ranked;
 use crate::ai::tactics::v2::decide_action as decide_ai_action_v2;
 use crate::ai::tactics::v2::decide_action_ranked as decide_ai_action_v2_ranked;
@@ -409,6 +410,39 @@ pub(crate) fn replan_from_current_board(world: &mut World, player_id: PlayerId) 
     crate::ai::squad::plan_squads(world, player_id);
     crate::ai::beam_search::run_squad_beam_search(world, player_id);
     mark_acted(world, used);
+}
+
+/// 手を選ばず、今の盤面で未行動の部隊の上位の手を、実行経路に合う戦術で評価する
+/// （助言の候補一覧に使う）。専任の規則で決まる手と、輸送の分隊の手は含まない。
+pub(crate) fn tactics_candidates(world: &mut World, player_id: PlayerId) -> Vec<RankedCommand> {
+    let path = code_path::for_player(world, player_id);
+    let _code_path = code_path::enter(path);
+    let mut step = TurnStep::begin(world, player_id, path);
+    // 提案した部隊も、V4 の計画の上では行動済みになっている。別の手を出すために、
+    // 盤面で実際に動いた部隊だけを外す
+    step.acted = HashSet::from_iter(units_already_used(world, player_id));
+    let skip = decision_skip_entities(world, &step);
+    decision_record::with_runners_up(|| match step.tactics {
+        TurnTactics::Standard => crate::ai::tactics::v2::rank_actions(world, player_id, &skip),
+        TurnTactics::SmallMapSquads => {
+            crate::ai::tactics::small_map::rank_actions(world, player_id, &skip)
+        }
+    })
+}
+
+/// この手番にまだ出していない生産の予定。
+pub(crate) fn planned_production(
+    world: &World,
+    player_id: PlayerId,
+) -> Vec<crate::events::ProduceUnitCommand> {
+    let turn = world
+        .get_resource::<crate::resources::MatchState>()
+        .map_or(0, |state| state.current_turn_number.0);
+    world
+        .get_resource::<AiProductionCommandQueue>()
+        .filter(|queue| queue.player_id == Some(player_id) && queue.turn == turn)
+        .map(|queue| queue.commands.iter().cloned().collect())
+        .unwrap_or_default()
 }
 
 /// この手番に行動したか、動かした自軍部隊。まだ降ろせる部隊を積む輸送役は、その場で
