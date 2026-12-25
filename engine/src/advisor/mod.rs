@@ -7,6 +7,7 @@ mod analysis;
 mod candidates;
 mod compare;
 mod facts;
+mod json;
 mod mirror;
 pub mod moves;
 mod proposal;
@@ -18,6 +19,7 @@ use serde::{Deserialize, Serialize};
 use crate::resources::master_data::MasterDataRegistry;
 use crate::resources::{GridTopology, MatchState};
 use crate::serialize::SaveError;
+use crate::session::active_player;
 use crate::session::command::GameCommand;
 use crate::setup::SetupError;
 use candidates::Alternatives;
@@ -35,6 +37,7 @@ pub use facts::{
     CaptureFacts, CombatFacts, CounterStatus, Exposure, HpChange, HpValue, KillChance, MoveFacts,
     ProductionFacts,
 };
+pub use json::MoveRequest;
 pub use proposal::Proposal;
 pub use reason::{DecisionReason, MissionReason, OperationReason, ProductionReason};
 
@@ -60,6 +63,8 @@ pub enum AdvisorError {
     NoProposal,
     #[error("{0}")]
     IllegalMove(IllegalMove),
+    #[error("依頼の形が正しくありません: {0}")]
+    InvalidRequest(String),
 }
 
 impl From<IllegalMove> for AdvisorError {
@@ -183,6 +188,28 @@ impl Advisor {
                 self.moves.compare(world, self.version, mv, rank)
             })
             .collect())
+    }
+
+    /// 実行を頼まれた手を確かめ、対局へ送る命令を返す。盤面は変えない。
+    /// `version` が今の版と違えば、手を見ずに断る。
+    pub fn commands_for(
+        &mut self,
+        real: &World,
+        input: &MoveInput,
+        version: BoardVersion,
+    ) -> Result<Vec<GameCommand>, AdvisorError> {
+        if version != self.version {
+            return Err(AdvisorError::StaleBoard {
+                requested: version,
+                current: self.version,
+            });
+        }
+        self.ensure_playable(real)?;
+        let mv = self.moves.resolve(input, version)?;
+        let world = self.mirror.world_mut();
+        moves::validate(world, &mv)?;
+        let player = active_player(world).ok_or(AdvisorError::OutOfSync)?;
+        Ok(mv.to_commands(player))
     }
 
     /// 提案のほかに勧められる手。同じ版の間は使い回す。

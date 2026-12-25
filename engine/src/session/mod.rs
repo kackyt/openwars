@@ -5,7 +5,7 @@ pub mod command;
 
 use bevy_ecs::prelude::*;
 
-use crate::advisor::Advisor;
+use crate::advisor::{Advisor, AdvisorError, BoardVersion, MoveInput};
 use crate::components::PlayerId;
 use crate::events::{UnitDestroyedEvent, UnitMergedEvent};
 use crate::resources::master_data::MasterDataRegistry;
@@ -90,6 +90,17 @@ impl GameSession {
         outcome
     }
 
+    /// 助言で受け取った手か、プレイヤーが考えた手を実行する。
+    /// 版が古いか、合法でなければ、何も動かさずに断る。
+    pub fn execute_move(
+        &mut self,
+        mv: &MoveInput,
+        version: BoardVersion,
+    ) -> Result<StepOutcome, AdvisorError> {
+        let commands = self.advisor.commands_for(&self.world, mv, version)?;
+        Ok(self.submit(&commands))
+    }
+
     /// 手番の軍の AI を 1 手進める。
     pub fn step_ai(&mut self) -> AiStep {
         let Some(player) = active_player(&self.world) else {
@@ -105,8 +116,8 @@ impl GameSession {
 }
 
 /// 送られた命令を実行し、結果を読んでからイベントを回転させる。
-/// 対局と控えの盤面は、どちらもこの手順で実行する。
-pub(crate) fn run_pending(world: &mut World, schedule: &mut Schedule) -> StepOutcome {
+/// 対局と控えの盤面は、どちらもこの手順で実行する。助言へは、呼び出し側が `observe` で伝える。
+pub fn run_pending(world: &mut World, schedule: &mut Schedule) -> StepOutcome {
     schedule.run(world);
     let outcome = StepOutcome {
         destroyed: destroyed_units(world),

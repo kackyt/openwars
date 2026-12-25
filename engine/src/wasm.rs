@@ -2,6 +2,7 @@ use bevy_ecs::prelude::*;
 use std::collections::BTreeMap;
 use wasm_bindgen::prelude::*;
 
+use crate::advisor::MoveRequest;
 use crate::ai::{AiVersion, PlayerAiSettings, resolve_player_ai_version};
 use crate::components::{
     ActionCompleted, Ammo, CargoCapacity, Faction, Fuel, GridPosition, Health, PlayerId, Property,
@@ -814,6 +815,33 @@ impl WasmEngine {
             JsValue::from_str(&format!("セーブデータの読み込みに失敗しました: {}", e))
         })?;
         Ok(())
+    }
+
+    /// 手番の軍から見た盤面の分析を JSON で返す。
+    pub fn advisor_analyze(&mut self) -> String {
+        let (real, advisor) = self.session.advisor_mut();
+        advisor.analysis_json(real)
+    }
+
+    /// 上位の候補を JSON で返す。1 番目が V4 の提案。`limit` は 1〜10 に丸める。
+    pub fn advisor_candidates(&mut self, limit: u32) -> String {
+        let (real, advisor) = self.session.advisor_mut();
+        advisor.candidates_json(real, limit as usize)
+    }
+
+    /// 手の配列（`move_id` か手そのもの、4 手まで）を比べた結果を JSON で返す。
+    pub fn advisor_compare(&mut self, moves_json: &str) -> String {
+        let (real, advisor) = self.session.advisor_mut();
+        advisor.compare_json(real, moves_json)
+    }
+
+    /// `{"move": 手, "board_version": 版}` の手を実行し、結果を JSON で返す。
+    pub fn advisor_execute(&mut self, request_json: &str) -> String {
+        let outcome = MoveRequest::parse(request_json).and_then(|request| {
+            self.session
+                .execute_move(&request.mv, request.board_version)
+        });
+        self.session.advisor_mut().1.execution_json(outcome)
     }
 }
 

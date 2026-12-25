@@ -18,14 +18,61 @@ struct GameState {
     pub world: World,
     pub schedule: Schedule,
     pub invasion_trace: invasion_trace::InvasionTraceCollector,
+    /// 助言。`load_map` で頼まれたときだけ作る（作らなければ対戦の計測は遅くならない）
+    pub advisor: Option<Advisor>,
 }
 
+#[allow(dead_code)]
+impl GameState {
+    /// 送った命令を実行し、同じ命令を助言の控えの盤面にも伝える。
+    fn run(&mut self) {
+        // 実行すると消えるので、命令は実行の前に控える
+        let commands = if self.advisor.is_some() {
+            pending_commands(&self.world)
+        } else {
+            Vec::new()
+        };
+        self.schedule.run(&mut self.world);
+        if let Some(advisor) = &mut self.advisor {
+            advisor.observe(&commands);
+        }
+    }
+
+    /// 対局の盤面と助言。`load_map` で助言を頼んでいなければエラーにする。
+    fn advisor_mut(&mut self) -> Result<(&World, &mut Advisor), String> {
+        let advisor = self
+            .advisor
+            .as_mut()
+            .ok_or("load_map を advisor=true で呼んでください")?;
+        Ok((&self.world, advisor))
+    }
+
+    /// 助言で受け取った手か、呼び出し側が考えた手を実行する。
+    fn execute_move(&mut self, request: &str) -> Result<String, String> {
+        let (real, advisor) = self.advisor_mut()?;
+        let commands = match MoveRequest::parse(request)
+            .and_then(|request| advisor.commands_for(real, &request.mv, request.board_version))
+        {
+            Ok(commands) => commands,
+            Err(error) => return Ok(advisor.execution_json(Err(error))),
+        };
+        send_commands(&mut self.world, &commands);
+        let outcome = run_pending(&mut self.world, &mut self.schedule);
+        let (_, advisor) = self.advisor_mut()?;
+        advisor.observe(&commands);
+        Ok(advisor.execution_json(Ok(outcome)))
+    }
+}
+
+use engine::advisor::{Advisor, DEFAULT_CANDIDATES, MoveRequest};
 use engine::components::{
     CargoCapacity, Faction, Fuel, GridPosition, HasMoved, Health, PlayerId, Property, Transporting,
     UnitStats,
 };
 use engine::resources::master_data::MasterDataRegistry;
 use engine::resources::{GridTopology, MatchState, Players};
+use engine::session::command::{pending_commands, send_commands};
+use engine::session::run_pending;
 use engine::setup::initialize_world_from_master_data_with_topology;
 
 #[derive(Clone)]
@@ -47,6 +94,33 @@ pub struct LoadMapArgs {
     pub map_name: String,
     pub seed: Option<u64>,
     pub grid_type: Option<String>,
+    /// Enables the four advisor tools. Defaults to false, because advice keeps a second board.
+    pub advisor: Option<bool>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub struct GetBoardAnalysisArgs {}
+
+#[derive(Deserialize, JsonSchema)]
+pub struct ListCandidatesArgs {
+    /// Number of moves to list, 1 to 10. Defaults to 5.
+    pub limit: Option<u32>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub struct CompareMovesArgs {
+    /// One to four moves. Each is `{"move_id": "..."}` from an earlier answer, or a move such as
+    /// `{"kind": "attack", "unit": "123", "to": {"x": 5, "y": 8}, "target": "456"}`.
+    pub moves: Vec<serde_json::Value>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+pub struct ExecuteMoveArgs {
+    /// `{"move_id": "..."}` from an earlier answer, or a move in the form `compare_moves` accepts.
+    #[serde(rename = "move")]
+    pub mv: serde_json::Value,
+    /// `board_version` of the answer the move is based on.
+    pub board_version: u64,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -147,12 +221,19 @@ impl OpenWarsAiServer {
             world.insert_resource(engine::resources::GameRng::new(seed));
         }
         let invasion_trace = invasion_trace::InvasionTraceCollector::new(&world);
+        let advisor = args
+            .advisor
+            .unwrap_or(false)
+            .then(|| Advisor::for_new_game(&world, &registry, &args.map_name, topology))
+            .transpose()
+            .map_err(|e| format!("Advisor initialization failed: {e}"))?;
 
         let mut state_lock = self.state.lock().await;
         *state_lock = Some(GameState {
             world,
             schedule,
             invasion_trace,
+            advisor,
         });
 
         Ok(format!("Loaded map: {}", args.map_name))
@@ -591,7 +672,7 @@ impl OpenWarsAiServer {
                     );
                 }
                 // イベント処理後に、実行済みの侵攻イベントだけを構造化して収集する。
-                state.schedule.run(&mut state.world);
+                state.run();
                 invasion_events.extend(state.invasion_trace.collect_step(
                     &mut state.world,
                     turn,
@@ -839,11 +920,63 @@ impl OpenWarsAiServer {
                 _ => return Err(format!("Unknown action type: {}", args.action_type)),
             }
 
-            state.schedule.run(world);
+            state.run();
             Ok(format!("Executed action: {}", args.action_type))
         } else {
             Err("Map not loaded".into())
         }
+    }
+
+    #[tool(
+        description = "Analyses the board for the side to move: standing of both sides, units and properties in danger, and possible kills and captures. Needs load_map with advisor=true."
+    )]
+    async fn get_board_analysis(
+        &self,
+        Parameters(_args): Parameters<GetBoardAnalysisArgs>,
+    ) -> Result<String, String> {
+        let mut state = self.state.lock().await;
+        let (real, advisor) = state.as_mut().ok_or("Map not loaded")?.advisor_mut()?;
+        Ok(advisor.analysis_json(real))
+    }
+
+    #[tool(
+        description = "Lists the best moves for the side to move, with facts. The first is the move the V4 AI would make. Needs load_map with advisor=true."
+    )]
+    async fn list_candidates(
+        &self,
+        Parameters(args): Parameters<ListCandidatesArgs>,
+    ) -> Result<String, String> {
+        let mut state = self.state.lock().await;
+        let (real, advisor) = state.as_mut().ok_or("Map not loaded")?.advisor_mut()?;
+        let limit = args
+            .limit
+            .map_or(DEFAULT_CANDIDATES, |limit| limit as usize);
+        Ok(advisor.candidates_json(real, limit))
+    }
+
+    #[tool(
+        description = "Compares one to four moves by the same facts, without making them. Illegal moves come back with the reason. Needs load_map with advisor=true."
+    )]
+    async fn compare_moves(
+        &self,
+        Parameters(args): Parameters<CompareMovesArgs>,
+    ) -> Result<String, String> {
+        let mut state = self.state.lock().await;
+        let (real, advisor) = state.as_mut().ok_or("Map not loaded")?.advisor_mut()?;
+        Ok(advisor.compare_json(real, &serde_json::Value::Array(args.moves).to_string()))
+    }
+
+    #[tool(
+        description = "Makes one whole move (movement and action together). Refused if the board has changed since board_version. Needs load_map with advisor=true."
+    )]
+    async fn execute_move(
+        &self,
+        Parameters(args): Parameters<ExecuteMoveArgs>,
+    ) -> Result<String, String> {
+        let request = serde_json::json!({ "move": args.mv, "board_version": args.board_version });
+        let mut state = self.state.lock().await;
+        let state = state.as_mut().ok_or("Map not loaded")?;
+        state.execute_move(&request.to_string())
     }
 }
 
@@ -893,9 +1026,120 @@ mod tests {
                 map_name: "map_56".to_string(),
                 seed: Some(56),
                 grid_type: Some("hex".to_string()),
+                advisor: None,
             }))
             .await;
 
         assert_eq!(result.as_deref(), Ok("Loaded map: map_56"));
+    }
+
+    async fn loaded(advisor: Option<bool>) -> OpenWarsAiServer {
+        let server = OpenWarsAiServer {
+            state: Arc::new(Mutex::new(None)),
+        };
+        server
+            .load_map(Parameters(LoadMapArgs {
+                map_name: "map_1".to_string(),
+                seed: Some(1),
+                grid_type: Some("square".to_string()),
+                advisor,
+            }))
+            .await
+            .unwrap();
+        server
+    }
+
+    fn json(answer: Result<String, String>) -> serde_json::Value {
+        serde_json::from_str(&answer.unwrap()).unwrap()
+    }
+
+    async fn candidates(server: &OpenWarsAiServer) -> serde_json::Value {
+        let args = ListCandidatesArgs { limit: None };
+        json(server.list_candidates(Parameters(args)).await)
+    }
+
+    #[tokio::test]
+    async fn advisor_tools_need_an_opt_in() {
+        let server = loaded(None).await;
+        let answers = [
+            server
+                .get_board_analysis(Parameters(GetBoardAnalysisArgs {}))
+                .await,
+            server
+                .list_candidates(Parameters(ListCandidatesArgs { limit: None }))
+                .await,
+            server
+                .compare_moves(Parameters(CompareMovesArgs { moves: vec![] }))
+                .await,
+            server
+                .execute_move(Parameters(ExecuteMoveArgs {
+                    mv: serde_json::json!({ "kind": "end_turn" }),
+                    board_version: 0,
+                }))
+                .await,
+        ];
+        for answer in answers {
+            assert!(answer.unwrap_err().contains("advisor=true"));
+        }
+    }
+
+    #[tokio::test]
+    async fn advisor_tools_work_after_opt_in() {
+        let server = loaded(Some(true)).await;
+        let analysis = json(
+            server
+                .get_board_analysis(Parameters(GetBoardAnalysisArgs {}))
+                .await,
+        );
+        assert_eq!(analysis["analysis"]["own"]["player"], 1);
+
+        let listed = candidates(&server).await;
+        let first = &listed["candidates"][0];
+        let by_id = serde_json::json!({ "move_id": first["move_id"] });
+        let compared = json(
+            server
+                .compare_moves(Parameters(CompareMovesArgs {
+                    moves: vec![by_id.clone(), first["move"].clone()],
+                }))
+                .await,
+        );
+        for index in 0..2 {
+            assert_eq!(compared["moves"][index]["candidate_rank"], 1);
+        }
+
+        let execute = |mv: serde_json::Value| {
+            server.execute_move(Parameters(ExecuteMoveArgs {
+                mv,
+                board_version: 0,
+            }))
+        };
+        let done = json(execute(by_id.clone()).await);
+        assert_eq!(done["board_version"], 1, "{done}");
+        // 同じ依頼をもう一度送っても、盤面が変わっているので動かない
+        let refused = json(execute(by_id).await);
+        assert_eq!(refused["error"]["code"], "stale_board");
+
+        // ほかの道具で盤面が進んでも、助言は対局とずれない
+        for _ in 0..4 {
+            server
+                .simulate_ai_turn(Parameters(SimulateAiTurnArgs {}))
+                .await
+                .unwrap();
+            let listed = candidates(&server).await;
+            assert_eq!(listed["candidates"][0]["rank"], 1, "{listed}");
+        }
+        server
+            .execute_action(Parameters(ExecuteActionArgs {
+                action_type: "next_phase".to_string(),
+                unit_id: None,
+                target_id: None,
+                target_x: None,
+                target_y: None,
+                unit_name: None,
+            }))
+            .await
+            .unwrap();
+        let listed = candidates(&server).await;
+        assert_eq!(listed["candidates"][0]["rank"], 1, "{listed}");
     }
 }
