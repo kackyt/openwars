@@ -43,18 +43,18 @@ fn tie_rank(position: GridPosition) -> u64 {
     ((position.y as u64) << 32) | position.x as u64
 }
 
-struct UnitView {
-    entity: Entity,
-    position: GridPosition,
-    owner: PlayerId,
-    stats: UnitStats,
-    hp: u32,
-    ammo: (u32, u32),
-    fuel: u32,
-    available: bool,
+pub(in crate::ai::v4) struct UnitView {
+    pub(in crate::ai::v4) entity: Entity,
+    pub(in crate::ai::v4) position: GridPosition,
+    pub(in crate::ai::v4) owner: PlayerId,
+    pub(in crate::ai::v4) stats: UnitStats,
+    pub(in crate::ai::v4) hp: u32,
+    pub(in crate::ai::v4) ammo: (u32, u32),
+    pub(in crate::ai::v4) fuel: u32,
+    pub(in crate::ai::v4) available: bool,
 }
 
-fn units(world: &World, skip: &HashSet<Entity>) -> Vec<UnitView> {
+pub(in crate::ai::v4) fn units(world: &World, skip: &HashSet<Entity>) -> Vec<UnitView> {
     let mut result = world
         .iter_entities()
         .filter_map(|entity| {
@@ -100,7 +100,7 @@ impl UnitView {
     }
 }
 
-fn occupancy<'a>(
+pub(in crate::ai::v4) fn occupancy<'a>(
     units: impl Iterator<Item = &'a UnitView>,
 ) -> HashMap<(usize, usize), OccupantInfo> {
     units
@@ -119,7 +119,7 @@ fn occupancy<'a>(
         .collect()
 }
 
-fn reachable(
+pub(in crate::ai::v4) fn reachable(
     map: &Map,
     registry: &MasterDataRegistry,
     occupied: &HashMap<(usize, usize), OccupantInfo>,

@@ -48,6 +48,7 @@ mod production_pipeline;
 pub mod rolling_plan;
 pub(crate) mod single_bridge;
 mod slot_demand;
+pub(crate) mod threat_forecast;
 pub mod trace;
 mod unified_production;
 pub mod victory_roadmap;
