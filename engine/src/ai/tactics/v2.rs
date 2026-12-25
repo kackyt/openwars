@@ -976,7 +976,13 @@ fn consider_wait(
     }
     let state = &unit.state;
     let repair_site = repair_site_at(board, state, tile.position);
-    let mut recovery = wait_recovery_score(state, repair_site);
+    // 生産の枠が足りない空港では、修理の必要があっても居座らない。修理で戻る戦力より、その手番に
+    // 買える航空機1機の方が大きい。
+    let mut recovery = if repair_site.is_some() && board.scarce_airports.contains(&tile.position) {
+        FOREIGN_PRODUCTION_BLOCK_PENALTY
+    } else {
+        wait_recovery_score(state, repair_site)
+    };
     // 回復できない生産施設（地上部隊にとっての港・空港）も、居座れば艦船・航空機の生産を
     // 物理的に塞ぐ（V4）。作戦目標への接近点に負けないよう、新たに入って待機する移動は
     // 候補から外し、既に居る場合も回復拠点の封鎖と同じだけ減点する。味方の航空機が給油に

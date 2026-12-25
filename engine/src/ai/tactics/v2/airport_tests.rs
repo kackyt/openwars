@@ -104,3 +104,49 @@ fn ground_unit_guards_an_airport_an_enemy_capturer_can_enter() {
     world.entity_mut(infantry).insert(pos(airport.x + 4, 2));
     assert!(blocks(&mut world));
 }
+
+/// map_18（首都同士が海で隔てられ、港が無い）の本拠の近くに、HP30 の軽戦闘機を置いた盤面。
+/// 本拠の空港は (6,2)(6,3)、生産圏の外の中央の空港は (8,9)。
+fn damaged_fighter_near_home(funds: u32, owns_front_airport: bool) -> (World, Entity) {
+    use crate::ai::v4::maritime::test_support::{empty_map, set_funds, take_property};
+    let mut world = empty_map("map_18");
+    let mut ai = crate::ai::PlayerAiSettings::new();
+    ai.set_version(PlayerId(1), crate::ai::AiVersion::V4);
+    world.insert_resource(ai);
+    world.insert_resource(SquadManager::default());
+    world.insert_resource(crate::ai::operation_assignment::UnitOperationRegistry::default());
+    set_funds(&mut world, PlayerId(1), funds);
+    if owns_front_airport {
+        take_property(&mut world, 1, (8, 9));
+    }
+    let fighter = spawn(&mut world, PlayerId(1), UnitType::Fighter, pos(7, 6));
+    world
+        .get_mut::<crate::components::Health>(fighter)
+        .unwrap()
+        .current = 30;
+    (world, fighter)
+}
+
+const HOME_AIRPORTS: [GridPosition; 2] = [GridPosition { x: 6, y: 2 }, GridPosition { x: 6, y: 3 }];
+
+#[test]
+fn damaged_aircraft_repairs_at_home_while_funds_are_the_limit() {
+    let (mut world, _) = damaged_fighter_near_home(10_000, false);
+    let cell = wait_cell(&mut world, &[]).unwrap();
+    assert!(
+        HOME_AIRPORTS.contains(&cell),
+        "本拠の空港で修理する: {cell:?}"
+    );
+}
+
+#[test]
+fn damaged_aircraft_leaves_scarce_airport_slots_to_production() {
+    // 生産に使えない中央の空港があれば、そこで修理する。
+    let (mut world, _) = damaged_fighter_near_home(60_000, true);
+    assert_eq!(wait_cell(&mut world, &[]), Some(pos(8, 9)));
+    // 無くても、生産の枠は塞がない。すでに本拠の空港に居るなら、どく。
+    let (mut world, fighter) = damaged_fighter_near_home(60_000, false);
+    assert!(!HOME_AIRPORTS.contains(&wait_cell(&mut world, &[]).unwrap()));
+    world.entity_mut(fighter).insert(HOME_AIRPORTS[0]);
+    assert!(!HOME_AIRPORTS.contains(&wait_cell(&mut world, &[]).unwrap()));
+}

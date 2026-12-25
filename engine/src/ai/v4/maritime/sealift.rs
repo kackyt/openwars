@@ -38,6 +38,7 @@ use super::theater::sea_distances;
 use super::threat::ThreatMap;
 use crate::ai::command::AiCommand;
 use crate::ai::context::board::{BoardUnit, PlayerBoard};
+use crate::ai::v4::airport_slots;
 use crate::collections::{HashMap, HashSet};
 use crate::components::{
     ActionCompleted, Faction, GridPosition, HasMoved, PlayerId, Transporting, UnitStats,
@@ -377,6 +378,8 @@ struct SealiftContext {
     cargo: HashMap<Entity, Vec<Cargo>>,
     production_sites: HashSet<(usize, usize)>,
     own_airports: Vec<(usize, usize)>,
+    /// 生産の枠が足りず、輸送ヘリの乗船待ちに使わない空港（[`airport_slots::scarce`]）。
+    scarce_airports: HashSet<Cell>,
     own_ports: Vec<(usize, usize)>,
     reachable_cache: RefCell<HashMap<Entity, ReachableCells>>,
     boarding_cache: RefCell<HashMap<u32, Rc<Vec<Cell>>>>,
@@ -396,6 +399,10 @@ struct SealiftContext {
 impl SealiftContext {
     fn observe(world: &mut World, player_id: PlayerId, skip: &HashSet<Entity>) -> Self {
         let board = PlayerBoard::observe(world, player_id);
+        let scarce_airports = airport_slots::scarce_on(world, &board)
+            .into_iter()
+            .map(|site| (site.x, site.y))
+            .collect();
         let landmasses = Landmasses::observe_for_sealift(&board, player_id);
         let chart = world
             .get_resource::<DamageChart>()
@@ -474,6 +481,7 @@ impl SealiftContext {
             cargo,
             production_sites,
             own_airports,
+            scarce_airports,
             own_ports,
             reachable_cache: RefCell::default(),
             assault: None,
@@ -865,13 +873,12 @@ impl SealiftContext {
                 .damage_hp(transport, (transport.position.x, transport.position.y))
                 < transport.health.unwrap_or(100).max(1);
             if has_room && boardable && safe_here {
-                // 2/3. 今手番に乗れる部隊が居るので、その場で乗船を待つ。
-                return Some((
-                    transport.entity,
-                    AiCommand::Wait {
-                        target_pos: transport.position,
-                    },
-                ));
+                // 2/3. 今手番に乗れる部隊が居るので、その場で乗船を待つ。枠の足りない空港の上なら、
+                // 同じ部隊が今手番に乗れる隣のセルで待ち、空港を生産に空ける。
+                let target_pos = self
+                    .boarding_stop_off_airport(transport, &stranded, &threat)
+                    .unwrap_or(transport.position);
+                return Some((transport.entity, AiCommand::Wait { target_pos }));
             }
             // 満員で出る上陸部隊は、出撃前で枠が空いていて、まだ乗っていない部隊が残るなら、迎えに戻る。
             if loaded > 0
@@ -1457,6 +1464,49 @@ impl SealiftContext {
         })
     }
 
+    /// 枠の足りない空港の上で乗船を待つ輸送ヘリが、代わりに待つセル。
+    ///
+    /// 今手番に乗れる部隊が歩いて来られ、次の敵手番に撃墜されない最も近いセル。空港の上で
+    /// なければ、または代わりが無ければ None。
+    fn boarding_stop_off_airport(
+        &self,
+        transport: &BoardUnit,
+        stranded: &[&BoardUnit],
+        threat: &ThreatMap,
+    ) -> Option<GridPosition> {
+        if !self
+            .scarce_airports
+            .contains(&(transport.position.x, transport.position.y))
+        {
+            return None;
+        }
+        let hp = transport.health.unwrap_or(100).max(1);
+        let boarders: Vec<ReachableCells> = stranded
+            .iter()
+            .filter(|unit| {
+                self.fresh.contains(&unit.entity)
+                    && transport
+                        .stats
+                        .loadable_unit_types
+                        .contains(&unit.stats.unit_type)
+            })
+            .map(|unit| self.reachable(unit))
+            .collect();
+        self.reachable(transport)
+            .iter()
+            .filter(|(cell, _)| {
+                self.is_free_for(transport, **cell)
+                    && !self.production_sites.contains(cell)
+                    && boarders.iter().any(|cells| cells.contains_key(cell))
+                    && threat.damage_hp(transport, **cell) < hp
+            })
+            .min_by_key(|(cell, cost)| (**cost, **cell))
+            .map(|(cell, _)| GridPosition {
+                x: cell.0,
+                y: cell.1,
+            })
+    }
+
     /// 取り残された部隊のうち、この輸送部隊に乗れる部隊が乗船できるセル。
     ///
     /// 地上部隊は輸送船の居る港・浅瀬へ、輸送ヘリの居る陸上セルへ進入して乗る。
@@ -1549,7 +1599,7 @@ impl SealiftContext {
         let own_field = self.distance_field(transport, &HashSet::from_iter([current]));
         // 輸送部隊の到着手番と、乗る部隊の到着手番の遅い方が最小のセルを選ぶ。
         let movement = transport.stats.max_movement.max(1);
-        let mut best: Option<(u32, bool, (usize, usize))> = None;
+        let mut best: Option<(bool, u32, bool, (usize, usize))> = None;
         for (cell, walk_turns) in &cells {
             let Some(distance) = own_field(*cell) else {
                 continue;
@@ -1557,12 +1607,14 @@ impl SealiftContext {
             // 乗せた後に浜まで航行する手番数も足す（浜から遠い乗船セルで待たない）。
             let turns = distance.div_ceil(movement).max(*walk_turns) + self.sail_turns(*cell);
             let blocks_production = self.production_sites.contains(cell);
-            let key = (turns, blocks_production, *cell);
+            // 生産の枠が足りない空港は、着くのが早くても迎えの場所にしない。
+            let takes_scarce_slot = self.scarce_airports.contains(cell);
+            let key = (takes_scarce_slot, turns, blocks_production, *cell);
             if best.is_none_or(|best| key < best) {
                 best = Some(key);
             }
         }
-        let (_, _, target) = best?;
+        let (.., target) = best?;
         let field = self.distance_field(transport, &HashSet::from_iter([target]));
         self.step_toward(transport, &*field, true, threat)
     }
@@ -1831,7 +1883,9 @@ impl SealiftContext {
 mod tests {
     use super::*;
     use crate::ai::v4::maritime::foot_pass_tests::empty_map;
-    use crate::ai::v4::maritime::test_support::{BRIDGE_QUEUE, load, naval_world, property, spawn};
+    use crate::ai::v4::maritime::test_support::{
+        BRIDGE_QUEUE, load, naval_world, property, set_funds, spawn,
+    };
 
     fn decide(world: &mut World) -> Option<(Entity, AiCommand)> {
         decide_sealift_action(world, PlayerId(1), &HashSet::default())
@@ -2179,6 +2233,77 @@ mod tests {
         spawn(&mut world, 1, UnitType::Infantry, 1, 0);
         spawn(&mut world, 1, UnitType::Lander, 5, 0);
         assert!(decide(&mut world).is_none());
+    }
+
+    /// map_18 のプレイヤー1の本拠。空港(6,3)の上に満タンの輸送ヘリ、歩いて乗れる所に歩兵。
+    fn heli_on_home_airport(funds: u32) -> (World, Entity, Entity) {
+        let mut world = empty_map("map_18");
+        set_funds(&mut world, PlayerId(1), funds);
+        let heli = spawn(&mut world, 1, UnitType::TransportHelicopter, 6, 3);
+        let infantry = spawn(&mut world, 1, UnitType::Infantry, 5, 4);
+        (world, heli, infantry)
+    }
+
+    #[test]
+    fn helicopter_boards_off_the_airport_while_airport_slots_are_scarce() {
+        // 資金が空港2つ分の重戦闘機を超え、空港の数が生産の上限になっている。
+        let (mut world, heli, infantry) = heli_on_home_airport(60_000);
+        let (entity, command) =
+            decide_sealift_action(&mut world, PlayerId(1), &HashSet::default()).unwrap();
+        assert_eq!(entity, heli);
+        let AiCommand::Wait { target_pos: stop } = command else {
+            panic!("乗船を待つはず: {command:?}");
+        };
+        let terrain = world
+            .resource::<crate::resources::Map>()
+            .get_terrain(stop.x, stop.y);
+        assert_eq!(
+            terrain,
+            Some(Terrain::Plains),
+            "生産施設の外で待つ: {stop:?}"
+        );
+
+        // どいた先でも、歩兵は同じ手番のうちに乗れる（輸送は遅れない）。
+        world
+            .entity_mut(heli)
+            .insert((stop, HasMoved(true), ActionCompleted(true)));
+        let (entity, command) =
+            decide_sealift_action(&mut world, PlayerId(1), &HashSet::default()).unwrap();
+        assert_eq!(entity, infantry);
+        assert!(
+            matches!(command, AiCommand::Load { transport_entity, .. } if transport_entity == heli),
+            "{command:?}"
+        );
+    }
+
+    #[test]
+    fn helicopter_boards_on_the_airport_while_funds_are_the_limit() {
+        // 資金が空港の枠を使い切れない間は、燃料を使わずその場で待つ。
+        let (mut world, heli, _) = heli_on_home_airport(10_000);
+        let (entity, command) =
+            decide_sealift_action(&mut world, PlayerId(1), &HashSet::default()).unwrap();
+        assert_eq!(entity, heli);
+        assert!(
+            matches!(command, AiCommand::Wait { target_pos } if (target_pos.x, target_pos.y) == (6, 3)),
+            "{command:?}"
+        );
+    }
+
+    #[test]
+    fn low_fuel_helicopter_still_refuels_on_a_scarce_airport() {
+        // 燃料が尽きると墜落するので、枠が足りなくても給油には使う。
+        let (mut world, heli, _) = heli_on_home_airport(60_000);
+        world
+            .get_mut::<crate::components::Fuel>(heli)
+            .unwrap()
+            .current = 4;
+        let (entity, command) =
+            decide_sealift_action(&mut world, PlayerId(1), &HashSet::default()).unwrap();
+        assert_eq!(entity, heli);
+        assert!(
+            matches!(command, AiCommand::Wait { target_pos } if (target_pos.x, target_pos.y) == (6, 3)),
+            "{command:?}"
+        );
     }
 
     #[test]

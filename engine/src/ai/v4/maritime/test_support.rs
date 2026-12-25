@@ -6,7 +6,7 @@ use crate::components::{
     Transporting,
 };
 use crate::resources::master_data::{MasterDataRegistry, UnitName};
-use crate::resources::{DamageChart, GridTopology, Map, Terrain, UnitType};
+use crate::resources::{DamageChart, GridTopology, Map, Players, Terrain, UnitType};
 use bevy_ecs::prelude::*;
 
 /// 文字から地形へ。`.`平地 `~`海 `,`浅瀬 `^`山 `H`首都 `P`港 `C`都市 `F`工場 `A`空港。
@@ -65,6 +65,45 @@ pub(crate) fn naval_world(rows: &[&str]) -> World {
     world.insert_resource(MasterDataRegistry::load().unwrap());
     world.insert_resource(DamageChart::new());
     world
+}
+
+/// 初期部隊を除いた実マップの World。
+pub(crate) fn empty_map(name: &str) -> World {
+    let data = MasterDataRegistry::load().unwrap();
+    let (mut world, _) = crate::setup::initialize_world_from_master_data_with_topology(
+        &data,
+        name,
+        GridTopology::Hex,
+    )
+    .unwrap();
+    let initial = world
+        .query_filtered::<Entity, With<crate::components::UnitStats>>()
+        .iter(&world)
+        .collect::<Vec<_>>();
+    for unit in initial {
+        world.despawn(unit);
+    }
+    world
+}
+
+/// プレイヤーの資金を決める。
+pub(crate) fn set_funds(world: &mut World, player: PlayerId, funds: u32) {
+    let mut players = world.resource_mut::<Players>();
+    let own = players
+        .0
+        .iter_mut()
+        .find(|candidate| candidate.id == player);
+    own.expect("実マップのプレイヤー").funds = funds;
+}
+
+/// 既にある物件の所有者を替える。
+pub(crate) fn take_property(world: &mut World, owner: u32, site: (usize, usize)) {
+    let mut properties = world.query::<(&GridPosition, &mut crate::components::Property)>();
+    let (_, mut property) = properties
+        .iter_mut(world)
+        .find(|(position, _)| (position.x, position.y) == site)
+        .expect("物件のあるマス");
+    property.owner_id = Some(PlayerId(owner));
 }
 
 /// 物件を置く。
