@@ -1,12 +1,12 @@
 ---
 title: "PLAYBOOK - Coding"
 category: "coding"
-version: "1.0.0"
+version: "1.1.0"
 status: "approved"
 created: "2026-08-15"
-updated: "2026-08-24"
+updated: "2026-12-25"
 owner: "@t_kak"
-ace_entry_count: 5
+ace_entry_count: 7
 tags: [ace, playbook, coding]
 references:
   - docs/08-knowledge/PLAYBOOK.md
@@ -138,3 +138,22 @@ references:
 **Context**: PR #131 の `keep_return.rs` で、保留した航空機の一覧（`HeldAircraft`）からの削除を `swap_remove` にするよう gemini-code-assist が提案した（根拠は [ACE-57-1](./performance.md#ace-57-1) の系の規則）。しかし `most_urgent` は急ぐ度合いが同じ機体を保留した順で選ぶため、並びを変えると着陸の順番、つまり AI の手が変わり得る。保留する機体は1手番に少数なので、提案を見送った。
 
 **Action**: 要素の順序を変える最適化（`swap_remove`、並べ替え、`HashMap` への置き換え等）を入れる前に、その集合を走査する処理に「同点なら先の要素」「最初に見つかったもの」の選び方が無いかを確かめる。順序に依存するなら、元の操作を残すか、同点の扱いを明示的な比較キー（index 等）にしてから最適化する。性能の指摘を見送るときは、順序の依存と要素数の小ささを理由として返信に書く。
+
+<a id="ace-139-2"></a>
+
+### ACE-139-2: 数手番先の試算は、最初の手番の行動可否・配列の終わり・弾の残りを実際のルールに合わせる
+
+| フィールド | 値 |
+| ---------- | --- |
+| Category   | coding |
+| Origin     | PR #139 / Issue #135 |
+| Date       | 2026-12-25 |
+| Helpful    | 0 |
+| Harmful    | 0 |
+| Status     | active |
+
+**Insight**: 味方の射撃を数手番先まで試算して1体の動きを決める処理では、試算と実際のルールのずれが、そのまま誤った手になる。ずれやすいのは、(1) 行動済みの部隊を今の手番の射撃に数える、(2) 試算した期間を過ぎた手番で、既定値として敵の初期HPを返す、(3) 弾や燃料を減らさずに撃ち続ける、の3つである。対戦で全勝していても、これらの誤りは残りうる。
+
+**Context**: PR #139 の `artillery_duel/post.rs` でレビューから3点とも指摘された。(1) では、残った敵を行動済みの砲台が倒すと見込み、未行動の砲台が撃たずに前へ動いた。(2) は `left.get(turn)` が `None` のとき初期HPに戻る誤りで、弾数の違う間接部隊が混ざると起きる。この2点は a48d9c6 で直し、修正前に失敗する回帰テストを付けた。(3) は `volleys` が最初の `gun.ammo` で求めた威力を全手番で使う点で、マージ時点（1dc185b）では未対応である。
+
+**Action**: 試算を書いたら、最初の手番は未行動の部隊だけに限り、期間を過ぎた手番では最後の値を使い、弾・燃料・補給は手番ごとに更新する。省く要素があれば、コメントに書く。回帰テストは、行動済みの部隊がいる盤面と、弾数の違う兵種が混ざる盤面で用意する（例: `guns_that_have_acted_join_the_forecast_from_the_next_turn`、`enemies_stay_dead_beyond_the_forecast_of_shorter_lived_guns`）。長さが必ずそろう配列の添字を `.get()` と既定値0に置き換えると、長さの食い違いが「敵のHPは0」として隠れるので避ける。

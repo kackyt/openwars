@@ -1,12 +1,12 @@
 ---
 title: "PLAYBOOK - Architecture"
 category: "architecture"
-version: "1.5.0"
+version: "1.6.0"
 status: "approved"
 created: "2026-08-15"
-updated: "2026-12-21"
+updated: "2026-12-25"
 owner: "@t_kak"
-ace_entry_count: 27
+ace_entry_count: 32
 tags: [ace, playbook, architecture]
 references:
   - docs/08-knowledge/PLAYBOOK.md
@@ -605,7 +605,7 @@ references:
 | Category   | architecture |
 | Origin     | PR #133 / Issue #130 |
 | Date       | 2026-12-24 |
-| Helpful    | 0 |
+| Helpful    | 1 |
 | Harmful    | 0 |
 | Status     | active |
 
@@ -614,3 +614,22 @@ references:
 **Context**: PR #133（V4 の狭い道の制圧）では `NarrowFront::observe_foot_pass` を地形判定で実装した。現在該当するのは map_37 だけだが、map_47 など他マップへの副作用がないことを10マップ208局で決着・判定が変わらないことで確認した。
 
 **Action**: マップ固有の問題には、まず地形条件で判定する関数を作り、該当マップの一覧を PR に書く。該当しないマップで挙動が変わらないことを、複数マップ×先後×seed の比較で確かめる。
+
+<a id="ace-139-1"></a>
+
+### ACE-139-1: 購入や行動を一律に取り消す規則は「その部隊は役に立たない」という前提を書き出し、前提が崩れる兵種と盤面を先に外す
+
+| フィールド | 値 |
+| ---------- | --- |
+| Category   | architecture |
+| Origin     | PR #139 / Issue #135 |
+| Date       | 2026-12-25 |
+| Helpful    | 0 |
+| Harmful    | 0 |
+| Status     | active |
+
+**Insight**: 候補を取り消す規則には、書かれていない前提がある。「本拠の島を出られない地上部隊は戦局に寄与しない」は、敵に近づいて戦う部隊では正しいが、海越しに撃てる間接攻撃の部隊では誤りになる。前提が崩れる盤面では、主力になるはずの部隊が毎回取り消され、資金を余らせたまま負ける。
+
+**Context**: map_29 は両軍の陸地が海で分かれ、港も空港も無いので、間接攻撃で全滅させるしか勝つ方法が無い。V4 では `rejects_ground_purchase`（`engine/src/ai/v4/maritime/production.rs`）が砲台を含む戦闘部隊の購入をすべて取り消し、軽歩兵だけで戦って V200 に先後各12 seed で0勝24敗だった。PR #139 は規則自体は変えず、「首都同士が陸路でつながらず、港も空港も無い」盤面を地形で判定し、専用の判断 `artillery_duel` を通常の生産より先に呼ぶようにした。結果は24勝0敗になった。
+
+**Action**: 候補を取り消す規則を書くときは、役に立たないと判断した理由をコメントに書き、間接攻撃・占領・補給など別の形で役に立つ兵種が無いかを確かめる。AI が資金を余らせて負けるときは、需要の計算より先に、購入を取り消す規則が何を落としたかを調べる。前提が崩れる盤面は地形で判定し（[ACE-133-1](./architecture.md#ace-133-1)）、該当する組み込みマップをテストで固定する（例: `only_map_29_is_a_duel_field_among_the_bundled_maps`）。
