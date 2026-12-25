@@ -43,7 +43,7 @@ pub fn get_valid_movement_cost(
         .filter(|&c| c < 99)
 }
 
-/// 指定マスの自軍輸送船へ、陸上ユニットが浅瀬から搭載目的で進入できるかを判定します。
+/// 移動タイプごとの有効な移動コストテーブルを事前に構築します。
 pub fn terrain_valid_movement_cost_table(
     master_data: &crate::resources::master_data::MasterDataRegistry,
     movement_type: MovementType,
@@ -55,6 +55,7 @@ pub fn terrain_valid_movement_cost_table(
     table
 }
 
+/// 指定マスの自軍輸送船へ、陸上ユニットが浅瀬から搭載目的で進入できるかを判定します。
 fn is_boardable_shoal_transport(
     map: &Map,
     unit_positions: &HashMap<(usize, usize), OccupantInfo>,

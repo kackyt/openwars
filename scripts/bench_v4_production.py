@@ -211,6 +211,9 @@ def main() -> int:
 
     if args.compare_decisions:
         base = json.loads(Path(args.compare_decisions).read_text(encoding="utf-8"))
+        missing = sorted(set(current_decisions) - set(base))
+        for key in missing:
+            print(f"MISSING {key}: baseline does not contain this game")
         mismatches = 0
         checked = 0
         for key in sorted(set(current_decisions) & set(base)):
@@ -223,8 +226,8 @@ def main() -> int:
                     if cur_g.get(tk) != base_g.get(tk):
                         print(f"MISMATCH {key} {tk}: base={base_g.get(tk)} cur={cur_g.get(tk)}")
                         break
-        print(f"\nDecision comparison: checked={checked} games, mismatches={mismatches}")
-        if mismatches > 0:
+        print(f"\nDecision comparison: checked={checked} games, missing={len(missing)}, mismatches={mismatches}")
+        if missing or checked == 0 or mismatches > 0:
             return 2
 
     print(f"\nTotal turns over {args.threshold_ms:.0f}ms: {over_total}")

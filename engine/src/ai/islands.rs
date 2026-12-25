@@ -111,10 +111,17 @@ impl IslandMap {
     /// 指定した座標が属する島を返す
     #[inline]
     pub fn get_island_at(&self, pos: &GridPosition) -> Option<&Island> {
+        // O(1) ルックアップ用のインデックス表が構築されており、座標がマップ範囲内であれば高速に島を取得する
         if !self.tile_to_island.is_empty() && pos.x < self.width && pos.y < self.height {
             let idx = pos.y * self.width + pos.x;
-            return self.tile_to_island[idx].and_then(|id| self.islands.get(id));
+            return self
+                .tile_to_island
+                .get(idx)
+                .copied()
+                .flatten()
+                .and_then(|id| self.islands.get(id));
         }
+        // `from_islands` で構築された場合や範囲外座標では、従来の線形走査へフォールバックする
         self.islands
             .iter()
             .find(|island| island.tiles.contains(pos))

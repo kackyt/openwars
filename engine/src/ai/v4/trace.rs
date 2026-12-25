@@ -279,6 +279,8 @@ pub struct ProductionTraceDiagnostics {
     pub by_player: HashMap<PlayerId, ProductionPlanTrace>,
     /// 同じプレイヤーの次手番で前回分を破棄するためのターン番号。
     recorded_turns: HashMap<PlayerId, u32>,
+    /// 実際の生産計画（`record`）を記録済みのターン番号。計測専用の仮トレースと区別する。
+    has_plan_turns: HashMap<PlayerId, u32>,
 }
 
 impl ProductionTraceDiagnostics {
@@ -287,11 +289,11 @@ impl ProductionTraceDiagnostics {
     /// AI は施設ごとに1命令ずつ返るため、`decide_production_v4` が同じ手番に複数回
     /// 呼ばれる。最後の呼び出しで上書きすると先に発注した施設の根拠が失われるため、
     /// 同一手番では step を連結し、次手番になった時点で新しい計画へ切り替える。
-    pub fn record(&mut self, turn: u32, trace: ProductionPlanTrace) {
+    pub fn record(&mut self, turn: u32, mut trace: ProductionPlanTrace) {
         let player_id = trace.player_id;
-        let is_same_turn = self.recorded_turns.get(&player_id) == Some(&turn);
+        let has_plan_same_turn = self.has_plan_turns.get(&player_id) == Some(&turn);
 
-        if is_same_turn && let Some(existing) = self.by_player.get_mut(&player_id) {
+        if has_plan_same_turn && let Some(existing) = self.by_player.get_mut(&player_id) {
             // 最初の盤面スナップショットを保持し、実際に辿った全判断だけを追記する。
             existing.fallback |= trace.fallback;
             existing.steps.extend(trace.steps);
@@ -311,7 +313,18 @@ impl ProductionTraceDiagnostics {
             return;
         }
 
+        // 同一手番に `record_elapsed_us` の仮トレースが先に入っていた場合は、
+        // 経過時間だけ引き継いで実際の生産計画トレースで置き換える。
+        if self.recorded_turns.get(&player_id) == Some(&turn)
+            && let Some(placeholder) = self.by_player.get(&player_id)
+        {
+            trace.decision_elapsed_us = trace
+                .decision_elapsed_us
+                .saturating_add(placeholder.decision_elapsed_us);
+        }
+
         self.recorded_turns.insert(player_id, turn);
+        self.has_plan_turns.insert(player_id, turn);
         self.by_player.insert(player_id, trace);
     }
 
@@ -329,12 +342,13 @@ impl ProductionTraceDiagnostics {
         let mut trace = ProductionPlanTrace::new(player_id, 0, 0);
         trace.decision_elapsed_us = elapsed_us;
         self.recorded_turns.insert(player_id, turn);
+        self.has_plan_turns.remove(&player_id);
         self.by_player.insert(player_id, trace);
     }
 
     /// 指定手番の生産計画が将来の購入へ取り置いた資金。その手番の計画が無ければNone。
     pub fn reserved_funds(&self, player_id: PlayerId, turn: u32) -> Option<u32> {
-        (self.recorded_turns.get(&player_id) == Some(&turn))
+        (self.has_plan_turns.get(&player_id) == Some(&turn))
             .then(|| self.by_player.get(&player_id))
             .flatten()
             .map(|trace| trace.reserved_funds)
@@ -424,5 +438,39 @@ mod tests {
         let trace = diagnostics.by_player.get(&player).unwrap();
         assert_eq!(trace.funds, 8_000);
         assert!(trace.steps.is_empty());
+    }
+
+    #[test]
+    fn record_replaces_elapsed_placeholder_and_preserves_elapsed_us() {
+        let player = PlayerId(1);
+        let mut diagnostics = ProductionTraceDiagnostics::default();
+
+        diagnostics.record_elapsed_us(player, 3, 120);
+        assert_eq!(diagnostics.reserved_funds(player, 3), None);
+
+        let mut real_trace = ProductionPlanTrace::new(player, 20_000, 2);
+        real_trace.reserved_funds = 4_000;
+        real_trace.decision_elapsed_us = 300;
+        real_trace.steps.push(ProductionStepTrace {
+            operation_kind: OperationKind::Capture,
+            operation_anchor: GridPosition { x: 1, y: 1 },
+            slot_kind: SlotKind::Capture,
+            deficit_before: 1.0,
+            deficit_after: 0.0,
+            remaining_funds_before: 20_000,
+            decision: ProductionDecision::Unfilled {
+                reason: UnfilledReason::NoCandidate,
+            },
+        });
+
+        diagnostics.record(3, real_trace);
+
+        let trace = diagnostics.by_player.get(&player).unwrap();
+        assert_eq!(trace.funds, 20_000);
+        assert_eq!(trace.free_facility_count, 2);
+        assert_eq!(trace.reserved_funds, 4_000);
+        assert_eq!(trace.decision_elapsed_us, 420);
+        assert_eq!(trace.steps.len(), 1);
+        assert_eq!(diagnostics.reserved_funds(player, 3), Some(4_000));
     }
 }

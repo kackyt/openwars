@@ -839,8 +839,10 @@ pub(super) fn calculate_action_distance_with_policy(
         if policy.must_leave_start && firing_position == start {
             return;
         }
-        if let Some((turns, _, total_mp, used_fuel)) =
-            best_by_position[firing_position.1 * width + firing_position.0]
+        if let Some((turns, _, total_mp, used_fuel)) = best_by_position
+            .get(firing_position.1 * width + firing_position.0)
+            .copied()
+            .flatten()
         {
             let firing_distance =
                 map.distance(firing_position.0, firing_position.1, target.0, target.1);
