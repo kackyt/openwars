@@ -205,19 +205,17 @@ pub(crate) fn decide_action_ranked(
         call.finish(world, entity, command, rank);
     }
     indirect_diag::report(world, best.evaluated_choice());
-    if crate::ai::runtime::action_log::enabled()
-        && let Some(((priority, score), entity, _)) = best.evaluated_choice()
-    {
-        // 診断: 選んだ手の優先度・score・任務・分隊の目標を、発行時の行動ログに添える
-        crate::ai::runtime::action_log::note_tactics_choice(
-            entity,
-            serde_json::json!({
-                "priority": format!("{priority:?}"),
-                "score": score,
-                "mission": format!("{:?}", board.squads.mission(entity)),
-                "squad_target": board.squads.target(entity).map(|target| [target.x, target.y]),
-            }),
-        );
+    if let Some(((priority, score), entity, _)) = best.evaluated_choice() {
+        // 判断の記録と診断: 選んだ手の優先度・score を控え、診断には任務・分隊の目標も添える
+        crate::ai::runtime::action_log::note_tactics_choice(entity, priority, score, || {
+            (
+                format!("{:?}", board.squads.mission(entity)),
+                board
+                    .squads
+                    .target(entity)
+                    .map(|target| [target.x, target.y]),
+            )
+        });
     }
     if std::env::var_os("OPENWARS_PRIORITY_DIAG").is_some()
         && let Some((rank, entity, command)) = best.evaluated_choice()

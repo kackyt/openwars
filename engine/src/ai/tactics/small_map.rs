@@ -92,6 +92,7 @@ impl EvaluatedActions {
         index: usize,
     ) -> (Entity, AiCommand, ActionPriority) {
         let action = self.actions.swap_remove(index);
+        crate::ai::decision_record::note_tactics(action.entity, action.rank.0, action.rank.1);
         super::scoring::report_evaluated_action(
             world,
             &self.board,

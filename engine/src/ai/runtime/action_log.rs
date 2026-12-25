@@ -6,6 +6,8 @@
 //! AI の候補・順位・score は変えない。
 
 use crate::ai::command::AiCommand;
+use crate::ai::decision_record::{self, DecisionLayer};
+use crate::ai::tactics::scoring::ActionPriority;
 use crate::components::{Faction, GridPosition, Health, UnitStats};
 use crate::resources::MatchState;
 use bevy_ecs::prelude::*;
@@ -16,11 +18,13 @@ thread_local! {
     // 通常の戦術が最後に選んだ手（部隊と、その判断の内訳）
     static LAST_CHOICE: RefCell<Option<(Entity, Value)>> = const { RefCell::new(None) };
     // 命令を出す層の名前（発行の直前に控える。先撃ち・運搬など）
-    static LAYER: RefCell<Option<(Entity, &'static str)>> = const { RefCell::new(None) };
+    static LAYER: RefCell<Option<(Entity, DecisionLayer)>> = const { RefCell::new(None) };
 }
 
-/// これから発行する `entity` の命令を決めた層の名前を控える（[`record`] が `layer` として添える）。
-pub(crate) fn note_layer(entity: Entity, layer: &'static str) {
+/// これから発行する `entity` の命令を決めた層を控える（[`record`] が `layer` として添える）。
+/// 判断の記録（[`decision_record`]）にも同じ層を渡す。
+pub(crate) fn note_layer(entity: Entity, layer: DecisionLayer) {
+    decision_record::note_layer(entity, layer);
     if enabled() {
         LAYER.with(|last| *last.borrow_mut() = Some((entity, layer)));
     }
@@ -32,8 +36,23 @@ pub(crate) fn enabled() -> bool {
 }
 
 /// 通常の戦術が選んだ手の内訳を控える（発行時に [`record`] が添える）。
-pub(crate) fn note_tactics_choice(entity: Entity, detail: Value) {
+/// 優先度と点数は判断の記録（[`decision_record`]）にも渡す。
+/// `mission` と `squad_target` を引く `context` は、診断が有効なときだけ呼ぶ。
+pub(crate) fn note_tactics_choice(
+    entity: Entity,
+    priority: ActionPriority,
+    score: i32,
+    context: impl FnOnce() -> (String, Option<[usize; 2]>),
+) {
+    decision_record::note_tactics(entity, priority, score);
     if enabled() {
+        let (mission, squad_target) = context();
+        let detail = json!({
+            "priority": format!("{priority:?}"),
+            "score": score,
+            "mission": mission,
+            "squad_target": squad_target,
+        });
         LAST_CHOICE.with(|last| *last.borrow_mut() = Some((entity, detail)));
     }
 }
@@ -69,7 +88,9 @@ pub(crate) fn record(world: &World, entity: Entity, via: &str, command: &AiComma
         "at": world.get::<GridPosition>(entity).map(|position| [position.x, position.y]),
         "hp": world.get::<Health>(entity).map(|health| health.current),
         "via": via,
-        "layer": layer.or(tactics.as_ref().map(|_| "tactics")),
+        "layer": layer
+            .map(DecisionLayer::log_name)
+            .or(tactics.as_ref().map(|_| "tactics")),
         "command": format!("{command:?}"),
         "tactics": tactics,
     });
