@@ -390,22 +390,37 @@ impl ProposedMove {
                 .get::<UnitStats>(key.0)
                 .map_or("不明な部隊", |stats| stats.unit_type.as_str())
         };
+        let place = |key: UnitKey| {
+            world
+                .get::<GridPosition>(key.0)
+                .map_or_else(String::new, |p| format!(" ({},{})", p.x, p.y))
+        };
         // 「兵種 (現在地) → (移動先) 行動」の形
         let moving = |unit: UnitKey, to: Cell, action: String| {
-            let from = world
-                .get::<GridPosition>(unit.0)
-                .map_or_else(String::new, |p| format!(" ({},{})", p.x, p.y));
-            format!("{}{from} → ({},{}) {action}", name(unit), to.x, to.y)
+            format!(
+                "{}{} → ({},{}) {action}",
+                name(unit),
+                place(unit),
+                to.x,
+                to.y
+            )
         };
         match *self {
             Self::Wait { unit, to } => moving(unit, to, "待機".to_owned()),
             Self::Attack { unit, to, target } => {
-                moving(unit, to, format!("{}を攻撃", name(target)))
+                // 同じ兵種の別の敵と見分けられるように、相手の位置も書く
+                moving(
+                    unit,
+                    to,
+                    format!("{}{} を攻撃", name(target), place(target)),
+                )
             }
             Self::Capture { unit, to } => moving(unit, to, "占領".to_owned()),
-            Self::Supply { unit, to, target } => {
-                moving(unit, to, format!("{}に補給", name(target)))
-            }
+            Self::Supply { unit, to, target } => moving(
+                unit,
+                to,
+                format!("{}{} に補給", name(target), place(target)),
+            ),
             Self::Merge { unit, to, target } => moving(unit, to, format!("{}に合流", name(target))),
             Self::Load {
                 unit,
