@@ -52,20 +52,24 @@ export const unitCell = (board: BoardView, id: string): Cell | null => {
   return unit ? { x: unit.x, y: unit.y } : null;
 };
 
+/** 両方の印を並べます。返答が欄と同じ手を指すことがあるので、まったく同じ印は 1 つにします。 */
+const union = <T>(base: T[], extra: T[]): T[] => {
+  if (extra.length === 0) return base;
+  const known = new Set(base.map((mark) => JSON.stringify(mark)));
+  return [...base, ...extra.filter((mark) => !known.has(JSON.stringify(mark)))];
+};
+
 /** `extra` を `base` に重ねます。空の印を重ねても、`base` は変わりません。 */
 export const mergeOverlays = (base: OverlayModel, extra: OverlayModel): OverlayModel => ({
   dim: Math.max(base.dim, extra.dim),
-  litUnits:
-    base.litUnits && extra.litUnits
-      ? [...new Set([...base.litUnits, ...extra.litUnits])]
-      : base.litUnits,
-  boxes: [...base.boxes, ...extra.boxes],
-  areas: [...base.areas, ...extra.areas],
-  bands: [...base.bands, ...extra.bands],
-  arrows: [...base.arrows, ...extra.arrows],
-  ghosts: [...base.ghosts, ...extra.ghosts],
-  badges: [...base.badges, ...extra.badges],
-  labels: [...base.labels, ...extra.labels],
+  litUnits: base.litUnits && extra.litUnits ? union(base.litUnits, extra.litUnits) : base.litUnits,
+  boxes: union(base.boxes, extra.boxes),
+  areas: union(base.areas, extra.areas),
+  bands: union(base.bands, extra.bands),
+  arrows: union(base.arrows, extra.arrows),
+  ghosts: union(base.ghosts, extra.ghosts),
+  badges: union(base.badges, extra.badges),
+  labels: union(base.labels, extra.labels),
 });
 
 /** 見せたいマス。攻撃が届く範囲と帯は広いので含めません。 */
