@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { useGameStore } from "../../../store/gameStore";
+import { moveKey } from "../moves";
 import { islandMap, smallMap } from "../testing/fixtures";
 import { type FakeEngine, resetAdvisor, settle, showScene } from "../testing/game";
 import { startAdvisorSync, useAdvisorStore } from "./advisorStore";
@@ -158,5 +159,83 @@ describe("advisorStore", () => {
     advisor().pin({ kind: "unit", id: smallMap.units[0].id });
     advisor().setTab("strategy");
     expect(advisor().pinned).toBeNull();
+  });
+
+  describe("比較", () => {
+    const [first, second, third] = smallMap.candidates.map(({ move }) => move);
+
+    beforeEach(async () => {
+      advisor().setOpen(true);
+      await settle();
+    });
+
+    it("2 手を選ぶと比べ、1 手に戻すと消える", async () => {
+      advisor().toggleCompare(first);
+      await settle();
+      expect(engine.advisorCompare).not.toHaveBeenCalled();
+
+      advisor().toggleCompare(second);
+      await settle();
+      expect(engine.advisorCompare).toHaveBeenCalledWith([first, second]);
+      expect(advisor().comparison.value).toEqual(smallMap.comparison);
+
+      advisor().toggleCompare(first);
+      expect(advisor().compareList).toEqual([second]);
+      expect(advisor().comparison.status).toBe("idle");
+    });
+
+    it("先に始めた比較の答えが後から届いても、今の選び方の結果を保つ", async () => {
+      let answerOld: (answer: unknown) => void = () => {};
+      engine.advisorCompare.mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            answerOld = resolve;
+          }),
+      );
+      advisor().toggleCompare(first);
+      advisor().toggleCompare(second);
+      advisor().toggleCompare(third);
+      await settle();
+      answerOld({ moves: [] });
+      await settle();
+      expect(advisor().comparison.value).toEqual(smallMap.comparison);
+    });
+
+    it("5 手目は加えない", () => {
+      for (const { move } of smallMap.candidates) advisor().toggleCompare(move);
+      expect(advisor().compareList).toHaveLength(4);
+    });
+
+    it("盤面が変わると空にする", () => {
+      advisor().toggleCompare(first);
+      advisor().toggleCompare(second);
+      changeBoard();
+      expect(advisor().compareList).toEqual([]);
+      expect(advisor().comparison.status).toBe("idle");
+    });
+  });
+
+  describe("手の事実", () => {
+    it("候補の事実は、聞き直さずに使える", async () => {
+      advisor().setOpen(true);
+      await settle();
+      const [, second] = smallMap.candidates;
+      advisor().pin({ kind: "move", move: second.move });
+      await settle();
+      expect(advisor().moveFacts[moveKey(second.move)]).toEqual(second.facts);
+      expect(engine.advisorCompare).not.toHaveBeenCalled();
+    });
+
+    it("候補にない手を選ぶと、事実を求める", async () => {
+      advisor().setOpen(true);
+      await settle();
+      const move = { kind: "wait", unit: smallMap.units[0].id, to: { x: 0, y: 0 } } as const;
+      const [answer] = smallMap.comparison;
+      engine.advisorCompare.mockResolvedValueOnce({ moves: [answer] });
+      advisor().pin({ kind: "move", move });
+      await settle();
+      expect(engine.advisorCompare).toHaveBeenCalledWith([move]);
+      expect(advisor().moveFacts[moveKey(move)]).toEqual(answer.facts);
+    });
   });
 });

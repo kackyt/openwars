@@ -40,12 +40,17 @@ interface ExplosionState {
   progress: number;
 }
 
+interface UnitLayerProps {
+  /** 部隊の濃さ。省くと、すべてそのまま描く */
+  alphaOf?: (unitId: string) => number;
+}
+
 /**
  * ユニットレイヤーコンポーネント
  * マップ上の全ユニットを描画し、積載・行動済みステータス、HPバーを表示します。
  * また、ユニット撃破時の爆発エフェクトの描画・制御も行います。
  */
-export const UnitLayer = () => {
+export const UnitLayer = ({ alphaOf }: UnitLayerProps) => {
   // Zustand から必要な状態のみを個別に購読する (セレクタを使用)
   const unitData = useGameStore((state) => state.unitData);
   const topology = useGameStore((state) => state.topology);
@@ -164,7 +169,7 @@ export const UnitLayer = () => {
         const displayHp = renderedHps[unit.id] ?? unit.hp;
 
         return (
-          <Container key={unit.id} x={px} y={py}>
+          <Container key={unit.id} x={px} y={py} alpha={alphaOf?.(unit.id) ?? 1}>
             <Sprite
               image={`/assets/units/${unit.faction}/${UNIT_IMAGE_MAP[unit.type] || "infantry"}.png`}
               width={TILE_SIZE}

@@ -3,7 +3,6 @@ import { type CSSProperties, useState } from "react";
 import "@mantine/core/styles.css";
 import { appContainer, topRightPanels } from "./App.css";
 import { ErrorBoundary } from "./components/common/ErrorBoundary";
-import { GameCanvas } from "./components/game/GameCanvas";
 import { ActionMenu } from "./components/ui/ActionMenu";
 import { DropMenu } from "./components/ui/DropMenu";
 import { MainMenu } from "./components/ui/MainMenu";
@@ -13,6 +12,7 @@ import { TurnIndicator } from "./components/ui/TurnIndicator";
 import { UnitInfoPanel } from "./components/ui/UnitInfoPanel";
 import { ZoomControls } from "./components/ui/ZoomControls";
 import { FACTION_BLUE, FACTION_GREEN, TERRAIN_CAPITAL } from "./constants/mappings";
+import { AdvisorBoard } from "./features/advisor/components/AdvisorBoard";
 import { AdvisorSidebar, AdvisorToggle } from "./features/advisor/components/AdvisorSidebar";
 import { useReservedSpace } from "./features/advisor/layout";
 import { useGameStore } from "./store/gameStore";
@@ -110,7 +110,7 @@ function App() {
             } as CSSProperties
           }
         >
-          <GameCanvas reservedRight={reserved.right} reservedBottom={reserved.bottom} />
+          <AdvisorBoard reserved={reserved} />
 
           {isEngineReady && turnInfo && (
             <div className={topRightPanels}>

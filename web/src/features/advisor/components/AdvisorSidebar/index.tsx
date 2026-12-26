@@ -1,7 +1,9 @@
 import { Button, CloseButton, Tabs } from "@mantine/core";
 import { useEffect } from "react";
 import { type AdvisorTab, startAdvisorSync, useAdvisorStore } from "../../store/advisorStore";
-import { AnswerView } from "../AnswerView";
+import { RecommendTab } from "../RecommendTab";
+import { StrategyTab } from "../StrategyTab";
+import { ThreatTab } from "../ThreatTab";
 import { body, header, sidebar } from "./index.css";
 
 const TABS: { value: AdvisorTab; label: string }[] = [
@@ -51,7 +53,6 @@ export const AdvisorSidebar = () => {
   const tab = useAdvisorStore((state) => state.tab);
   const setOpen = useAdvisorStore((state) => state.setOpen);
   const setTab = useAdvisorStore((state) => state.setTab);
-  const candidates = useAdvisorStore((state) => state.candidates);
 
   useEffect(startAdvisorSync, []);
   useToggleKey();
@@ -77,7 +78,9 @@ export const AdvisorSidebar = () => {
         />
       </div>
       <div className={body}>
-        {tab === "recommend" && <AnswerView answer={candidates}>{() => null}</AnswerView>}
+        {tab === "recommend" && <RecommendTab />}
+        {tab === "strategy" && <StrategyTab />}
+        {tab === "threat" && <ThreatTab />}
       </div>
     </aside>
   );
