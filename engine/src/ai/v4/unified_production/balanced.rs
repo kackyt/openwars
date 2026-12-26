@@ -12,8 +12,7 @@ use super::{
     nearest_open_property_or,
 };
 use super::{UnifiedBoardExtras, deployment};
-use crate::ai::comparison::{Choice, Comparison, Key, Need, Rivals, Subject};
-use crate::ai::decision_record::recording;
+use crate::ai::comparison::{Key, Need, TypeChoice};
 use crate::ai::production::commit::PurchasePurpose;
 use crate::ai::v4::PlannedDeployment;
 use crate::ai::v4::operation::SlotKind;
@@ -174,9 +173,7 @@ fn has_free_facility_for(
 /// 買う兵種と、それを選んだときに比べた兵種。
 struct Pick<'a> {
     stats: &'a UnitStats,
-    /// 比べた兵種ごとの値（記録中だけ）
-    types: Vec<(UnitType, Vec<Key>)>,
-    need: Option<Need>,
+    why: TypeChoice,
 }
 
 impl<'a> Pick<'a> {
@@ -187,40 +184,11 @@ impl<'a> Pick<'a> {
         need: Option<Need>,
         keys: impl Fn(UnitType, &UnitStats) -> Vec<Key>,
     ) -> Self {
-        let types = if recording() {
-            candidates
-                .iter()
-                .map(|&(ut, s)| (ut, keys(ut, s)))
-                .collect()
-        } else {
-            Vec::new()
-        };
-        Self { stats, types, need }
-    }
-
-    /// 施設 `site` で買うと決めたときの比較の記録。施設は、前線に近いものを選ぶ。
-    fn comparison(
-        &self,
-        sites_of: impl Fn(UnitType) -> Vec<GridPosition>,
-        distance: impl Fn(GridPosition) -> u32,
-        site: GridPosition,
-    ) -> Option<Comparison> {
-        let mut rivals = Rivals::begin();
-        for (unit_type, keys) in &self.types {
-            for at in sites_of(*unit_type) {
-                rivals.offer(|| {
-                    let mut keys = keys.clone();
-                    keys.push(Key::lower("施設から前線までの距離", distance(at)));
-                    Choice::new(Subject::Purchase(at, *unit_type), keys)
-                });
-            }
+        let compared = candidates.iter().map(|&(ut, s)| (ut, keys(ut, s)));
+        Self {
+            stats,
+            why: TypeChoice::compared(compared).with_need(need),
         }
-        rivals.purchase(
-            site,
-            self.stats.unit_type,
-            "兵種の名前と、施設の位置の順に選びます",
-            self.need,
-        )
     }
 }
 
@@ -263,7 +231,12 @@ fn buy_one_facility(
     else {
         return false;
     };
-    let why = pick.comparison(sites_of, distance, fac);
+    let why = pick.why.at_site(stats.unit_type, fac, |unit_type| {
+        sites_of(unit_type)
+            .into_iter()
+            .map(|at| (at, Some(Key::lower("施設から前線までの距離", distance(at)))))
+            .collect()
+    });
     let dep = PlannedDeployment {
         anchor,
         staging_anchor: anchor,
@@ -454,7 +427,7 @@ pub(super) fn allocate_balanced_combat_phase(
             .min(step1_fac_cap);
         let anchor = front_anchor(None);
         for bought in 0..need_foot {
-            foot.need = shortage("歩兵", critical_foot_target, own_foot + bought);
+            foot.why.need = shortage("歩兵", critical_foot_target, own_foot + bought);
             if !buy_one_facility(alloc, free_facilities, profiles, &foot, anchor, true) {
                 break;
             }

@@ -34,6 +34,8 @@ struct Coverage {
     relations: BTreeSet<&'static str>,
     /// 不足を示した役割
     needs: BTreeSet<&'static str>,
+    /// 決め手になった規則
+    rules: BTreeSet<&'static str>,
 }
 
 impl Coverage {
@@ -65,7 +67,10 @@ impl Coverage {
             return;
         };
         count.with_detail += 1;
-        count.rules += usize::from(matches!(detail.decided_by, DecidedBy::Rule { .. }));
+        if let DecidedBy::Rule { rule } = detail.decided_by {
+            count.rules += 1;
+            self.rules.insert(rule);
+        }
         self.relations
             .extend(detail.options.iter().map(|option| option.relation));
         self.needs.extend(detail.need.iter().map(|need| need.role));
@@ -228,5 +233,40 @@ fn purchases_after_a_manual_one_explain_the_rebuilt_plan() {
 /// 標準マップの主力の購入は、その購入を含まない編成案の最良と比べる。
 #[test]
 fn standard_purchases_compare_force_packages() {
+    STANDARD.assert_complete("production");
     assert!(STANDARD.relations.contains("without_it"));
+}
+
+/// 購入の経路が違うどのマップでも、すべての購入に詳しい理由が付く。
+#[test]
+fn every_purchase_has_a_detail_on_every_kind_of_map() {
+    let seen = |rule: &str, coverage: &Coverage| {
+        assert!(
+            coverage.rules.iter().any(|text| text.contains(rule)),
+            "{rule}: {:?}",
+            coverage.rules
+        );
+    };
+    std::thread::scope(|scope| {
+        // 前線の編成
+        scope.spawn(|| check("map_20", 6).assert_complete("production"));
+        // 島の作戦
+        scope.spawn(|| {
+            let islands = check("map_3", 6);
+            islands.assert_complete("production");
+            assert!(islands.needs.contains("歩兵の輸送"), "{:?}", islands.needs);
+        });
+        // 一本橋
+        scope.spawn(|| {
+            let bridge = check("map_5", 6);
+            bridge.assert_complete("production");
+            seen("橋を突破する", &bridge);
+        });
+        // 撃ち合い
+        scope.spawn(|| {
+            let duel = check("map_29", 8);
+            duel.assert_complete("production");
+            seen("対岸と撃ち合う", &duel);
+        });
+    });
 }

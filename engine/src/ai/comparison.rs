@@ -3,9 +3,6 @@
 //! どの判断も「比べた順に並んだ値の列」（[`Key`] の列）にそろえる。残すのは V4 が実際に比べた値で、
 //! 説明のために別の式で計算し直さない。記録するのは助言の提案の間だけで、ふだんの AI では作らない。
 
-// 使い始めるのは #33 の PR 2 の後のタスク。そのタスクで外す
-#![allow(dead_code)]
-
 use std::cmp::Ordering;
 
 use bevy_ecs::prelude::Entity;
@@ -293,6 +290,78 @@ impl Rivals {
             rule: None,
             need,
         })
+    }
+}
+
+/// 兵種を先に選び、施設を後で選ぶ購入の、兵種を選んだ理由。記録中でなければ空。
+pub(crate) struct TypeChoice {
+    reason: TypeReason,
+    pub need: Option<Need>,
+}
+
+enum TypeReason {
+    /// 比べた兵種ごとの値
+    Compared(Vec<(UnitType, Vec<Key>)>),
+    Rule(&'static str),
+}
+
+impl TypeChoice {
+    /// `candidates` は、選ぶときに比べた兵種と、比べた順に並べた値。
+    pub(crate) fn compared(candidates: impl Iterator<Item = (UnitType, Vec<Key>)>) -> Self {
+        let candidates = if crate::ai::decision_record::recording() {
+            candidates.collect()
+        } else {
+            Vec::new()
+        };
+        Self {
+            reason: TypeReason::Compared(candidates),
+            need: None,
+        }
+    }
+
+    /// 兵種を比べずに、規則で決めた。
+    pub(crate) fn ruled(rule: &'static str) -> Self {
+        Self {
+            reason: TypeReason::Rule(rule),
+            need: None,
+        }
+    }
+
+    pub(crate) fn with_need(self, need: Option<Need>) -> Self {
+        Self { need, ..self }
+    }
+
+    /// `unit_type` を施設 `site` で買うと決めたときの比較。`sites_of` は、その兵種を作れる
+    /// 施設と、施設を選ぶときに比べた値を返す。
+    pub(crate) fn at_site(
+        &self,
+        unit_type: UnitType,
+        site: GridPosition,
+        sites_of: impl Fn(UnitType) -> Vec<(GridPosition, Option<Key>)>,
+    ) -> Option<Comparison> {
+        let types = match &self.reason {
+            TypeReason::Compared(types) => types,
+            TypeReason::Rule(rule) => {
+                let need = self.need;
+                return Comparison::ruled_purchase(site, unit_type, rule)
+                    .map(|ruled| Comparison { need, ..ruled });
+            }
+        };
+        let mut rivals = Rivals::begin();
+        for (candidate, keys) in types {
+            for (at, site_key) in sites_of(*candidate) {
+                rivals.offer(|| {
+                    let keys = keys.iter().copied().chain(site_key).collect();
+                    Choice::new(Subject::Purchase(at, *candidate), keys)
+                });
+            }
+        }
+        rivals.purchase(
+            site,
+            unit_type,
+            "兵種の名前と、施設の位置の順に選びます",
+            self.need,
+        )
     }
 }
 

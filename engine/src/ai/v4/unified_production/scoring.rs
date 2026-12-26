@@ -126,6 +126,9 @@ struct PurchaseOrder<'a> {
 const NO_LAND_ROUTE_RULE: &str =
     "陸路で敵に届かないので、対空・間接・直接の順に足りない部隊を買います";
 
+/// 一本橋の盤面の購入を決める規則。
+const SINGLE_BRIDGE_RULE: &str = "橋を突破するため、占領役・間接部隊・戦車を決まった順にそろえます";
+
 struct AntiAirCandidate<'a> {
     total_cost_gold: u32,
     cost: u32,
@@ -338,7 +341,7 @@ pub(super) fn plan_unified_production_with_mode(
                         op_anchor: p.anchor,
                         deployment: dep,
                         capture_intent: None,
-                        why: None,
+                        why: Comparison::ruled_purchase(p.fac, p.unit_type, SINGLE_BRIDGE_RULE),
                     },
                     &profiles,
                 );

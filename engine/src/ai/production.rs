@@ -8,6 +8,7 @@ pub mod demand;
 pub mod forced;
 
 use super::strategy::GamePhase;
+use crate::ai::comparison::{Choice, Key, Need, Rivals, Subject};
 use crate::ai::demand::{
     AirCoverageContribution, AirDefenseAssessment, CombatCapabilitySnapshot,
     air_coverage_with_timing, candidate_air_coverage, candidate_air_coverage_with_cache,
@@ -315,6 +316,19 @@ fn select_best_production_candidate(
         .iter()
         .filter(|candidate| candidate.score > 0)
         .min_by(|left, right| compare_production_candidates(left, right))
+}
+
+impl CampaignProductionRequirement {
+    /// 作戦 `shortfall` で、この要求がまだ足りない量。
+    fn need(self, shortfall: &IslandCampaignShortfall) -> Need {
+        let (role, missing) = match self {
+            Self::HeavyTransport => ("戦車も運べる輸送", shortfall.heavy_transport_slots),
+            Self::LightTransport => ("歩兵の輸送", shortfall.light_transport_slots),
+            Self::Capture => ("占領", shortfall.capture_units),
+            Self::Combat => ("戦闘", shortfall.combat_units),
+        };
+        Need { role, missing }
+    }
 }
 
 fn remaining_campaign_requirements(
@@ -718,9 +732,29 @@ fn plan_campaign_shortfall_production_with_damage(
                         candidate.7,
                     )
                 });
+                let mut rivals = Rivals::begin();
+                for candidate in &candidates {
+                    rivals.offer(|| {
+                        let mut keys = if requirement == CampaignProductionRequirement::Capture {
+                            vec![Key::lower("占領を終えるまでの手番", candidate.0)]
+                        } else {
+                            vec![
+                                Key::higher("攻撃できる敵の兵種の数", candidate.1.0),
+                                Key::higher("敵へのダメージの合計", candidate.2.0),
+                            ]
+                        };
+                        keys.push(Key::lower("費用", candidate.4));
+                        Choice::new(Subject::Purchase(candidate.8, candidate.9), keys)
+                    });
+                }
                 if let Some((_, _, _, _, _, _, _, _, position, unit_type, stats)) =
                     candidates.into_iter().next()
                 {
+                    crate::ai::decision_record::note_purchase(|| {
+                        let need = requirement.need(row);
+                        let tie = "兵種と、施設の位置の順に選びます";
+                        rivals.purchase(position, unit_type, tie, Some(need))
+                    });
                     selected = Some((
                         requirement_index > 0,
                         requirement,

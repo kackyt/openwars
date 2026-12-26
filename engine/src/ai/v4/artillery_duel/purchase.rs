@@ -6,8 +6,11 @@
 use super::field::Cell;
 use super::post::Outlook;
 use super::{Duel, is_gun, supply};
+use crate::ai::comparison::Comparison;
+use crate::ai::decision_record::note_purchase;
 use crate::ai::v4::maritime::foot_pass_roles::Purchase;
 use crate::collections::HashSet;
+use crate::components::GridPosition;
 use crate::components::{PlayerId, UnitStats};
 use crate::events::ProduceUnitCommand;
 use crate::resources::{MovementType, Players, UnitType};
@@ -37,6 +40,14 @@ pub(crate) fn next_purchase(
     Some(
         duel.choose_purchase(funds, produced)
             .map_or(Purchase::Finished, |(site, unit_type)| {
+                note_purchase(|| {
+                    let at = GridPosition {
+                        x: site.0,
+                        y: site.1,
+                    };
+                    let rule = "対岸と撃ち合うため、補給輸送車・間接部隊・占領役の順に足りない部隊を買います";
+                    Comparison::ruled_purchase(at, unit_type, rule)
+                });
                 Purchase::Buy(ProduceUnitCommand {
                     player_id: player,
                     target_x: site.0,
