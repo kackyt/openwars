@@ -128,7 +128,8 @@ function App() {
           )}
           <AdvisorSidebar />
 
-          <UnitInfoPanel unit={hoveredUnit} terrain={hoveredTerrain} />
+          {/* サイドバーを下に出している間は、残った盤面をふさがないように出さない */}
+          {reserved.bottom === 0 && <UnitInfoPanel unit={hoveredUnit} terrain={hoveredTerrain} />}
           <ZoomControls />
 
           {actionMenu && (

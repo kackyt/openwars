@@ -141,11 +141,43 @@ describe("cameraStore", () => {
       expect(useCameraStore.getState().camera.scale).toBeLessThanOrEqual(1.5);
     });
 
+    it.each([
+      ["focusCells", "左下", { x: 0, y: 79 }],
+      ["focusCells", "右上", { x: 99, y: 0 }],
+      ["revealCells", "左下", { x: 0, y: 79 }],
+      ["revealCells", "右上", { x: 99, y: 0 }],
+    ] as const)("%s は、%sのマスを、上下の隅のパネルの裏に置かない", (move, _, cell) => {
+      const store = useCameraStore.getState();
+      // そのマスが、画面の中ではあるがパネルの裏に来る位置から始める
+      store.moveTo({ x: cell.x === 0 ? 0 : -9999, y: cell.y === 0 ? 0 : -9999, scale: 1 });
+      const { map } = useCameraStore.getState();
+      const { camera: before } = useCameraStore.getState();
+      const at = gridToGlobal(cell.x, cell.y, before, map.topology);
+      store.moveTo({ ...before, y: before.y + (cell.y === 0 ? 20 - at.y : 740 - at.y) });
+
+      store[move]([cell]);
+
+      const { camera } = useCameraStore.getState();
+      const corner = gridToGlobal(cell.x, cell.y, camera, map.topology);
+      expect(corner.y).toBeGreaterThanOrEqual(110);
+      expect(corner.y + 48 * camera.scale).toBeLessThanOrEqual(800 - 110);
+    });
+
+    it("低い画面でも、見せるマスが画面に入る", () => {
+      useCameraStore.getState().setViewport({ width: 375, height: 300 });
+      const cells = [
+        { x: 10, y: 10 },
+        { x: 16, y: 15 },
+      ];
+      useCameraStore.getState().focusCells(cells);
+      expect(cells.every(isVisible)).toBe(true);
+    });
+
     it("revealCells は、すべて見えているなら動かさない", () => {
       const store = useCameraStore.getState();
       store.moveTo({ x: -480, y: -480, scale: 1 });
       const before = useCameraStore.getState().camera;
-      store.revealCells([{ x: 12, y: 12 }]);
+      store.revealCells([{ x: 12, y: 14 }]);
       expect(useCameraStore.getState().camera).toEqual(before);
     });
 
