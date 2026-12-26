@@ -15,6 +15,8 @@ const ARROW_WIDTH = 6;
 const DOT_RADIUS = 2.5;
 const DOT_GAP = 11;
 const HEAD_LENGTH = 16;
+/** 矢じりの先から、行き先のマスの中央までの間 */
+const ARROW_GAP = 14;
 /** 矢印の曲がり具合。向かい合う矢印が重ならないように、少し膨らませる */
 const CURVE = 0.18;
 
@@ -110,9 +112,13 @@ export const drawBands = (g: Graphics, bands: OverlayModel["bands"], topology: T
 
 export const drawArrows = (g: Graphics, arrows: OverlayModel["arrows"], topology: Topology) => {
   for (const { from, to, tone, dotted, head } of arrows) {
-    const [a, b] = [cellCenter(from, topology), cellCenter(to, topology)];
-    const length = Math.hypot(b.x - a.x, b.y - a.y);
-    if (length === 0) continue;
+    const [a, center] = [cellCenter(from, topology), cellCenter(to, topology)];
+    const distance = Math.hypot(center.x - a.x, center.y - a.y);
+    if (distance === 0) continue;
+    // 矢じりが、行き先のマスの部隊や印に隠れないように、中央の手前で止める
+    const stop = head ? 1 - ARROW_GAP / distance : 1;
+    const b = { x: a.x + (center.x - a.x) * stop, y: a.y + (center.y - a.y) * stop };
+    const length = distance * stop;
     const bend = {
       x: (a.x + b.x) / 2 - (b.y - a.y) * CURVE,
       y: (a.y + b.y) / 2 + (b.x - a.x) * CURVE,

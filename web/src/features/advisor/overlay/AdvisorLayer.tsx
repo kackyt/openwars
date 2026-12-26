@@ -1,5 +1,5 @@
 import { Container, Graphics, Sprite, Text } from "@pixi/react";
-import { type Graphics as PixiGraphics, TextStyle } from "pixi.js";
+import { type Graphics as PixiGraphics, TextMetrics, TextStyle } from "pixi.js";
 import { useCallback } from "react";
 import { UNIT_IMAGE_MAP } from "../../../constants/mappings";
 import { TILE_SIZE } from "../../../constants/rendering";
@@ -83,15 +83,6 @@ export const AdvisorOverlay = ({ overlay }: LayerProps) => {
 
   return (
     <Container>
-      <Graphics
-        draw={useCallback(
-          (g: PixiGraphics) => {
-            g.clear();
-            drawArrows(g, arrows, topology);
-          },
-          [arrows, topology],
-        )}
-      />
       {ghosts.map(({ sprite, cell, bubble }) => {
         const corner = cellCorner(cell, topology);
         const image = `/assets/units/${sprite.faction}/${UNIT_IMAGE_MAP[sprite.unitType] ?? "infantry"}.png`;
@@ -133,6 +124,15 @@ export const AdvisorOverlay = ({ overlay }: LayerProps) => {
         draw={useCallback(
           (g: PixiGraphics) => {
             g.clear();
+            drawArrows(g, arrows, topology);
+          },
+          [arrows, topology],
+        )}
+      />
+      <Graphics
+        draw={useCallback(
+          (g: PixiGraphics) => {
+            g.clear();
             drawBadges(g, badges, topology);
           },
           [badges, topology],
@@ -154,17 +154,26 @@ export const AdvisorOverlay = ({ overlay }: LayerProps) => {
       })}
       {labels.map(({ cell, text, tone, place }) => {
         const center = cellCenter(cell, topology);
-        const offset = TILE_SIZE / 2 + 12;
+        const offset = TILE_SIZE / 2 + 16;
+        const style = LABEL_STYLES[tone];
         return (
-          <Text
+          <Container
             key={`${cell.x}-${cell.y}-${place}-${text}`}
-            text={text}
-            style={LABEL_STYLES[tone]}
-            anchor={0.5}
             x={center.x}
             y={center.y + (place === "above" ? -offset : offset)}
-            resolution={TEXT_RESOLUTION}
-          />
+          >
+            {/* ほかの印と重なっても読めるように、下地を敷く */}
+            <Graphics
+              draw={(g) => {
+                const { width, height } = TextMetrics.measureText(text, style);
+                g.clear();
+                g.beginFill(DIM_COLOR, 0.8);
+                g.drawRoundedRect(-width / 2 - 4, -height / 2, width + 8, height, 6);
+                g.endFill();
+              }}
+            />
+            <Text text={text} style={style} anchor={0.5} resolution={TEXT_RESOLUTION} />
+          </Container>
         );
       })}
     </Container>

@@ -5,6 +5,7 @@
 
 import {
   CAMERA_FIT_MARGIN,
+  CAMERA_FOCUS_INSET,
   CAMERA_FOCUS_MAX_SCALE,
   CAMERA_MAX_SCALE,
   CAMERA_PADDING_BOTTOM,
@@ -151,6 +152,15 @@ export const fitAll = (map: Size, viewport: Size): Camera => {
   );
 };
 
+/**
+ * 決まったマスを見せるのに使う、上下の範囲。
+ * 右上と左下のパネルを避けます。低い画面では、上のパネルだけを、できる範囲で避けます。
+ */
+const focusBand = ({ height }: Size): { top: number; bottom: number } =>
+  height >= 4 * CAMERA_FOCUS_INSET
+    ? { top: CAMERA_FOCUS_INSET, bottom: height - CAMERA_FOCUS_INSET }
+    : { top: Math.min(CAMERA_FOCUS_INSET, height * 0.4), bottom: height };
+
 /** 渡したセルがすべて画面に入り、中央に来るカメラを求めます。`maxScale` より大きくはしません。 */
 export const focusOn = (
   cells: Cell[],
@@ -164,20 +174,17 @@ export const focusOn = (
   const top = Math.min(...corners.map(({ y }) => y));
   const width = Math.max(...corners.map(({ x }) => x)) + TILE_SIZE - left;
   const height = Math.max(...corners.map(({ y }) => y)) + TILE_SIZE - top;
+  const band = focusBand(viewport);
   // 端のセルが画面の縁に付かないように、周りに 1 マス分の余白を取る
   const scale = clampScale(
-    Math.min(
-      maxScale,
-      viewport.width / (width + 2 * TILE_SIZE),
-      viewport.height / (height + 2 * TILE_SIZE),
-    ),
+    Math.min(maxScale, viewport.width / (width + 2 * TILE_SIZE), (band.bottom - band.top) / height),
     map,
     viewport,
   );
   return clampCamera(
     {
       x: viewport.width / 2 - (left + width / 2) * scale,
-      y: viewport.height / 2 - (top + height / 2) * scale,
+      y: (band.top + band.bottom) / 2 - (top + height / 2) * scale,
       scale,
     },
     map,
@@ -185,7 +192,7 @@ export const focusOn = (
   );
 };
 
-/** セル全体が画面に入っているか。 */
+/** セル全体が、パネルを避けた画面に入っているか。 */
 export const isCellVisible = (
   cell: Cell,
   camera: Camera,
@@ -194,11 +201,12 @@ export const isCellVisible = (
 ): boolean => {
   const corner = gridToGlobal(cell.x, cell.y, camera, topology);
   const size = TILE_SIZE * camera.scale;
+  const band = focusBand(viewport);
   return (
     corner.x >= 0 &&
-    corner.y >= 0 &&
     corner.x + size <= viewport.width &&
-    corner.y + size <= viewport.height
+    corner.y >= band.top &&
+    corner.y + size <= band.bottom
   );
 };
 
