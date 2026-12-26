@@ -112,6 +112,8 @@ fn check(map: &str, turns: u32) -> Coverage {
 
 /// 小規模マップの対局。射撃・撃破・占領計画・分隊の手がそろう。
 static SMALL: LazyLock<Coverage> = LazyLock::new(|| check("map_1", 8));
+/// 小規模マップの対局。守る線への入線が多い。
+static HELD_LINE: LazyLock<Coverage> = LazyLock::new(|| check("map_13", 8));
 /// 標準マップの対局。間接部隊の先撃ちと、作戦の購入が多い。
 static STANDARD: LazyLock<Coverage> = LazyLock::new(|| check("map_52", 8));
 
@@ -137,4 +139,13 @@ fn small_map_squads_compare_their_moves() {
 fn indirect_shots_compare_targets() {
     SMALL.assert_complete("softening");
     STANDARD.assert_complete("indirect_first");
+}
+
+#[test]
+fn capture_plans_and_kills_compare_assignments() {
+    for layer in ["capture_plan", "sure_kill", "sure_kill_finish"] {
+        SMALL.assert_complete(layer);
+    }
+    HELD_LINE.assert_complete("line_entry");
+    HELD_LINE.assert_complete("capture_plan");
 }
