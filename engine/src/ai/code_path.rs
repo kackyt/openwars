@@ -42,7 +42,7 @@ pub fn is_extended() -> bool {
 /// Roadmap監査は、main互換版と拡張版の一方だけを動かすためにこの履歴を参照する。
 /// 生産照合の2組は発注の予約有無で処理する共通Systemとなり、この履歴を参照しない。
 /// V4の経路は盤面で決まるため、同じ対局のV4は全員同じ経路になる。
-#[derive(Resource, Debug, Default)]
+#[derive(Resource, Debug, Default, Clone)]
 pub struct CodePathRegistry {
     extended_players: HashSet<PlayerId>,
 }

@@ -64,11 +64,12 @@ impl SupplyTruckRole {
 
 /// プレイヤーごとの野戦補給の割当履歴。手番内は初回割当を維持し、
 /// 次手番では継続中の救出任務を砲台迎え（`Meet`）に奪われないよう参照する。
-#[derive(Resource, Default)]
-struct FieldResupplyAssignments {
+#[derive(Resource, Default, Clone)]
+pub(in crate::ai::v4) struct FieldResupplyAssignments {
     by_player: HashMap<PlayerId, PlayerResupplyAssignments>,
 }
 
+#[derive(Clone)]
 struct PlayerResupplyAssignments {
     turn: u32,
     /// 今手番でまだ行動していない割当キュー（`prune_assignments` で消化される）。

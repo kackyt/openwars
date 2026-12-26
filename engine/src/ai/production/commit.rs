@@ -58,7 +58,7 @@ pub struct RejectedIssue {
 }
 
 /// 発行直前の検証で取り消した購入案の監査記録。
-#[derive(Resource, Debug, Default)]
+#[derive(Resource, Debug, Default, Clone)]
 pub struct IssueAudit {
     rejected: Vec<RejectedIssue>,
 }

@@ -289,7 +289,7 @@ fn node_state_distinguishes_dominance_capture_and_blocked() {
 
     let current = registry.operations.get_mut(&operation).unwrap();
     current.phase = OperationPhase::Blocked;
-    current.blocked_reason = Some("transport destroyed".to_owned());
+    current.blocked_reason = Some(BlockedReason::StepFailed("transport destroyed".to_owned()));
     registry.refresh_node_states(player);
     assert_eq!(
         registry.operations[&operation].node_state,

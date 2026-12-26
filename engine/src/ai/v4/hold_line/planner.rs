@@ -9,7 +9,7 @@ use bevy_ecs::prelude::*;
 use std::sync::OnceLock;
 
 /// 地形選定の端点を対局開始時に保存する。対局中の所有権の変化とは分ける。
-#[derive(Resource)]
+#[derive(Resource, Clone)]
 pub(crate) struct InitialHoldSites {
     sites: HashMap<PlayerId, Vec<GridPosition>>,
     lines: HashMap<PlayerId, OnceLock<Option<TerrainLine>>>,

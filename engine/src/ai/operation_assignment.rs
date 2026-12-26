@@ -53,7 +53,7 @@ pub struct UnitOperationAssignment {
 ///
 /// 書込みは `planning::assignment::OperationLedger` だけが行う。各書込みmethodは
 /// そのmodule外で生成できない [`LedgerKey`] を要求し、読取りは誰でも行える。
-#[derive(Resource, Debug, Default)]
+#[derive(Resource, Debug, Default, Clone)]
 pub struct UnitOperationRegistry {
     by_entity: HashMap<Entity, UnitOperationAssignment>,
     entities_by_owner: HashMap<OperationOwner, HashSet<Entity>>,

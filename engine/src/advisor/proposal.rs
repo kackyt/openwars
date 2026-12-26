@@ -8,6 +8,9 @@ use super::reason::{DecisionReason, Situation, explain};
 use crate::ai::comparison::{Comparison, Subject};
 use crate::ai::decision_record;
 use crate::ai::runtime::turn::replan_from_current_board;
+use crate::ai::v4::victory_roadmap::{
+    StrategicOperation, StrategicOperationId, StrategicPurpose, VictoryRoadmapRegistry,
+};
 use crate::collections::HashMap;
 use crate::components::{GridPosition, PlayerId};
 use crate::resources::{MatchState, UnitType};
@@ -35,6 +38,33 @@ pub(super) struct Planner {
     purchases: Vec<Comparison>,
     /// 軍ごとの、計画を立てた手番
     planned: HashMap<PlayerId, PlannedTurns>,
+    /// 軍ごとの、直前の自分の手番に有効だった作戦。直前の手番に計画していなければ入れない
+    previous: HashMap<PlayerId, Vec<KnownOperation>>,
+}
+
+/// 計画を立て直す前に控えた作戦。
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(super) struct KnownOperation {
+    pub id: StrategicOperationId,
+    pub purpose: StrategicPurpose,
+    pub anchor: GridPosition,
+    pub objectives: Vec<GridPosition>,
+}
+
+impl KnownOperation {
+    pub(super) fn of(operation: &StrategicOperation) -> Self {
+        Self {
+            id: operation.id,
+            purpose: operation.purpose,
+            anchor: operation.tactical_anchor,
+            objectives: operation.objective_properties.clone(),
+        }
+    }
+
+    /// 同じ作戦か。番号は島ごとに使い回されるので、目的も見る。
+    pub(super) fn is(&self, id: StrategicOperationId, purpose: StrategicPurpose) -> bool {
+        self.id == id && self.purpose == purpose
+    }
 }
 
 /// 計画を立てた最後の手番と、その前に立てた手番。
@@ -68,17 +98,24 @@ impl Planner {
         }
     }
 
+    /// 直前の自分の手番に有効だった作戦。その手番に計画していなければ None。
+    pub(super) fn previous_operations(&self, player: PlayerId) -> Option<&[KnownOperation]> {
+        self.previous.get(&player).map(Vec::as_slice)
+    }
+
     fn think(&mut self, world: &mut World, player: PlayerId) -> Result<Proposal, AdvisorError> {
+        let turn = world.resource::<MatchState>().current_turn_number.0;
+        // 計画を立て直すと前の手番の作戦が書き換わるので、その前に控える
+        let planned_last_turn = self.note_planned_turn(world, player, turn);
         if !self.on_track {
             replan_from_current_board(world, player);
             self.purchases.clear();
             self.on_track = true;
         }
-        let turn = world.resource::<MatchState>().current_turn_number.0;
         let situation = Situation {
             player,
             turn,
-            planned_last_turn: self.note_planned_turn(player, turn),
+            planned_last_turn,
         };
         for _ in 0..MAX_ATTEMPTS {
             let (_, mut record) =
@@ -122,18 +159,32 @@ impl Planner {
     }
 
     /// この手番に計画を立てたことを控え、直前の自分の手番にも立てていたかを返す。
-    fn note_planned_turn(&mut self, player: PlayerId, turn: u32) -> bool {
+    /// 手番が変わっていれば、前の手番の作戦も控える。
+    fn note_planned_turn(&mut self, world: &World, player: PlayerId, turn: u32) -> bool {
         let turns = self.planned.entry(player).or_insert(PlannedTurns {
             last: turn,
             before: None,
         });
-        if turns.last != turn {
+        let is_new_turn = turns.last != turn;
+        if is_new_turn {
             *turns = PlannedTurns {
                 last: turn,
                 before: Some(turns.last),
             };
         }
-        turns.before.is_some_and(|before| before + 1 == turn)
+        let planned_last_turn = turns.before.is_some_and(|before| before + 1 == turn);
+        if is_new_turn {
+            self.previous.remove(&player);
+            if planned_last_turn
+                && let Some(registry) = world.get_resource::<VictoryRoadmapRegistry>()
+            {
+                let operations = registry.operations_for(player);
+                let active = operations.into_iter().filter(|operation| operation.active);
+                self.previous
+                    .insert(player, active.map(KnownOperation::of).collect());
+            }
+        }
+        planned_last_turn
     }
 }
 

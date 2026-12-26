@@ -393,6 +393,15 @@ pub(crate) fn execute_turn_step(world: &mut World, player_id: PlayerId) -> Optio
     issue_production_or_end_turn(world, &step)
 }
 
+/// 部隊を動かさずに生産の段だけを進める。命令を出したらその内容、買うものがなければ None
+/// （助言が、使い捨ての盤面で購入の見込みを求めるときに使う）。
+pub(crate) fn execute_production_step(world: &mut World, player_id: PlayerId) -> Option<String> {
+    let path = code_path::for_player(world, player_id);
+    let _code_path = code_path::enter(path);
+    let step = TurnStep::begin(world, player_id, path);
+    issue_production_or_end_turn(world, &step)
+}
+
 /// 手番の途中の盤面から、V4 の計画を立て直す（助言用の控えの盤面で使う）。
 ///
 /// 人間が先に部隊を動かしていると、行動済みの部隊を外すだけでは分隊が編成されない（編成は
@@ -400,6 +409,11 @@ pub(crate) fn execute_turn_step(world: &mut World, player_id: PlayerId) -> Optio
 /// いなければ、最初の 1 手がいつもどおり編成する。
 pub(crate) fn replan_from_current_board(world: &mut World, player_id: PlayerId) {
     super::state::reset_turn_plan(world);
+    if let Some(mut traces) =
+        world.get_resource_mut::<crate::ai::v4::trace::ProductionTraceDiagnostics>()
+    {
+        traces.forget(player_id);
+    }
     let used = units_already_used(world, player_id);
     if used.is_empty() {
         return;

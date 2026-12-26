@@ -6,11 +6,11 @@ use super::dependency_graph::{
 use super::strategic_selection::purpose_for;
 use super::turn_plan::{RoadmapOperationDirective, RoadmapTurnPlan, RoadmapTurnPlanRegistry};
 use super::{
-    ActiveCombatPlanSummary, Faction, GridPosition, HashSet, IslandCampaignPortfolio, IslandMap,
-    MatchState, OperationEntityRole, OperationKind, PlayerId, Property, SquadManager,
-    StrategicPurpose, Terrain, Transporting, V4DeploymentRegistry, V4RollingPlanRegistry,
-    VictoryRoadmapRegistry, World, diagnose_operation_execution, diagnose_operation_recoveries,
-    estimate_full_objective_completion, operation_phase,
+    ActiveCombatPlanSummary, BlockedReason, Faction, GridPosition, HashSet,
+    IslandCampaignPortfolio, IslandMap, MatchState, OperationEntityRole, OperationKind, PlayerId,
+    Property, SquadManager, StrategicPurpose, Terrain, Transporting, V4DeploymentRegistry,
+    V4RollingPlanRegistry, VictoryRoadmapRegistry, World, diagnose_operation_execution,
+    diagnose_operation_recoveries, estimate_full_objective_completion, operation_phase,
 };
 
 use super::{IslandId, OperationIssue, StrategicOperationId};
@@ -477,10 +477,9 @@ impl ExecutionContext<'_> {
             .count();
         let suppression_turn = self.suppression_turn(local_enemy_count, &matching_combat_plans);
         let completion_forecast = if local_enemy_count > 0 && suppression_turn.is_none() {
-            Err(format!(
-                "{} local enemies remain but no executable suppression forecast exists",
-                local_enemy_count
-            ))
+            Err(BlockedReason::EnemiesRemain {
+                count: local_enemy_count,
+            })
         } else {
             estimate_full_objective_completion(
                 world,
@@ -531,7 +530,7 @@ impl ExecutionContext<'_> {
         operation_id: StrategicOperationId,
         matching_combat_plans: &[&ActiveCombatPlanSummary],
         suppression_turn: Option<u32>,
-        completion_forecast: Result<u32, String>,
+        completion_forecast: Result<u32, BlockedReason>,
     ) -> HashSet<Entity> {
         let deployment_records = &self.facts.deployment_records;
         let matching_plan_ids = matching_combat_plans
@@ -668,11 +667,10 @@ impl ExecutionContext<'_> {
                         .max()
                 };
                 if !capital_plans.is_empty() {
-                    operation.blocked_reason =
-                        operation.planned_suppression_turn.is_none().then(|| {
-                            "capital combat plan is forming but has no executable suppression turn"
-                                .to_owned()
-                        });
+                    operation.blocked_reason = operation
+                        .planned_suppression_turn
+                        .is_none()
+                        .then_some(BlockedReason::CapitalPlanForming);
                 }
             }
             if !capital_has_active_regional_segment {

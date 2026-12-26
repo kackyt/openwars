@@ -41,6 +41,7 @@ for (const map of ["map_1", "map_3", "map_6"]) {
     }
     const candidates = () => engine.advisor_candidates(5);
     const analyze = () => engine.advisor_analyze();
+    const strategy = () => engine.advisor_strategy();
     rows.push({
       map,
       turn,
@@ -51,6 +52,9 @@ for (const map of ["map_1", "map_3", "map_6"]) {
       "candidates 2nd (ms)": measure(candidates),
       "analysis 1st (ms)": measure(analyze),
       "analysis 2nd (ms)": measure(analyze),
+      // V4 の計画は提案のときに済んでいるので、計画の読み取りと購入の見込みだけの時間
+      "strategy 1st (ms)": measure(strategy),
+      "strategy 2nd (ms)": measure(strategy),
     });
   }
 }

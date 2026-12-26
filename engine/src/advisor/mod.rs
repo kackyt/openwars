@@ -13,6 +13,8 @@ mod mirror;
 pub mod moves;
 mod proposal;
 mod reason;
+mod strategy;
+mod trial;
 
 use bevy_ecs::prelude::World;
 use serde::{Deserialize, Serialize};
@@ -42,6 +44,12 @@ pub use facts::{
 pub use json::MoveRequest;
 pub use proposal::Proposal;
 pub use reason::{DecisionReason, MissionReason, OperationReason, ProductionReason};
+pub use strategy::{
+    AssignedForce, AssignedUnit, CaptureTarget, CaptureTime, DefenseTarget, HoldLineView,
+    LaterPurchase, OperationRef, OperationView, PlanChanges, Planned, ProductionPlan, Purchase,
+    Retargeted, Saving, Shortfall, Strategy, UnfilledNeed, VictoryPlan,
+};
+pub use trial::PurchaseBasis;
 
 /// 盤面の版。命令を実行するたびに 1 進む。
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
@@ -84,6 +92,7 @@ pub struct Advisor {
     /// 今の版の、提案のほかに勧められる手
     alternatives: Option<Alternatives>,
     analysis: Option<BoardAnalysis>,
+    strategy: Option<Strategy>,
 }
 
 impl Advisor {
@@ -110,6 +119,7 @@ impl Advisor {
             moves: MoveList::default(),
             alternatives: None,
             analysis: None,
+            strategy: None,
         }
     }
 
@@ -120,6 +130,7 @@ impl Advisor {
         self.moves.clear();
         self.alternatives = None;
         self.analysis = None;
+        self.strategy = None;
         self.version.0 += 1;
     }
 
@@ -143,6 +154,22 @@ impl Advisor {
             self.analysis = analysis::analyze(self.mirror.world_mut());
         }
         self.analysis.as_ref().ok_or(AdvisorError::NoProposal)
+    }
+
+    /// V4 がこの手番に立てている、数手番先までの方針。同じ版の間は同じ答えを返す。
+    ///
+    /// 購入の見込みは使い捨ての盤面で求めるので、控えの盤面と、その後の提案は変わらない。
+    pub fn strategy(&mut self, real: &World) -> Result<&Strategy, AdvisorError> {
+        self.ensure_playable(real)?;
+        if self.strategy.is_none() {
+            let world = self.mirror.world_mut();
+            let player = active_player(world).ok_or(AdvisorError::NoProposal)?;
+            // 計画は、次の 1 手を考えるときに立つ
+            let next = self.planner.propose(world)?.mv.clone();
+            let previous = self.planner.previous_operations(player);
+            self.strategy = Some(strategy::build(world, player, &next, previous));
+        }
+        self.strategy.as_ref().ok_or(AdvisorError::NoProposal)
     }
 
     /// 上位の候補を、事実を添えて返す。1 番目は [`Self::propose`] の手。`limit` は 1〜10 に丸める。
@@ -212,6 +239,12 @@ impl Advisor {
         moves::validate(world, &mv)?;
         let player = active_player(world).ok_or(AdvisorError::OutOfSync)?;
         Ok(mv.to_commands(player))
+    }
+
+    /// 控えの盤面。
+    #[cfg(test)]
+    fn board(&mut self) -> &World {
+        self.mirror.world_mut()
     }
 
     /// 提案のほかに勧められる手。同じ版の間は使い回す。

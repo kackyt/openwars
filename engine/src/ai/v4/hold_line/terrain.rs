@@ -5,6 +5,7 @@ use crate::resources::{Map, master_data::MasterDataRegistry};
 use crate::systems::movement::get_valid_movement_cost;
 use std::collections::VecDeque;
 
+#[derive(Clone)]
 pub(crate) struct TerrainLine {
     pub(crate) cells: Vec<GridPosition>,
     pub(crate) home: HashSet<GridPosition>,

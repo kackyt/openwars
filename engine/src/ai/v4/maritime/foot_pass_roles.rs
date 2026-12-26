@@ -670,7 +670,7 @@ pub(crate) fn next_purchase(
 }
 
 /// 診断を出した手番（プレイヤーごと）。
-#[derive(Resource, Default)]
+#[derive(Resource, Default, Clone)]
 struct ShadowRecord(HashMap<PlayerId, u32>);
 
 /// 今作れる、空いている自軍の生産拠点。

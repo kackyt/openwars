@@ -94,12 +94,15 @@ pub struct LoadMapArgs {
     pub map_name: String,
     pub seed: Option<u64>,
     pub grid_type: Option<String>,
-    /// Enables the four advisor tools. Defaults to false, because advice keeps a second board.
+    /// Enables the advisor tools. Defaults to false, because advice keeps a second board.
     pub advisor: Option<bool>,
 }
 
 #[derive(Deserialize, JsonSchema)]
 pub struct GetBoardAnalysisArgs {}
+
+#[derive(Deserialize, JsonSchema)]
+pub struct GetStrategyArgs {}
 
 #[derive(Deserialize, JsonSchema)]
 pub struct ListCandidatesArgs {
@@ -940,6 +943,18 @@ impl OpenWarsAiServer {
     }
 
     #[tool(
+        description = "Returns the V4 AI's plan for the side to move beyond the next move: how it means to win, properties to take and to hold, purchases now and later, and what changed since its last turn. Properties outside the plan are listed separately. Needs load_map with advisor=true."
+    )]
+    async fn get_strategy(
+        &self,
+        Parameters(_args): Parameters<GetStrategyArgs>,
+    ) -> Result<String, String> {
+        let mut state = self.state.lock().await;
+        let (real, advisor) = state.as_mut().ok_or("Map not loaded")?.advisor_mut()?;
+        Ok(advisor.strategy_json(real))
+    }
+
+    #[tool(
         description = "Lists the best moves for the side to move, with facts. The first is the move the V4 AI would make. Needs load_map with advisor=true."
     )]
     async fn list_candidates(
@@ -1065,6 +1080,7 @@ mod tests {
             server
                 .get_board_analysis(Parameters(GetBoardAnalysisArgs {}))
                 .await,
+            server.get_strategy(Parameters(GetStrategyArgs {})).await,
             server
                 .list_candidates(Parameters(ListCandidatesArgs { limit: None }))
                 .await,
@@ -1092,6 +1108,15 @@ mod tests {
                 .await,
         );
         assert_eq!(analysis["analysis"]["own"]["player"], 1);
+
+        let asked = json(server.get_strategy(Parameters(GetStrategyArgs {})).await);
+        assert_eq!(asked["board_version"], 0);
+        let strategy = &asked["strategy"];
+        assert_eq!(strategy["production"]["status"], "planned", "{strategy}");
+        assert_eq!(strategy["changes"]["note"], "前の手番の計画なし");
+        for key in ["victory", "operations", "captures", "defenses", "hold_line"] {
+            assert!(strategy[key]["status"].is_string(), "{key}: {strategy}");
+        }
 
         let listed = candidates(&server).await;
         let first = &listed["candidates"][0];

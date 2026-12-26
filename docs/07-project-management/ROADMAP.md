@@ -59,7 +59,7 @@ RustとECS(Entity Component System)を活用し、モジュール化され拡張
 
 | 項目 | ステータス | 成果物 |
 | --- | --- | --- |
-| M5.1: 助言出力（#33） | 進行中 | 盤面分析、上位の候補と理由、手の比較を返すエンジンの機能と、WASM・MCP の窓口 |
+| M5.1: 助言出力（#33） | 完了 | 盤面分析、上位の候補と理由、手の比較、戦略を返すエンジンの機能と、WASM・MCP の窓口 |
 | M5.2: 助言サイドバーと会話（#34、#144） | 予定 | おすすめ・戦略・脅威の表示と、LLM との会話 |
 | M5.3: 許可した手の実行（#35） | 予定 | プレイヤーが許可した手だけを、版を確かめて実行する仕組み |
 | M5.4: 方針を伝えて V4 の手を変える（#143） | 予定 | プレイヤーの方針を V4 の判断に反映する仕組み |
@@ -69,6 +69,7 @@ RustとECS(Entity Component System)を活用し、モジュール化され拡張
 - 「倒されそう」の的中率: `cargo test -p engine --release --test advisor_threat_accuracy -- --ignored --nocapture`
 - WASM での問い合わせの時間: `pnpm build:wasm` の後に `node scripts/advisor_timing.mjs`
 - 詳しい理由が付いた手の割合: `cargo test -p engine --release --test advisor_detail -- --ignored --nocapture`
+- 戦略が見込んだ購入の当たり方: `cargo test -p engine --release --test advisor_strategy -- --ignored --nocapture`
 
 ### Phase 6: ヘックス（六角形）マップオプションの実装
 

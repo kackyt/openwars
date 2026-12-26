@@ -1607,7 +1607,7 @@ pub fn snapshot_victory_roadmap_for_player(
                 deviations: operation.execution.deviations,
                 last_step: operation.last_step.map(|step| format!("{step:?}")),
                 last_progress_turn: operation.last_progress_turn,
-                blocked_reason: operation.blocked_reason.clone(),
+                blocked_reason: operation.blocked_reason.as_ref().map(ToString::to_string),
                 current_issues: operation
                     .current_issues
                     .iter()

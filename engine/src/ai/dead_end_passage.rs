@@ -174,11 +174,12 @@ pub(crate) fn dead_end(
 }
 
 /// プレイヤーごとの、兵種ごとの行き止まり。地形だけで決まるので、首都の組が変わったときだけ求め直す。
-#[derive(Resource, Default)]
+#[derive(Resource, Default, Clone)]
 pub(crate) struct DeadEndPassages {
     by_player: HashMap<PlayerId, PlayerDeadEnds>,
 }
 
+#[derive(Clone)]
 struct PlayerDeadEnds {
     capitals: (Cell, Cell),
     by_mobility: HashMap<Mobility, DeadEnd>,

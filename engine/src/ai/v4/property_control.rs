@@ -10,7 +10,9 @@
 use super::board_scan::scanned_occupants;
 use crate::ai::turn_distance::{ActionTurnDistanceCache, calculate_action_distance_to_range};
 use crate::collections::HashMap;
-use crate::components::{Faction, Fuel, Health, PlayerId, Property, Transporting};
+use crate::components::{
+    ActionCompleted, Faction, Fuel, HasMoved, Health, PlayerId, Property, Transporting,
+};
 use crate::resources::master_data::MasterDataRegistry;
 use crate::resources::{Map, MovementType};
 use bevy_ecs::prelude::World;
@@ -156,100 +158,195 @@ pub(crate) fn capture_arrival_turns(
     .map(|distance| distance.turns)
 }
 
-/// 相手に占領されうる拠点と、いちばん早く占領を終える部隊。
+/// 拠点と、いちばん早く占領を終える部隊。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct CaptureThreat {
+pub(crate) struct CaptureForecast {
     pub property: GridPosition,
     pub unit: Entity,
-    /// 占領完了までの手番数。次の相手の手番を 1 と数える
+    /// 占領完了までの手番数。数え方は [`Capturers`] による
     pub turns: u32,
 }
 
-/// `owner` の拠点のうち、相手が `within_turns` 手番以内に占領を終えられるもの。
+/// 占領する側。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Capturers {
+    /// 手番の軍。今の手番を 1 と数え、行動済みの部隊は次の自分の手番から動く
+    Active(PlayerId),
+    /// 指定した軍の相手。次の相手の手番を 1 と数える
+    EnemiesOf(PlayerId),
+}
+
+/// 占領できる部隊 1 つ。
+struct Capturer {
+    entity: Entity,
+    at: GridPosition,
+    player: PlayerId,
+    movement_type: MovementType,
+    max_movement: u32,
+    fuel: u32,
+    power: u32,
+    /// 動ける手番までの待ち。今いる拠点の占領と、移動を分けて数える
+    wait_to_capture: u32,
+    wait_to_move: u32,
+}
+
+impl Capturer {
+    /// 拠点の占領を終えるまでの手番数の下限。移動コストは 1 マス 1 以上なので、
+    /// 直線距離より早く着くことはない。
+    fn at_least(&self, map: &Map, at: GridPosition, points: u32) -> u32 {
+        let distance = map.distance(self.at.x, self.at.y, at.x, at.y);
+        self.finish(distance.div_ceil(self.max_movement.max(1)), points)
+    }
+
+    /// `arrival` 手番目に着く拠点の占領を終える手番数。
+    fn finish(&self, arrival: u32, points: u32) -> u32 {
+        let wait = if arrival == 0 {
+            self.wait_to_capture
+        } else {
+            self.wait_to_move
+        };
+        wait.saturating_add(completion_offset(arrival.max(1), points, self.power))
+    }
+}
+
+/// `by` の部隊が `within_turns` 手番以内に占領を終えられる、`wanted` の拠点。
 /// 手番数、行、列の順に並べる。
 ///
 /// 到着は [`capture_arrival_turns`] と同じく地形・移動力・燃料だけで測り、部隊による妨害は
 /// 考えない。占領値は今の値を使う。搭載中の部隊は含めない。
-pub(crate) fn capture_threats(
+pub(crate) fn capture_forecasts(
     world: &World,
-    owner: PlayerId,
+    by: Capturers,
+    wanted: impl Fn(GridPosition, &Property) -> bool,
     within_turns: u32,
-) -> Vec<CaptureThreat> {
+) -> Vec<CaptureForecast> {
     let (Some(map), Some(registry)) = (
         world.get_resource::<Map>(),
         world.get_resource::<MasterDataRegistry>(),
     ) else {
         return Vec::new();
     };
-    let mut capturers: Vec<_> = world
-        .iter_entities()
-        .filter(|unit| !unit.contains::<Transporting>())
-        .filter_map(|unit| {
-            let faction = unit.get::<Faction>()?.0;
-            let stats = unit.get::<UnitStats>()?;
-            let hp = unit.get::<Health>()?.current;
-            let fuel = unit.get::<Fuel>().map_or(stats.max_fuel, |f| f.current);
-            (faction != owner && stats.can_capture && hp > 0).then_some((
-                *unit.get::<GridPosition>()?,
-                unit.id(),
-                faction,
-                stats,
-                hp,
-                fuel,
-            ))
-        })
-        .collect();
-    // 同じ手番数なら、位置（行・列）の順で先の部隊を選ぶ
-    capturers.sort_unstable_by_key(|(position, ..)| (position.y, position.x));
-
+    let capturers = capturers(world, by);
     let mut cache = ActionTurnDistanceCache::default();
-    let mut threats: Vec<_> = world
+    let mut forecasts: Vec<_> = world
         .iter_entities()
         .filter_map(|entity| {
             let property = entity.get::<Property>()?;
             let at = *entity.get::<GridPosition>()?;
-            if property.owner_id != Some(owner) || property.max_capture_points == 0 {
+            if property.max_capture_points == 0 || !wanted(at, property) {
                 return None;
             }
-            capturers
+            let points = property.capture_points;
+            // 経路の計算は重いので、早く終えられそうな部隊から調べ、下限が今の最良を超えたら
+            // 打ち切る。同じ手番数なら、並び（位置の順）が先の部隊を選ぶ
+            let mut order: Vec<_> = capturers
                 .iter()
-                .filter_map(|&(from, unit, faction, stats, hp, fuel)| {
-                    let arrival = if from == at {
-                        0
-                    } else {
-                        // 燃料 0 は経路計算では「制限なし」の意味になるので、ここで除く
-                        let distance = map.distance(from.x, from.y, at.x, at.y);
-                        if fuel == 0 || distance > within_turns.saturating_mul(stats.max_movement) {
-                            return None;
-                        }
-                        capture_arrival_turns(
-                            map,
-                            registry,
-                            (from.x, from.y),
-                            (at.x, at.y),
-                            stats.movement_type,
-                            stats.max_movement,
-                            fuel,
-                            faction,
-                            &mut cache,
-                        )?
-                    };
-                    let turns = completion_offset(
-                        arrival.max(1),
-                        property.capture_points,
-                        capture_power_from_hp(hp),
-                    );
-                    (turns <= within_turns).then_some(CaptureThreat {
-                        property: at,
-                        unit,
-                        turns,
-                    })
-                })
-                .min_by_key(|threat| threat.turns)
+                .enumerate()
+                .map(|(index, unit)| (unit.at_least(map, at, points), index))
+                .filter(|(at_least, _)| *at_least <= within_turns)
+                .collect();
+            order.sort_unstable();
+            let mut best: Option<(u32, usize)> = None;
+            for (at_least, index) in order {
+                if best.is_some_and(|(turns, _)| turns < at_least) {
+                    break;
+                }
+                let unit = &capturers[index];
+                let Some(arrival) = arrival_turns(map, registry, unit, at, &mut cache) else {
+                    continue;
+                };
+                let found = (unit.finish(arrival, points), index);
+                if found.0 <= within_turns && best.is_none_or(|best| found < best) {
+                    best = Some(found);
+                }
+            }
+            best.map(|(turns, index)| CaptureForecast {
+                property: at,
+                unit: capturers[index].entity,
+                turns,
+            })
         })
         .collect();
-    threats.sort_unstable_by_key(|t| (t.turns, t.property.y, t.property.x));
-    threats
+    forecasts.sort_unstable_by_key(|f| (f.turns, f.property.y, f.property.x));
+    forecasts
+}
+
+/// `owner` の拠点のうち、相手が `within_turns` 手番以内に占領を終えられるもの。
+pub(crate) fn capture_threats(
+    world: &World,
+    owner: PlayerId,
+    within_turns: u32,
+) -> Vec<CaptureForecast> {
+    capture_forecasts(
+        world,
+        Capturers::EnemiesOf(owner),
+        |_, property| property.owner_id == Some(owner),
+        within_turns,
+    )
+}
+
+/// 占領できる部隊を、位置（行・列）の順に集める。
+fn capturers(world: &World, by: Capturers) -> Vec<Capturer> {
+    let mut capturers: Vec<_> = world
+        .iter_entities()
+        .filter(|unit| !unit.contains::<Transporting>())
+        .filter_map(|unit| {
+            let player = unit.get::<Faction>()?.0;
+            let stats = unit.get::<UnitStats>()?;
+            let hp = unit.get::<Health>()?.current;
+            // 相手の行動済みの印は前の手番のものなので見ない
+            let (wait_to_capture, wait_to_move) = match by {
+                Capturers::Active(active) if player == active => {
+                    let done = unit.get::<ActionCompleted>().is_some_and(|done| done.0);
+                    let moved = unit.get::<HasMoved>().is_some_and(|moved| moved.0);
+                    (u32::from(done), u32::from(done || moved))
+                }
+                Capturers::EnemiesOf(owner) if player != owner => (0, 0),
+                _ => return None,
+            };
+            (stats.can_capture && hp > 0).then_some(Capturer {
+                entity: unit.id(),
+                at: *unit.get::<GridPosition>()?,
+                player,
+                movement_type: stats.movement_type,
+                max_movement: stats.max_movement,
+                fuel: unit.get::<Fuel>().map_or(stats.max_fuel, |f| f.current),
+                power: capture_power_from_hp(hp),
+                wait_to_capture,
+                wait_to_move,
+            })
+        })
+        .collect();
+    capturers.sort_unstable_by_key(|unit| (unit.at.y, unit.at.x));
+    capturers
+}
+
+/// 部隊が拠点に着くまでの手番数。もう上にいれば 0、着けなければ None。
+fn arrival_turns(
+    map: &Map,
+    registry: &MasterDataRegistry,
+    unit: &Capturer,
+    at: GridPosition,
+    cache: &mut ActionTurnDistanceCache,
+) -> Option<u32> {
+    if unit.at == at {
+        return Some(0);
+    }
+    // 燃料 0 は経路計算では「制限なし」の意味になるので、ここで除く
+    if unit.fuel == 0 {
+        return None;
+    }
+    capture_arrival_turns(
+        map,
+        registry,
+        (unit.at.x, unit.at.y),
+        (at.x, at.y),
+        unit.movement_type,
+        unit.max_movement,
+        unit.fuel,
+        unit.player,
+        cache,
+    )
 }
 
 use crate::ai::v4::{
@@ -1013,6 +1110,178 @@ mod tests {
         .expect("平地の歩兵は目標へ到達できる");
 
         assert_eq!(turns, map.distance(0, 1, 8, 1).div_ceil(3));
+    }
+
+    const OWN: PlayerId = PlayerId(1);
+    const FOE: PlayerId = PlayerId(2);
+
+    /// 平地 12x12 に、占領値 200 の中立の都市を 1 つだけ置いた盤面。
+    fn plain_board(city: (usize, usize)) -> World {
+        let mut world = World::new();
+        world.insert_resource(Map::new(12, 12, Terrain::Plains, GridTopology::Square));
+        world.insert_resource(MasterDataRegistry::load().unwrap());
+        world.spawn((
+            GridPosition {
+                x: city.0,
+                y: city.1,
+            },
+            Property::new(Terrain::City, None, 200),
+        ));
+        world
+    }
+
+    /// 移動力 3・燃料 99 の歩兵を置く。
+    fn infantry(world: &mut World, player: PlayerId, at: (usize, usize), hp: u32) -> Entity {
+        let stats = UnitStats {
+            unit_type: UnitType::Infantry,
+            movement_type: MovementType::Infantry,
+            max_movement: 3,
+            max_fuel: 99,
+            can_capture: true,
+            ..UnitStats::default()
+        };
+        world
+            .spawn((
+                GridPosition { x: at.0, y: at.1 },
+                Faction(player),
+                Health {
+                    current: hp,
+                    max: 100,
+                },
+                HasMoved(false),
+                ActionCompleted(false),
+                stats,
+            ))
+            .id()
+    }
+
+    /// 都市の占領を終えるまでの手番数（10 手番まで）。
+    fn turns(world: &World, by: Capturers) -> Option<u32> {
+        capture_forecasts(world, by, |_, _| true, 10)
+            .first()
+            .map(|forecast| forecast.turns)
+    }
+
+    #[test]
+    fn a_unit_on_the_property_finishes_on_its_second_action() {
+        let mut world = plain_board((5, 5));
+        let unit = infantry(&mut world, OWN, (5, 5), 100);
+        assert_eq!(turns(&world, Capturers::Active(OWN)), Some(2));
+        // 相手から見たときは、次の手番を 1 と数える
+        assert_eq!(turns(&world, Capturers::EnemiesOf(FOE)), Some(2));
+        assert_eq!(turns(&world, Capturers::EnemiesOf(OWN)), None);
+        // 移動だけ済んでいても、今いる拠点の占領は今の手番にできる
+        world.get_mut::<HasMoved>(unit).unwrap().0 = true;
+        assert_eq!(turns(&world, Capturers::Active(OWN)), Some(2));
+    }
+
+    #[test]
+    fn a_unit_that_already_acted_needs_one_more_turn() {
+        let mut world = plain_board((5, 5));
+        let unit = infantry(&mut world, OWN, (5, 5), 100);
+        world.get_mut::<ActionCompleted>(unit).unwrap().0 = true;
+        assert_eq!(turns(&world, Capturers::Active(OWN)), Some(3));
+        // 相手の行動済みの印は、前の手番のものなので見ない
+        assert_eq!(turns(&world, Capturers::EnemiesOf(FOE)), Some(2));
+
+        let mut world = plain_board((5, 5));
+        let unit = infantry(&mut world, OWN, (5, 4), 100);
+        assert_eq!(turns(&world, Capturers::Active(OWN)), Some(2));
+        world.get_mut::<HasMoved>(unit).unwrap().0 = true;
+        assert_eq!(turns(&world, Capturers::Active(OWN)), Some(3));
+    }
+
+    #[test]
+    fn moving_turns_and_remaining_points_are_counted() {
+        let mut world = plain_board((6, 5));
+        infantry(&mut world, OWN, (0, 5), 100);
+        // 6 マスを 2 手番で進み、2 手番目に占領を始めて 3 手番目に終える
+        assert_eq!(turns(&world, Capturers::Active(OWN)), Some(3));
+        world
+            .query::<&mut Property>()
+            .single_mut(&mut world)
+            .capture_points = 100;
+        assert_eq!(turns(&world, Capturers::Active(OWN)), Some(2));
+    }
+
+    #[test]
+    fn a_damaged_unit_captures_more_slowly() {
+        let mut world = plain_board((5, 5));
+        // HP 45 は 1 回に 50 しか減らせない
+        infantry(&mut world, OWN, (5, 5), 45);
+        assert_eq!(turns(&world, Capturers::Active(OWN)), Some(4));
+        // 早く終える部隊がほかにいれば、そちらで数える
+        infantry(&mut world, OWN, (5, 8), 100);
+        assert_eq!(turns(&world, Capturers::Active(OWN)), Some(2));
+    }
+
+    #[test]
+    fn unreachable_and_loaded_units_are_ignored() {
+        let mut world = plain_board((8, 5));
+        infantry(&mut world, OWN, (2, 5), 100);
+        for y in 0..12 {
+            let mut map = world.resource_mut::<Map>();
+            map.set_terrain(5, y, Terrain::Sea).unwrap();
+        }
+        assert_eq!(turns(&world, Capturers::Active(OWN)), None);
+
+        let mut world = plain_board((5, 5));
+        let loaded = infantry(&mut world, OWN, (5, 5), 100);
+        world.entity_mut(loaded).insert(Transporting(loaded));
+        assert_eq!(turns(&world, Capturers::Active(OWN)), None);
+    }
+
+    /// 途中で打ち切っても、全部の部隊を調べた答えと同じになる。
+    #[test]
+    fn pruning_keeps_the_same_answer() {
+        let master = MasterDataRegistry::load().unwrap();
+        let mut game =
+            crate::session::GameSession::new(&master, "map_6", GridTopology::Hex, Some(1)).unwrap();
+        let mut settings = crate::ai::PlayerAiSettings::default();
+        settings.set_version(OWN, crate::ai::AiVersion::V4);
+        settings.set_version(FOE, crate::ai::AiVersion::V4);
+        game.world_mut().insert_resource(settings);
+        let turn = |game: &crate::session::GameSession| {
+            let state = game.world().resource::<crate::resources::MatchState>();
+            state.current_turn_number.0
+        };
+        while turn(&game) < 5 {
+            game.step_ai();
+        }
+        let world = game.world();
+        for by in [Capturers::Active(OWN), Capturers::EnemiesOf(OWN)] {
+            let mut slow = Vec::new();
+            for entity in world.iter_entities() {
+                let (Some(property), Some(&at)) =
+                    (entity.get::<Property>(), entity.get::<GridPosition>())
+                else {
+                    continue;
+                };
+                let best = capturers(world, by)
+                    .iter()
+                    .filter_map(|unit| {
+                        let arrival = arrival_turns(
+                            world.resource::<Map>(),
+                            &master,
+                            unit,
+                            at,
+                            &mut ActionTurnDistanceCache::default(),
+                        )?;
+                        Some((unit.finish(arrival, property.capture_points), unit.entity))
+                    })
+                    .min_by_key(|(turns, _)| *turns);
+                if let Some((turns, unit)) = best.filter(|(turns, _)| *turns <= 6) {
+                    slow.push((turns, at.y, at.x, unit));
+                }
+            }
+            slow.sort_unstable();
+            let fast: Vec<_> = capture_forecasts(world, by, |_, _| true, 6)
+                .into_iter()
+                .map(|f| (f.turns, f.property.y, f.property.x, f.unit))
+                .collect();
+            assert!(!slow.is_empty());
+            assert_eq!(fast, slow, "{by:?}");
+        }
     }
 
     /// 完了オフセットは到着＋(占領回数-1)。

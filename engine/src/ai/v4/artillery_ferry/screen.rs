@@ -6,7 +6,7 @@ use foot_plan::FRONT_SCREEN_DISTANCE;
 
 /// 砲台の購入時には集結点を使い、輸送が決まったら輸送計画を正本にする。
 /// 前衛は個体を固定せず、到着済みの味方で近接する複数の砲座を守ってよい。
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub(in crate::ai::v4) struct GunTeams {
     pub(in crate::ai::v4) execute_turn: u32,
     pub(in crate::ai::v4) staging: Option<GridPosition>,

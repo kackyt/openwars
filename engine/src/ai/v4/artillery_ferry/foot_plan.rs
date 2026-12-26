@@ -66,7 +66,7 @@ type TerrainCostKey = (PlayerId, Cell, MovementType, UnitType);
 
 /// 地形とマップ寸法は対局中に不変なため、部隊占有なしの全マップ移動コスト表（首都コスト・方面帯コスト・
 /// 迎撃要衝計算用の到達コスト）をキャッシュして手番内・手番間の重複 Dijkstra 計算を省く。
-#[derive(Resource, Default)]
+#[derive(Resource, Default, Clone)]
 pub(crate) struct FerryTerrainCostCache {
     map_signature: (usize, usize, u8, u64),
     by_origin: HashMap<TerrainCostKey, Arc<HashMap<Cell, u32>>>,
@@ -138,7 +138,7 @@ const SECTOR_DISTANCE: u32 = 5;
 const ROUTE_BAND_DETOUR: u32 = 3;
 
 /// 輸送車ごとに決めた行き先（手番をまたいで持ち続ける）。
-#[derive(Resource, Default)]
+#[derive(Resource, Default, Clone)]
 pub(crate) struct FerryFootPlans {
     pub(super) plans: HashMap<PlayerId, HashMap<Entity, Cell>>,
     /// 方面の起点（最初に選んだ迎え撃つ要衝。手番をまたいで持ち続ける）。
@@ -147,7 +147,7 @@ pub(crate) struct FerryFootPlans {
 
 /// この呼び出しで判断を保留した輸送車（前衛が行き先を空けるのを待つ）。手番の通常の戦術は
 /// これらを動かさない。`final_pass` の手番は保留しない（手番の終わりに必ず判断させる）。
-#[derive(Resource, Default)]
+#[derive(Resource, Default, Clone)]
 pub(crate) struct FerryDeferred {
     pub(super) player_id: Option<PlayerId>,
     pub(super) turn: u32,

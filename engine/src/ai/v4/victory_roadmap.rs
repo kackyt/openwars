@@ -34,11 +34,32 @@ pub enum VictoryRoute {
     EnemyAnnihilation,
 }
 
+impl VictoryRoute {
+    /// 利用者に示す名前。
+    pub fn description(self) -> &'static str {
+        match self {
+            Self::CapitalCapture => "敵の首都の占領",
+            Self::EnemyAnnihilation => "敵の全滅",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum StrategicPurpose {
     CaptureIsland,
     DefendIsland,
     AssaultCapital,
+}
+
+impl StrategicPurpose {
+    /// 利用者に示す名前。
+    pub fn description(self) -> &'static str {
+        match self {
+            Self::CaptureIsland => "島の占領",
+            Self::DefendIsland => "島の防衛",
+            Self::AssaultCapital => "首都の攻略",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -66,6 +87,23 @@ pub enum OperationPhase {
     Hold,
     Completed,
     Blocked,
+}
+
+impl OperationPhase {
+    /// 利用者に示す段階の名前。
+    pub fn description(self) -> &'static str {
+        match self {
+            Self::Forming => "部隊を集めています",
+            Self::Pickup => "輸送部隊に乗せています",
+            Self::Transit => "目標の島へ運んでいます",
+            Self::Drop => "目標の島へ降ろしています",
+            Self::Suppress => "目標の周りの敵と戦っています",
+            Self::Capture => "拠点を占領しています",
+            Self::Hold => "取った拠点を守っています",
+            Self::Completed => "目標の拠点をすべて取りました",
+            Self::Blocked => "予定どおりに進んでいません",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -189,7 +227,7 @@ pub struct StrategicOperation {
     pub execution: StepExecutionTotals,
     pub last_step: Option<CampaignStepKind>,
     pub last_progress_turn: Option<u32>,
-    pub blocked_reason: Option<String>,
+    pub blocked_reason: Option<BlockedReason>,
     pub current_issues: Vec<OperationIssue>,
     pub issue_history: Vec<OperationIssue>,
     pub recovery_history: Vec<OperationRecoveryAction>,
@@ -223,7 +261,7 @@ struct EntityOperationBinding {
 }
 
 /// 勝利条件、島作戦、実Entity、実行Eventを同じidentityで監査する永続Resource。
-#[derive(Resource, Debug, Default)]
+#[derive(Resource, Debug, Default, Clone)]
 pub struct VictoryRoadmapRegistry {
     next_roadmap_id: u64,
     next_operation_id: u64,
@@ -470,7 +508,7 @@ impl VictoryRoadmapRegistry {
             operation.execution.blocked = operation.execution.blocked.saturating_add(1);
             operation.execution.deviations = operation.execution.deviations.saturating_add(1);
             operation.phase = OperationPhase::Blocked;
-            operation.blocked_reason = Some(detail.clone());
+            operation.blocked_reason = Some(BlockedReason::StepFailed(detail.clone()));
             let issue = OperationIssue {
                 kind: OperationIssueKind::StepBlocked,
                 detected_turn: turn,
@@ -606,9 +644,7 @@ impl VictoryRoadmapRegistry {
                     execution: StepExecutionTotals::default(),
                     last_step: None,
                     last_progress_turn: None,
-                    blocked_reason: Some(
-                        "no executable capital assault schedule has been selected".to_owned(),
-                    ),
+                    blocked_reason: Some(BlockedReason::NoCapitalSchedule),
                     current_issues: Vec::new(),
                     issue_history: Vec::new(),
                     recovery_history: Vec::new(),
@@ -649,8 +685,7 @@ impl VictoryRoadmapRegistry {
                 operation.node_state = RoadmapNodeState::Blocked;
             }
             operation.planned_completion_turn = None;
-            operation.blocked_reason =
-                Some("no executable capital assault schedule has been selected".to_owned());
+            operation.blocked_reason = Some(BlockedReason::NoCapitalSchedule);
         }
         operation_id
     }
@@ -957,12 +992,12 @@ impl VictoryRoadmapRegistry {
         {
             operation.execution.deviations = operation.execution.deviations.saturating_add(1);
             operation.phase = OperationPhase::Blocked;
-            operation.blocked_reason = Some(format!(
+            operation.blocked_reason = Some(BlockedReason::LeftIsland(format!(
                 "Entity {} moved to island {} outside operation island {}",
                 entity.to_bits(),
                 destination_island.map_or(usize::MAX, |island| island.0),
                 operation.island_id.0
-            ));
+            )));
         }
         if had_pending_step
             && !planned_move
@@ -1489,6 +1524,11 @@ fn capture_power(health: Health) -> u32 {
         .saturating_mul(10)
 }
 
+/// 担当の部隊を運ぶ手はずが整わない理由。
+fn no_transport(detail: String) -> BlockedReason {
+    BlockedReason::NoTransport(detail)
+}
+
 /// 担当占領兵を全未所有拠点へ分担し、最後の拠点を取り終える絶対手番を返す。
 /// 移動・搭載・降車のどれかを実Entityから説明できない場合は楽観値を返さない。
 #[allow(clippy::too_many_arguments)]
@@ -1503,7 +1543,7 @@ fn estimate_full_objective_completion(
     island_map: &IslandMap,
     manager: &SquadManager,
     suppression_turn: Option<u32>,
-) -> Result<u32, String> {
+) -> Result<u32, BlockedReason> {
     let mut remaining = property_snapshots
         .iter()
         .filter(|(position, property)| {
@@ -1544,10 +1584,10 @@ fn estimate_full_objective_completion(
 
     let map = world
         .get_resource::<Map>()
-        .ok_or_else(|| "map resource missing".to_owned())?;
+        .ok_or(BlockedReason::MissingData("map resource"))?;
     let master_data = world
         .get_resource::<MasterDataRegistry>()
-        .ok_or_else(|| "master data missing".to_owned())?;
+        .ok_or(BlockedReason::MissingData("master data"))?;
     let mut route = CaptureRouteContext {
         map,
         master_data,
@@ -1617,14 +1657,28 @@ fn estimate_full_objective_completion(
         let transport = transporting
             .map(|transporting| transporting.0)
             .or_else(|| squad.and_then(|squad| *squad.transport_entity))
-            .ok_or_else(|| format!("capture Entity {} has no transport", entity.to_bits()))?;
-        let transport_position = world
-            .get::<GridPosition>(transport)
-            .copied()
-            .ok_or_else(|| format!("transport Entity {} has no position", transport.to_bits()))?;
-        let transport_stats = world
-            .get::<UnitStats>(transport)
-            .ok_or_else(|| format!("transport Entity {} has no stats", transport.to_bits()))?;
+            .ok_or_else(|| {
+                no_transport(format!(
+                    "capture Entity {} has no transport",
+                    entity.to_bits()
+                ))
+            })?;
+        let transport_position =
+            world
+                .get::<GridPosition>(transport)
+                .copied()
+                .ok_or_else(|| {
+                    no_transport(format!(
+                        "transport Entity {} has no position",
+                        transport.to_bits()
+                    ))
+                })?;
+        let transport_stats = world.get::<UnitStats>(transport).ok_or_else(|| {
+            no_transport(format!(
+                "transport Entity {} has no stats",
+                transport.to_bits()
+            ))
+        })?;
         let pickup = squad
             .and_then(|squad| squad.plan.pickup_position)
             .unwrap_or(transport_position);
@@ -1633,27 +1687,38 @@ fn estimate_full_objective_completion(
             transport_position
         } else {
             let cargo_position = current_position.ok_or_else(|| {
-                format!("capture Entity {} has no pickup position", entity.to_bits())
+                no_transport(format!(
+                    "capture Entity {} has no pickup position",
+                    entity.to_bits()
+                ))
             })?;
             let cargo_eta = route
                 .distance(cargo_position, pickup, &stats)
                 .ok_or_else(|| {
-                    format!("capture Entity {} cannot reach pickup", entity.to_bits())
+                    no_transport(format!(
+                        "capture Entity {} cannot reach pickup",
+                        entity.to_bits()
+                    ))
                 })?;
             let transport_eta = route
                 .distance(transport_position, pickup, transport_stats)
                 .ok_or_else(|| {
-                    format!(
+                    no_transport(format!(
                         "transport Entity {} cannot reach pickup",
                         transport.to_bits()
-                    )
+                    ))
                 })?;
             ready = cargo_eta.max(transport_eta).saturating_add(1);
             pickup
         };
         let transit = route
             .distance(departure, assignment.target_position, transport_stats)
-            .ok_or_else(|| format!("transport Entity {} cannot reach drop", transport.to_bits()))?;
+            .ok_or_else(|| {
+                no_transport(format!(
+                    "transport Entity {} cannot reach drop",
+                    transport.to_bits()
+                ))
+            })?;
         ready = ready.saturating_add(transit).saturating_add(1);
         capturers.push(CapturerForecast {
             position: assignment.target_position,
@@ -1663,7 +1728,7 @@ fn estimate_full_objective_completion(
         });
     }
     if capturers.is_empty() {
-        return Err("no assigned capture Entity can execute the operation".to_owned());
+        return Err(BlockedReason::NoCapturer);
     }
 
     remaining.sort_unstable_by_key(|(position, _)| (position.y, position.x));
@@ -1689,9 +1754,7 @@ fn estimate_full_objective_completion(
             }
         }
         let Some((completion, worker_index, property_index, _)) = best else {
-            return Err(
-                "an objective property is unreachable by every assigned capturer".to_owned(),
-            );
+            return Err(BlockedReason::UnreachableObjective);
         };
         let (position, _) = remaining.remove(property_index);
         capturers[worker_index].position = position;
@@ -1918,10 +1981,9 @@ pub(crate) fn reconcile_campaign_roadmap(
             None
         };
         let completion_forecast = if local_enemy_count > 0 && suppression_turn.is_none() {
-            Err(format!(
-                "{} local enemies remain but no executable suppression forecast exists",
-                local_enemy_count
-            ))
+            Err(BlockedReason::EnemiesRemain {
+                count: local_enemy_count,
+            })
         } else {
             estimate_full_objective_completion(
                 world,
@@ -2064,11 +2126,10 @@ pub(crate) fn reconcile_campaign_roadmap(
                     .max()
             };
             if !capital_plans.is_empty() {
-                operation.blocked_reason =
-                    operation.planned_suppression_turn.is_none().then(|| {
-                        "capital combat plan is forming but has no executable suppression turn"
-                            .to_owned()
-                    });
+                operation.blocked_reason = operation
+                    .planned_suppression_turn
+                    .is_none()
+                    .then_some(BlockedReason::CapitalPlanForming);
             }
         }
         // 兵站gateが開く前に既存戦力を首都攻略の後続波へ回した場合も、
@@ -3238,10 +3299,12 @@ fn main_operation_key(
 
 // 公開する状態型と入口だけを列挙し、判断・観測の本文は責務別に置く。
 pub(crate) mod audit;
+mod blocked_reason;
 mod dependency_graph;
 mod execution_observation;
-mod strategic_selection;
-mod turn_plan;
+pub(in crate::ai::v4) mod strategic_selection;
+pub(in crate::ai::v4) mod turn_plan;
+pub use blocked_reason::BlockedReason;
 use dependency_graph::StrategicOperationScope;
 pub use dependency_graph::{RoadmapDependency, RoadmapDependencyKind, RoadmapNodeState};
 pub(crate) use strategic_selection::observe_adopted_campaign_roadmap;

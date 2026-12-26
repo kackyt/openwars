@@ -9,9 +9,8 @@ use super::detail::{DetailReason, describe, sentence};
 use super::moves::{Cell, ProposedMove};
 use crate::ai::decision_record::{DecisionLayer, DecisionRecord};
 use crate::ai::squad::{MissionPhase, MissionType, SquadManager, TransportPhase};
-use crate::ai::v4::operation::OperationKind;
 use crate::ai::v4::trace::{ProductionDecision, ProductionTraceDiagnostics};
-use crate::ai::v4::victory_roadmap::{StrategicPurpose, VictoryRoadmapRegistry};
+use crate::ai::v4::victory_roadmap::VictoryRoadmapRegistry;
 use crate::components::PlayerId;
 
 /// 手の理由。
@@ -81,7 +80,7 @@ pub(super) fn explain(
 ) -> DecisionReason {
     let unit = mv.actor();
     let mission = unit.and_then(|unit| mission_of(world, situation.player, unit));
-    let production = production_of(world, situation, mv);
+    let production = production_of(world, situation.player, situation.turn, mv);
     let priority = record
         .tactics
         .and_then(|choice| choice.priority.description());
@@ -176,11 +175,7 @@ fn operation_of(world: &World, situation: &Situation, unit: Entity) -> Option<Op
                     || operation.assigned_transports.contains(&unit))
         })?;
     Some(OperationReason {
-        purpose: match operation.purpose {
-            StrategicPurpose::CaptureIsland => "島の占領",
-            StrategicPurpose::DefendIsland => "島の防衛",
-            StrategicPurpose::AssaultCapital => "首都の攻略",
-        },
+        purpose: operation.purpose.description(),
         anchor: operation.tactical_anchor.into(),
         planned_completion_turn: operation.planned_completion_turn,
         continued: situation.planned_last_turn && operation.created_turn < situation.turn,
@@ -188,9 +183,10 @@ fn operation_of(world: &World, situation: &Situation, unit: Entity) -> Option<Op
 }
 
 /// この手番の生産計画から、施設と兵種が一致する購入を引く。
-fn production_of(
+pub(super) fn production_of(
     world: &World,
-    situation: &Situation,
+    player: PlayerId,
+    turn: u32,
     mv: &ProposedMove,
 ) -> Option<ProductionReason> {
     let ProposedMove::Produce { site, unit_type } = mv else {
@@ -198,7 +194,7 @@ fn production_of(
     };
     let step = world
         .get_resource::<ProductionTraceDiagnostics>()?
-        .plan_for_turn(situation.player, situation.turn)?
+        .plan_for_turn(player, turn)?
         .steps
         .iter()
         // 同じ手番に計画を立て直すと追記されるので、新しいものを使う
@@ -217,11 +213,7 @@ fn production_of(
             _ => false,
         })?;
     Some(ProductionReason {
-        operation: match step.operation_kind {
-            OperationKind::Defense => "防衛",
-            OperationKind::Capture => "占領",
-            OperationKind::AssaultCapital => "首都の攻略",
-        },
+        operation: step.operation_kind.description(),
         slot: step.slot_kind.description(),
         anchor: step.operation_anchor.into(),
     })

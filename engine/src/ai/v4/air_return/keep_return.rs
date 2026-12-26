@@ -117,7 +117,7 @@ pub(crate) enum Review {
 }
 
 /// 手番の最後まで命令を保留している航空機（保留した順）。その手番の間だけ有効。
-#[derive(Resource)]
+#[derive(Resource, Clone)]
 pub(in crate::ai::v4) struct HeldAircraft {
     player: PlayerId,
     turn: u32,

@@ -275,7 +275,7 @@ const DAMAGE_BLOCKAGE_CRITICAL: u32 = 850;
 const DAMAGE_REPLACEABLE_DELAY: u32 = 250;
 
 /// 手番内で共有できる距離場キャッシュ（敵占有ハッシュが変わった動的キャッシュのみ失効）。
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub(crate) struct MissionFieldCache {
     pub enemy_hash: u64,
     pub(super) base_fields: HashMap<MovementProfile, super::fuel_path::FuelField>,

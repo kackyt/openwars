@@ -148,3 +148,41 @@ pub(crate) fn reset_turn_plan(world: &mut World) {
     world.remove_resource::<home_defense::HomeDefenseRegistry>();
     world.remove_resource::<ground_refuel::shadow::TurnRefuelPlan>();
 }
+
+/// V4 の状態をすべて `to` へ写す（[`crate::ai::plan_copy`]）。
+pub(crate) fn copy_state(from: &World, to: &mut World) {
+    crate::ai::plan_copy::copy_resources!(from, to;
+        air_return::keep_return::HeldAircraft,
+        artillery_ferry::ArtilleryFerryIdle,
+        artillery_ferry::FerryDeferred,
+        artillery_ferry::FerryFootPlans,
+        artillery_ferry::FerryTerrainCostCache,
+        artillery_ferry::GunRouteAssignment,
+        campaign_execution::V4CampaignExecutionRegistry,
+        capital_route::force_demand::RoutePostureMemory,
+        capital_route::model::CapitalRouteNodeOperationRegistry,
+        capital_route::model::CapitalRoutePathRegistry,
+        capital_route::model::CapitalRouteTopologyRegistry,
+        capital_route::model::RouteBreakthroughRegistry,
+        capture_completion::line_need::Cache,
+        capture_completion::sure_kill::PendingFinish,
+        deployment::V4DeploymentRegistry,
+        enemy_forecast::EnemyProductionEstimator,
+        field_resupply::FieldResupplyAssignments,
+        ground_refuel::shadow::TurnRefuelPlan,
+        hold_line::planner::InitialHoldSites,
+        home_defense::HomeDefenseRegistry,
+        logistics_plan::V4LogisticsPlanRegistry,
+        maritime::sealift::SealiftIdle,
+        maritime::sealift::assault::AssaultPlans,
+        plan_contract::PlanContractRegistry,
+        plan_revision::V4RollingPlanRegistry,
+        production_model::V4ProductionObservationCache,
+        production_model::V4ProductionTurnPlan,
+        trace::ProductionTraceDiagnostics,
+        unified_production::RoleFootPeak,
+        victory_roadmap::VictoryRoadmapRegistry,
+        victory_roadmap::strategic_selection::RoadmapStrategicCandidateRegistry,
+        victory_roadmap::turn_plan::RoadmapTurnPlanRegistry,
+    );
+}

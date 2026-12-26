@@ -14,8 +14,8 @@ use bevy_ecs::prelude::*;
 ///
 /// Entity単位の全体順位へ戻さず、Squadを命令主体に保ったまま、攻勢・占領・防衛の
 /// 進行を1アクションずつ交互にする。
-#[derive(Resource, Debug, Default)]
-struct V4SquadExecutionCursor {
+#[derive(Resource, Debug, Default, Clone)]
+pub(crate) struct V4SquadExecutionCursor {
     last_squad: HashMap<PlayerId, crate::ai::squad::SquadId>,
 }
 

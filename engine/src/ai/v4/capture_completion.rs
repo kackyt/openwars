@@ -1449,6 +1449,27 @@ pub(crate) fn line_cells(world: &World, player: PlayerId) -> Vec<GridPosition> {
         .unwrap_or_default()
 }
 
+/// 小規模マップの V4 が使う陣地線と、そのうち空けると次の敵の手番に敵の地上部隊が入れるマス。
+/// どちらも位置（行・列）の順。陣地線を使わない盤面では None。
+pub(crate) fn hold_line(
+    world: &World,
+    player: PlayerId,
+) -> Option<(Vec<GridPosition>, Vec<GridPosition>)> {
+    if !crate::ai::code_path::would_use_extended(world, player) {
+        return None;
+    }
+    let mut cells = line_cells(world, player);
+    if cells.is_empty() {
+        return None;
+    }
+    let mut needed: Vec<_> = line_need::needed_cells(world, player, &cells)
+        .into_iter()
+        .collect();
+    cells.sort_unstable_by_key(|at| (at.y, at.x));
+    needed.sort_unstable_by_key(|at| (at.y, at.x));
+    Some((cells, needed))
+}
+
 /// 敵の生産拠点: 敵の所有で、生産施設の地形（マスターデータ）で、その所有者の首都から生産できる距離に
 /// あるマス（エンジンの生産ルール `can_produce_at_tile` と同じ条件。占有は見ない）。
 pub(crate) fn enemy_production_cells(world: &World, player: PlayerId) -> Vec<GridPosition> {

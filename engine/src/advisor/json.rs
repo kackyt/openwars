@@ -48,6 +48,12 @@ impl Advisor {
         answer(version, "analysis", self.analyze(real))
     }
 
+    /// [`Self::strategy`] の答え。
+    pub fn strategy_json(&mut self, real: &World) -> String {
+        let version = self.version();
+        answer(version, "strategy", self.strategy(real))
+    }
+
     /// [`Self::candidates`] の答え。
     pub fn candidates_json(&mut self, real: &World, limit: usize) -> String {
         answer(self.version(), "candidates", self.candidates(real, limit))

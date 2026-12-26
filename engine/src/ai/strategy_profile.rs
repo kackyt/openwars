@@ -23,7 +23,7 @@ pub enum V4StrategyProfile {
     SmallMapExpansion,
 }
 
-#[derive(Resource, Debug, Default)]
+#[derive(Resource, Debug, Default, Clone)]
 pub(crate) struct V4StrategyProfileRegistry {
     profiles: crate::collections::HashMap<crate::components::PlayerId, V4StrategyProfile>,
 }

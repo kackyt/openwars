@@ -37,8 +37,8 @@ pub(in crate::ai::v4) struct UnifiedBoardExtras {
 }
 
 /// 役割で決める生産: プレイヤーごとに、手番の始めに持っていた歩兵の数の最大を覚える。
-#[derive(bevy_ecs::prelude::Resource, Default)]
-struct RoleFootPeak(HashMap<PlayerId, usize>);
+#[derive(bevy_ecs::prelude::Resource, Default, Clone)]
+pub(in crate::ai::v4) struct RoleFootPeak(HashMap<PlayerId, usize>);
 
 /// `World` から統合生産評価用の所有物件一覧と実残弾を収集する。
 pub(in crate::ai::v4) fn collect_board_extras(

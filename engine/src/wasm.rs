@@ -823,6 +823,12 @@ impl WasmEngine {
         advisor.analysis_json(real)
     }
 
+    /// V4 がこの手番に立てている、数手番先までの方針を JSON で返す。
+    pub fn advisor_strategy(&mut self) -> String {
+        let (real, advisor) = self.session.advisor_mut();
+        advisor.strategy_json(real)
+    }
+
     /// 上位の候補を JSON で返す。1 番目が V4 の提案。`limit` は 1〜10 に丸める。
     pub fn advisor_candidates(&mut self, limit: u32) -> String {
         let (real, advisor) = self.session.advisor_mut();

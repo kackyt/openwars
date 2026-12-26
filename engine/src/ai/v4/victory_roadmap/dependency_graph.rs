@@ -2,10 +2,11 @@
 
 use super::strategic_selection::purpose_for;
 use super::{
-    GridPosition, HashMap, HashSet, IslandCampaignAssessment, IslandCampaignAssignment,
-    IslandCampaignDecision, IslandCampaignPortfolio, IslandId, OperationIssueKind, OperationKind,
-    OperationPhase, OperationRecoveryKind, PlayerId, StepExecutionTotals, StrategicOperation,
-    StrategicOperationId, StrategicPurpose, VictoryRoadmapId, VictoryRoadmapRegistry,
+    BlockedReason, GridPosition, HashMap, HashSet, IslandCampaignAssessment,
+    IslandCampaignAssignment, IslandCampaignDecision, IslandCampaignPortfolio, IslandId,
+    OperationIssueKind, OperationKind, OperationPhase, OperationRecoveryKind, PlayerId,
+    StepExecutionTotals, StrategicOperation, StrategicOperationId, StrategicPurpose,
+    VictoryRoadmapId, VictoryRoadmapRegistry,
 };
 
 /// 同じ陸塊でも、局地作戦と勝利条件の首都作戦は別のライフサイクルを持つ。
@@ -362,8 +363,7 @@ impl VictoryRoadmapRegistry {
         }
         let waiting_for_capital_schedule = operation.purpose == StrategicPurpose::AssaultCapital
             && operation.phase == OperationPhase::Forming
-            && operation.blocked_reason.as_deref()
-                == Some("no executable capital assault schedule has been selected");
+            && operation.blocked_reason == Some(BlockedReason::NoCapitalSchedule);
         if operation.phase == OperationPhase::Blocked
             || (operation.blocked_reason.is_some() && !waiting_for_capital_schedule)
         {

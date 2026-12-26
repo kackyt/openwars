@@ -13,7 +13,7 @@ pub(in crate::ai::v4) struct RouteBreakthroughKey {
     pub(in crate::ai::v4) gate: GridPosition,
 }
 
-#[derive(Resource, Debug, Default)]
+#[derive(Resource, Debug, Default, Clone)]
 pub(crate) struct RouteBreakthroughRegistry {
     pub(in crate::ai::v4) crossed: HashMap<PlayerId, HashSet<RouteBreakthroughKey>>,
 }
@@ -112,7 +112,7 @@ impl CapitalRouteTopology {
     }
 }
 
-#[derive(Resource, Debug, Default)]
+#[derive(Resource, Debug, Default, Clone)]
 pub(crate) struct CapitalRouteTopologyRegistry {
     pub(in crate::ai::v4) topologies: HashMap<CapitalRouteTopologyKey, CapitalRouteTopology>,
 }
@@ -151,7 +151,7 @@ pub(in crate::ai::v4) struct CapitalRouteNodeOperation {
 /// 誤判定する。拠点をNodeへ対応付ける半径とそろえ、実際の近傍セルだけを扱う。
 pub(crate) const CAPITAL_ROUTE_REGION_RADIUS: u32 = 3;
 
-#[derive(Resource, Debug, Default)]
+#[derive(Resource, Debug, Default, Clone)]
 pub(crate) struct CapitalRouteNodeOperationRegistry {
     pub(in crate::ai::v4) operations:
         HashMap<CapitalRouteNodeOperationId, CapitalRouteNodeOperation>,
