@@ -190,6 +190,13 @@ describe("重ね合わせ", () => {
     expect(merged.dim).toBe(0.4);
   });
 
+  it("返答が、欄と同じ手を指しても、同じ印を二重に描かない", () => {
+    const overlay = moveOverlay(charge.move, charge.facts, board);
+    const badge = { cell: { x: 1, y: 1 }, text: "1", shape: "circle", tone: "plain" } as const;
+    const marked = { ...overlay, badges: [badge] };
+    expect(mergeOverlays(marked, marked)).toEqual(marked);
+  });
+
   it("片方が全部隊を明るくするなら、部隊を暗くしない", () => {
     expect(mergeOverlays(EMPTY_OVERLAY, { ...EMPTY_OVERLAY, litUnits: ["1"] }).litUnits).toBeNull();
   });
