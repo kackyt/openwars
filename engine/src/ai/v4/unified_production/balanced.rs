@@ -195,7 +195,7 @@ impl<'a> Pick<'a> {
 /// 埋める役割の不足。目標に足りていれば None。
 fn shortage(role: &'static str, target: usize, own: usize) -> Option<Need> {
     let missing = target.saturating_sub(own) as u32;
-    (missing > 0).then_some(Need { role, missing })
+    (missing > 0).then_some(Need::new(role, missing))
 }
 
 /// 指定した兵種を、空き施設の中で `anchor` に最も近い施設から 1 体購入する。

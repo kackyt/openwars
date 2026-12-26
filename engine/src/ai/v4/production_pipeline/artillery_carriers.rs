@@ -157,10 +157,7 @@ pub(super) fn allocate_artillery_carriers(
             return;
         }
         note_purchase(|| {
-            let need = Need {
-                role: "砲台を運ぶ補給輸送車",
-                missing: wanted_left as u32,
-            };
+            let need = Need::new("砲台を運ぶ補給輸送車", wanted_left as u32);
             let rule = "砲台を運ぶ補給輸送車が足りないので買います";
             Comparison::ruled_purchase(facility, carrier_type, rule).map(|ruled| Comparison {
                 need: Some(need),

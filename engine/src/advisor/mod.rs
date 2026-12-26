@@ -5,6 +5,7 @@
 
 mod analysis;
 mod candidates;
+mod catalog;
 mod compare;
 mod detail;
 mod facts;
@@ -35,8 +36,11 @@ pub use analysis::{
     BoardAnalysis, Opportunity, PropertyThreatView, SideStanding, ThreatCell, UnitThreatView,
 };
 pub use candidates::{Candidate, DEFAULT_CANDIDATES, MAX_CANDIDATES};
+pub use catalog::unit_catalog_json;
 pub use compare::{ComparedMove, MoveId, MoveInput};
-pub use detail::{ComparedKey, ComparedOption, DecidedBy, DetailReason, NeedReason, ScorePart};
+pub use detail::{
+    CaptureDemand, ComparedKey, ComparedOption, DecidedBy, DetailReason, NeedReason, ScorePart,
+};
 pub use facts::{
     CaptureFacts, CombatFacts, CounterStatus, Exposure, HpChange, HpValue, KillChance, MoveFacts,
     ProductionFacts,

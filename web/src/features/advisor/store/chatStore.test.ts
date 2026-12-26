@@ -79,7 +79,7 @@ describe("chatStore", () => {
     expect(question).toContain("見ている欄: おすすめ");
     expect(question).toContain(`[[move:${smallMap.candidates[0].move_id}]]`);
     expect(question).toContain("なぜこの手？");
-    expect(tools).toHaveLength(5);
+    expect(tools).toHaveLength(6);
     expect(last()).toMatchObject({
       question: "なぜこの手？",
       text: "V4 の作戦です。",

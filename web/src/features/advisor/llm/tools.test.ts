@@ -18,12 +18,43 @@ describe("LLM に渡す tool", () => {
     engine = showScene(smallMap);
   });
 
-  it("調べる 4 つと、選択肢の表示だけで、手を実行するものがない", () => {
+  it("盤面分析に、資金、作れる部隊、積み荷、燃料の少ない部隊を添える", async () => {
+    const own = smallMap.units.filter(({ faction }) => faction === "green");
+    const [carrier, cargo] = own;
+    useGameStore.setState({
+      unitData: smallMap.units.map((unit) =>
+        unit.id === carrier.id ? { ...unit, fuel: { current: 10, max: 60 } } : unit,
+      ),
+    });
+    engine.getLoadedUnits.mockImplementation(async (id) =>
+      id === carrier.id ? [{ id: cargo.id, type: cargo.type }] : [],
+    );
+    const { value } = await run("get_board_analysis");
+
+    expect(value.funds).toBe(smallMap.turnInfo.funds);
+    expect(value.turn).toBe(smallMap.turnInfo.turn);
+    expect(value.production[0].units).toEqual([{ type: "infantry", name: "軽歩兵", cost: 1000 }]);
+    expect(value.production[0].sites.length).toBeGreaterThan(0);
+    const described = value.units.find((unit: { id: string }) => unit.id === carrier.id);
+    expect(described).toMatchObject({ type: carrier.type, fuel: "10/60", cargo: [cargo.id] });
+  });
+
+  it("兵種の性能と相性を、求められた分だけ調べる", async () => {
+    const { value } = await run(
+      "get_unit_info",
+      JSON.stringify({ types: ["infantry"], against: ["tank"] }),
+    );
+    expect(engine.advisorUnits).toHaveBeenCalledWith({ types: ["infantry"], against: ["tank"] });
+    expect(value.units[0].cost).toBe(1000);
+  });
+
+  it("調べる 5 つと、選択肢の表示だけで、手を実行するものがない", () => {
     expect(TOOLS.map(({ function: { name } }) => name)).toEqual([
       "get_board_analysis",
       "get_candidates",
       "compare_moves",
       "get_strategy",
+      "get_unit_info",
       "offer_choices",
     ]);
     // Worker にある、盤面を変える関数の名前を使っていない
@@ -44,8 +75,8 @@ describe("LLM に渡す tool", () => {
   it("候補の番号と手の対応を覚える", async () => {
     const { value, moves } = await run("get_candidates");
     expect(value).toHaveLength(smallMap.candidates.length);
-    for (const { move_id, move, label, reason } of smallMap.candidates) {
-      expect(moves[move_id]).toEqual({ move, label, reason });
+    for (const { move_id, move, label } of smallMap.candidates) {
+      expect(moves[move_id]).toEqual({ move, label });
     }
   });
 
@@ -98,7 +129,7 @@ describe("LLM に渡す tool", () => {
     const answer = { ...smallMap.comparison[0], move_id: "9:9", label: "自分の案" };
     engine.advisorCompare.mockResolvedValue({ moves: [answer] });
     const { moves } = await run("compare_moves", JSON.stringify({ moves: [move] }));
-    expect(moves["9:9"]).toEqual({ move, label: "自分の案", reason: null });
+    expect(moves["9:9"]).toEqual({ move, label: "自分の案" });
   });
 
   it.each([
@@ -138,7 +169,7 @@ describe("LLM に渡す tool", () => {
     ["決着後", { gameOver: { winner: 1 } }],
   ])("%sは、エンジンを呼ばずに断る", async (_, state) => {
     useGameStore.setState(state);
-    for (const { function: tool } of TOOLS.slice(0, 4)) {
+    for (const { function: tool } of TOOLS.slice(0, 5)) {
       const args = JSON.stringify({ moves: [{ move_id: "1:0" }] });
       expect((await run(tool.name, args)).value.error.code).toBe("enemy_turn");
     }

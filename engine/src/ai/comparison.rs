@@ -127,11 +127,33 @@ pub(crate) enum Relation {
     WithoutIt,
 }
 
+/// 占領枠を選んだ時点の観測値と配分。購入後に変わる充足数をここで固定する。
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) struct CaptureBasis {
+    pub targets: Vec<GridPosition>,
+    pub mission_target: Option<GridPosition>,
+    pub committed: u32,
+    pub requested: u32,
+    pub effective: u32,
+    pub filled_before: u32,
+}
+
 /// 購入が埋める役割の不足。
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Eq, Debug)]
 pub(crate) struct Need {
     pub role: &'static str,
     pub missing: u32,
+    pub capture: Option<Box<CaptureBasis>>,
+}
+
+impl Need {
+    pub(crate) fn new(role: &'static str, missing: u32) -> Self {
+        Self {
+            role,
+            missing,
+            capture: None,
+        }
+    }
 }
 
 /// 1 回の選定で比べた候補。
@@ -360,7 +382,7 @@ impl TypeChoice {
         let types = match &self.reason {
             TypeReason::Compared(types) => types,
             TypeReason::Rule(rule) => {
-                let need = self.need;
+                let need = self.need.clone();
                 return Comparison::ruled_purchase(site, unit_type, rule)
                     .map(|ruled| Comparison { need, ..ruled });
             }
@@ -378,7 +400,7 @@ impl TypeChoice {
             site,
             unit_type,
             "兵種の名前と、施設の位置の順に選びます",
-            self.need,
+            self.need.clone(),
         )
     }
 }
@@ -492,10 +514,7 @@ mod tests {
                     )
                 });
             }
-            let need = Need {
-                role: "占領",
-                missing: 2,
-            };
+            let need = Need::new("占領", 2);
             rivals.purchase(A, UnitType::Infantry, "位置の順に選びます", Some(need))
         });
         let chosen = chosen.unwrap();

@@ -23,6 +23,15 @@ export const fakeEngine = (scene: Scene) => ({
       moves: scene.comparison,
     }),
   ),
+  advisorUnits: vi.fn(
+    async (_request: unknown): Promise<unknown> => ({
+      units: [{ type: "infantry", name: "軽歩兵", cost: 1000 }],
+    }),
+  ),
+  getProducibleUnits: vi.fn(async (_x: number, _y: number) => [
+    { type: "infantry", name: "軽歩兵", cost: 1000 },
+  ]),
+  getLoadedUnits: vi.fn(async (_id: string): Promise<{ id: string; type: string }[]> => []),
 });
 
 export type FakeEngine = ReturnType<typeof fakeEngine>;

@@ -4,7 +4,6 @@ import type { ChatTurn } from "../../llm/conversation";
 import { parseReply, type Ref, type ReplyBlock } from "../../llm/reply";
 import { useAdvisorStore } from "../../store/advisorStore";
 import { CompareTable } from "../CompareTable";
-import { DecisionRecord } from "../DecisionRecord";
 import { chips, messages } from "./index.css";
 
 /** 返答の中の部隊、拠点、手の札。触れている間、マップでそれだけを示します。 */
@@ -63,7 +62,6 @@ export const Reply = ({ turn }: ReplyProps) => {
   const streaming = turn.status === "streaming";
   const blocks =
     turn.blocks ?? parseReply(turn.text, { units, properties, moves: turn.moves }, streaming);
-  const records = Object.entries(turn.moves).filter(([, { reason }]) => reason);
 
   return (
     <article>
@@ -99,19 +97,7 @@ export const Reply = ({ turn }: ReplyProps) => {
         </Text>
       )}
       {!streaming && (
-        <Stack gap={6}>
-          {turn.comparison && <CompareTable moves={turn.comparison} />}
-          {records.map(([id, { reason, label }]) =>
-            reason ? (
-              <div key={id}>
-                <Text size="xs" c="dimmed">
-                  おすすめの手: {label}
-                </Text>
-                <DecisionRecord reason={reason} />
-              </div>
-            ) : null,
-          )}
-        </Stack>
+        <Stack gap={6}>{turn.comparison && <CompareTable moves={turn.comparison} />}</Stack>
       )}
     </article>
   );

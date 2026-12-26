@@ -1,8 +1,9 @@
 //! 最不足枠の選択、継続計画の評価、1枠の発注。
 
 use super::*;
-use crate::ai::comparison::{Comparison, Need};
+use crate::ai::comparison::{CaptureBasis, Comparison, Need};
 use crate::ai::decision_record::{note_need, note_purchase};
+use crate::ai::v4::operation_builder::capture_objectives;
 use crate::ai::v4::rolling_plan::PlannedPurchase;
 pub(super) fn allocate_operation_slots(
     input: &ProductionInputs<'_>,
@@ -354,20 +355,6 @@ pub(super) fn purchase_operation_slot(
         record_missing_slot(ledger, plan_trace, request, rolling_plan);
         return true;
     };
-    if slot_kind != SlotKind::Combat {
-        let operation = &operations[op_index];
-        note_need(Need {
-            role: match slot_kind {
-                SlotKind::Transport => "輸送（運べる部隊の数）",
-                _ => slot_kind.description(),
-            },
-            missing: input
-                .policy
-                .allocation_slots(operation, op_index, ledger)
-                .missing(slot_kind, &operation.filled),
-        });
-    }
-
     // 見送り購入: 一括編成が必要な作戦で、今買える範囲に適合候補が無く、
     // 数ターン待てばより適合する候補が買えるなら、資金を貯める。
     if slot_kind != SlotKind::Combat
@@ -418,6 +405,35 @@ pub(super) fn purchase_operation_slot(
         .flatten()
         .zip(planned_purchase)
         .and_then(|(plan, purchase)| plan.plan.combat_target_for(purchase));
+    if slot_kind != SlotKind::Combat {
+        let operation = &operations[op_index];
+        note_need(|| {
+            let role = match slot_kind {
+                SlotKind::Transport => "輸送（運べる部隊の数）",
+                _ => slot_kind.description(),
+            };
+            let slots = input.policy.allocation_slots(operation, op_index, ledger);
+            let mut need = Need::new(role, slots.missing(slot_kind, &operation.filled));
+            // 代表地点は個々の占領先とは限らない。実際に数えた拠点を記録する。
+            if slot_kind == SlotKind::Capture {
+                need.capture = Some(Box::new(CaptureBasis {
+                    targets: capture_objectives(
+                        scan,
+                        operation.kind,
+                        &operation.objective_properties,
+                    )
+                    .collect(),
+                    mission_target: capture_mission_target,
+                    committed: operation.facts.friendly_capture_units_committed,
+                    requested: operation.slots.capture_units,
+                    effective: slots.capture_units,
+                    filled_before: operation.filled.capture_units,
+                }));
+            }
+            need
+        });
+    }
+
     commit_slot_order(
         input,
         state,

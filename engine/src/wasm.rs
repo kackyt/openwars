@@ -841,6 +841,11 @@ impl WasmEngine {
         advisor.compare_json(real, moves_json)
     }
 
+    /// 兵種の性能と相性を JSON で返す。`{"types": [...], "against": [...]}` を受け取る。
+    pub fn advisor_units(&mut self, request_json: &str) -> String {
+        crate::advisor::unit_catalog_json(self.session.world(), request_json)
+    }
+
     /// `{"move": 手, "board_version": 版}` の手を実行し、結果を JSON で返す。
     pub fn advisor_execute(&mut self, request_json: &str) -> String {
         let outcome = MoveRequest::parse(request_json).and_then(|request| {

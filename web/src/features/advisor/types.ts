@@ -121,7 +121,19 @@ export type DecidedBy =
 export interface DetailReason {
   options: ComparedOption[];
   decided_by: DecidedBy;
-  need: { role: string; missing: number } | null;
+  need: {
+    role: string;
+    missing: number;
+    /** 占領枠の購入前に観測した需要。対象の一覧と個別の行き先は別。 */
+    capture?: {
+      targets: Cell[];
+      mission_target: Cell | null;
+      committed: number;
+      requested: number;
+      effective: number;
+      filled_before: number;
+    };
+  } | null;
 }
 
 export interface MissionReason {

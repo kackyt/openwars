@@ -1216,10 +1216,10 @@ fn allocate_capture_and_airlift_phase(
     if airlift_needed_props.len() > alloc.existing_air_transports
         && let Some(chosen) = best_airlift
     {
-        let need = Need {
-            role: "空輸で取る拠点のうち、輸送機がない分",
-            missing: (airlift_needed_props.len() - alloc.existing_air_transports) as u32,
-        };
+        let need = Need::new(
+            "空輸で取る拠点のうち、輸送機がない分",
+            (airlift_needed_props.len() - alloc.existing_air_transports) as u32,
+        );
         let fac = chosen.fac;
         let stats = chosen.stats;
         let target = chosen.target;
@@ -1466,10 +1466,10 @@ fn allocate_capture_and_airlift_phase(
                     fac,
                     stats.unit_type,
                     SITE_ORDER,
-                    Some(Need {
-                        role: "占領役（この手番に作れる残りの数）",
-                        missing: (max_capture_slots - issued_caps) as u32,
-                    }),
+                    Some(Need::new(
+                        "占領役（この手番に作れる残りの数）",
+                        (max_capture_slots - issued_caps) as u32,
+                    )),
                 ),
             },
             profiles,

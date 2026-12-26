@@ -381,6 +381,15 @@ export class EngineWorker {
   }
 
   /**
+   * 兵種の性能と相性を取得します。
+   * @param request 調べる兵種と、相性を知りたい相手。形はエンジンが確かめる
+   */
+  async advisorUnits(request: unknown): Promise<unknown> {
+    if (!this.engine) throw new Error("Engine not initialized");
+    return JSON.parse(this.engine.advisor_units(JSON.stringify(request)));
+  }
+
+  /**
    * ゲームデータをエクスポートします。
    */
   async exportSaveData(mapName: string): Promise<string> {

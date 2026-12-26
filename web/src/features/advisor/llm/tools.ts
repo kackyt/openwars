@@ -4,7 +4,13 @@
  * 盤面を変える tool は渡しません。
  */
 import type { Remote } from "comlink";
-import { FACTION_BLUE, FACTION_GREEN, PHASE_P1, UNIT_MAP } from "../../../constants/mappings";
+import {
+  FACTION_BLUE,
+  FACTION_GREEN,
+  PHASE_P1,
+  PRODUCIBLE_TERRAINS,
+  UNIT_MAP,
+} from "../../../constants/mappings";
 import { type GameState, useGameStore } from "../../../store/gameStore";
 import type { EngineWorker } from "../../../worker/engineWorker";
 import {
@@ -16,9 +22,9 @@ import {
 } from "../api";
 import type { BoardView } from "../overlay/model";
 import { canQueryEngine, useAdvisorStore } from "../store/advisorStore";
-import type { ComparedMove, DecisionReason, MoveInput, ProposedMove } from "../types";
+import type { ComparedMove, MoveInput, ProposedMove } from "../types";
 import type { ToolDefinition } from "./client";
-import { analysisForLlm, toJson } from "./view";
+import { analysisForLlm, type Situation, toJson } from "./view";
 
 export const OFFER_CHOICES = "offer_choices";
 
@@ -91,6 +97,16 @@ export const TOOLS: ToolDefinition[] = [
       "other_captures と other_threats は、おすすめの一覧にはない拠点。",
   ),
   define(
+    "get_unit_info",
+    "兵種の値段、移動、燃料、射程、占領、積める部隊を返す。against を書くと、その相手への基礎ダメージも返す。" +
+      `兵種は ${unitTypes}`,
+    {
+      types: { type: "array", items: { type: "string" }, description: "調べる兵種" },
+      against: { type: "array", items: { type: "string" }, description: "相性を知りたい相手" },
+    },
+    ["types"],
+  ),
+  define(
     OFFER_CHOICES,
     "返答の最後に、プレイヤーが次に選べる選択肢を 2〜4 個出す。返答の本文と一緒に呼ぶ。",
     {
@@ -125,8 +141,6 @@ export const TOOLS: ToolDefinition[] = [
 export interface NamedMove {
   move: ProposedMove;
   label: string;
-  /** V4 の判断の記録。V4 が選んだ手にだけある */
-  reason: DecisionReason | null;
 }
 
 export interface ToolOutcome {
@@ -179,7 +193,7 @@ const candidatesTool = async (worker: Remote<EngineWorker>) => {
   const candidates = await queryCandidates(worker);
   return outcome(candidates, {
     moves: Object.fromEntries(
-      candidates.map(({ move_id, move, label, reason }) => [move_id, { move, label, reason }]),
+      candidates.map(({ move_id, move, label }) => [move_id, { move, label }]),
     ),
   });
 };
@@ -195,11 +209,41 @@ const compareTool = async (worker: Remote<EngineWorker>, args: Record<string, un
   const named = comparison.flatMap(({ move_id, label }, i) => {
     const input = moves[i];
     return move_id && input && !("move_id" in input)
-      ? [[move_id, { move: input, label, reason: null }] as const]
+      ? [[move_id, { move: input, label }] as const]
       : [];
   });
   return outcome(comparison, { comparison, moves: Object.fromEntries(named) });
 };
+
+/** 手番の軍の資金、今作れる部隊、輸送部隊の積み荷を集めます。 */
+const situationOf = async (worker: Remote<EngineWorker>, game: GameState): Promise<Situation> => {
+  const board = boardOf(game);
+  const production = new Map<string, Situation["production"][number]>();
+  for (const { x, y, type, owner } of board.properties) {
+    if (owner !== board.faction || !PRODUCIBLE_TERRAINS.includes(type)) continue;
+    const units = await worker.getProducibleUnits(x, y);
+    if (units.length === 0) continue;
+    const key = units.map((unit) => unit.type).join();
+    const group = production.get(key) ?? { sites: [], units };
+    group.sites.push(`${x},${y}`);
+    production.set(key, group);
+  }
+  const cargo: Situation["cargo"] = {};
+  for (const unit of board.units) {
+    if (unit.faction !== board.faction || unit.is_loaded) continue;
+    const loaded = await worker.getLoadedUnits(unit.id);
+    if (loaded.length > 0) cargo[unit.id] = loaded.map(({ id }) => id);
+  }
+  return {
+    turn: game.turnInfo?.turn ?? 0,
+    funds: game.turnInfo?.funds ?? 0,
+    production: [...production.values()],
+    cargo,
+  };
+};
+
+const analysisOf = async (worker: Remote<EngineWorker>, game: GameState) =>
+  analysisForLlm(await queryAnalysis(worker), boardOf(game), await situationOf(worker, game));
 
 /** LLM が呼んだ tool を実行します。失敗しても例外にせず、LLM が読める理由を返します。 */
 export const runTool = async (name: string, argumentsText: string): Promise<ToolOutcome> => {
@@ -214,13 +258,15 @@ export const runTool = async (name: string, argumentsText: string): Promise<Tool
   try {
     switch (name) {
       case "get_board_analysis":
-        return outcome(analysisForLlm(await queryAnalysis(engineWorker), boardOf(game)));
+        return outcome(await analysisOf(engineWorker, game));
       case "get_candidates":
         return await candidatesTool(engineWorker);
       case "compare_moves":
         return await compareTool(engineWorker, args);
       case "get_strategy":
         return outcome(await queryStrategy(engineWorker));
+      case "get_unit_info":
+        return outcome(await engineWorker.advisorUnits(args));
       default:
         return failure("invalid_request", `知らない tool です: ${name}`);
     }
@@ -241,15 +287,24 @@ export const boardSnapshot = async (): Promise<ToolOutcome | null> => {
   const isSameBoard = () =>
     canQueryEngine(useGameStore.getState()) && useAdvisorStore.getState().revision === revision;
   if (!engineWorker || !isSameBoard()) return null;
-  const board = boardOf(useGameStore.getState());
+  const game = useGameStore.getState();
 
   const candidates = await candidatesTool(engineWorker);
   if (!isSameBoard()) return null;
-  const analysis = analysisForLlm(await queryAnalysis(engineWorker), board);
+  const analysis = await analysisOf(engineWorker, game);
   if (!isSameBoard()) return null;
   const strategy = await queryStrategy(engineWorker);
+  if (!isSameBoard()) return null;
+  // 兵種を調べる tool がないので、盤面にある兵種と作れる兵種の性能を添える
+  const types = [
+    ...new Set([
+      ...analysis.units.map(({ type }) => type),
+      ...analysis.production.flatMap(({ units }) => units.map(({ type }) => type)),
+    ]),
+  ];
+  const specs = await engineWorker.advisorUnits({ types, against: types });
   return {
     ...candidates,
-    content: `候補: ${candidates.content}\n盤面分析: ${toJson(analysis)}\n戦略: ${toJson(strategy)}`,
+    content: `候補: ${candidates.content}\n盤面分析: ${toJson(analysis)}\n戦略: ${toJson(strategy)}\n兵種: ${toJson(specs)}`,
   };
 };

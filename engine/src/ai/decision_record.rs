@@ -361,10 +361,10 @@ pub(crate) fn note_purchase(comparison: impl FnOnce() -> Option<Comparison>) {
 }
 
 /// 最後に記録した購入の比較に、埋める役割の不足を添える。
-pub(crate) fn note_need(need: Need) {
+pub(crate) fn note_need(need: impl FnOnce() -> Need) {
     update(|pending| {
         if let Some(comparison) = pending.purchases.last_mut() {
-            comparison.need = Some(need);
+            comparison.need = Some(need());
         }
     });
 }
