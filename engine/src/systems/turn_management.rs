@@ -352,6 +352,23 @@ pub(crate) fn can_resupply_on_terrain(
     is_resupply_terrain(terrain) && registry.can_repair_on_terrain(unit_type, terrain)
 }
 
+/// `position` にいる `owner` の部隊が、自分の手番の初めに拠点で補給を受けるか（資金は足りるとみなす）。
+///
+/// 弾の尽きた敵が次の手番に撃てるかの判定に使う。`properties` は物件の位置・地形・所有者。
+pub(crate) fn is_resupplied_at_turn_start(
+    registry: &MasterDataRegistry,
+    unit_type: UnitType,
+    owner: PlayerId,
+    position: GridPosition,
+    properties: impl IntoIterator<Item = (GridPosition, Terrain, Option<PlayerId>)>,
+) -> bool {
+    properties.into_iter().any(|(site, terrain, holder)| {
+        site == position
+            && holder == Some(owner)
+            && can_resupply_on_terrain(registry, unit_type, terrain)
+    })
+}
+
 /// プレイヤーの所有物件に滞在しているユニットの補給（燃料・弾薬・HP回復）を行います。
 /// 補給・修理できるのは、物件の補給補充の系統（landscape.csv）に属する兵種だけです
 /// （例: 都市・工場・首都は地上部隊、空港は航空部隊、港は艦船部隊）。

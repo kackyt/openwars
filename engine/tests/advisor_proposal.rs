@@ -88,9 +88,6 @@ fn asking_repeatedly_changes_nothing_and_gives_the_same_answer() {
 }
 
 /// 同じマスに 2 部隊が重なっているか。
-///
-/// 対局側は、合流のために同じ兵種の味方がいるマスへの移動を受け付ける。V4 が合流せずに占領や
-/// 待機を選ぶと、部隊が重なる。助言はこの手を規則違反として飛ばすので、V4 とは手が分かれる。
 fn has_stacked_units(world: &World) -> bool {
     let mut seen = std::collections::HashSet::new();
     world
@@ -101,51 +98,62 @@ fn has_stacked_units(world: &World) -> bool {
 }
 
 /// 提案どおりに打った手順が、V4 に任せた手順と同じになることを確かめる。
-/// V4 が部隊を重ねた場合はその手の直前まで比べ、重ねたかどうかを返す。
-fn assert_proposals_equal_v4(map: &str, turns: u32, least_moves: usize) -> bool {
+fn assert_proposals_equal_v4(map: &str, turns: u32, least_moves: usize) {
     let new = || session(map, 1, AiVersion::V4, AiVersion::V1);
-    let mut stacked_at = None;
-    let mut played = 0;
-    let v4 = play(&mut new(), turns, |game| {
-        let commands = step_ai_recorded(game);
-        if stacked_at.is_none() && has_stacked_units(game.world()) {
-            stacked_at = Some(played);
-        }
-        played += usize::from(!commands.is_empty());
-        commands
-    });
+    let v4 = play(&mut new(), turns, step_ai_recorded);
     let advised = play(&mut new(), turns, follow_proposal);
-    let compared = stacked_at.unwrap_or(v4.p1.len());
     assert!(
-        compared >= least_moves,
-        "{map}: 比べた手が少ない: {compared}"
+        v4.p1.len() >= least_moves,
+        "{map}: 比べた手が少ない: {}",
+        v4.p1.len()
     );
-    if stacked_at.is_none() {
-        assert_eq!(advised.p1.len(), v4.p1.len());
-    }
-    assert_eq!(advised.p1[..compared], v4.p1[..compared]);
-    stacked_at.is_some()
+    assert_eq!(advised.p1, v4.p1);
+}
+
+/// V4 は、合流も搭載もしないのに味方のいるマスへ入る手を出さない。
+///
+/// そのまま占領すると部隊が重なり、待機すると対局側が取り消すので、部隊が動けずに手番を終える。
+#[test]
+fn v4_never_stops_on_a_friendly_unit() {
+    std::thread::scope(|scope| {
+        // 修正前に、占領の入れ替え（map_1）と輸送（map_33・map_34）でこの手を出していた対局
+        for (map, p2, seed, turns) in [
+            ("map_1", AiVersion::V1, 1, 6),
+            ("map_33", AiVersion::V200, 2, 6),
+            ("map_34", AiVersion::V4, 1, 6),
+        ] {
+            scope.spawn(move || {
+                let mut game = session(map, seed, AiVersion::V4, p2);
+                play(&mut game, turns, |game| {
+                    // 規則に反する命令なら空になる
+                    let commands = step_ai_recorded(game);
+                    assert!(!commands.is_empty(), "{map}: 命令が拒否された");
+                    assert!(!has_stacked_units(game.world()), "{map}: {commands:?}");
+                    commands
+                });
+            });
+        }
+    });
 }
 
 #[test]
 fn accepting_every_proposal_equals_v4_on_a_small_map() {
-    // 4 ターン目に V4 が歩兵を重ねる
-    assert!(assert_proposals_equal_v4("map_1", 4, 30));
+    assert_proposals_equal_v4("map_1", 8, 60);
 }
 
 #[test]
 fn accepting_every_proposal_equals_v4_on_a_standard_map() {
-    assert!(!assert_proposals_equal_v4("map_6", 2, 10));
+    assert_proposals_equal_v4("map_6", 2, 10);
 }
 
 #[test]
 fn accepting_every_proposal_equals_v4_on_an_island_map() {
-    assert!(!assert_proposals_equal_v4("map_3", 2, 10));
+    assert_proposals_equal_v4("map_3", 2, 10);
 }
 
 #[test]
 fn accepting_every_proposal_equals_v4_on_a_single_bridge_map() {
-    assert!(!assert_proposals_equal_v4("map_5", 3, 10));
+    assert_proposals_equal_v4("map_5", 3, 10);
 }
 
 /// P1 の命令列を固定し、毎手助言を聞く対局と聞かない対局で、敵の手が同じことを確かめる。

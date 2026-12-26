@@ -51,6 +51,13 @@ impl BoardUnit {
     pub fn is_deployed(&self) -> bool {
         self.position.x < 9999 && !self.transported
     }
+
+    /// 主兵装の弾が残っているか（弾の情報がない部隊は、残っているとみなす）。
+    /// 地上部隊と艦船を撃てる間接攻撃の武器は、どの兵種でも主兵装である。
+    pub fn has_main_ammo(&self) -> bool {
+        self.ammo
+            .is_none_or(|(main, _)| main > 0 || self.stats.max_ammo1 == 0)
+    }
 }
 
 /// 盤面上の1物件の事実。
@@ -75,6 +82,21 @@ pub(crate) struct PlayerBoard {
 }
 
 impl PlayerBoard {
+    /// 敵 `enemy` が次の手番に主兵装を撃てるか。弾が残っているか、手番の初めに拠点で補給される。
+    /// 補給輸送車による補給は見込まない。
+    pub fn can_fire_main_next_turn(&self, enemy: &BoardUnit) -> bool {
+        enemy.has_main_ammo()
+            || crate::systems::turn_management::is_resupplied_at_turn_start(
+                &self.registry,
+                enemy.stats.unit_type,
+                enemy.owner,
+                enemy.position,
+                self.properties
+                    .iter()
+                    .map(|site| (site.position, site.terrain, site.owner)),
+            )
+    }
+
     /// `property` が、所有者の部隊を作れる生産拠点か。首都の生産範囲にある都市でも作れる。
     pub(crate) fn is_producing(&self, property: &BoardProperty) -> bool {
         let capitals: Vec<GridPosition> = self

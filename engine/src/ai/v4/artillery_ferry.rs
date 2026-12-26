@@ -1483,7 +1483,7 @@ impl ArtilleryFerry<'_> {
     fn tender_of(&self, gun: &BoardUnit) -> Option<Entity> {
         if !is_ferried_gun(&gun.stats)
             || !gun.is_deployed()
-            || Self::has_ammo(gun)
+            || gun.has_main_ammo()
             || !self.enemy_near(gun)
             || self.leaves_zone(gun)
         {
@@ -1545,7 +1545,7 @@ impl ArtilleryFerry<'_> {
                         is_ferried_gun(&gun.stats)
                             && self.can_act(gun)
                             && self.distance(Self::cell(carrier.position), gun.position) == 1
-                            && (!Self::has_ammo(gun)
+                            && (!gun.has_main_ammo()
                                 || gun.fuel.is_some_and(|fuel| fuel < gun.stats.max_fuel))
                     })
                     .min_by_key(|gun| {
@@ -1796,7 +1796,7 @@ impl ArtilleryFerry<'_> {
         let at = Self::cell(unit.position);
         if is_ferried_gun(&unit.stats) {
             let needs =
-                !Self::has_ammo(unit) || unit.fuel.is_some_and(|fuel| fuel < unit.stats.max_fuel);
+                !unit.has_main_ammo() || unit.fuel.is_some_and(|fuel| fuel < unit.stats.max_fuel);
             return needs
                 && self.own().any(|carrier| {
                     is_artillery_carrier(&carrier.stats)
@@ -2272,7 +2272,7 @@ impl ArtilleryFerry<'_> {
                     && (self.leaves_zone(gun)
                         // 弾の尽きた砲台は、射程に敵が居てももう撃てない。補給か運搬のために
                         // 輸送車を呼ぶ（呼ばないと、交戦中と見なされたまま据わり続ける）。
-                        || !Self::has_ammo(gun)
+                        || !gun.has_main_ammo()
                         || (self.best_shot(gun, Self::cell(gun.position)).is_none()
                             && self.has_better_place(gun))
                         || self.ferry_outweighs_fire(gun))
@@ -2280,17 +2280,11 @@ impl ArtilleryFerry<'_> {
             .collect()
     }
 
-    /// 主武器の弾が残っているか（弾を使わない武器なら常に真）。
-    fn has_ammo(gun: &BoardUnit) -> bool {
-        gun.ammo
-            .is_none_or(|(primary, _)| primary > 0 || gun.stats.max_ammo1 == 0)
-    }
-
     /// 弾の尽きた砲台が、射程に敵の居る位置で、隣の補給輸送車の補給を待つべきか。
     /// 補給は手番の初めの [`Self::supply`] で行われ、その手番のうちにその場で撃てる。
     /// 撃つ敵が居なければ待たずに積んで前へ運ぶ（撃ち尽くした砲台を前へ送る）。
     fn awaits_resupply(&self, gun: &BoardUnit) -> bool {
-        !Self::has_ammo(gun)
+        !gun.has_main_ammo()
             && self.best_shot(gun, Self::cell(gun.position)).is_some()
             && self.own().any(|carrier| {
                 is_artillery_carrier(&carrier.stats)
@@ -2344,7 +2338,7 @@ impl ArtilleryFerry<'_> {
     /// 「運ぶ価値 − 残る価値」の大きい砲台から積んでいた。運ぶ価値は割り引くので、今の位置の
     /// 2倍以上の価値の陣地が無ければ撃ち続ける（近くへ移すだけの運搬で撃てない手番を増やさない）。
     fn ferry_outweighs_fire(&self, gun: &BoardUnit) -> bool {
-        if !is_ferried_gun(&gun.stats) || !gun.is_deployed() || !Self::has_ammo(gun) {
+        if !is_ferried_gun(&gun.stats) || !gun.is_deployed() || !gun.has_main_ammo() {
             return false;
         }
         let current = Self::cell(gun.position);
@@ -2491,7 +2485,7 @@ impl ArtilleryFerry<'_> {
                         self.out_of_zone(gun),
                         self.post(gun)
                             .map(|post| (post.label(), post.point.x, post.point.y)),
-                        Self::has_ammo(gun),
+                        gun.has_main_ammo(),
                         self.best_shot(gun, current).is_some(),
                         self.has_better_place(gun),
                     );
