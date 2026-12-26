@@ -3,7 +3,7 @@ import { style } from "@vanilla-extract/css";
 /** ユニット・地形情報パネルのポップアップコンテナスタイル */
 export const unitInfoContainer = style({
   position: "absolute",
-  bottom: "20px",
+  bottom: "calc(20px + var(--reserved-bottom, 0px))",
   left: "20px",
   width: "250px",
   zIndex: 100,

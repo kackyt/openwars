@@ -347,7 +347,10 @@ fn labels_name_the_units_in_japanese() {
         to: cell(11, 7),
         target: key(recon),
     };
-    assert_eq!(mv.label(&world), "戦闘ヘリ (10,10) → (11,7) 装甲車を攻撃");
+    assert_eq!(
+        mv.label(&world),
+        "戦闘ヘリ (10,10) → (11,7) 装甲車 (11,8) を攻撃"
+    );
 }
 
 /// V4 が出す命令はすべて手に直せて同じ命令列に戻り、合法性の判定は対局側の実行結果と一致する。

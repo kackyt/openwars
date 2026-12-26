@@ -1,9 +1,8 @@
 import { Button, MantineProvider, Modal, Text, Title } from "@mantine/core";
-import { useState } from "react";
+import { type CSSProperties, useState } from "react";
 import "@mantine/core/styles.css";
-import { appContainer } from "./App.css";
+import { appContainer, topRightPanels } from "./App.css";
 import { ErrorBoundary } from "./components/common/ErrorBoundary";
-import { GameCanvas } from "./components/game/GameCanvas";
 import { ActionMenu } from "./components/ui/ActionMenu";
 import { DropMenu } from "./components/ui/DropMenu";
 import { MainMenu } from "./components/ui/MainMenu";
@@ -13,6 +12,9 @@ import { TurnIndicator } from "./components/ui/TurnIndicator";
 import { UnitInfoPanel } from "./components/ui/UnitInfoPanel";
 import { ZoomControls } from "./components/ui/ZoomControls";
 import { FACTION_BLUE, FACTION_GREEN, TERRAIN_CAPITAL } from "./constants/mappings";
+import { AdvisorBoard } from "./features/advisor/components/AdvisorBoard";
+import { AdvisorSidebar, AdvisorToggle } from "./features/advisor/components/AdvisorSidebar";
+import { useReservedSpace } from "./features/advisor/layout";
 import { useGameStore } from "./store/gameStore";
 
 /**
@@ -43,6 +45,8 @@ function App() {
   const selectDropCargo = useGameStore((state) => state.selectDropCargo);
   const endTurn = useGameStore((state) => state.endTurn);
   const gameOver = useGameStore((state) => state.gameOver);
+  // 助言サイドバーが取る場所。盤面と、その上のパネルを内側へ寄せる
+  const reserved = useReservedSpace();
 
   /** アクションメニュー選択時のハンドラー */
   const handleActionSelect = async (action: string) => {
@@ -97,22 +101,35 @@ function App() {
   return (
     <MantineProvider defaultColorScheme="dark">
       <ErrorBoundary>
-        <div className={appContainer}>
-          <GameCanvas />
+        <div
+          className={appContainer}
+          style={
+            {
+              "--reserved-right": `${reserved.right}px`,
+              "--reserved-bottom": `${reserved.bottom}px`,
+            } as CSSProperties
+          }
+        >
+          <AdvisorBoard reserved={reserved} />
 
           {isEngineReady && turnInfo && (
-            <TurnIndicator
-              turn={turnInfo.turn}
-              phase={turnInfo.phase}
-              funds={turnInfo.funds}
-              onEndTurn={endTurn}
-              onSaveClick={() => setSaveModalOpened(true)}
-              onLoadClick={() => setLoadModalOpened(true)}
-              isAiThinking={interactionState === "ai_thinking"}
-            />
+            <div className={topRightPanels}>
+              <TurnIndicator
+                turn={turnInfo.turn}
+                phase={turnInfo.phase}
+                funds={turnInfo.funds}
+                onEndTurn={endTurn}
+                onSaveClick={() => setSaveModalOpened(true)}
+                onLoadClick={() => setLoadModalOpened(true)}
+                isAiThinking={interactionState === "ai_thinking"}
+              />
+              <AdvisorToggle />
+            </div>
           )}
+          <AdvisorSidebar />
 
-          <UnitInfoPanel unit={hoveredUnit} terrain={hoveredTerrain} />
+          {/* サイドバーを下に出している間は、残った盤面をふさがないように出さない */}
+          {reserved.bottom === 0 && <UnitInfoPanel unit={hoveredUnit} terrain={hoveredTerrain} />}
           <ZoomControls />
 
           {actionMenu && (

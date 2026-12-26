@@ -154,7 +154,7 @@ fn illegal_and_duplicate_moves_are_listed_with_reasons() {
     );
     assert!(result[2].facts.is_some());
     assert_eq!(result[2], result[3]);
-    assert_eq!(result[2].label, "軽歩兵 (5,5) → (5,5) 軽歩兵を攻撃");
+    assert_eq!(result[2].label, "軽歩兵 (5,5) → (5,5) 軽歩兵 (5,6) を攻撃");
 }
 
 #[test]

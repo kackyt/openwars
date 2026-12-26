@@ -347,6 +347,39 @@ export class EngineWorker {
     return JSON.parse(jsonStr as string);
   }
 
+  // 助言の問い合わせ。対局の盤面は変わらない。
+  // 断られた理由（error）も答えのまま返す。例外は Worker の境目で型を失うため、画面側で例外に直す。
+
+  /** 手番の軍から見た今の盤面の分析を取得します。 */
+  async advisorAnalyze(): Promise<unknown> {
+    if (!this.engine) throw new Error("Engine not initialized");
+    return JSON.parse(this.engine.advisor_analyze());
+  }
+
+  /** V4 の数手番先までの方針を取得します。 */
+  async advisorStrategy(): Promise<unknown> {
+    if (!this.engine) throw new Error("Engine not initialized");
+    return JSON.parse(this.engine.advisor_strategy());
+  }
+
+  /**
+   * 勧める手の候補を取得します。1 番目が V4 の提案です。
+   * @param limit 候補の件数
+   */
+  async advisorCandidates(limit: number): Promise<unknown> {
+    if (!this.engine) throw new Error("Engine not initialized");
+    return JSON.parse(this.engine.advisor_candidates(limit));
+  }
+
+  /**
+   * 手を同じ項目で並べて比べます。
+   * @param moves 比べる手。形はエンジンが確かめる
+   */
+  async advisorCompare(moves: unknown[]): Promise<unknown> {
+    if (!this.engine) throw new Error("Engine not initialized");
+    return JSON.parse(this.engine.advisor_compare(JSON.stringify(moves)));
+  }
+
   /**
    * ゲームデータをエクスポートします。
    */

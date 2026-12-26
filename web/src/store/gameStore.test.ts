@@ -43,6 +43,23 @@ describe("gameStore", () => {
       expect(state.actionMenu).toBeNull();
       expect(state.dropCargoId).toBeNull();
     });
+
+    it.each([
+      "drop_unit_selection",
+      "drop_target_selection",
+    ] as const)("降車を %s でやめたら、もう動いている部隊の位置を取り込む", (interactionState) => {
+      const syncGameState = vi.fn(async () => undefined);
+      useGameStore.setState({ interactionState, syncGameState });
+      useGameStore.getState().cancelInteraction();
+      expect(syncGameState).toHaveBeenCalledOnce();
+    });
+
+    it("移動の命令を送る前の取り消しでは、同期しない", () => {
+      const syncGameState = vi.fn(async () => undefined);
+      useGameStore.setState({ interactionState: "action_menu", syncGameState });
+      useGameStore.getState().cancelInteraction();
+      expect(syncGameState).not.toHaveBeenCalled();
+    });
   });
 
   describe("setHoveredCell", () => {
@@ -286,6 +303,42 @@ describe("gameStore", () => {
       });
       expect(useGameStore.getState().topology).toBe("hex");
       expect(tickAiTurn).toHaveBeenCalledOnce();
+    });
+  });
+
+  describe("End Turn", () => {
+    it("押してから手番が移って盤面を取り込むまで、印を付ける", async () => {
+      const seen: boolean[] = [];
+      const look = () => seen.push(useGameStore.getState().endingTurn);
+      useGameStore.setState({
+        engineWorker: asEngineWorker({
+          checkGameOver: async () => null,
+          endTurn: async () => {
+            look();
+          },
+        }),
+        syncGameState: async () => {
+          look();
+        },
+      });
+      await useGameStore.getState().endTurn();
+      expect(seen).toEqual([true, true]);
+      expect(useGameStore.getState().endingTurn).toBe(false);
+    });
+
+    it("失敗しても、決着していても、印を残さない", async () => {
+      const log = vi.spyOn(console, "error").mockImplementation(() => {});
+      for (const checkGameOver of [
+        async () => ({ winner: 1 }),
+        async () => {
+          throw new Error("失敗");
+        },
+      ]) {
+        useGameStore.setState({ engineWorker: asEngineWorker({ checkGameOver }) });
+        await useGameStore.getState().endTurn();
+        expect(useGameStore.getState().endingTurn).toBe(false);
+      }
+      log.mockRestore();
     });
   });
 
