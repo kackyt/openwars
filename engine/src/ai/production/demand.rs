@@ -21,6 +21,19 @@ pub enum UnfilledReason {
     DeferredBehindActiveSegment,
 }
 
+impl UnfilledReason {
+    /// 利用者に示す説明。
+    pub fn description(self) -> &'static str {
+        match self {
+            Self::NoCandidate => "今の資金と空いた施設では、条件に合う部隊を作れません",
+            Self::NoForcePackage => "敵を倒せる部隊の組み合わせが見つかりません",
+            Self::NoExecutablePlan => "組み合わせはありますが、今の計画には採用されていません",
+            Self::CoveredByCampaign => "島の作戦の購入で補います",
+            Self::DeferredBehindActiveSegment => "手前の戦いを優先し、首都の攻略の分は後に回します",
+        }
+    }
+}
+
 /// 作戦の添字と枠種別で識別する要求枠。
 ///
 /// 添字は1回の配分の中でだけ有効な識別子であり、手番を越えて保存しない。

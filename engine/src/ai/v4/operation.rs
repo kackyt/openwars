@@ -38,6 +38,15 @@ pub enum OperationKind {
 }
 
 impl OperationKind {
+    /// 利用者に示す名前。
+    pub fn description(self) -> &'static str {
+        match self {
+            Self::Defense => "防衛",
+            Self::Capture => "占領",
+            Self::AssaultCapital => "首都の攻略",
+        }
+    }
+
     /// 同格の作戦を比較するときの優先度（小さいほど先）。
     pub fn priority_rank(&self) -> u32 {
         match self {

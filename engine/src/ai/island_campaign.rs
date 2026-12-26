@@ -50,6 +50,22 @@ pub enum IslandCampaignDecision {
     Assault,
 }
 
+impl IslandCampaignDecision {
+    /// 利用者に示す名前。
+    pub fn description(self) -> &'static str {
+        match self {
+            Self::Observe => "様子を見る",
+            Self::Expand => "進出する",
+            Self::Secure => "残りの拠点を取る",
+            Self::Defend => "守る",
+            Self::Contest => "争う",
+            Self::Reinforce => "増援を送る",
+            Self::Withdraw => "引き上げる",
+            Self::Assault => "攻め込む",
+        }
+    }
+}
+
 /// その分析呼び出しで作戦を停止した制御上の理由。診断文言とは分離して扱う。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IslandCampaignPauseCause {
