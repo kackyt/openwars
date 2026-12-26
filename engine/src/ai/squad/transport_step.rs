@@ -12,10 +12,28 @@ struct TransportStepContext {
     player: PlayerId,
     phase: TransportPhase,
     loaded: Vec<Entity>,
+    /// 味方のいるマスを停止先から外すか（V4 だけ。V2・V3 は比較の基準なので行動を変えない）。
+    avoids_stacking: bool,
 }
 struct TransportMoveSpace {
     occupants: HashMap<(usize, usize), crate::systems::movement::OccupantInfo>,
     reachable: BTreeSet<(usize, usize)>,
+}
+
+impl TransportStepContext {
+    /// 到達範囲から、ほかの部隊がいて止まれないマスを除く。
+    ///
+    /// 到達範囲には、合流や搭載のために入れる味方のマスも含まれる。そこで待機すると部隊が重なる。
+    fn retain_stoppable(
+        &self,
+        reachable: &mut BTreeSet<(usize, usize)>,
+        occupants: &HashMap<(usize, usize), crate::systems::movement::OccupantInfo>,
+        origin: GridPosition,
+    ) {
+        if self.avoids_stacking {
+            reachable.retain(|cell| *cell == (origin.x, origin.y) || !occupants.contains_key(cell));
+        }
+    }
 }
 
 /// 輸送役の物理状態と所属cargoを取得する。命令の発行やphase変更は行わない。
@@ -48,6 +66,8 @@ fn transport_step_context(world: &World, squad: &Squad) -> Option<TransportStepC
         player: t_faction,
         phase,
         loaded: loaded_cargo,
+        avoids_stacking: crate::ai::resolve_player_ai_version(world, t_faction)
+            == crate::ai::ai_version::AiVersion::V4,
     })
 }
 
@@ -208,7 +228,7 @@ fn transport_move_space(world: &mut World, ctx: &TransportStepContext) -> Transp
         );
     }
 
-    let reachable = {
+    let mut reachable = {
         let map = world.resource::<Map>();
         let registry = world.resource::<MasterDataRegistry>();
         calculate_reachable_tiles(
@@ -223,6 +243,8 @@ fn transport_move_space(world: &mut World, ctx: &TransportStepContext) -> Transp
             registry,
         )
     };
+
+    ctx.retain_stoppable(&mut reachable, &unit_positions, t_pos);
 
     TransportMoveSpace {
         occupants: unit_positions,
@@ -737,7 +759,7 @@ fn approach_pickup_cargo(
             .map(|f| f.current)
             .unwrap_or(99);
 
-        let cargo_reachable = {
+        let mut cargo_reachable = {
             let map = world.resource::<Map>();
             let registry = world.resource::<MasterDataRegistry>();
             crate::systems::movement::calculate_reachable_tiles(
@@ -764,6 +786,8 @@ fn approach_pickup_cargo(
                 },
             ));
         }
+
+        ctx.retain_stoppable(&mut cargo_reachable, unit_positions, cargo_pos);
 
         let mut best_tile = cargo_pos;
         let mut min_score = None;
@@ -845,4 +869,110 @@ fn approach_pickup_cargo(
     }
 
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ai::ai_version::{AiVersion, PlayerAiSettings};
+    use crate::components::{ActionCompleted, CargoCapacity, Fuel, HasMoved};
+    use crate::resources::{GridTopology, MovementType, UnitType};
+
+    const PLAYER: PlayerId = PlayerId(1);
+
+    fn unit(world: &mut World, x: usize, stats: UnitStats) -> Entity {
+        let capacity = CargoCapacity {
+            max: stats.max_cargo,
+            loaded: Vec::new(),
+        };
+        world
+            .spawn((
+                Faction(PLAYER),
+                GridPosition { x, y: 0 },
+                stats,
+                Fuel {
+                    current: 60,
+                    max: 60,
+                },
+                capacity,
+                HasMoved(false),
+                ActionCompleted(false),
+            ))
+            .id()
+    }
+
+    fn helicopter() -> UnitStats {
+        UnitStats {
+            unit_type: UnitType::TransportHelicopter,
+            movement_type: MovementType::Air,
+            max_movement: 5,
+            max_cargo: 1,
+            loadable_unit_types: vec![UnitType::Infantry],
+            ..UnitStats::mock()
+        }
+    }
+
+    fn infantry() -> UnitStats {
+        UnitStats {
+            max_movement: 3,
+            ..UnitStats::mock()
+        }
+    }
+
+    /// 一直線の平地で、マス 3 の合流点へ向かう輸送役と歩兵。それぞれの同じ兵種の味方が先にいる。
+    /// 輸送役と歩兵の停止先を返す。
+    fn stops(version: AiVersion) -> [GridPosition; 2] {
+        let stop_of = |transport_moved: bool, blocker: UnitStats, blocked: usize| {
+            let mut world = World::new();
+            world.insert_resource(Map::new(16, 1, Terrain::Plains, GridTopology::Square));
+            world.insert_resource(MasterDataRegistry::load().unwrap());
+            let mut settings = PlayerAiSettings::default();
+            settings.set_version(PLAYER, version);
+            world.insert_resource(settings);
+            unit(&mut world, blocked, blocker);
+            // 輸送役が動く前は歩兵が遠く、動いた後は輸送役がまだ合流点に届いていない
+            let (transport_x, cargo_x) = if transport_moved { (15, 0) } else { (0, 15) };
+            let transport = unit(&mut world, transport_x, helicopter());
+            let cargo = unit(&mut world, cargo_x, infantry());
+            world.get_mut::<HasMoved>(transport).unwrap().0 = transport_moved;
+            world.get_mut::<ActionCompleted>(transport).unwrap().0 = transport_moved;
+            let mut manager = SquadManager::new();
+            let mut squad = manager
+                .create_owned_squad(MissionType::Transport, PLAYER)
+                .clone();
+            squad.members.insert(transport);
+            squad.transport_entity = Some(transport).into();
+            squad.cargo_entities = vec![cargo].into();
+            squad.plan.pickup_position = Some(GridPosition { x: 3, y: 0 });
+            squad.plan.phase = MissionPhase::Transport(TransportPhase::Pickup);
+            match execute(&mut world, &mut squad.edit(), &HashSet::default()) {
+                Some((entity, AiCommand::Wait { target_pos })) => {
+                    assert_eq!(entity, if transport_moved { cargo } else { transport });
+                    target_pos
+                }
+                other => panic!("待機ではない: {other:?}"),
+            }
+        };
+        [
+            stop_of(false, helicopter(), 3),
+            // 歩兵は合流点の隣（マス 2）で待とうとする
+            stop_of(true, infantry(), 2),
+        ]
+    }
+
+    #[test]
+    fn v4_does_not_stop_on_a_friendly_unit() {
+        let [transport, cargo] = stops(AiVersion::V4);
+        assert_ne!(transport, GridPosition { x: 3, y: 0 });
+        assert_ne!(cargo, GridPosition { x: 2, y: 0 });
+    }
+
+    /// V3 は比較の基準なので、味方と重なる従来の停止先のままにする。
+    #[test]
+    fn v3_keeps_its_original_stops() {
+        assert_eq!(
+            stops(AiVersion::V3),
+            [GridPosition { x: 3, y: 0 }, GridPosition { x: 2, y: 0 }]
+        );
+    }
 }
