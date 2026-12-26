@@ -200,9 +200,10 @@ export const ChatPanel = () => {
       aria-label="LLM との会話"
       className={panel}
       // 下に出すサイドバーは低いので、上の欄が隠れないように割合でも抑える
-      style={folded ? undefined : { height: `min(${height}px, 70%)` }}
+      // 未設定なら案内だけなので、中身の高さにして上の欄を広く使う
+      style={folded || !configured ? undefined : { height: `min(${height}px, 70%)` }}
     >
-      {!folded && <HeightHandle />}
+      {!folded && configured && <HeightHandle />}
       <Group justify="space-between" px={14} py={4} wrap="nowrap">
         <Text size="xs" c="dimmed">
           会話
