@@ -13,11 +13,12 @@
 use super::approach::{ApproachDistances, nearest_approach_bonus, with_turn_distances};
 use super::board::{SquadRoles, TacticalBoard, movable_units_and_occupancy};
 use super::scoring::{
-    BestAction, CAPTURE_SCORE, Rank, RankedCommand, SUPPLY_BATTERY_HOLD_BONUS, assess_attack,
-    assess_merge, attack_serves_campaign, capture_or_hunt_score, empty_transport_return_score,
-    frontline_threat_terrain_score, is_active_supply_battery_at, repair_site_at,
-    solo_enemy_approach_score, squad_target_approach_score, stranded_infantry_score,
-    terrain_defense_bonus, unit_terrain_defense_bonus, v3_positioning_score, wait_recovery_score,
+    BestAction, CAPTURE_SCORE, Rank, RankedCommand, SUPPLY_BATTERY_HOLD_BONUS, ScoredCommand,
+    assess_attack, assess_merge, attack_serves_campaign, capture_or_hunt_score,
+    empty_transport_return_score, frontline_threat_terrain_score, is_active_supply_battery_at,
+    repair_site_at, solo_enemy_approach_score, squad_target_approach_score,
+    stranded_infantry_score, terrain_defense_bonus, unit_terrain_defense_bonus,
+    v3_positioning_score, wait_recovery_score,
 };
 use super::unit::UnitState;
 use crate::ai::command::AiCommand;
@@ -71,7 +72,7 @@ struct EvaluatedAction {
     pub rank: Rank,
     pub movement: Option<execution_order::MovementIntent>,
     /// 上位の手。候補一覧を作るときだけ入る
-    pub top: Vec<(Rank, AiCommand)>,
+    pub top: Vec<ScoredCommand>,
 }
 
 /// 同じ盤面を使って一度だけ評価した候補群。通知は最終選択時にだけ発行する。
@@ -118,13 +119,13 @@ pub(crate) fn rank_actions(
         .flat_map(|action| {
             let entity = action.entity;
             // 後段の規則で選ばれた手は、上位の手に入っていないことがある
-            std::iter::once((action.rank, action.command))
-                .chain(action.top)
-                .map(move |(rank, command)| RankedCommand {
-                    entity,
-                    rank,
-                    command,
-                })
+            std::iter::once(ScoredCommand {
+                rank: action.rank,
+                command: action.command,
+                parts: Vec::new(),
+            })
+            .chain(action.top)
+            .map(move |scored| RankedCommand { entity, scored })
         })
         .collect()
 }

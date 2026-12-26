@@ -335,15 +335,21 @@ pub(crate) fn note_tactics(entity: Entity, priority: ActionPriority, score: i32)
 }
 
 /// `entity` の手を選ぶときに比べた候補を記録する。
-#[allow(dead_code)] // #33 PR 2 の Task 2 で使い始めるときに外す
 pub(crate) fn note_comparison(entity: Entity, comparison: impl FnOnce() -> Comparison) {
-    update(|pending| pending.comparisons.push((entity, comparison())));
+    if recording() {
+        // 作る途中でも `recording` を呼べるように、書き込む前に作る
+        let comparison = comparison();
+        update(|pending| pending.comparisons.push((entity, comparison)));
+    }
 }
 
 /// 購入を計画したときに比べた候補を記録する。
 #[allow(dead_code)] // #33 PR 2 の Task 6 で使い始めるときに外す
 pub(crate) fn note_purchase(comparison: impl FnOnce() -> Option<Comparison>) {
-    update(|pending| pending.purchases.extend(comparison()));
+    if recording() {
+        let comparison = comparison();
+        update(|pending| pending.purchases.extend(comparison));
+    }
 }
 
 /// 発行せずに保留した手の記録を捨てる。同じ部隊が後で別の層から動く場合に、持ち越さない。
@@ -379,9 +385,9 @@ pub(crate) fn with_runners_up<T>(run: impl FnOnce() -> T) -> T {
     run()
 }
 
-/// 部隊ごとの上位の手を残すか。
+/// 部隊ごとの上位の手と、点数の内訳を残すか。
 pub(crate) fn keeps_runners_up() -> bool {
-    KEEPS_RUNNERS_UP.get()
+    KEEPS_RUNNERS_UP.get() || recording()
 }
 
 /// 記録中か。重い記録（割り当ての解き直しなど）を、記録中だけ行うために使う。

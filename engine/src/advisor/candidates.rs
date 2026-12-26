@@ -154,15 +154,15 @@ fn tactics_moves(world: &mut World, proposal: &Proposal) -> Vec<(ProposedMove, O
         let position = world
             .get::<GridPosition>(candidate.entity)
             .map(|p| (p.y, p.x));
-        (Reverse(candidate.rank), position)
+        (Reverse(candidate.scored.rank), position)
     });
     let scored = is_scored_choice(proposal);
     ranked
         .into_iter()
         .map(|candidate| {
             (
-                ProposedMove::from_ai(candidate.entity, &candidate.command),
-                scored.then_some(candidate.rank.1),
+                ProposedMove::from_ai(candidate.entity, &candidate.scored.command),
+                scored.then_some(candidate.scored.rank.1),
             )
         })
         .collect()

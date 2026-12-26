@@ -10,6 +10,7 @@ use super::approach::{
 use super::board::TacticalBoard;
 use super::unit::UnitState;
 use crate::ai::command::AiCommand;
+use crate::ai::comparison::{Choice, Comparison, Key, Part, Relation, Subject, TOTAL_SCORE};
 use crate::ai::context::tactical::is_unit_stranded;
 use crate::ai::context::tactical::strategic_target_value;
 use crate::ai::tactics::campaign::CampaignActionContext;
@@ -25,14 +26,44 @@ pub(crate) const CAPTURE_SCORE: i32 = 10_000;
 /// (優先度, score)。辞書式に比べる。
 pub(crate) type Rank = (ActionPriority, i32);
 
-/// 部隊ごとに残す上位の手の数（[`crate::ai::decision_record::with_runners_up`] の中だけ）。
+/// 部隊ごとに残す上位の手の数（[`crate::ai::decision_record::keeps_runners_up`] のときだけ）。
 const KEPT_PER_UNIT: usize = 3;
+
+/// 順位を、比べた順に並べた値にする。
+pub(crate) fn rank_keys((priority, score): Rank) -> Vec<Key> {
+    vec![
+        Key::higher("優先度", priority as i32).with_text(priority.description().unwrap_or("通常")),
+        Key::higher(TOTAL_SCORE, score),
+    ]
+}
+
+/// 評価した 1 手と、scoreの内訳。
+#[derive(Clone, Debug)]
+pub(crate) struct ScoredCommand {
+    pub rank: Rank,
+    pub command: AiCommand,
+    /// 内訳を残していなければ空
+    pub parts: Vec<Part>,
+}
+
+impl ScoredCommand {
+    /// 部隊 `entity` の手として、比較の記録にする。
+    pub(crate) fn choice(&self, entity: Entity) -> Choice {
+        Choice {
+            parts: self.parts.clone(),
+            ..Choice::new(
+                Subject::Unit(entity, self.command.clone()),
+                rank_keys(self.rank),
+            )
+        }
+    }
+}
 
 /// 評価済み候補の最良。同点は先に評価した候補を残す。
 pub(crate) struct BestAction {
     best: Option<(Rank, AiCommand)>,
     /// 最良を含む上位の手（順位の高い順）。候補一覧を作るときだけ `Some`
-    top: Option<Vec<(Rank, AiCommand)>>,
+    top: Option<Vec<ScoredCommand>>,
 }
 
 impl Default for BestAction {
@@ -46,16 +77,34 @@ impl Default for BestAction {
 
 impl BestAction {
     pub(crate) fn offer(&mut self, rank: Rank, command: impl FnOnce() -> AiCommand) {
+        self.offer_with(rank, command, Vec::new);
+    }
+
+    /// scoreの内訳 `parts` を添えて比べる。内訳は、上位の手を残すときだけ作る。
+    pub(crate) fn offer_with(
+        &mut self,
+        rank: Rank,
+        command: impl FnOnce() -> AiCommand,
+        parts: impl FnOnce() -> Vec<Part>,
+    ) {
         let is_best = self.best.as_ref().is_none_or(|(best, _)| rank > *best);
         if let Some(top) = &mut self.top {
             // 同点は先に評価した候補を前に置く（最良の選び方と同じ）
-            let at = top.partition_point(|(kept, _)| *kept >= rank);
+            let at = top.partition_point(|kept| kept.rank >= rank);
             if at < KEPT_PER_UNIT {
                 let command = command();
                 if is_best {
                     self.best = Some((rank, command.clone()));
                 }
-                top.insert(at, (rank, command));
+                let parts = parts();
+                top.insert(
+                    at,
+                    ScoredCommand {
+                        rank,
+                        command,
+                        parts,
+                    },
+                );
                 top.truncate(KEPT_PER_UNIT);
             }
         } else if is_best {
@@ -78,7 +127,7 @@ impl BestAction {
     }
 
     /// 残した上位の手を取り出す。`replace` された最良の手は含まないことがある。
-    pub(crate) fn take_top(&mut self) -> Vec<(Rank, AiCommand)> {
+    pub(crate) fn take_top(&mut self) -> Vec<ScoredCommand> {
         self.top.take().unwrap_or_default()
     }
 
@@ -91,8 +140,7 @@ impl BestAction {
 #[derive(Clone, Debug)]
 pub(crate) struct RankedCommand {
     pub entity: Entity,
-    pub rank: Rank,
-    pub command: AiCommand,
+    pub scored: ScoredCommand,
 }
 
 /// 全unitを通じた最良の1手。
@@ -106,12 +154,10 @@ pub(crate) struct BestUnitAction {
 impl BestUnitAction {
     pub(crate) fn offer(&mut self, entity: Entity, mut unit_best: BestAction) {
         let top = unit_best.take_top();
-        self.ranked
-            .extend(top.into_iter().map(|(rank, command)| RankedCommand {
-                entity,
-                rank,
-                command,
-            }));
+        self.ranked.extend(
+            top.into_iter()
+                .map(|scored| RankedCommand { entity, scored }),
+        );
         if let Some((rank, command)) = unit_best.into_inner()
             && self
                 .best
@@ -124,6 +170,34 @@ impl BestUnitAction {
 
     pub(crate) fn into_ranked(self) -> Vec<RankedCommand> {
         self.ranked
+    }
+
+    /// 選んだ手と、同じ部隊の次点、別の部隊の最良の手。上位の手を残していなければ None。
+    pub(crate) fn comparison(&self) -> Option<Comparison> {
+        let (_, chosen, _) = self.best.as_ref()?;
+        let mut own = self.ranked.iter().filter(|other| other.entity == *chosen);
+        let first = own.next()?;
+        // 同じ順位なら、先に評価した部隊の手を選ぶ
+        let other_unit = self
+            .ranked
+            .iter()
+            .filter(|other| other.entity != *chosen)
+            .rev()
+            .max_by_key(|other| other.scored.rank);
+        let choice = |ranked: &RankedCommand| ranked.scored.choice(ranked.entity);
+        Some(Comparison {
+            first: choice(first),
+            others: [
+                (Relation::SameUnit, own.next()),
+                (Relation::OtherUnit, other_unit),
+            ]
+            .into_iter()
+            .filter_map(|(relation, other)| Some((relation, choice(other?))))
+            .collect(),
+            tie: "先に調べた手を選びます",
+            rule: None,
+            need: None,
+        })
     }
 
     /// 観測用の読取口。候補の再評価やcommand生成は行わない。

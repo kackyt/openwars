@@ -254,7 +254,10 @@ fn one_airport_accepts_only_one_landing() {
 
 #[test]
 fn replaced_landing_is_recorded_with_its_own_layer() {
-    use crate::ai::decision_record::{DecisionLayer, capture, note_layer, note_tactics};
+    use crate::ai::comparison::{Comparison, Subject};
+    use crate::ai::decision_record::{
+        DecisionLayer, capture, note_comparison, note_layer, note_tactics,
+    };
     use crate::ai::runtime::turn::{issue_transport_command, issue_unit_command_from};
     use crate::ai::tactics::scoring::ActionPriority;
     use crate::ai::v4::ground_refuel::execution::CommandSource;
@@ -264,6 +267,9 @@ fn replaced_landing_is_recorded_with_its_own_layer() {
         let (mut w, id) = wait_world(5, fuel);
         capture(|| {
             note_tactics(id, ActionPriority::RouteAdvance, 10);
+            note_comparison(id, || {
+                Comparison::ruled(Subject::Unit(id, wait_at(5)), "規則")
+            });
             note_layer(id, DecisionLayer::CapturePlan);
             if transport {
                 issue_transport_command(&mut w, id, wait_at(5));
@@ -278,9 +284,11 @@ fn replaced_landing_is_recorded_with_its_own_layer() {
         let record = issue(6, transport);
         assert_eq!(record.layer, Some(DecisionLayer::LandingInstead));
         assert!(record.tactics.is_none());
+        assert!(record.comparison.is_none());
         // 差し替えがなければ、先の記録のまま
         let record = issue(20, transport);
         assert_eq!(record.layer, Some(DecisionLayer::CapturePlan));
         assert!(record.tactics.is_some());
+        assert!(record.comparison.is_some());
     }
 }

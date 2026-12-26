@@ -1,0 +1,118 @@
+//! 詳しい理由（比べた手と決め手）の検証。
+
+#[path = "support/advisor_game.rs"]
+mod advisor_game;
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use advisor_game::{follow_proposal, play, session};
+use engine::advisor::{ComparedOption, DecidedBy, DetailReason, Proposal};
+use engine::ai::ai_version::AiVersion;
+use engine::session::GameSession;
+
+fn propose(game: &mut GameSession) -> Proposal {
+    let (real, advisor) = game.advisor_mut();
+    advisor.propose(real).unwrap().clone()
+}
+
+/// 手を決めた層ごとの件数。
+#[derive(Default, Clone, Copy)]
+struct Count {
+    total: usize,
+    with_detail: usize,
+    rules: usize,
+}
+
+/// 詳しい理由の付き方の集計。
+#[derive(Default)]
+struct Coverage {
+    layers: BTreeMap<String, Count>,
+    relations: BTreeSet<&'static str>,
+}
+
+impl Coverage {
+    fn count(&self, layer: &str) -> Count {
+        self.layers.get(layer).copied().unwrap_or_default()
+    }
+
+    /// その層で決めた手が 1 つ以上あり、すべてに詳しい理由が付いたことを確かめる。
+    fn assert_complete(&self, layer: &str) {
+        let count = self.count(layer);
+        assert!(count.total > 0, "{layer} の手がない");
+        assert_eq!(count.with_detail, count.total, "{layer}");
+    }
+
+    fn add(&mut self, proposal: &Proposal) {
+        let reason = &proposal.reason;
+        let layer = serde_json::to_value(reason.layer).unwrap();
+        let count = self
+            .layers
+            .entry(layer.as_str().unwrap().to_owned())
+            .or_default();
+        count.total += 1;
+        assert_eq!(reason.detail_recorded, reason.detail.is_some());
+        assert_eq!(
+            reason.detail_summary == "詳しい理由の記録なし",
+            !reason.detail_recorded
+        );
+        let Some(detail) = &reason.detail else {
+            return;
+        };
+        count.with_detail += 1;
+        count.rules += usize::from(matches!(detail.decided_by, DecidedBy::Rule { .. }));
+        self.relations
+            .extend(detail.options.iter().map(|option| option.relation));
+        assert_consistent(proposal, detail);
+    }
+}
+
+/// 比較の記録が、V4 が実際に選んだ手と食い違わないことを確かめる。
+fn assert_consistent(proposal: &Proposal, detail: &DetailReason) {
+    let (first, others) = detail.options.split_first().unwrap();
+    assert_eq!(first.relation, "first");
+    // 規則で決まった手でなければ、比較で 1 位の手を選んでいる
+    if !matches!(detail.decided_by, DecidedBy::Rule { .. }) {
+        assert_eq!(first.mv.as_ref(), Some(&proposal.mv), "{detail:#?}");
+    }
+    for other in others {
+        assert!(!loses_to(first, other), "{detail:#?}");
+        assert_ne!(other.mv, first.mv, "{detail:#?}");
+    }
+    for option in &detail.options {
+        assert!(!option.label.is_empty());
+        // 内訳があれば、比べた値のどれかと合計が一致する
+        let total: i64 = option.parts.iter().map(|part| i64::from(part.value)).sum();
+        assert!(
+            option.parts.is_empty() || option.keys.iter().any(|key| key.value == total as f64),
+            "内訳の合計 {total}: {option:#?}"
+        );
+    }
+}
+
+/// V4 が比べた順に見て、`a` が `b` に負けるか。
+fn loses_to(a: &ComparedOption, b: &ComparedOption) -> bool {
+    a.keys
+        .iter()
+        .zip(&b.keys)
+        .find(|(a, b)| a.value != b.value)
+        .is_some_and(|(a, b)| (a.value < b.value) == (a.better == "higher"))
+}
+
+/// 指定ターンまで P1 の提案どおりに打ち、毎手の詳しい理由を確かめる。
+fn check(map: &str, turns: u32) -> Coverage {
+    let mut coverage = Coverage::default();
+    let mut game = session(map, 1, AiVersion::V4, AiVersion::V4);
+    play(&mut game, turns, |game| {
+        coverage.add(&propose(game));
+        follow_proposal(game)
+    });
+    coverage
+}
+
+#[test]
+fn standard_tactics_compare_the_same_unit_and_another_unit() {
+    let coverage = check("map_6", 3);
+    coverage.assert_complete("tactics");
+    assert!(coverage.relations.contains("same_unit"));
+    assert!(coverage.relations.contains("other_unit"));
+}

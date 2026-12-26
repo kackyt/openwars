@@ -17,6 +17,7 @@ use super::scoring::{
 };
 use super::unit::UnitState;
 use crate::ai::command::AiCommand;
+use crate::ai::comparison::Part;
 use crate::ai::tactics::blockade::{BlockadeTile, EnemyProductionBlockade};
 use crate::ai::tactics::campaign::CampaignActionContext;
 use crate::ai::tactics::campaign::campaign_action_context;
@@ -42,6 +43,8 @@ mod assault_support;
 mod assault_tests;
 #[cfg(test)]
 mod capture_blockade_tests;
+#[cfg(test)]
+mod detail_tests;
 #[cfg(test)]
 mod detour_tests;
 mod indirect_diag;
@@ -91,6 +94,9 @@ pub(crate) fn decide_action_ranked(
                     .map(|target| [target.x, target.y]),
             )
         });
+        if let Some(comparison) = best.comparison() {
+            crate::ai::decision_record::note_comparison(entity, || comparison);
+        }
     }
     if std::env::var_os("OPENWARS_PRIORITY_DIAG").is_some()
         && let Some((rank, entity, command)) = best.evaluated_choice()
@@ -480,8 +486,9 @@ fn best_action_for_unit(
             !is_stationary,
             probe.as_deref_mut(),
         );
-        let detailed = probe.as_ref().is_some_and(|p| p.detailed);
-        let (mut base_score, score_parts) =
+        let detailed = probe.as_ref().is_some_and(|p| p.detailed)
+            || crate::ai::decision_record::keeps_runners_up();
+        let (mut base_score, mut score_parts) =
             tile_score(world, board, unit, position, distances, detailed);
         let mut tile_blockade = blockade
             .map(|blockade| {
@@ -502,7 +509,11 @@ fn best_action_for_unit(
         }
         // 占位を続けられる敵生産口は、止められる補充の価値だけ位置の価値を上げる。
         if tile_blockade.holds_site {
-            base_score += tile_blockade.site_value as i32;
+            let site_value = tile_blockade.site_value as i32;
+            base_score += site_value;
+            if let Some(parts) = &mut score_parts {
+                parts.blockade_site = site_value;
+            }
         }
         let tile = TileCandidate {
             position,
@@ -649,6 +660,7 @@ fn tile_score(
     let terrain = defense_bonus as i32 * 10;
     let mut score = terrain;
     const INDIRECT_CORRIDOR_TILE_PENALTY: i32 = 40;
+    let mut corridor = 0;
     // 間接ユニットが狭路の道路・橋上に留まって後続の直接部隊を塞がないよう、
     // 同条件なら脇の地形へ退避させる軽微なペナルティを課す。
     if state.stats.min_range > 1
@@ -657,7 +669,8 @@ fn tile_score(
             Some(crate::resources::Terrain::Road | crate::resources::Terrain::Bridge)
         )
     {
-        score -= INDIRECT_CORRIDOR_TILE_PENALTY;
+        corridor = -INDIRECT_CORRIDOR_TILE_PENALTY;
+        score += corridor;
     }
     let positioning = if board.uses_v3_tactics {
         // 攻勢中の直接攻撃unitは、敵の脅威圏への露出を理由に前進を止めない。
@@ -732,8 +745,19 @@ fn tile_score(
         transport_return,
         stranded,
         capture_or_hunt,
+        corridor,
+        blockade_site: 0,
     });
     (score, parts)
+}
+
+impl TileCandidate {
+    /// この移動先で行動したときの `score` の内訳。
+    fn parts(&self, score: i32) -> Vec<Part> {
+        self.score_parts
+            .map(|parts| parts.with_action(score - self.base_score))
+            .unwrap_or_default()
+    }
 }
 
 /// offerへ渡す値だけを観測し、遅延command生成クロージャは再実行しない。
@@ -814,11 +838,14 @@ fn consider_capture(
         (priority, tile.base_score + CAPTURE_SCORE),
         CAPTURE_SCORE,
     );
-    best.offer((priority, tile.base_score + CAPTURE_SCORE), || {
-        AiCommand::Capture {
+    let score = tile.base_score + CAPTURE_SCORE;
+    best.offer_with(
+        (priority, score),
+        || AiCommand::Capture {
             target_pos: tile.position,
-        }
-    });
+        },
+        || tile.parts(score),
+    );
 }
 
 /// 攻撃。交換予測で期待damageが0の標的、作戦上の必要がない不利交換は候補にしない。
@@ -929,12 +956,15 @@ fn consider_attacks(
             (priority, tile.base_score + attack_score),
             attack_score,
         );
-        best.offer((priority, tile.base_score + attack_score), || {
-            AiCommand::Attack {
+        let score = tile.base_score + attack_score;
+        best.offer_with(
+            (priority, score),
+            || AiCommand::Attack {
                 target_pos: tile.position,
                 target_entity: target,
-            }
-        });
+            },
+            || tile.parts(score),
+        );
     }
 }
 
@@ -1108,9 +1138,13 @@ fn consider_wait(
         ActionPriority::Normal
     };
     observe_offer(probe, unit, tile, "Wait", None, (priority, score), recovery);
-    best.offer((priority, score), || AiCommand::Wait {
-        target_pos: tile.position,
-    });
+    best.offer_with(
+        (priority, score),
+        || AiCommand::Wait {
+            target_pos: tile.position,
+        },
+        || tile.parts(score),
+    );
 }
 
 /// 合流。campaign所属unitは同じ作戦の味方とだけ合流する。
@@ -1143,12 +1177,14 @@ fn consider_merges(
             (ActionPriority::Normal, tile.base_score + merge_score),
             merge_score,
         );
-        best.offer(
-            (ActionPriority::Normal, tile.base_score + merge_score),
+        let score = tile.base_score + merge_score;
+        best.offer_with(
+            (ActionPriority::Normal, score),
             || AiCommand::Merge {
                 target_pos: tile.position,
                 target_entity: target,
             },
+            || tile.parts(score),
         );
     }
 }
