@@ -4694,6 +4694,7 @@ mod tests {
             candidates_considered: 1,
             candidates_pruned: 0,
             search_truncated: false,
+            why: Vec::new(),
         };
         registry.select_for_operation(
             player,
@@ -4812,6 +4813,7 @@ mod tests {
             candidates_considered: 1,
             candidates_pruned: 0,
             search_truncated: false,
+            why: Vec::new(),
         };
         registry.select_for_operation(
             player,
@@ -4907,6 +4909,7 @@ mod tests {
                 candidates_considered: 1,
                 candidates_pruned: 0,
                 search_truncated: false,
+                why: Vec::new(),
             };
             let selected = registry.select_for_operation(
                 player,

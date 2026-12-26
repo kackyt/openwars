@@ -2286,6 +2286,7 @@ mod tests {
             required_capture_survivor_count: 0,
             candidates_considered: 1,
             search_truncated: false,
+            why: Vec::new(),
         }
     }
 

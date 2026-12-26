@@ -4,8 +4,11 @@ use super::super::{Arc, GridPosition, PlannedPurchase, ProductionPlanOption, Uni
 use super::*;
 
 // 段分割前の実装（HEAD 5cf5fb7）の計画結果全体を、Debug表現の64bit FNV-1aで固定する。
+// 判断の記録（`why`）は計画の結果ではなく、記録中でなければ空なので、表現から除く。
 fn fingerprint(plan: &ForcePackagePlan) -> u64 {
+    assert!(plan.why.is_empty());
     format!("{plan:?}")
+        .replace(", why: []", "")
         .bytes()
         .fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
             (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3)

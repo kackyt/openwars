@@ -1,8 +1,8 @@
 //! 最不足枠の選択、継続計画の評価、1枠の発注。
 
 use super::*;
-use crate::ai::comparison::Need;
-use crate::ai::decision_record::note_need;
+use crate::ai::comparison::{Comparison, Need};
+use crate::ai::decision_record::{note_need, note_purchase};
 pub(super) fn allocate_operation_slots(
     input: &ProductionInputs<'_>,
     state: &mut ProductionState,
@@ -780,6 +780,7 @@ fn record_slot_order(
         ledger,
         plan_trace,
         commands,
+        rolling_plans,
         ..
     } = state;
     let SlotOrder {
@@ -818,6 +819,23 @@ fn record_slot_order(
             effective_slot_kind,
             &candidate,
         );
+    }
+    // 部隊編成の計画が決めた購入の比較。ほかの枠の比較は、候補を選んだときに記録している
+    if let Some(purchase) = order.planned_purchase {
+        note_purchase(|| {
+            let planned = rolling_plans
+                .get(&op_index)
+                .and_then(|plan| plan.plan.why.iter().find(|(other, _)| *other == purchase))
+                .map(|(_, comparison)| comparison.clone());
+            // 前の計画を続けたときは、編成案を探していない
+            planned.or_else(|| {
+                Comparison::ruled_purchase(
+                    purchase.facility,
+                    purchase.unit_type,
+                    rolling_plan::CONTINUED_PLAN,
+                )
+            })
+        });
     }
     // 発注する命令とtraceは実単価で記録する（輸送車の分の上乗せは含めない）。
     let issued_cost =

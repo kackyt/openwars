@@ -224,3 +224,9 @@ fn purchases_after_a_manual_one_explain_the_rebuilt_plan() {
     }
     coverage.assert_complete("production");
 }
+
+/// 標準マップの主力の購入は、その購入を含まない編成案の最良と比べる。
+#[test]
+fn standard_purchases_compare_force_packages() {
+    assert!(STANDARD.relations.contains("without_it"));
+}
