@@ -554,6 +554,27 @@ fn allocate_unified_captures_within(
     let mut capture_scan = input.scan.clone();
     capture_scan.funds = remaining_budget;
     capture_scan.free_facilities = remaining_facilities;
+    // 当手番で先行確保済みの購入（占領役・空輸機等）を仮想部隊として反映し、
+    // 後段の統合生産評価で同一需要を二重計上しないようにする。
+    for planned in &state.commands {
+        if let Some((_, stats)) = input
+            .scan
+            .available_types
+            .iter()
+            .find(|(ut, _)| *ut == planned.command.unit_type)
+        {
+            capture_scan.my_units.push(UnitSnapshot {
+                entity: None,
+                pos: GridPosition {
+                    x: planned.command.target_x,
+                    y: planned.command.target_y,
+                },
+                hp: 100,
+                stats: stats.clone(),
+                free_cargo: stats.max_cargo,
+            });
+        }
+    }
     let (unified, _) = unified_production::plan_unified_production(
         &capture_scan,
         extras,
@@ -994,5 +1015,79 @@ mod tests {
         state.operations[0].facts.enemy_contact_eta = OPENING_EXPANSION_MIN_CONTACT_ETA;
         state.operations[0].kind = OperationKind::Defense;
         assert!(!should_prioritize_opening_expansion(&input, &state));
+    }
+
+    /// 先行確保した占領役が後段の統合生産評価へ仮想部隊として反映され、
+    /// 同一の未所有拠点に対して占領役が二重購入されないこと。
+    #[test]
+    fn unified_capture_pass_reflects_previously_reserved_capturers() {
+        let _code_path =
+            crate::ai::code_path::enter(crate::ai::code_path::CodePath::MainCompatible);
+        let master = MasterDataRegistry::load().unwrap();
+        let (mut world, _) = crate::setup::initialize_world_from_master_data_with_topology(
+            &master,
+            "map_27",
+            GridTopology::Hex,
+        )
+        .unwrap();
+        let queries = board_scan::BoardScanQueries::prepare(&mut world);
+        let mut scan = BoardScan::collect(
+            &world,
+            PlayerId(2),
+            None,
+            &queries,
+            ProductionPolicy::Standard,
+        )
+        .unwrap();
+        let extras = unified_production::collect_board_extras(&mut world, PlayerId(2));
+
+        // 自軍施設から最も近い未所有拠点 1 つだけを残し、既存自軍部隊は 0 体とする
+        let first_fac = scan.free_facilities[0].0;
+        let closest_open = *scan
+            .open_properties
+            .iter()
+            .min_by_key(|p| scan.map.distance(first_fac.x, first_fac.y, p.x, p.y))
+            .expect("map_27 には未所有拠点が存在する");
+        scan.open_properties = vec![closest_open];
+        scan.neutral_properties = vec![closest_open];
+        scan.neutral_property_count = 1;
+        scan.my_units.clear();
+        scan.funds = 20_000;
+        let free_fac_count = scan.free_facilities.len();
+        assert!(free_fac_count >= 2);
+
+        let route = AdvancingCapitalRouteEntities::default();
+        let input = ProductionInputs {
+            policy: ProductionPolicy::Standard,
+            scan: &scan,
+            player_id: PlayerId(2),
+            allow_structural_slots: true,
+            committed_combat_assignments: &HashMap::default(),
+            advancing_route_entities: &route,
+            turn: 2,
+            unified_capture_extras: Some(&extras),
+        };
+        let plan_registry = V4RollingPlanRegistry::default();
+        let mut contract_registry = plan_contract::PlanContractRegistry::default();
+        let mut state = prepare_operations(&input, &plan_registry, &mut contract_registry);
+
+        // 1 回目の先行確保では 1 施設だけ使い、単一拠点用の占領役を 1 体購入する
+        allocate_unified_captures_within(&input, &mut state, scan.funds, free_fac_count - 1, false);
+        let first_pass_caps = state
+            .commands
+            .iter()
+            .filter(|cmd| cmd.role == SlotKind::Capture)
+            .count();
+        assert_eq!(first_pass_caps, 1);
+
+        // 2 回目（残施設を解放）でも、1 回目の占領役が仮想部隊として反映されるため二重購入しない
+        let rem_budget = state.allocation.remaining_funds();
+        allocate_unified_captures_within(&input, &mut state, rem_budget, 0, false);
+        let second_pass_caps = state
+            .commands
+            .iter()
+            .filter(|cmd| cmd.role == SlotKind::Capture)
+            .count();
+        assert_eq!(second_pass_caps, 1);
     }
 }
