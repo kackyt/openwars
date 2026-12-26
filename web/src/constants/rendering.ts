@@ -113,6 +113,15 @@ export const CAMERA_PADDING_LEFT = 60;
 /** TurnIndicator の横幅に対応するスクロール余白 (px) */
 export const CAMERA_PADDING_RIGHT = 120;
 
+/** 拡大の上限 */
+export const CAMERA_MAX_SCALE = 2;
+/** マップ全体を表示するときに、画面の端に空ける幅 (px) */
+export const CAMERA_FIT_MARGIN = 16;
+/** 「＋」「−」ボタン 1 回で変わる倍率 */
+export const ZOOM_BUTTON_FACTOR = 1.25;
+/** ホイール 1px あたりの拡大の速さ */
+export const WHEEL_ZOOM_SPEED = 0.0015;
+
 /** アクションメニュー/生産メニューの概算横幅 (px) */
 export const POPUP_MENU_APPROX_WIDTH = 220;
 /** アクションメニュー/生産メニューの概算縦幅 (px) */

@@ -2,16 +2,9 @@ import { Container, Sprite, Stage } from "@pixi/react";
 import * as PIXI from "pixi.js";
 import { useEffect, useState } from "react";
 import { PRODUCIBLE_TERRAINS } from "../../../constants/mappings";
-import {
-  DRAG_THRESHOLD,
-  POPUP_MENU_APPROX_HEIGHT,
-  POPUP_MENU_APPROX_WIDTH,
-  POPUP_MENU_MIN_MARGIN,
-  STAGE_BACKGROUND_COLOR,
-  TILE_SIZE,
-} from "../../../constants/rendering";
+import { DRAG_THRESHOLD, STAGE_BACKGROUND_COLOR, TILE_SIZE } from "../../../constants/rendering";
 import { useGameStore } from "../../../store/gameStore";
-import { clampCameraPosition, globalToGrid, gridToGlobal } from "../../../utils/camera";
+import { clampCamera, globalToGrid, mapPixelSize, menuPosition } from "../../../utils/camera";
 import { CursorLayer } from "../CursorLayer";
 import { MapLayer } from "../MapLayer";
 import { ReachableLayer } from "../ReachableLayer";
@@ -58,7 +51,7 @@ export const GameCanvas = () => {
   const [isDragging, setIsDragging] = useState(false);
   const [dragStart, setDragStart] = useState({ x: 0, y: 0 });
   const [pointerStart, setPointerStart] = useState({ x: 0, y: 0 });
-  const [cameraPos, setCameraPos] = useState({ x: 0, y: 0 });
+  const [cameraPos, setCameraPos] = useState({ x: 0, y: 0, scale: 1 });
 
   /**
    * 画面上の絶対座標 (px) からグリッド上のセル情報・座標・ユニットを取得する
@@ -66,14 +59,7 @@ export const GameCanvas = () => {
    * @param globalY 画面絶対Y座標
    */
   const getCellData = (globalX: number, globalY: number) => {
-    const { gridX, gridY } = globalToGrid(
-      globalX,
-      globalY,
-      cameraPos.x,
-      cameraPos.y,
-      topology,
-      TILE_SIZE,
-    );
+    const { gridX, gridY } = globalToGrid({ x: globalX, y: globalY }, cameraPos, topology);
 
     // グリッド範囲外チェック
     if (gridY < 0 || gridY >= mapData.length || gridX < 0 || gridX >= (mapData[0]?.length || 0)) {
@@ -91,17 +77,8 @@ export const GameCanvas = () => {
    * @param newY クランプ前のY座標
    */
   const clampCameraPos = (newX: number, newY: number) => {
-    const isHex = topology === "hex";
-    const mapWidth = (mapData[0]?.length || 0) * TILE_SIZE + (isHex ? TILE_SIZE / 2 : 0);
-    const mapHeight = mapData.length * TILE_SIZE;
-    return clampCameraPosition(
-      newX,
-      newY,
-      mapWidth,
-      mapHeight,
-      windowSize.width,
-      windowSize.height,
-    );
+    const mapSize = mapPixelSize(mapData[0]?.length || 0, mapData.length, topology);
+    return clampCamera({ x: newX, y: newY, scale: 1 }, mapSize, windowSize);
   };
 
   /**
@@ -109,26 +86,8 @@ export const GameCanvas = () => {
    * @param gridX グリッドX
    * @param gridY グリッドY
    */
-  const getScreenPos = (gridX: number, gridY: number) => {
-    const { globalX, globalY } = gridToGlobal(
-      gridX,
-      gridY,
-      cameraPos.x,
-      cameraPos.y,
-      topology,
-      TILE_SIZE,
-    );
-    // メニュー表示位置が画面外（右端・下端）にはみ出さないようクランプ
-    const screenX = Math.min(
-      Math.max(POPUP_MENU_MIN_MARGIN, globalX + TILE_SIZE / 2),
-      Math.max(POPUP_MENU_MIN_MARGIN, windowSize.width - POPUP_MENU_APPROX_WIDTH),
-    );
-    const screenY = Math.min(
-      Math.max(POPUP_MENU_MIN_MARGIN, globalY),
-      Math.max(POPUP_MENU_MIN_MARGIN, windowSize.height - POPUP_MENU_APPROX_HEIGHT),
-    );
-    return { screenX, screenY };
-  };
+  const getScreenPos = (gridX: number, gridY: number) =>
+    menuPosition(gridX, gridY, cameraPos, topology, windowSize);
 
   /** ポインターが押された（ドラッグ開始）時のイベントハンドラー */
   const handlePointerDown = (e: PIXI.FederatedPointerEvent) => {
