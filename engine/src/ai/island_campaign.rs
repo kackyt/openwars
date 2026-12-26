@@ -964,6 +964,7 @@ fn reserve_candidate(
         }
         for entity in &operation.combat_entities {
             if let Some(unit) = catalog.get(entity)
+                // 既存戦闘部隊の解放対象である場合は、輸送中を除き予約から除外する
                 && (!releases_existing_combat_units(candidate) || unit.is_transporting)
                 && (unit.assigned_island.is_none() || unit.assigned_island == Some(island_id))
                 && (candidate.assessment.decision != IslandCampaignDecision::Defend
@@ -1496,6 +1497,8 @@ pub(super) fn release_unneeded_existing_combat_units(
     candidates: &[IslandCampaignCandidate],
     pool: &mut CampaignResourcePool,
 ) {
+    // 解放対象の (島ID, 戦闘部隊Entity) の組を事前に収集し、pool.units の線形探索を避ける
+    let mut release_targets = HashSet::default();
     for candidate in candidates {
         if !releases_existing_combat_units(candidate) {
             continue;
@@ -1505,12 +1508,21 @@ pub(super) fn release_unneeded_existing_combat_units(
         };
         let island_id = candidate.assessment.island_id;
         for entity in &operation.combat_entities {
-            if let Some(unit) = pool.units.iter_mut().find(|unit| unit.entity == *entity)
-                && unit.assigned_island == Some(island_id)
-                && !unit.is_transporting
-            {
-                unit.assigned_island = None;
-            }
+            release_targets.insert((island_id, *entity));
+        }
+    }
+
+    if release_targets.is_empty() {
+        return;
+    }
+
+    // pool.units を1回走査して、該当する部隊（輸送中を除く）の島拘束を解除する
+    for unit in &mut pool.units {
+        if let Some(assigned_island) = unit.assigned_island
+            && !unit.is_transporting
+            && release_targets.contains(&(assigned_island, unit.entity))
+        {
+            unit.assigned_island = None;
         }
     }
 }
