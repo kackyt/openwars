@@ -1,0 +1,157 @@
+import { beforeEach, describe, expect, it } from "vitest";
+import { useGameStore } from "../../../store/gameStore";
+import { islandMap, smallMap } from "../testing/fixtures";
+import { type FakeEngine, resetAdvisor, showScene } from "../testing/game";
+import { runTool, TOOLS } from "./tools";
+
+describe("LLM に渡す tool", () => {
+  let engine: FakeEngine;
+  const calls = () =>
+    Object.values(engine).reduce((sum, query) => sum + query.mock.calls.length, 0);
+  const run = async (name: string, args = "{}") => {
+    const outcome = await runTool(name, args);
+    return { ...outcome, value: JSON.parse(outcome.content) };
+  };
+
+  beforeEach(() => {
+    resetAdvisor();
+    engine = showScene(smallMap);
+  });
+
+  it("調べる 4 つと、選択肢の表示だけで、手を実行するものがない", () => {
+    expect(TOOLS.map(({ function: { name } }) => name)).toEqual([
+      "get_board_analysis",
+      "get_candidates",
+      "compare_moves",
+      "get_strategy",
+      "offer_choices",
+    ]);
+    // Worker にある、盤面を変える関数の名前を使っていない
+    expect(JSON.stringify(TOOLS)).not.toMatch(/submit|execute/i);
+  });
+
+  it("盤面分析は、マスごとの危険を除き、全部隊と全拠点の一覧を添える", async () => {
+    const { value } = await run("get_board_analysis");
+    expect(value).not.toHaveProperty("threat_cells");
+    expect(value.unit_threats).toEqual(smallMap.analysis.unit_threats);
+    expect(value.units).toHaveLength(smallMap.units.length);
+    expect(value.properties).toHaveLength(smallMap.properties.length);
+    const [unit] = smallMap.units;
+    expect(value.units[0]).toMatchObject({ id: unit.id, x: unit.x, y: unit.y, hp: unit.hp });
+    expect(["own", "enemy"]).toContain(value.units[0].side);
+  });
+
+  it("候補の番号と手の対応を覚える", async () => {
+    const { value, moves } = await run("get_candidates");
+    expect(value).toHaveLength(smallMap.candidates.length);
+    for (const { move_id, move, label } of smallMap.candidates) {
+      expect(moves[move_id]).toEqual({ move, label });
+    }
+  });
+
+  it("作戦の完了予定の手番は、どの答えにも入れない", async () => {
+    engine.advisorCandidates.mockResolvedValue({
+      candidates: [
+        {
+          ...smallMap.candidates[0],
+          reason: {
+            ...smallMap.candidates[0].reason,
+            operation: {
+              purpose: "首都の攻略",
+              anchor: { x: 1, y: 1 },
+              planned_completion_turn: 77,
+              continued: true,
+            },
+          },
+        },
+      ],
+    });
+    const { content } = await run("get_candidates");
+    expect(content).toContain("首都の攻略");
+    expect(content).not.toContain("planned_completion_turn");
+    expect(content).not.toContain("77");
+  });
+
+  it("戦略を返す", async () => {
+    expect((await run("get_strategy")).value).toEqual(smallMap.strategy);
+  });
+
+  it("手の比較は、番号でも、手の中身でも受け取る", async () => {
+    const [first, second] = smallMap.candidates;
+    await run("get_candidates");
+    const direct = { kind: "wait", unit: 4294967333, to: { x: 1, y: 2 }, target: null };
+    const { comparison } = await run(
+      "compare_moves",
+      JSON.stringify({ moves: [{ move_id: first.move_id }, direct] }),
+    );
+    // ID を数値で書くモデルがあるので、文字列に直してエンジンへ渡す
+    expect(engine.advisorCompare).toHaveBeenCalledWith([
+      { move_id: first.move_id },
+      { kind: "wait", unit: "4294967333", to: { x: 1, y: 2 } },
+    ]);
+    expect(comparison).toEqual(smallMap.comparison);
+    expect(second.move_id).not.toBe(first.move_id);
+  });
+
+  it("比べた自分の手も、返ってきた番号で参照できる", async () => {
+    const move = { kind: "wait", unit: "4294967333", to: { x: 1, y: 2 } };
+    const answer = { ...smallMap.comparison[0], move_id: "9:9", label: "自分の案" };
+    engine.advisorCompare.mockResolvedValue({ moves: [answer] });
+    const { moves } = await run("compare_moves", JSON.stringify({ moves: [move] }));
+    expect(moves["9:9"]).toEqual({ move, label: "自分の案" });
+  });
+
+  it.each([
+    ["壊れた JSON", "{moves: "],
+    ["手の一覧がない", "{}"],
+    ["手が空", '{"moves": []}'],
+    ["手が物でない", '{"moves": ["攻撃"]}'],
+    ["null", "null"],
+  ])("引数が%sなら、エンジンを呼ばずにエラーを返す", async (_, args) => {
+    const { value } = await run("compare_moves", args);
+    expect(value.error.code).toBe("invalid_request");
+    expect(calls()).toBe(0);
+  });
+
+  it("引数が空文字でも、引数のない tool は動く", async () => {
+    expect((await run("get_strategy", "")).value).toEqual(smallMap.strategy);
+  });
+
+  it("知らない tool は、エラーを返す", async () => {
+    expect((await run("execute_move")).value.error.code).toBe("invalid_request");
+    expect(calls()).toBe(0);
+  });
+
+  it("エンジンが断った理由を、そのまま返す", async () => {
+    engine.advisorStrategy.mockResolvedValue({
+      error: { code: "game_over", message: "対局が終わっています" },
+    });
+    expect((await run("get_strategy")).value.error).toEqual({
+      code: "game_over",
+      message: "対局が終わっています",
+    });
+  });
+
+  it.each([
+    ["敵の手番中", { turnInfo: { turn: 5, phase: "P2", funds: 0 } }],
+    ["敵が考えている間", { interactionState: "ai_thinking" as const }],
+    ["決着後", { gameOver: { winner: 1 } }],
+  ])("%sは、エンジンを呼ばずに断る", async (_, state) => {
+    useGameStore.setState(state);
+    for (const { function: tool } of TOOLS.slice(0, 4)) {
+      const args = JSON.stringify({ moves: [{ move_id: "1:0" }] });
+      expect((await run(tool.name, args)).value.error.code).toBe("enemy_turn");
+    }
+    expect(calls()).toBe(0);
+  });
+
+  it("部隊を操作している途中でも答えられる", async () => {
+    useGameStore.setState({ interactionState: "unit_selected" });
+    expect((await run("get_strategy")).value).toEqual(smallMap.strategy);
+  });
+
+  it("島マップの答えも、そのまま JSON にできる", async () => {
+    showScene(islandMap);
+    expect((await run("get_board_analysis")).value.units).toHaveLength(islandMap.units.length);
+  });
+});
