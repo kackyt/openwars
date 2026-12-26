@@ -115,6 +115,14 @@ fn executable_plan(_kind: OperationKind, plan: &ForcePackagePlan) -> bool {
             .any(|target| target.remaining_hp < target.initial_hp)
 }
 
+/// 代替候補が計画選択側で実行可能かつ改定（Revised）として採用できるかを判定する。
+pub(in crate::ai::v4) fn is_adoptable_replacement(
+    kind: OperationKind,
+    plan: &ForcePackagePlan,
+) -> bool {
+    executable_plan(kind, plan) && PlanMetrics::from_plan(plan, kind).feasible()
+}
+
 /// 現行計画と新規候補を比較するための、盤面から導出済みの事実。
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct ReplanAssessment {
