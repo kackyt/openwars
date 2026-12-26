@@ -12,6 +12,8 @@ use super::{
     nearest_open_property_or,
 };
 use super::{UnifiedBoardExtras, deployment};
+use crate::ai::comparison::{Choice, Comparison, Key, Need, Rivals, Subject};
+use crate::ai::decision_record::recording;
 use crate::ai::production::commit::PurchasePurpose;
 use crate::ai::v4::PlannedDeployment;
 use crate::ai::v4::operation::SlotKind;
@@ -169,38 +171,99 @@ fn has_free_facility_for(
     })
 }
 
+/// 買う兵種と、それを選んだときに比べた兵種。
+struct Pick<'a> {
+    stats: &'a UnitStats,
+    /// 比べた兵種ごとの値（記録中だけ）
+    types: Vec<(UnitType, Vec<Key>)>,
+    need: Option<Need>,
+}
+
+impl<'a> Pick<'a> {
+    /// `candidates` から `stats` を選んだ。`keys` は、選ぶときに比べた値を比べた順に返す。
+    fn new(
+        candidates: &[(UnitType, &UnitStats)],
+        stats: &'a UnitStats,
+        need: Option<Need>,
+        keys: impl Fn(UnitType, &UnitStats) -> Vec<Key>,
+    ) -> Self {
+        let types = if recording() {
+            candidates
+                .iter()
+                .map(|&(ut, s)| (ut, keys(ut, s)))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        Self { stats, types, need }
+    }
+
+    /// 施設 `site` で買うと決めたときの比較の記録。施設は、前線に近いものを選ぶ。
+    fn comparison(
+        &self,
+        sites_of: impl Fn(UnitType) -> Vec<GridPosition>,
+        distance: impl Fn(GridPosition) -> u32,
+        site: GridPosition,
+    ) -> Option<Comparison> {
+        let mut rivals = Rivals::begin();
+        for (unit_type, keys) in &self.types {
+            for at in sites_of(*unit_type) {
+                rivals.offer(|| {
+                    let mut keys = keys.clone();
+                    keys.push(Key::lower("施設から前線までの距離", distance(at)));
+                    Choice::new(Subject::Purchase(at, *unit_type), keys)
+                });
+            }
+        }
+        rivals.purchase(
+            site,
+            self.stats.unit_type,
+            "兵種の名前と、施設の位置の順に選びます",
+            self.need,
+        )
+    }
+}
+
+/// 埋める役割の不足。目標に足りていれば None。
+fn shortage(role: &'static str, target: usize, own: usize) -> Option<Need> {
+    let missing = target.saturating_sub(own) as u32;
+    (missing > 0).then_some(Need { role, missing })
+}
+
 /// 指定した兵種を、空き施設の中で `anchor` に最も近い施設から 1 体購入する。
 /// 固定砲台などの不動ユニットや資金不足時は購入せず `false` を返す。
 fn buy_one_facility(
     alloc: &mut AllocationContext<'_>,
     free_facilities: &[(GridPosition, Terrain)],
     profiles: &WeaponProfileTable,
-    stats: &UnitStats,
+    pick: &Pick<'_>,
     anchor: GridPosition,
     ground_only: bool,
 ) -> bool {
     let scan = alloc.scan;
+    let stats = pick.stats;
     if is_immobile_unit(stats) || stats.cost == 0 || stats.cost > alloc.rem_funds {
         return false;
     }
-    let Some(fac) = free_facilities
-        .iter()
-        .filter(|(pos, terrain)| {
-            !alloc.used_facs.contains(pos)
-                && (!ground_only || is_ground_fac(*terrain, &scan.master_data))
-                && scan.can_produce(*terrain, stats.unit_type)
-        })
-        .map(|(pos, _)| *pos)
-        .min_by_key(|pos| {
-            (
-                scan.map.distance(pos.x, pos.y, anchor.x, anchor.y),
-                pos.y,
-                pos.x,
-            )
-        })
+    let sites_of = |unit_type: UnitType| -> Vec<GridPosition> {
+        free_facilities
+            .iter()
+            .filter(|(pos, terrain)| {
+                !alloc.used_facs.contains(pos)
+                    && (!ground_only || is_ground_fac(*terrain, &scan.master_data))
+                    && scan.can_produce(*terrain, unit_type)
+            })
+            .map(|(pos, _)| *pos)
+            .collect()
+    };
+    let distance = |pos: GridPosition| scan.map.distance(pos.x, pos.y, anchor.x, anchor.y);
+    let Some(fac) = sites_of(stats.unit_type)
+        .into_iter()
+        .min_by_key(|pos| (distance(*pos), pos.y, pos.x))
     else {
         return false;
     };
+    let why = pick.comparison(sites_of, distance, fac);
     let dep = PlannedDeployment {
         anchor,
         staging_anchor: anchor,
@@ -221,6 +284,7 @@ fn buy_one_facility(
             op_anchor: anchor,
             deployment: Some(dep),
             capture_intent: None,
+            why,
         },
         profiles,
     );
@@ -232,8 +296,8 @@ fn cheapest_foot_on_free_ground<'a>(
     alloc: &AllocationContext<'_>,
     free_facilities: &[(GridPosition, Terrain)],
     available_types: &[(UnitType, &'a UnitStats)],
-) -> Option<&'a UnitStats> {
-    available_types
+) -> Option<Pick<'a>> {
+    let candidates: Vec<_> = available_types
         .iter()
         .filter(|&&(ut, s)| {
             s.movement_type == MovementType::Infantry
@@ -241,8 +305,14 @@ fn cheapest_foot_on_free_ground<'a>(
                 && s.cost > 0
                 && has_free_facility_for(alloc, free_facilities, &alloc.scan.master_data, ut, true)
         })
-        .min_by_key(|(ut, s)| (s.cost, ut.as_str()))
-        .map(|&(_, s)| s)
+        .copied()
+        .collect();
+    let (_, stats) = *candidates
+        .iter()
+        .min_by_key(|(ut, s)| (s.cost, ut.as_str()))?;
+    Some(Pick::new(&candidates, stats, None, |_, s| {
+        vec![Key::lower("費用", s.cost)]
+    }))
 }
 
 /// 占領フェーズ後のバランス型戦闘生産配分。
@@ -358,7 +428,7 @@ pub(super) fn allocate_balanced_combat_phase(
     // -------------------------------------------------------------------------
     // Step 1: 最低防衛ラインの歩兵確保（専門火力枠に資金を吸い尽くされる前に頭数を守る）
     // -------------------------------------------------------------------------
-    if let Some(foot) = cheapest_foot_on_free_ground(alloc, free_facilities, available_types) {
+    if let Some(mut foot) = cheapest_foot_on_free_ground(alloc, free_facilities, available_types) {
         let critical_foot_target = extras
             .needed_line_cells
             .saturating_mul(CRITICAL_LINE_FOOT_MULTIPLIER)
@@ -383,8 +453,9 @@ pub(super) fn allocate_balanced_combat_phase(
             .saturating_sub(own_foot)
             .min(step1_fac_cap);
         let anchor = front_anchor(None);
-        for _ in 0..need_foot {
-            if !buy_one_facility(alloc, free_facilities, profiles, foot, anchor, true) {
+        for bought in 0..need_foot {
+            foot.need = shortage("歩兵", critical_foot_target, own_foot + bought);
+            if !buy_one_facility(alloc, free_facilities, profiles, &foot, anchor, true) {
                 break;
             }
         }
@@ -413,24 +484,26 @@ pub(super) fn allocate_balanced_combat_phase(
         let own_aa_spec = count_my_and_bought(alloc, available_types, |s| {
             is_aa_specialized(chart, s.unit_type) && s.movement_type != MovementType::Air
         });
+        let candidates: Vec<_> = available_types
+            .iter()
+            .filter(|&&(ut, s)| {
+                !is_immobile_unit(s)
+                    && is_aa_specialized(chart, ut)
+                    && s.movement_type != MovementType::Air
+                    && s.cost > 0
+                    && has_free_facility_for(alloc, free_facilities, &scan.master_data, ut, true)
+            })
+            .copied()
+            .collect();
         if own_aa_spec < target_aa
-            && let Some(&(_, stats)) = available_types
+            && let Some(&(_, stats)) = candidates
                 .iter()
-                .filter(|&&(ut, s)| {
-                    !is_immobile_unit(s)
-                        && is_aa_specialized(chart, ut)
-                        && s.movement_type != MovementType::Air
-                        && s.cost > 0
-                        && has_free_facility_for(
-                            alloc,
-                            free_facilities,
-                            &scan.master_data,
-                            ut,
-                            true,
-                        )
-                })
                 .max_by_key(|(ut, s)| (s.max_range, std::cmp::Reverse(s.cost), ut.as_str()))
         {
+            let need = shortage("対空", target_aa, own_aa_spec);
+            let pick = Pick::new(&candidates, stats, need, |_, s| {
+                vec![Key::higher("射程", s.max_range), Key::lower("費用", s.cost)]
+            });
             let nearest_air_pos = enemy_combat_air
                 .iter()
                 .min_by_key(|e| {
@@ -454,7 +527,7 @@ pub(super) fn allocate_balanced_combat_phase(
                     alloc,
                     free_facilities,
                     profiles,
-                    stats,
+                    &pick,
                     front_anchor(nearest_air_pos),
                     true,
                 );
@@ -475,28 +548,33 @@ pub(super) fn allocate_balanced_combat_phase(
     if target_strikers > 0 {
         let own_air_strikers =
             count_my_and_bought(alloc, available_types, |s| is_air_striker(chart, s));
-        if own_air_strikers < target_strikers
-            && let Some(&(_, stats)) = available_types
+        let candidates: Vec<_> = available_types
+            .iter()
+            .filter(|&&(ut, s)| {
+                is_air_striker(chart, s)
+                    && s.cost > 0
+                    && has_free_facility_for(alloc, free_facilities, &scan.master_data, ut, false)
+            })
+            .copied()
+            .collect();
+        let gun_damage = |ut: UnitType| -> u32 {
+            enemy_guns
                 .iter()
-                .filter(|&&(ut, s)| {
-                    is_air_striker(chart, s)
-                        && s.cost > 0
-                        && has_free_facility_for(
-                            alloc,
-                            free_facilities,
-                            &scan.master_data,
-                            ut,
-                            false,
-                        )
-                })
-                .max_by_key(|(ut, s)| {
-                    let dmg: u32 = enemy_guns
-                        .iter()
-                        .map(|e| max_base_damage(chart, *ut, e.stats.unit_type))
-                        .sum();
-                    (dmg, std::cmp::Reverse(s.cost), ut.as_str())
-                })
+                .map(|e| max_base_damage(chart, ut, e.stats.unit_type))
+                .sum()
+        };
+        if own_air_strikers < target_strikers
+            && let Some(&(_, stats)) = candidates
+                .iter()
+                .max_by_key(|(ut, s)| (gun_damage(*ut), std::cmp::Reverse(s.cost), ut.as_str()))
         {
+            let need = shortage("敵の砲を倒す航空機", target_strikers, own_air_strikers);
+            let pick = Pick::new(&candidates, stats, need, |ut, s| {
+                vec![
+                    Key::higher("敵の砲へのダメージの合計", gun_damage(ut)),
+                    Key::lower("費用", s.cost),
+                ]
+            });
             let best_gun_pos = enemy_guns
                 .iter()
                 .max_by_key(|e| {
@@ -520,7 +598,7 @@ pub(super) fn allocate_balanced_combat_phase(
                         alloc,
                         free_facilities,
                         profiles,
-                        stats,
+                        &pick,
                         front_anchor(best_gun_pos),
                         false,
                     );
@@ -530,7 +608,7 @@ pub(super) fn allocate_balanced_combat_phase(
                     alloc,
                     free_facilities,
                     profiles,
-                    stats,
+                    &pick,
                     front_anchor(best_gun_pos),
                     false,
                 );
@@ -567,7 +645,7 @@ pub(super) fn allocate_balanced_combat_phase(
             {
                 break;
             }
-            let Some(&(_, stats)) = available_types
+            let candidates: Vec<_> = available_types
                 .iter()
                 .filter(|&&(ut, s)| {
                     !is_immobile_unit(s)
@@ -583,23 +661,31 @@ pub(super) fn allocate_balanced_combat_phase(
                             true,
                         )
                 })
-                .max_by_key(|(ut, s)| {
-                    let total_dmg: u32 = enemy_foot
-                        .iter()
-                        .map(|&ft| max_base_damage(chart, *ut, ft))
-                        .sum();
-                    let efficiency =
-                        total_dmg.saturating_mul(COST_EFFICIENCY_SCALE) / s.cost.max(1);
-                    (
-                        efficiency,
-                        total_dmg,
-                        std::cmp::Reverse(s.cost),
-                        ut.as_str(),
-                    )
-                })
-            else {
+                .copied()
+                .collect();
+            // 費用あたりのダメージと、ダメージの合計
+            let foot_damage = |ut: UnitType, s: &UnitStats| -> (u32, u32) {
+                let total: u32 = enemy_foot
+                    .iter()
+                    .map(|&ft| max_base_damage(chart, ut, ft))
+                    .sum();
+                let efficiency = total.saturating_mul(COST_EFFICIENCY_SCALE) / s.cost.max(1);
+                (efficiency, total)
+            };
+            let Some(&(_, stats)) = candidates.iter().max_by_key(|(ut, s)| {
+                (foot_damage(*ut, s), std::cmp::Reverse(s.cost), ut.as_str())
+            }) else {
                 break;
             };
+            let need = shortage("歩兵を撃つ間接部隊", target_anti_inf, own_anti_inf);
+            let pick = Pick::new(&candidates, stats, need, |ut, s| {
+                let (efficiency, total) = foot_damage(ut, s);
+                vec![
+                    Key::higher("費用あたりのダメージ", efficiency),
+                    Key::higher("敵の歩兵へのダメージの合計", total),
+                    Key::lower("費用", s.cost),
+                ]
+            });
 
             if let Some(deferred) = wanted_deferred_cost {
                 let save_needed = calc_save_needed(Some(deferred));
@@ -608,7 +694,7 @@ pub(super) fn allocate_balanced_combat_phase(
                         alloc,
                         free_facilities,
                         profiles,
-                        stats,
+                        &pick,
                         front_anchor(None),
                         true,
                     ) {
@@ -622,7 +708,7 @@ pub(super) fn allocate_balanced_combat_phase(
                     alloc,
                     free_facilities,
                     profiles,
-                    stats,
+                    &pick,
                     front_anchor(None),
                     true,
                 ) {
@@ -656,33 +742,40 @@ pub(super) fn allocate_balanced_combat_phase(
         let own_ground_indirect = count_my_and_bought(alloc, available_types, |s| {
             is_ground_gun(chart, profiles, s)
         });
+        let candidates: Vec<_> = available_types
+            .iter()
+            .filter(|&&(ut, s)| {
+                !is_immobile_unit(s)
+                    && is_ground_gun(chart, profiles, s)
+                    && max_base_damage(chart, ut, UnitType::Tank)
+                        >= ANTI_ARMOR_INDIRECT_MIN_TANK_DMG
+                    && s.cost > 0
+                    && has_free_facility_for(alloc, free_facilities, &scan.master_data, ut, true)
+            })
+            .copied()
+            .collect();
         if own_anti_armor < target_anti_armor
             && own_ground_direct >= (own_ground_indirect + 1) * MIN_GROUND_DIRECT_PER_INDIRECT
-            && let Some(&(_, stats)) = available_types
-                .iter()
-                .filter(|&&(ut, s)| {
-                    !is_immobile_unit(s)
-                        && is_ground_gun(chart, profiles, s)
-                        && max_base_damage(chart, ut, UnitType::Tank)
-                            >= ANTI_ARMOR_INDIRECT_MIN_TANK_DMG
-                        && s.cost > 0
-                        && has_free_facility_for(
-                            alloc,
-                            free_facilities,
-                            &scan.master_data,
-                            ut,
-                            true,
-                        )
-                })
-                .max_by_key(|(ut, s)| {
-                    (
-                        s.max_range,
-                        max_base_damage(chart, *ut, UnitType::Tank),
-                        std::cmp::Reverse(s.cost),
-                        ut.as_str(),
-                    )
-                })
+            && let Some(&(_, stats)) = candidates.iter().max_by_key(|(ut, s)| {
+                (
+                    s.max_range,
+                    max_base_damage(chart, *ut, UnitType::Tank),
+                    std::cmp::Reverse(s.cost),
+                    ut.as_str(),
+                )
+            })
         {
+            let need = shortage("戦車を撃つ間接部隊", target_anti_armor, own_anti_armor);
+            let pick = Pick::new(&candidates, stats, need, |ut, s| {
+                vec![
+                    Key::higher("射程", s.max_range),
+                    Key::higher(
+                        "戦車へのダメージ",
+                        max_base_damage(chart, ut, UnitType::Tank),
+                    ),
+                    Key::lower("費用", s.cost),
+                ]
+            });
             let armor_anchor = enemy_armor
                 .first()
                 .or_else(|| enemy_guns.first())
@@ -694,7 +787,7 @@ pub(super) fn allocate_balanced_combat_phase(
                         alloc,
                         free_facilities,
                         profiles,
-                        stats,
+                        &pick,
                         front_anchor(armor_anchor),
                         true,
                     );
@@ -704,7 +797,7 @@ pub(super) fn allocate_balanced_combat_phase(
                     alloc,
                     free_facilities,
                     profiles,
-                    stats,
+                    &pick,
                     front_anchor(armor_anchor),
                     true,
                 );
@@ -750,7 +843,7 @@ pub(super) fn allocate_balanced_combat_phase(
             break;
         }
         let heavy_armor_choice = if bought_surplus_heavy_armor == 0 && own_foot > 0 {
-            available_types
+            let candidates: Vec<_> = available_types
                 .iter()
                 .filter(|&&(ut, s)| {
                     !is_immobile_unit(s)
@@ -769,22 +862,29 @@ pub(super) fn allocate_balanced_combat_phase(
                             true,
                         )
                 })
-                .max_by_key(|(ut, s)| {
-                    (
-                        max_base_damage(chart, *ut, UnitType::Tank),
-                        s.cost,
-                        ut.as_str(),
-                    )
+                .copied()
+                .collect();
+            let tank_damage = |ut: UnitType| max_base_damage(chart, ut, UnitType::Tank);
+            candidates
+                .iter()
+                .max_by_key(|(ut, s)| (tank_damage(*ut), s.cost, ut.as_str()))
+                .map(|&(_, stats)| {
+                    Pick::new(&candidates, stats, None, |ut, s| {
+                        vec![
+                            Key::higher("戦車へのダメージ", tank_damage(ut)),
+                            Key::higher("費用（高い方を選ぶ）", s.cost),
+                        ]
+                    })
                 })
-                .map(|&(_, s)| s)
         } else {
             None
         };
-        let vehicle_stats = heavy_armor_choice.or_else(|| {
+        let is_heavy_armor = heavy_armor_choice.is_some();
+        let vehicle = heavy_armor_choice.or_else(|| {
             if own_ground_direct < min_surplus_ground_direct && foot_producible_now {
                 return None;
             }
-            available_types
+            let candidates: Vec<_> = available_types
                 .iter()
                 .filter(|&&(ut, s)| {
                     !is_immobile_unit(s)
@@ -800,37 +900,48 @@ pub(super) fn allocate_balanced_combat_phase(
                             true,
                         )
                 })
+                .copied()
+                .collect();
+            candidates
+                .iter()
                 .max_by_key(|(ut, s)| (s.max_movement, std::cmp::Reverse(s.cost), ut.as_str()))
-                .map(|&(_, s)| s)
+                .map(|&(_, stats)| {
+                    Pick::new(&candidates, stats, None, |_, s| {
+                        vec![
+                            Key::higher("移動力", s.max_movement),
+                            Key::lower("費用", s.cost),
+                        ]
+                    })
+                })
         });
-        let Some(stats) = vehicle_stats else {
+        let Some(pick) = vehicle else {
             break;
         };
         if !buy_one_facility(
             alloc,
             free_facilities,
             profiles,
-            stats,
+            &pick,
             front_anchor(None),
             true,
         ) {
             break;
         }
-        if heavy_armor_choice.is_some_and(|h| std::ptr::eq(h, stats)) {
+        if is_heavy_armor {
             bought_surplus_heavy_armor += 1;
         }
     }
 
     // (4-b) 残り空き地上工場へ貯金保護のうえで最安歩兵を補充する
     while let Some(foot) = cheapest_foot_on_free_ground(alloc, free_facilities, available_types) {
-        if alloc.rem_funds < save_needed.saturating_add(foot.cost) {
+        if alloc.rem_funds < save_needed.saturating_add(foot.stats.cost) {
             break;
         }
         if !buy_one_facility(
             alloc,
             free_facilities,
             profiles,
-            foot,
+            &foot,
             front_anchor(None),
             true,
         ) {

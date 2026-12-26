@@ -174,6 +174,16 @@ impl Comparison {
         }
     }
 
+    /// 候補を比べずに、規則で決めた購入。記録中でなければ None。
+    pub(crate) fn ruled_purchase(
+        site: GridPosition,
+        unit_type: UnitType,
+        rule: &'static str,
+    ) -> Option<Self> {
+        crate::ai::decision_record::recording()
+            .then(|| Self::ruled(Subject::Purchase(site, unit_type), rule))
+    }
+
     /// 決め手。次点が複数あれば、最も後ろの値まで競った相手との差を返す。
     pub(crate) fn verdict(&self) -> Verdict {
         if let Some(rule) = self.rule {

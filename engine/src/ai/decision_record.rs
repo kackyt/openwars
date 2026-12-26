@@ -4,7 +4,7 @@
 //! 戦術が選んだ手の優先度・点数（[`TacticsChoice`]）が返る。`capture` の外では何も書かない。
 //! 記録は呼び出し元の thread だけに持つ。AI の候補・順位・score は変えない。
 
-use crate::ai::comparison::Comparison;
+use crate::ai::comparison::{Comparison, Need};
 use crate::ai::tactics::scoring::ActionPriority;
 use bevy_ecs::prelude::*;
 use serde::Serialize;
@@ -238,7 +238,6 @@ pub(crate) struct DecisionRecord {
     pub comparison: Option<Comparison>,
     /// この間に計画した購入の比較。購入は手番の最初にまとめて計画するので、
     /// この手で出さなかった購入の分も含む
-    #[allow(dead_code)] // #33 PR 2 の Task 6 で使い始めるときに外す
     pub purchases: Vec<Comparison>,
 }
 
@@ -354,12 +353,20 @@ pub(crate) fn note_rule(entity: Entity, rule: &'static str) {
 }
 
 /// 購入を計画したときに比べた候補を記録する。
-#[allow(dead_code)] // #33 PR 2 の Task 6 で使い始めるときに外す
 pub(crate) fn note_purchase(comparison: impl FnOnce() -> Option<Comparison>) {
     if recording() {
         let comparison = comparison();
         update(|pending| pending.purchases.extend(comparison));
     }
+}
+
+/// 最後に記録した購入の比較に、埋める役割の不足を添える。
+pub(crate) fn note_need(need: Need) {
+    update(|pending| {
+        if let Some(comparison) = pending.purchases.last_mut() {
+            comparison.need = Some(need);
+        }
+    });
 }
 
 /// 発行せずに保留した手の記録を捨てる。同じ部隊が後で別の層から動く場合に、持ち越さない。

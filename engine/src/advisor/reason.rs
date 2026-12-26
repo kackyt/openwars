@@ -9,7 +9,7 @@ use super::detail::{DetailReason, describe, sentence};
 use super::moves::{Cell, ProposedMove};
 use crate::ai::decision_record::{DecisionLayer, DecisionRecord};
 use crate::ai::squad::{MissionPhase, MissionType, SquadManager, TransportPhase};
-use crate::ai::v4::operation::{OperationKind, SlotKind};
+use crate::ai::v4::operation::OperationKind;
 use crate::ai::v4::trace::{ProductionDecision, ProductionTraceDiagnostics};
 use crate::ai::v4::victory_roadmap::{StrategicPurpose, VictoryRoadmapRegistry};
 use crate::components::PlayerId;
@@ -222,12 +222,7 @@ fn production_of(
             OperationKind::Capture => "占領",
             OperationKind::AssaultCapital => "首都の攻略",
         },
-        slot: match step.slot_kind {
-            SlotKind::Intercept => "迎撃",
-            SlotKind::Transport => "輸送",
-            SlotKind::Capture => "占領",
-            SlotKind::Combat => "戦闘",
-        },
+        slot: step.slot_kind.description(),
         anchor: step.operation_anchor.into(),
     })
 }

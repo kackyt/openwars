@@ -6,9 +6,12 @@ mod advisor_game;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
 
-use advisor_game::{follow_proposal, play, session};
+use advisor_game::{active, follow_proposal, play, session};
+use engine::advisor::moves::ProposedMove;
 use engine::advisor::{ComparedOption, DecidedBy, DetailReason, Proposal};
 use engine::ai::ai_version::AiVersion;
+use engine::components::PlayerId;
+use engine::resources::MatchState;
 use engine::session::GameSession;
 
 fn propose(game: &mut GameSession) -> Proposal {
@@ -29,6 +32,8 @@ struct Count {
 struct Coverage {
     layers: BTreeMap<String, Count>,
     relations: BTreeSet<&'static str>,
+    /// 不足を示した役割
+    needs: BTreeSet<&'static str>,
 }
 
 impl Coverage {
@@ -63,6 +68,7 @@ impl Coverage {
         count.rules += usize::from(matches!(detail.decided_by, DecidedBy::Rule { .. }));
         self.relations
             .extend(detail.options.iter().map(|option| option.relation));
+        self.needs.extend(detail.need.iter().map(|need| need.role));
         assert_consistent(proposal, detail);
     }
 }
@@ -148,4 +154,73 @@ fn capture_plans_and_kills_compare_assignments() {
     }
     HELD_LINE.assert_complete("line_entry");
     HELD_LINE.assert_complete("capture_plan");
+}
+
+#[test]
+fn small_map_purchases_compare_types_and_sites() {
+    SMALL.assert_complete("production");
+    assert!(SMALL.relations.contains("other_type"));
+    assert!(SMALL.relations.contains("other_site"));
+    assert!(SMALL.needs.contains("歩兵"), "{:?}", SMALL.needs);
+    assert!(SMALL.needs.contains("占領"), "{:?}", SMALL.needs);
+}
+
+/// P1 の提案どおりに打ち、`turn` ターン目以降で最初に購入を提案するところまで進める。
+fn until_purchase(map: &str, turn: u32) -> (GameSession, Proposal) {
+    let mut game = session(map, 1, AiVersion::V4, AiVersion::V4);
+    loop {
+        if active(&game) != PlayerId(1) {
+            game.step_ai();
+            continue;
+        }
+        let proposal = propose(&mut game);
+        let now = game.world().resource::<MatchState>().current_turn_number.0;
+        if now >= turn && matches!(proposal.mv, ProposedMove::Produce { .. }) {
+            return (game, proposal);
+        }
+        follow_proposal(&mut game);
+    }
+}
+
+/// 購入は手番の最初にまとめて計画されるが、列から出た 2 件目以降にも比較が付く。
+#[test]
+fn the_second_purchase_of_a_turn_keeps_its_reason() {
+    let (mut game, first) = until_purchase("map_1", 1);
+    follow_proposal(&mut game);
+    let second = propose(&mut game);
+    assert!(matches!(second.mv, ProposedMove::Produce { .. }));
+    assert_ne!(first.mv, second.mv);
+    for proposal in [first, second] {
+        assert_consistent(&proposal, proposal.reason.detail.as_ref().unwrap());
+    }
+}
+
+/// 提案と違う兵種を自分で買うと、残りの購入は計画し直され、その計画の比較が付く。
+#[test]
+fn purchases_after_a_manual_one_explain_the_rebuilt_plan() {
+    let (mut game, refused) = until_purchase("map_1", 3);
+    let (real, advisor) = game.advisor_mut();
+    let own = advisor
+        .candidates(real, 10)
+        .unwrap()
+        .into_iter()
+        .map(|candidate| candidate.mv)
+        .find(|mv| match (mv, &refused.mv) {
+            (
+                ProposedMove::Produce { site, unit_type },
+                ProposedMove::Produce {
+                    site: planned,
+                    unit_type: refused,
+                },
+            ) => site == planned && unit_type != refused,
+            _ => false,
+        })
+        .expect("同じ施設で買える別の兵種がない");
+    game.submit(&own.to_commands(PlayerId(1)));
+    let mut coverage = Coverage::default();
+    while active(&game) == PlayerId(1) {
+        coverage.add(&propose(&mut game));
+        follow_proposal(&mut game);
+    }
+    coverage.assert_complete("production");
 }
