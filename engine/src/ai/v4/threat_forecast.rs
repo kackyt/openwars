@@ -3,19 +3,20 @@
 //! 敵 1 部隊の攻撃は 1 回だけと数え、倒すのに必要な敵の数が少ない自軍から順に、射点の取り合いを
 //! 考えて敵を割り当てる。敵の到達は、地形・ZOC・通行止め・燃料を含む実際の移動範囲で判定し、
 //! 間接攻撃は今いる位置から届く範囲だけを数える。ダメージに乱数の上乗せは含めない。
-//! 直接攻撃と間接攻撃の両方ができる敵（射程 1〜3 など）は、助言の予測だけが両方を数える。
-//! V4 の前進は、行動を変えないために隣からの攻撃だけを数える。
+//! 直接攻撃と間接攻撃の両方ができる敵（射程 1〜3 など）は、両方を数える。弾のない武器は使わないが、
+//! 自分の拠点の上にいる敵は、手番の初めに補給を受けるので撃てる。
 //!
 //! V4 の安全な前進（`safe_advance`）と、助言の盤面分析が使う。どちらも今の盤面のまま手番を終えた
 //! 場合の予測で、敵の生産や、敵が倒した後に空くマスは考えない。
 
 use super::capture_completion::{UnitView, occupancy, reachable, units};
 use crate::collections::{HashMap, HashSet};
-use crate::components::{GridPosition, PlayerId};
+use crate::components::{GridPosition, PlayerId, Property};
 use crate::resources::master_data::MasterDataRegistry;
 use crate::resources::{DamageChart, Map};
 use crate::systems::combat;
 use crate::systems::movement::OccupantInfo;
+use crate::systems::turn_management::is_resupplied_at_turn_start;
 use bevy_ecs::prelude::*;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -87,6 +88,7 @@ pub(crate) fn forecast(
         }
         all.retain(|view| view.hp > 0);
     }
+    resupply_enemies(world, registry, player, &mut all);
     // 同じ敵の到達は、部隊への攻撃とマスの両方で使う
     let occupied = occupancy(all.iter());
     let reaches: HashMap<Entity, BTreeSet<Cell>> = all
@@ -94,16 +96,9 @@ pub(crate) fn forecast(
         .filter(|u| u.owner != player && u.stats.min_range <= 1)
         .map(|enemy| (enemy.entity, reachable(map, registry, &occupied, enemy)))
         .collect();
-    let mut board = Board::new(
-        map,
-        registry,
-        chart,
-        &all,
-        player,
-        |enemy| enemy.ammo,
-        |enemy, _| reaches[&enemy.entity].clone(),
-    );
-    board.add_standing_fire(map);
+    let board = Board::new(map, registry, chart, &all, player, |enemy, _| {
+        reaches[&enemy.entity].clone()
+    });
     let lost = board.losses();
     let units = board
         .own
@@ -136,6 +131,41 @@ pub(crate) fn forecast(
     ThreatForecast { units, cells }
 }
 
+/// 敵の残弾を、次の敵手番の初めに拠点で補給を受けた後の値にする。補給輸送車による補給は見込まない。
+pub(in crate::ai::v4) fn resupply_enemies(
+    world: &World,
+    registry: &MasterDataRegistry,
+    player: PlayerId,
+    all: &mut [UnitView],
+) {
+    let full = |unit: &UnitView| (unit.stats.max_ammo1, unit.stats.max_ammo2);
+    let mut short = all
+        .iter_mut()
+        .filter(|unit| unit.owner != player && unit.ammo != full(unit))
+        .peekable();
+    if short.peek().is_none() {
+        return;
+    }
+    let properties = world
+        .iter_entities()
+        .filter_map(|entity| {
+            let property = entity.get::<Property>()?;
+            Some((*entity.get()?, property.terrain, property.owner_id))
+        })
+        .collect::<Vec<_>>();
+    for unit in short {
+        if is_resupplied_at_turn_start(
+            registry,
+            unit.stats.unit_type,
+            unit.owner,
+            unit.position,
+            properties.iter().copied(),
+        ) {
+            unit.ammo = full(unit);
+        }
+    }
+}
+
 /// 敵 1 部隊の攻撃が届くマス。
 fn attacked_cells(
     map: &Map,
@@ -161,17 +191,16 @@ fn attacked_cells(
         .collect()
 }
 
-/// 次の敵手番に倒されると予測される自軍。`ammo_of` は敵の残弾、`reach_of` は直接攻撃の敵の到達。
+/// 次の敵手番に倒されると予測される自軍。`reach_of` は直接攻撃の敵の到達。
 pub(in crate::ai::v4) fn predicted_losses(
     map: &Map,
     registry: &MasterDataRegistry,
     chart: &DamageChart,
     all: &[UnitView],
     player: PlayerId,
-    ammo_of: impl Fn(&UnitView) -> (u32, u32),
     reach_of: impl Fn(&UnitView, &HashMap<Cell, OccupantInfo>) -> BTreeSet<Cell>,
 ) -> HashSet<Entity> {
-    Board::new(map, registry, chart, all, player, ammo_of, reach_of).losses()
+    Board::new(map, registry, chart, all, player, reach_of).losses()
 }
 
 /// 自軍 1 部隊に対する、敵 1 部隊の攻撃。
@@ -184,24 +213,22 @@ struct AttackOption {
 }
 
 /// 両軍の部隊と、自軍ごとの攻撃候補。
-struct Board<'a, A> {
+struct Board<'a> {
     registry: &'a MasterDataRegistry,
     chart: &'a DamageChart,
     own: Vec<&'a UnitView>,
     enemies: Vec<&'a UnitView>,
     /// `own` と同じ並び
     options: Vec<Vec<AttackOption>>,
-    ammo_of: A,
 }
 
-impl<'a, A: Fn(&UnitView) -> (u32, u32)> Board<'a, A> {
+impl<'a> Board<'a> {
     fn new(
         map: &Map,
         registry: &'a MasterDataRegistry,
         chart: &'a DamageChart,
         all: &'a [UnitView],
         player: PlayerId,
-        ammo_of: A,
         reach_of: impl Fn(&UnitView, &HashMap<Cell, OccupantInfo>) -> BTreeSet<Cell>,
     ) -> Self {
         let occupied = occupancy(all.iter());
@@ -212,7 +239,6 @@ impl<'a, A: Fn(&UnitView) -> (u32, u32)> Board<'a, A> {
             options: own.iter().map(|_| Vec::new()).collect(),
             own,
             enemies,
-            ammo_of,
         };
         let defense = |cell: GridPosition| {
             map.get_terrain(cell.x, cell.y)
@@ -265,6 +291,7 @@ impl<'a, A: Fn(&UnitView) -> (u32, u32)> Board<'a, A> {
                 }
             }
         }
+        board.add_standing_fire(map);
         board
     }
 
@@ -312,7 +339,7 @@ impl<'a, A: Fn(&UnitView) -> (u32, u32)> Board<'a, A> {
         combat::get_expected_damage(
             &enemy.stats,
             enemy.hp,
-            (self.ammo_of)(enemy),
+            enemy.ammo,
             &target.stats,
             defense,
             distance,
@@ -555,5 +582,13 @@ mod tests {
         let mut ammo = world.get_mut::<Ammo>(gun).unwrap();
         (ammo.ammo1, ammo.ammo2) = (0, 0);
         assert_eq!(forecast(&world, ME, None), ThreatForecast::default());
+
+        // 自分の都市の上なら、手番の初めに補給を受けて撃てる。相手の都市では補給を受けない
+        for (owner, threatened) in [(2, 0), (1, 1)] {
+            let city = Property::new(Terrain::City, Some(PlayerId(owner)), 200);
+            let site = world.spawn((at((5, 9)), city)).id();
+            assert_eq!(forecast(&world, ME, None).units.len(), threatened);
+            world.despawn(site);
+        }
     }
 }

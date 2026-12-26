@@ -102,6 +102,8 @@ struct EnemyInfo {
     max_range: u32,
     max_movement: u32,
     is_indirect: bool,
+    /// 次の手番に主兵装を撃てるか（弾が残っているか、手番の初めに拠点で補給される）
+    can_fire_main: bool,
     is_capturer: bool,
     on_enemy_prod: bool,
 }
@@ -248,7 +250,7 @@ impl<'a> BridgeTacticsCtx<'a> {
         let cap = self.front.enemy_capital;
         let d = self.dist(enemy.pos, cap);
         if enemy.is_indirect {
-            (enemy.min_range..=enemy.max_range).contains(&d)
+            enemy.can_fire_main && (enemy.min_range..=enemy.max_range).contains(&d)
         } else {
             d <= enemy.max_movement.saturating_add(1)
         }
@@ -469,6 +471,16 @@ pub(crate) fn decide_action(
                 max_range: stats.max_range,
                 max_movement: stats.max_movement,
                 is_indirect: stats.min_range > 1,
+                can_fire_main: entity
+                    .get::<crate::components::Ammo>()
+                    .is_none_or(|ammo| ammo.ammo1 > 0)
+                    || crate::systems::turn_management::is_resupplied_at_turn_start(
+                        &board.registry,
+                        stats.unit_type,
+                        faction.0,
+                        *pos,
+                        board.properties.iter().copied(),
+                    ),
                 is_capturer: stats.can_capture,
                 on_enemy_prod: blockade.sites.contains(pos),
             });

@@ -610,7 +610,8 @@ pub(crate) fn decide_softening_shot(
 fn decide(world: &World, player: PlayerId, skip: &HashSet<Entity>) -> Option<LinePlan> {
     let map = world.get_resource::<Map>()?;
     let registry = world.get_resource::<MasterDataRegistry>()?;
-    let all = units(world, skip);
+    let mut all = units(world, skip);
+    crate::ai::v4::threat_forecast::resupply_enemies(world, registry, player, &mut all);
     let by_position = all
         .iter()
         .map(|unit| ((unit.position.x, unit.position.y), unit))
@@ -666,14 +667,15 @@ fn decide(world: &World, player: PlayerId, skip: &HashSet<Entity>) -> Option<Lin
         })
         .collect::<Vec<_>>();
     // 試験: マスの危険度 = 次の敵手番にそのマスを攻撃できる敵の数（直接攻撃は隣へ届くか、間接攻撃は
-    // 今の位置から射程内か。今の盤面で見積もる）
+    // 弾が残っていて、今の位置から射程内か。今の盤面で見積もる）
     let threat = |cell: GridPosition| -> u64 {
         enemy_reaches
             .iter()
             .filter(|(enemy, reach)| {
                 if enemy.stats.min_range > 1 {
                     let distance = map.distance(enemy.position.x, enemy.position.y, cell.x, cell.y);
-                    (enemy.stats.min_range..=enemy.stats.max_range).contains(&distance)
+                    enemy.ammo.0 > 0
+                        && (enemy.stats.min_range..=enemy.stats.max_range).contains(&distance)
                 } else {
                     map.get_adjacent(cell.x, cell.y).into_iter().any(|tile| {
                         tile == (enemy.position.x, enemy.position.y) || reach.contains(&tile)
