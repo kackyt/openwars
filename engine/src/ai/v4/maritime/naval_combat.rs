@@ -459,6 +459,9 @@ impl<'a> NavalBoard<'a> {
     /// 次の敵手番に、積荷を載せた輸送船を撃てる敵か（移動して隣接するか、移動せずに撃つ）。
     fn threatens_landers(&self, enemy: &BoardUnit) -> bool {
         let reach = if enemy.stats.min_range > 1 {
+            if !self.board.can_fire_main_next_turn(enemy) {
+                return false;
+            }
             enemy.stats.max_range
         } else {
             enemy.stats.max_movement.saturating_add(1)

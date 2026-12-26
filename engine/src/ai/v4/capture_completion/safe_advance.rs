@@ -13,7 +13,7 @@
 //! 座標・手番・調整定数は使わない。
 
 use super::{UnitView, occupancy, reachable, units};
-use crate::ai::v4::threat_forecast::predicted_losses;
+use crate::ai::v4::threat_forecast::{predicted_losses, resupply_enemies};
 use crate::collections::{HashMap, HashSet};
 use crate::components::{GridPosition, PlayerId};
 use crate::resources::master_data::MasterDataRegistry;
@@ -124,6 +124,7 @@ pub(crate) fn survives_with(
     // 動かす前の盤面での敵ごとの到達マス（同じ盤面の間は使い回す）
     let occupied = occupancy(all.iter());
     fill_base_reach(map, registry, &all, &occupied, player);
+    resupply_enemies(world, registry, player, &mut all);
     all[index].position = tile;
     if let Some(hp) = hp {
         if hp == 0 {
@@ -148,8 +149,6 @@ pub(crate) fn survives_with(
             chart,
             &all,
             player,
-            // V4 の判断では残弾を見ない
-            |_| (u32::MAX, u32::MAX),
             |enemy, occupied| match base.and_then(|reaches| reaches.get(&enemy.entity)) {
                 Some(reach) if !moved(enemy) => reach.clone(),
                 _ => reachable(map, registry, occupied, enemy),
@@ -336,6 +335,32 @@ pub(in crate::ai::v4) mod tests {
             "敵1体の基礎ダメージの半分の HP なら倒される"
         );
         assert!(!survives_with(&world, PlayerId(2), me, tile, Some(0)));
+    }
+
+    /// 弾のない間接部隊は撃てないので、射程内に入っても倒されない。
+    #[test]
+    fn an_empty_gun_does_not_make_a_tile_unsafe() {
+        let mut world = fixture();
+        let me = unit(&mut world, 2, (5, 5), 10);
+        let gun = unit_of(&mut world, 1, (5, 9), 100, UnitType::Artillery);
+        let tile = GridPosition { x: 5, y: 5 };
+        assert!(!survives(&world, PlayerId(2), me, tile));
+        let mut ammo = world.get_mut::<Ammo>(gun).unwrap();
+        (ammo.ammo1, ammo.ammo2) = (0, 0);
+        assert!(survives(&world, PlayerId(2), me, tile));
+    }
+
+    /// 直接攻撃もできる部隊が、動かずに離れたマスを撃つ攻撃も数える。
+    #[test]
+    fn a_heavy_tank_makes_distant_tiles_unsafe_without_moving() {
+        let mut world = fixture();
+        let me = unit(&mut world, 2, (5, 2), 10);
+        let tank = unit_of(&mut world, 1, (5, 5), 100, UnitType::TankZ);
+        // 燃料がないので、隣へは動けない
+        world.get_mut::<Fuel>(tank).unwrap().current = 0;
+        let safe = |y| survives(&world, PlayerId(2), me, GridPosition { x: 5, y });
+        assert!(!safe(2), "距離 3 は射程内");
+        assert!(safe(1), "距離 4 は射程外");
     }
 
     /// 敵2体で倒せる部隊でも、敵の1体が1体で倒せる弱った味方に回るなら、倒されない（各敵の攻撃は1回）。

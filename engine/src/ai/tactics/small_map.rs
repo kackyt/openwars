@@ -433,6 +433,8 @@ struct OwnProductionSites {
     /// 今ターンに購入し得る最大ユニット数（所持金 ÷ 最安ユニット価格）。
     /// 「枠が足りないか」を固定の定数ではなく、資金と価格の需給で判定するための値。
     demand_slots: usize,
+    /// 現在の所持資金（生産は手番の最後なので、手番中は変わらない）。
+    funds: u32,
 }
 
 /// ユニットの最安コスト。全兵種の下限であり、資金から購入可能な最大頭数を導く。
@@ -474,6 +476,7 @@ impl OwnProductionSites {
             free_slots,
             demand_slots: (funds / CHEAPEST_UNIT_COST) as usize,
             can_buy: funds >= CHEAPEST_UNIT_COST,
+            funds,
         }
     }
 
@@ -485,6 +488,19 @@ impl OwnProductionSites {
     /// 固定の枠数ではなく、資金と単価の需給だけで判定する。
     fn is_supply_short(&self) -> bool {
         self.free_slots < self.demand_slots
+    }
+
+    /// 自軍生産口を 1 つ塞いだときの今手番の機会費用（資金 ÷ 解放後の空き枠数）。
+    /// 解放しても使う余地がなければ 0 を返す。
+    fn slot_opportunity_cost(&self, starts_on_own_production: bool) -> i32 {
+        let effective_free = self
+            .free_slots
+            .saturating_sub(usize::from(!starts_on_own_production));
+        if effective_free >= self.demand_slots {
+            return 0;
+        }
+        let slots_if_freed = (effective_free + 1) as u32;
+        (self.funds / slots_if_freed).max(CHEAPEST_UNIT_COST) as i32
     }
 }
 
@@ -1341,15 +1357,14 @@ fn consider_attacks(
                 attack_score += 500;
             }
         }
-        let slot_cost = if !unit.holds_front_battery && board.is_v4
+        let slot_cost = if !unit.holds_front_battery
+            && board.is_v4
             && on_own_facility
             && unit.can_end_turn_off_production
-            // 退去して1枠増やしても使う余地がなければ減点しない。
-            && board.own_production.free_slots
-                .saturating_sub(usize::from(!unit.starts_on_own_production))
-                < board.own_production.demand_slots
         {
-            CHEAPEST_UNIT_COST as i32
+            board
+                .own_production
+                .slot_opportunity_cost(unit.starts_on_own_production)
         } else {
             0
         };
@@ -1766,5 +1781,36 @@ mod hold_tests {
         let shot = (ActionPriority::FavorableStrategicTarget, 5000);
         assert!(rank_shot_with_production_cost(shot, 3000, 1000, 100) > wait);
         assert_eq!(rank_shot_with_production_cost(shot, 0, 0, 100), shot);
+    }
+
+    // 資金に余裕があり空き枠が少ないほど、生産口を塞ぐ機会費用は高くなる。
+    #[test]
+    fn slot_opportunity_cost_scales_with_funds_and_scarcity() {
+        let make = |free_slots: usize, funds: u32| OwnProductionSites {
+            positions: HashSet::default(),
+            gridlocked: free_slots == 0,
+            free_slots,
+            can_buy: funds >= CHEAPEST_UNIT_COST,
+            demand_slots: (funds / CHEAPEST_UNIT_COST) as usize,
+            funds,
+        };
+        let scarce = make(1, 12_000);
+        assert_eq!(scarce.slot_opportunity_cost(true), 6_000);
+        let wait = (ActionPriority::Normal, 100);
+        let weak_rocket_shot = (ActionPriority::FavorableStrategicTarget, 3_000);
+        assert!(
+            rank_shot_with_production_cost(
+                weak_rocket_shot,
+                1_700,
+                scarce.slot_opportunity_cost(true),
+                100
+            ) < wait
+        );
+
+        let gridlocked = make(0, 12_000);
+        assert_eq!(gridlocked.slot_opportunity_cost(true), 12_000);
+
+        let sufficient = make(4, 3_000);
+        assert_eq!(sufficient.slot_opportunity_cost(true), 0);
     }
 }

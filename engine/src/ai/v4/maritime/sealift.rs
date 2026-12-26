@@ -1346,7 +1346,7 @@ impl SealiftContext {
         })
     }
 
-    /// セル `cell` が敵の戦艦の射程内で、近くに自軍の戦艦（護衛）が居ないか。
+    /// セル `cell` が、次の手番に撃てる敵の戦艦の射程内で、近くに自軍の戦艦（護衛）が居ないか。
     ///
     /// 戦艦は移動した手番に撃てないため、射程は今の位置から数える。護衛は
     /// [`super::naval_combat::ESCORT_RADIUS`] 以内の自軍の戦艦。
@@ -1359,7 +1359,7 @@ impl SealiftContext {
                 .filter(|unit| unit.is_deployed() && is_warship(&unit.stats))
         };
         let under_fire = warships()
-            .filter(|unit| unit.owner != self.player_id)
+            .filter(|unit| unit.owner != self.player_id && self.board.can_fire_main_next_turn(unit))
             .any(|enemy| {
                 let distance = map.distance(cell.0, cell.1, enemy.position.x, enemy.position.y);
                 (enemy.stats.min_range..=enemy.stats.max_range).contains(&distance)
@@ -2373,6 +2373,28 @@ mod tests {
         assert!(
             !under_enemy_fire(target_pos),
             "護衛無しで射程へ入った: {target_pos:?}"
+        );
+    }
+
+    #[test]
+    fn a_battleship_without_main_ammo_does_not_stop_the_lander() {
+        let (mut world, lander) = lander_facing_enemy_battleship();
+        // 対空の副兵装だけが残っても、輸送船は撃てない
+        for mut ammo in world
+            .query::<&mut crate::components::Ammo>()
+            .iter_mut(&mut world)
+        {
+            ammo.ammo1 = 0;
+        }
+
+        let (entity, command) = decide(&mut world).unwrap();
+        assert_eq!(entity, lander);
+        let AiCommand::Wait { target_pos } = command else {
+            panic!("浜へ進むはず: {command:?}");
+        };
+        assert!(
+            under_enemy_fire(target_pos),
+            "撃てない戦艦の射程を避けた: {target_pos:?}"
         );
     }
 

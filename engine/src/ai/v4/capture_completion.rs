@@ -630,7 +630,8 @@ pub(crate) fn decide_softening_shot(
 fn decide(world: &World, player: PlayerId, skip: &HashSet<Entity>) -> Option<LinePlan> {
     let map = world.get_resource::<Map>()?;
     let registry = world.get_resource::<MasterDataRegistry>()?;
-    let all = units(world, skip);
+    let mut all = units(world, skip);
+    crate::ai::v4::threat_forecast::resupply_enemies(world, registry, player, &mut all);
     let by_position = all
         .iter()
         .map(|unit| ((unit.position.x, unit.position.y), unit))
@@ -686,14 +687,15 @@ fn decide(world: &World, player: PlayerId, skip: &HashSet<Entity>) -> Option<Lin
         })
         .collect::<Vec<_>>();
     // 試験: マスの危険度 = 次の敵手番にそのマスを攻撃できる敵の数（直接攻撃は隣へ届くか、間接攻撃は
-    // 今の位置から射程内か。今の盤面で見積もる）
+    // 弾が残っていて、今の位置から射程内か。今の盤面で見積もる）
     let threat = |cell: GridPosition| -> u64 {
         enemy_reaches
             .iter()
             .filter(|(enemy, reach)| {
                 if enemy.stats.min_range > 1 {
                     let distance = map.distance(enemy.position.x, enemy.position.y, cell.x, cell.y);
-                    (enemy.stats.min_range..=enemy.stats.max_range).contains(&distance)
+                    enemy.ammo.0 > 0
+                        && (enemy.stats.min_range..=enemy.stats.max_range).contains(&distance)
                 } else {
                     map.get_adjacent(cell.x, cell.y).into_iter().any(|tile| {
                         tile == (enemy.position.x, enemy.position.y) || reach.contains(&tile)
@@ -1080,6 +1082,34 @@ fn decide(world: &World, player: PlayerId, skip: &HashSet<Entity>) -> Option<Lin
             .iter()
             .map(|&(_, j)| (jobs[j].position().x, jobs[j].position().y))
             .collect::<HashSet<_>>();
+        // 組 `pair` の歩兵に場所をゆずるため、退く味方が拠点の隣などの空きマスへ動く手
+        let step_aside = |occupant: &UnitView, pair: (usize, usize)| {
+            let position = occupant.position;
+            reachable(map, registry, &occupied, occupant)
+                .into_iter()
+                .filter(|&(x, y)| {
+                    (x, y) != (position.x, position.y)
+                        && !occupied.contains_key(&(x, y))
+                        && !planned.contains(&(x, y))
+                        && !is_own_production(world, registry, player, x, y)
+                })
+                .min_by_key(|&(x, y)| (map.distance(x, y, position.x, position.y), y, x))
+                .map(|(x, y)| {
+                    note_pair(occupant.entity, pair);
+                    note_rule(
+                        occupant.entity,
+                        "この拠点の占領を終えられる歩兵に、場所をゆずります",
+                    );
+                    (
+                        occupant.entity,
+                        AiCommand::Wait {
+                            target_pos: GridPosition { x, y },
+                        },
+                    )
+                })
+        };
+        // 退く味方も、別の味方が退くのを待っている組
+        let mut waiting = Vec::new();
         for &(i, j) in &pairs {
             if !needs_swap[i][j] {
                 continue;
@@ -1093,6 +1123,11 @@ fn decide(world: &World, player: PlayerId, skip: &HashSet<Entity>) -> Option<Lin
                 .iter()
                 .find(|(oi, _)| capturers[*oi].entity == occupant.entity)
             {
+                // その仕事も入れ替え待ちなら、まだ行き先に味方がいる。先頭の味方が退く手を探す
+                if needs_swap[oi][oj] {
+                    waiting.push((*occupant, (i, j)));
+                    continue;
+                }
                 note_pair(occupant.entity, (oi, oj));
                 return Some(command_for(
                     capturers[oi],
@@ -1104,32 +1139,16 @@ fn decide(world: &World, player: PlayerId, skip: &HashSet<Entity>) -> Option<Lin
                     player,
                 ));
             }
-            let destination = reachable(map, registry, &occupied, occupant)
-                .into_iter()
-                .filter(|&(x, y)| {
-                    (x, y) != (position.x, position.y)
-                        && !occupied.contains_key(&(x, y))
-                        && !planned.contains(&(x, y))
-                        && !is_own_production(world, registry, player, x, y)
-                })
-                .min_by_key(|&(x, y)| (map.distance(x, y, position.x, position.y), y, x));
-            let Some(destination) = destination else {
-                continue;
-            };
-            note_pair(occupant.entity, (i, j));
-            note_rule(
-                occupant.entity,
-                "この拠点の占領を終えられる歩兵に、場所をゆずります",
-            );
-            return Some((
-                occupant.entity,
-                AiCommand::Wait {
-                    target_pos: GridPosition {
-                        x: destination.0,
-                        y: destination.1,
-                    },
-                },
-            ));
+            if let Some(action) = step_aside(occupant, (i, j)) {
+                return Some(action);
+            }
+        }
+        // 互いに相手の拠点へ入ろうとしている。1 体が退けば、もう 1 体は占領を終えられる
+        if let Some(action) = waiting
+            .into_iter()
+            .find_map(|(occupant, pair)| step_aside(occupant, pair))
+        {
+            return Some(action);
         }
         // 陣地線の交代（入線と占領開始より先に、空くマスを作る）
         if let Some((entity, command)) = relief {
@@ -1911,5 +1930,54 @@ mod tiered_tests {
             enemy_plan.action,
             Some((_, AiCommand::Capture { target_pos })) if target_pos == GridPosition { x: 5, y: 3 }
         ));
+    }
+
+    /// 互いに相手の拠点でしか占領を終えられない 2 体は、1 体が空きマスへ退いてから、もう 1 体が占領する。
+    /// 味方がいるままのマスへ入って重ならない。
+    #[test]
+    fn mutual_swap_steps_aside_instead_of_stacking() {
+        use crate::resources::{Terrain, UnitType};
+        let mut world = test_world();
+        // (5,5) は弱った歩兵でも終えられ、(6,5) は元気な歩兵でなければ終えられない
+        for ((x, y), points) in [((5, 5), 50), ((6, 5), 100)] {
+            let mut property = Property::new(Terrain::City, None, 200);
+            property.capture_points = points;
+            world.spawn((GridPosition { x, y }, property));
+        }
+        let strong = spawn_test_unit(&mut world, 2, UnitType::Infantry, (5, 5));
+        let weak = spawn_test_unit(&mut world, 2, UnitType::Infantry, (6, 5));
+        world.get_mut::<Health>(weak).unwrap().current = 50;
+
+        let ((aside, command), record) = crate::ai::decision_record::capture(|| {
+            let action = plan(&world, PlayerId(2), &HashSet::default())
+                .action
+                .expect("1 体が退く");
+            crate::ai::decision_record::note_layer(
+                action.0,
+                crate::ai::decision_record::DecisionLayer::CapturePlan,
+            );
+            action
+        });
+        let comparison = record.comparison.expect("比較の記録がない");
+        assert!(
+            comparison
+                .rule
+                .is_some_and(|rule| rule.contains("ゆずります"))
+        );
+        let AiCommand::Wait { target_pos } = command else {
+            panic!("退く手ではない: {command:?}");
+        };
+        assert!(![(5, 5), (6, 5)].contains(&(target_pos.x, target_pos.y)));
+        *world.get_mut::<GridPosition>(aside).unwrap() = target_pos;
+        world.get_mut::<ActionCompleted>(aside).unwrap().0 = true;
+
+        let (entity, command) = plan(&world, PlayerId(2), &HashSet::default())
+            .action
+            .expect("残った 1 体が占領する");
+        assert!([strong, weak].contains(&entity) && entity != aside);
+        let AiCommand::Capture { target_pos } = command else {
+            panic!("占領ではない: {command:?}");
+        };
+        assert!([(5, 5), (6, 5)].contains(&(target_pos.x, target_pos.y)));
     }
 }

@@ -429,6 +429,9 @@ impl SealiftContext {
                 let start = (enemy.position.x, enemy.position.y);
                 let mut cells = HashSet::default();
                 if enemy.stats.min_range > 1 {
+                    if !self.board.can_fire_main_next_turn(enemy) {
+                        return cells;
+                    }
                     for cell in super::super::theater::cells_within_ring(
                         map,
                         enemy.position,
@@ -474,7 +477,7 @@ mod tests {
     use super::*;
     use crate::ai::v4::maritime::test_support::{naval_world, property, spawn};
     use crate::collections::HashSet;
-    use crate::components::PlayerId;
+    use crate::components::{Ammo, PlayerId};
     use crate::resources::UnitType;
 
     /// 西の浜(1,0)は敵首都(11,0)から遠く、東の浜(14,0)は首都・工場の隣にある。
@@ -510,6 +513,29 @@ mod tests {
         // 首都までの道のりは長いが、反撃を受けない西の浜を選ぶ。
         assert!(west.route_steps > east.route_steps);
         assert!(west.score() > east.score(), "west={west:?} east={east:?}");
+    }
+
+    #[test]
+    fn an_empty_gun_defends_a_beach_only_when_it_will_be_resupplied() {
+        // (10,0) の砲台は、東の浜(14,0)の降車セル(13,0)をちょうど射程に収める。
+        // 都市の持ち主ごとに、弾がある場合とない場合の反撃の強さを返す
+        let counterattacks = |city_owner| {
+            [5, 0].map(|rounds| {
+                let mut world = naval_world(&["~,........CHF.,~"]);
+                property(&mut world, 2, 11, 0);
+                property(&mut world, city_owner, 10, 0);
+                let gun = spawn(&mut world, 2, UnitType::Artillery, 10, 0);
+                world.get_mut::<Ammo>(gun).unwrap().ammo1 = rounds;
+                let sites = sites(&mut world);
+                let east = sites.iter().find(|site| site.stops == vec![(14, 0)]);
+                east.unwrap().counterattack
+            })
+        };
+        let [loaded, empty] = counterattacks(0);
+        assert!(loaded > 0);
+        assert_eq!(empty, 0, "補給を受けないので撃てない");
+        let [loaded, empty] = counterattacks(2);
+        assert_eq!(empty, loaded, "手番の初めに自分の都市で補給を受ける");
     }
 
     #[test]
