@@ -98,6 +98,8 @@ export interface GameState {
   propertyData: PropertyData[];
   terrainDefs: Record<string, number>;
   gameOver: { winner: number } | { draw: boolean } | null;
+  /** 新しい対局とロードのたびに 1 進む番号。前の対局の結果を見分けるのに使う */
+  gameEpoch: number;
 
   // UI / Interaction State
   interactionState:
@@ -182,6 +184,7 @@ export const useGameStore = create<GameState>((set, get) => ({
   propertyData: [],
   terrainDefs: {},
   gameOver: null,
+  gameEpoch: 0,
 
   interactionState: "idle",
   selectedUnitId: null,
@@ -225,6 +228,7 @@ export const useGameStore = create<GameState>((set, get) => ({
         appState: "playing",
         topology: topology as "square" | "hex",
         playerSettings,
+        gameEpoch: get().gameEpoch + 1,
       });
       await get().syncGameState();
 
@@ -665,6 +669,7 @@ export const useGameStore = create<GameState>((set, get) => ({
         topology: parseSaveTopology(saveStr),
         // 操作モードはタイトル画面の既定値を維持し、AIバージョンだけをセーブから復元する。
         playerSettings,
+        gameEpoch: get().gameEpoch + 1,
       });
 
       await get().syncGameState();
@@ -701,7 +706,11 @@ export const useGameStore = create<GameState>((set, get) => ({
         const normalizedVersions = await engineWorker.reapplyNormalizedPlayerAiVersions();
         const playerSettings = mergeLoadedAiVersions(currentPlayerSettings, normalizedVersions);
         get().cancelInteraction();
-        set({ playerSettings, topology: parseSaveTopology(saveStr) });
+        set({
+          playerSettings,
+          topology: parseSaveTopology(saveStr),
+          gameEpoch: get().gameEpoch + 1,
+        });
         await get().syncGameState();
         const { turnInfo } = get();
         if (turnInfo && isAiPhase(turnInfo.phase, playerSettings)) {
@@ -745,7 +754,11 @@ export const useGameStore = create<GameState>((set, get) => ({
         const normalizedVersions = await engineWorker.reapplyNormalizedPlayerAiVersions();
         const playerSettings = mergeLoadedAiVersions(currentPlayerSettings, normalizedVersions);
         get().cancelInteraction();
-        set({ playerSettings, topology: parseSaveTopology(saveStr) });
+        set({
+          playerSettings,
+          topology: parseSaveTopology(saveStr),
+          gameEpoch: get().gameEpoch + 1,
+        });
         await get().syncGameState();
         const { turnInfo } = get();
         if (turnInfo && isAiPhase(turnInfo.phase, playerSettings)) {

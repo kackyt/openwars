@@ -9,6 +9,10 @@ const wasmMocks = vi.hoisted(() => ({
     JSON.stringify([]),
   ),
   submitSupplyCommand: vi.fn<(supplierId: string, targetId: string) => void>(),
+  advisorAnalyze: vi.fn(() => '{"analysis":{}}'),
+  advisorStrategy: vi.fn(() => '{"strategy":{}}'),
+  advisorCandidates: vi.fn((limit: number) => JSON.stringify({ candidates: [], limit })),
+  advisorCompare: vi.fn((movesJson: string) => `{"moves":${movesJson}}`),
 }));
 
 vi.mock("../wasm/engine.js", () => ({
@@ -32,6 +36,22 @@ vi.mock("../wasm/engine.js", () => ({
 
     submit_supply_command(supplierId: string, targetId: string) {
       return wasmMocks.submitSupplyCommand(supplierId, targetId);
+    }
+
+    advisor_analyze() {
+      return wasmMocks.advisorAnalyze();
+    }
+
+    advisor_strategy() {
+      return wasmMocks.advisorStrategy();
+    }
+
+    advisor_candidates(limit: number) {
+      return wasmMocks.advisorCandidates(limit);
+    }
+
+    advisor_compare(movesJson: string) {
+      return wasmMocks.advisorCompare(movesJson);
     }
   },
 }));
@@ -96,5 +116,22 @@ describe("EngineWorker supply API", () => {
 
     expect(wasmMocks.submitSupplyCommand).toHaveBeenCalledOnce();
     expect(wasmMocks.submitSupplyCommand).toHaveBeenCalledWith("supplier-1", "target-1");
+  });
+});
+
+describe("EngineWorker advisor queries", () => {
+  it("助言の 4 つの問い合わせを WASM へ渡し、JSON を読んで返す", async () => {
+    const worker = new EngineWorker();
+    await worker.init("map_1", "hex", { 1: "V4", 2: "V4" });
+
+    expect(await worker.advisorAnalyze()).toEqual({ analysis: {} });
+    expect(await worker.advisorStrategy()).toEqual({ strategy: {} });
+    expect(await worker.advisorCandidates(5)).toEqual({ candidates: [], limit: 5 });
+
+    const moves = [
+      { move_id: "3:1" },
+      { kind: "wait" as const, unit: "4294967330", to: { x: 1, y: 2 } },
+    ];
+    expect(await worker.advisorCompare(moves)).toEqual({ moves });
   });
 });
