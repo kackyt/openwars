@@ -1,6 +1,7 @@
 //! 小規模V4のSquad単位の行動実行順と前衛・間接支援の連携。
 use crate::ai::command::AiCommand;
 use crate::ai::context::tactical::*;
+use crate::ai::tactics::scoring::OverrideRule;
 use crate::collections::{HashMap, HashSet};
 use crate::components::{GridPosition, Health, PlayerId, Property, UnitStats};
 use crate::resources::Map;
@@ -303,6 +304,17 @@ pub(crate) fn decide_squad_action_v4_ranked(
     });
     let support = stationary_support_dependencies(world, &batch, &order);
     let (root, selected) = super::execution_order::select(world, &batch, &order, &support)?;
+    if crate::ai::decision_record::recording() {
+        let rule = if root != selected {
+            Some(OverrideRule::FireFirst)
+        } else {
+            (order.first() != Some(&selected)).then_some(OverrideRule::ReadyFirst)
+        };
+        if let Some(comparison) = batch.comparison(&order, selected, rule) {
+            let entity = batch.actions[selected].entity;
+            crate::ai::decision_record::note_comparison(entity, || comparison);
+        }
+    }
     // 先行条件の解消で別部隊を動かした場合は、元の部隊へ戻って再評価する。
     if root == selected {
         update_v4_squad_execution_cursor(world, player_id, owners[&selected]);
@@ -587,6 +599,48 @@ mod tests {
         assert!(
             matches!(command, AiCommand::Attack { target_entity, .. } if target_entity == enemy)
         );
+    }
+
+    /// 前衛の手が順位で勝っていても、砲を先に撃たせたことを規則として残す。
+    #[test]
+    fn a_gun_that_fires_first_reports_the_rule() {
+        use crate::ai::comparison::{Subject, Verdict};
+        use crate::ai::decision_record::{DecisionLayer, capture, note_layer};
+        use crate::ai::tactics::scoring::OverrideRule;
+
+        let _path = crate::ai::code_path::enter(crate::ai::code_path::CodePath::Extended);
+        let (mut world, front, gun, _) = setup_cooperative_fire_world();
+        let (chosen, record) = capture(|| {
+            let chosen =
+                decide_squad_action_v4(&mut world, PlayerId(1), &HashSet::default()).unwrap();
+            note_layer(chosen.0, DecisionLayer::SquadAction);
+            chosen
+        });
+        assert_eq!(chosen.0, gun);
+        let comparison = record.comparison.unwrap();
+        assert_eq!(
+            comparison.verdict(),
+            Verdict::Rule(OverrideRule::FireFirst.description())
+        );
+        assert!(matches!(comparison.first.subject, Subject::Unit(unit, _) if unit == front));
+        // 先に動かした砲の手も、比べた相手として残る
+        assert!(
+            comparison
+                .others
+                .iter()
+                .any(|(_, other)| other.subject == Subject::Unit(gun, chosen.1.clone()))
+        );
+    }
+
+    #[test]
+    fn every_override_rule_has_its_own_description() {
+        use crate::ai::tactics::scoring::OverrideRule;
+        let texts: std::collections::BTreeSet<_> = OverrideRule::ALL
+            .iter()
+            .map(|rule| rule.description())
+            .collect();
+        assert_eq!(texts.len(), OverrideRule::ALL.len());
+        assert!(texts.iter().all(|text| !text.is_empty()));
     }
 
     /// 支援や後続を比較するための試し評価を、実際に選ばれた行動として通知しない。

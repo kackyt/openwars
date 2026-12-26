@@ -1095,6 +1095,12 @@ mod tests {
 
         let listed = candidates(&server).await;
         let first = &listed["candidates"][0];
+        // 1 ターン目の購入にも、比べた兵種と決め手が付く
+        let reason = &first["reason"];
+        assert_eq!(reason["detail_recorded"], true, "{reason}");
+        assert_eq!(reason["detail"]["options"][0]["relation"], "first");
+        assert!(reason["detail"]["decided_by"]["kind"].is_string());
+        assert_ne!(reason["detail_summary"], "詳しい理由の記録なし");
         let by_id = serde_json::json!({ "move_id": first["move_id"] });
         let compared = json(
             server

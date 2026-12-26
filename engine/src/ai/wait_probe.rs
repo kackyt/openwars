@@ -4,6 +4,7 @@
 //! このResourceの内容はゲーム状態・所属・命令の判断には使用しない。
 
 use crate::ai::command::AiCommand;
+use crate::ai::comparison::Part;
 use crate::ai::tactics::board::TacticalBoard;
 use crate::ai::tactics::campaign::CampaignActionContext;
 use crate::ai::tactics::scoring::Rank;
@@ -113,6 +114,31 @@ pub(crate) struct ScoreParts {
     pub transport_return: i32,
     pub stranded: i32,
     pub capture_or_hunt: i32,
+    /// 間接部隊が道や橋をふさぐ減点
+    pub corridor: i32,
+    /// 敵の生産拠点をふさぎ続ける価値
+    pub blockade_site: i32,
+}
+
+impl ScoreParts {
+    /// 移動先の点の内訳に、行動の加減点を添えた一覧。合計がscoreになる。
+    pub(crate) fn with_action(&self, action: i32) -> Vec<Part> {
+        [
+            ("地形", self.terrain),
+            ("位置取り", self.positioning),
+            ("部隊の目標への接近", self.squad_approach),
+            ("単独行動での接近", self.solo_approach),
+            ("輸送役が工場へ戻る価値", self.transport_return),
+            ("海岸への接近", self.stranded),
+            ("拠点・敵への接近", self.capture_or_hunt),
+            ("道や橋をふさぐ減点", self.corridor),
+            ("敵の生産拠点をふさぐ価値", self.blockade_site),
+            ("行動の加減点", action),
+        ]
+        .into_iter()
+        .map(|(name, value)| Part { name, value })
+        .collect()
+    }
 }
 
 #[derive(Debug, Clone)]

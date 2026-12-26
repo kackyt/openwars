@@ -6,6 +6,8 @@ pub mod assault_probe;
 pub(crate) mod assignment_solver;
 /// main互換実装と拡張実装の経路選択
 pub mod code_path;
+/// V4が手を選ぶときに比べた値の記録
+pub(crate) mod comparison;
 pub(crate) mod dead_end_passage;
 /// V4がどの判断で手を決めたかの記録
 pub mod decision_record;

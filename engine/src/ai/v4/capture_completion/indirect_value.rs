@@ -11,6 +11,9 @@
 //! - 座標・手番・調整定数は使わない。
 
 use super::UnitView;
+use crate::ai::command::AiCommand;
+use crate::ai::comparison::{Better, Choice, Key, Part, Rivals, Subject};
+use crate::ai::decision_record::{note_comparison, recording};
 use crate::collections::{HashMap, HashSet};
 use crate::components::{Ammo, GridPosition, Health, PlayerId, Property};
 use crate::resources::{
@@ -275,6 +278,8 @@ pub(super) fn best_shot_detail(
     let valuer = Valuer::new(world, directs, occupied)?;
     let chart = valuer.chart;
     let mut candidates: Vec<Shot> = Vec::new();
+    // `candidates` と同じ並びの、価値の内訳（記録中だけ）
+    let mut worths: Vec<Worth> = Vec::new();
     // 敵ごとの「撃たない場合」の正味の価値は撃ち手によらないので1回だけ求める
     let mut without = HashMap::<Entity, u64>::default();
     for shooter in all
@@ -336,10 +341,20 @@ pub(super) fn best_shot_detail(
             let rank = (ranking == ShotRanking::KillsFirst && enables_kill, value);
             if value > 0 {
                 candidates.push((rank, shooter, foe));
+                if recording() {
+                    worths.push(Worth {
+                        dealt,
+                        before,
+                        after,
+                    });
+                }
             }
         }
     }
-    break_ties(&candidates).map(|((enables_kill, value), shooter, foe)| ShotChoice {
+    let chosen = break_ties(&candidates)?;
+    note_shots(&candidates, &worths, chosen, ranking);
+    let ((enables_kill, value), shooter, foe) = chosen;
+    Some(ShotChoice {
         shooter: shooter.entity,
         position: shooter.position,
         target: foe.entity,
@@ -501,6 +516,90 @@ pub(super) fn vacate_for_production_if_needed(
 /// 射撃の候補（順位、撃ち手、標的）。
 type Shot<'a> = ((bool, u64), &'a UnitView, &'a UnitView);
 
+/// 1 発の価値の内訳。
+#[derive(Clone, Copy)]
+struct Worth {
+    /// 削る敵の価値
+    dealt: u64,
+    /// 撃たない場合に、直接攻撃で倒す正味の価値
+    before: u64,
+    /// 撃った後に、直接攻撃で倒す正味の価値
+    after: u64,
+}
+
+/// 射撃 1 つの、同点の決着に使う値。
+fn tie_break(candidates: &[Shot], (_, shooter, foe): Shot) -> (Option<(bool, u64)>, usize) {
+    let opportunity = candidates
+        .iter()
+        .filter(|(_, s, f)| s.entity == shooter.entity && f.entity != foe.entity)
+        .map(|(rank, ..)| *rank)
+        .max();
+    let others = candidates
+        .iter()
+        .filter(|(_, s, f)| f.entity == foe.entity && s.entity != shooter.entity)
+        .map(|(_, s, _)| s.entity)
+        .collect::<HashSet<_>>()
+        .len();
+    (opportunity, others)
+}
+
+/// 選んだ射撃と、比べたほかの射撃を記録する。
+fn note_shots(candidates: &[Shot], worths: &[Worth], chosen: Shot, ranking: ShotRanking) {
+    let subject = |shooter: &UnitView, foe: &UnitView| AiCommand::Attack {
+        target_pos: shooter.position,
+        target_entity: foe.entity,
+    };
+    // 期待値での見込みなので、確実に倒せるとは言わない
+    let kills = |name, kills: bool| {
+        Key::higher(name, i32::from(kills)).with_text(if kills {
+            "なる見込み"
+        } else {
+            "ならないか、撃たなくても倒せる"
+        })
+    };
+    let compares_kills = ranking == ShotRanking::KillsFirst;
+    let mut rivals = Rivals::begin();
+    for (&shot, worth) in candidates.iter().zip(worths) {
+        rivals.offer(|| {
+            let ((enables_kill, value), shooter, foe) = shot;
+            let (opportunity, others) = tie_break(candidates, shot);
+            let (other_kill, other_value) = opportunity.unwrap_or_default();
+            let mut keys = Vec::new();
+            if compares_kills {
+                keys.push(kills("撃てば新しく倒せるようになるか", enables_kill));
+            }
+            keys.push(Key::higher("1 発の価値", value as f64));
+            if compares_kills {
+                // ほかでも役に立つ撃ち手を残すので、小さい方がよい
+                keys.push(Key {
+                    better: Better::Lower,
+                    ..kills("ほかの敵を撃てば新しく倒せるようになるか", other_kill)
+                });
+            }
+            keys.push(Key::lower("ほかの敵を撃った場合の価値", other_value as f64));
+            keys.push(Key::lower("この敵を撃てるほかの部隊の数", others as f64));
+            let part = |name, value| Part { name, value };
+            Choice {
+                parts: vec![
+                    part("削る価値", worth.dealt as i32),
+                    part("後の直接攻撃の得（撃った場合）", worth.after as i32),
+                    part("後の直接攻撃の得（撃たない場合）", -(worth.before as i32)),
+                ],
+                ..Choice::new(Subject::Unit(shooter.entity, subject(shooter, foe)), keys)
+            }
+        });
+    }
+    let (_, shooter, foe) = chosen;
+    if let Some(comparison) = rivals.unit_move(
+        shooter.entity,
+        &subject(shooter, foe),
+        None,
+        "位置の順に選びます",
+    ) {
+        note_comparison(shooter.entity, || comparison);
+    }
+}
+
 /// 順位が最大の射撃のうち、同点を意味のある基準で選ぶ。
 /// 1. 撃ち手の機会費用が小さい: その撃ち手がほかの敵を撃った場合の最良の順位が低い（ほかに撃つ先の
 ///    ない撃ち手を先に使い、ほかでも役に立つ撃ち手を残す）。
@@ -511,18 +610,9 @@ fn break_ties<'a>(candidates: &[Shot<'a>]) -> Option<Shot<'a>> {
     candidates
         .iter()
         .filter(|(rank, ..)| *rank == top)
-        .min_by_key(|(_, shooter, foe)| {
-            let opportunity = candidates
-                .iter()
-                .filter(|(_, s, f)| s.entity == shooter.entity && f.entity != foe.entity)
-                .map(|(rank, ..)| *rank)
-                .max();
-            let others = candidates
-                .iter()
-                .filter(|(_, s, f)| f.entity == foe.entity && s.entity != shooter.entity)
-                .map(|(_, s, _)| s.entity)
-                .collect::<HashSet<_>>()
-                .len();
+        .min_by_key(|&&shot| {
+            let (_, shooter, foe) = shot;
+            let (opportunity, others) = tie_break(candidates, shot);
             (opportunity, others, shooter.tie_rank(), foe.tie_rank())
         })
         .copied()
@@ -563,7 +653,8 @@ fn trace(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ai::command::AiCommand;
+    use crate::ai::comparison::{Comparison, Relation, Verdict};
+    use crate::ai::decision_record::{DecisionLayer, capture, note_layer};
     use crate::ai::v4::capture_completion::{occupancy, units};
     use crate::collections::HashSet;
     use crate::components::{
@@ -712,6 +803,11 @@ mod tests {
         let (target, value) = shoot(&world).expect("撃つ価値がある");
         assert_eq!(target, foe);
         assert!(value > 0);
+        // 撃たなくても倒せる敵なので、「倒せない」と読める言葉では示さない
+        let (_, comparison) = recorded(&world);
+        let kill = comparison.first.keys[0];
+        assert_eq!(kill.value, 0.0);
+        assert_eq!(kill.text, Some("ならないか、撃たなくても倒せる"));
     }
 
     /// 撃った後の仕上げが期待値なら届く高価な敵（乱数が最小だと1足りない）と、1発で確定撃破できる
@@ -818,6 +914,84 @@ mod tests {
         }
         assert_eq!(chosen[0], chosen[1]);
         assert_eq!(chosen[0], GridPosition { x: 0, y: 0 });
+    }
+
+    /// `decide_indirect_shot` の手と、その比較の記録。
+    fn recorded(world: &World) -> ((Entity, AiCommand), Comparison) {
+        let (action, record) = capture(|| {
+            let action = super::super::decide_indirect_shot(
+                world,
+                PlayerId(1),
+                &HashSet::default(),
+                &HashMap::default(),
+                ShotRanking::KillsFirst,
+            )
+            .unwrap();
+            note_layer(action.0, DecisionLayer::Softening);
+            action
+        });
+        (action, record.comparison.expect("比較の記録がない"))
+    }
+
+    /// 1 発の価値の内訳と、同じ撃ち手の別の標的が残る。
+    #[test]
+    fn the_recorded_shot_keeps_its_worth_and_the_other_target() {
+        let mut world = fixture();
+        let gun = unit(&mut world, 1, UnitType::Rockets, (0, 0), 100);
+        let range = world.get::<UnitStats>(gun).unwrap().min_range as usize;
+        unit(&mut world, 2, UnitType::HeavySpGun, (range, 0), 100);
+        unit(&mut world, 2, UnitType::Infantry, (0, range), 100);
+        // 撃った後に、隣の味方が仕上げられる
+        unit(&mut world, 1, UnitType::Infantry, (1, range), 100);
+        let (action, comparison) = recorded(&world);
+        assert_eq!(
+            comparison.first.subject,
+            Subject::Unit(action.0, action.1.clone())
+        );
+        let worth = |choice: &Choice| choice.parts.iter().map(|p| p.value).sum::<i32>();
+        let value = |choice: &Choice| {
+            let key = choice.keys.iter().find(|key| key.name == "1 発の価値");
+            key.unwrap().value
+        };
+        assert!(worth(&comparison.first) > 0);
+        assert_eq!(
+            f64::from(worth(&comparison.first)),
+            value(&comparison.first)
+        );
+        let [(Relation::SameUnit, other)] = comparison.others.as_slice() else {
+            panic!("別の標的が残っていない: {comparison:?}");
+        };
+        assert_eq!(f64::from(worth(other)), value(other));
+        assert_ne!(other.subject, comparison.first.subject);
+    }
+
+    #[test]
+    fn leaving_the_factory_is_reported_as_a_rule() {
+        use crate::components::Property;
+        let mut world = fixture();
+        for (x, terrain) in [(0, Terrain::Capital), (1, Terrain::Factory)] {
+            world.spawn((
+                GridPosition { x, y: 0 },
+                Property::new(terrain, Some(PlayerId(1)), 200),
+            ));
+        }
+        unit(&mut world, 1, UnitType::Rockets, (1, 0), 100);
+        unit(&mut world, 2, UnitType::Infantry, (4, 0), 100);
+        world
+            .resource_mut::<Players>()
+            .0
+            .iter_mut()
+            .find(|p| p.id == PlayerId(1))
+            .unwrap()
+            .funds = 2_000;
+        let (action, comparison) = recorded(&world);
+        assert!(matches!(action.1, AiCommand::Wait { .. }));
+        assert!(matches!(comparison.verdict(), Verdict::Rule(_)));
+        // 撃つ場合の比較は残る
+        assert!(matches!(
+            comparison.first.subject,
+            Subject::Unit(_, AiCommand::Attack { .. })
+        ));
     }
 
     /// 生産施設上の間接部隊は、空き枠不足かつ撃破不成立かつ低価値なら安全な非生産マスへ退去し、

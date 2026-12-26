@@ -5,10 +5,11 @@
 use bevy_ecs::prelude::*;
 use serde::Serialize;
 
+use super::detail::{DetailReason, describe, sentence};
 use super::moves::{Cell, ProposedMove};
 use crate::ai::decision_record::{DecisionLayer, DecisionRecord};
 use crate::ai::squad::{MissionPhase, MissionType, SquadManager, TransportPhase};
-use crate::ai::v4::operation::{OperationKind, SlotKind};
+use crate::ai::v4::operation::OperationKind;
 use crate::ai::v4::trace::{ProductionDecision, ProductionTraceDiagnostics};
 use crate::ai::v4::victory_roadmap::{StrategicPurpose, VictoryRoadmapRegistry};
 use crate::components::PlayerId;
@@ -31,6 +32,10 @@ pub struct DecisionReason {
     pub production: Option<ProductionReason>,
     /// 1〜2 文の短い理由
     pub summary: String,
+    /// 比べた手と決め手。候補を比べない判断の手にはない
+    pub detail: Option<DetailReason>,
+    /// 決め手を述べる 1 文
+    pub detail_summary: String,
 }
 
 /// 部隊が属する分隊の任務。
@@ -82,7 +87,12 @@ pub(super) fn explain(
         .and_then(|choice| choice.priority.description());
     DecisionReason {
         recorded: record.layer.is_some(),
-        detail_recorded: false,
+        detail_recorded: record.comparison.is_some(),
+        detail: record
+            .comparison
+            .as_ref()
+            .map(|comparison| describe(world, comparison)),
+        detail_summary: sentence(record.comparison.as_ref()),
         layer: record.layer,
         priority,
         score: record.tactics.map(|choice| choice.score),
@@ -212,12 +222,7 @@ fn production_of(
             OperationKind::Capture => "占領",
             OperationKind::AssaultCapital => "首都の攻略",
         },
-        slot: match step.slot_kind {
-            SlotKind::Intercept => "迎撃",
-            SlotKind::Transport => "輸送",
-            SlotKind::Capture => "占領",
-            SlotKind::Combat => "戦闘",
-        },
+        slot: step.slot_kind.description(),
         anchor: step.operation_anchor.into(),
     })
 }

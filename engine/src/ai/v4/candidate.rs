@@ -1,5 +1,7 @@
 //! 生産判断の到達性・兵種適合度に基づく候補選定。
 
+use crate::ai::comparison::{Choice, Key, Rivals, Subject};
+use crate::ai::decision_record::note_purchase;
 use crate::ai::v4::*;
 
 /// 標準は現在の責任対象へ一意に配分済みのSquad戦力を使う。小規模は従来のPlan契約を守る。
@@ -201,6 +203,7 @@ pub(in crate::ai::v4) fn select_candidate_by(
 ) -> Option<SlotCandidate> {
     let mut best: Option<SlotCandidate> = None;
     let mut best_over_budget: Option<SlotCandidate> = None;
+    let mut rivals = Rivals::begin();
 
     for (facility, terrain) in &scan.free_facilities {
         if used_facilities.contains(facility) {
@@ -230,7 +233,23 @@ pub(in crate::ai::v4) fn select_candidate_by(
                     constraints.per_slot_budget,
                 ),
             };
-            let slot = if count_denominated && stats.cost > constraints.per_slot_budget.max(1) {
+            let over_budget = count_denominated && stats.cost > constraints.per_slot_budget.max(1);
+            rivals.offer(|| {
+                let fits = Key::higher("1 枠あたりの予算に収まるか", i32::from(!over_budget));
+                Choice::new(
+                    Subject::Purchase(*facility, *unit_type),
+                    vec![
+                        fits.with_text(if over_budget {
+                            "超える"
+                        } else {
+                            "収まる"
+                        }),
+                        Key::higher("費用あたりの働き", candidate.fitness),
+                        Key::lower("費用", stats.cost),
+                    ],
+                )
+            });
+            let slot = if over_budget {
                 &mut best_over_budget
             } else {
                 &mut best
@@ -251,7 +270,12 @@ pub(in crate::ai::v4) fn select_candidate_by(
     }
 
     // 1 枠あたり予算に収まる候補を優先し、無ければ予算超過でも買える候補を使う
-    best.or(best_over_budget)
+    let chosen = best.or(best_over_budget)?;
+    note_purchase(|| {
+        let tie = "先に調べた施設と兵種を選びます";
+        rivals.purchase(chosen.facility, chosen.unit_type, tie, None)
+    });
+    Some(chosen)
 }
 
 /// 積荷を目標へ届けられるか。

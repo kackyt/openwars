@@ -11,6 +11,8 @@ use super::threats::{
     terrain_def_at,
 };
 use super::{UnifiedBoardExtras, WeaponProfileTable};
+use crate::ai::comparison::{Choice, Comparison, Key, Need, Rivals, Subject};
+use crate::ai::decision_record::note_purchase;
 use crate::ai::islands::IslandMap;
 use crate::ai::production::commit::PurchasePurpose;
 use crate::ai::v4::operation::{OperationKind, SlotKind};
@@ -39,6 +41,9 @@ pub(super) enum CombatAllocationMode {
     Legacy,
     Balanced,
 }
+
+/// 比べた値がすべて同じ施設の選び方。
+const SITE_ORDER: &str = "位置の順に施設を選びます";
 
 /// ユニットの満タン HP（生産時の初期 HP）。
 const FULL_UNIT_HP: u32 = 100;
@@ -113,7 +118,16 @@ struct PurchaseOrder<'a> {
     op_anchor: GridPosition,
     deployment: Option<PlannedDeployment>,
     capture_intent: Option<campaign_execution::CampaignProductionIntent>,
+    /// 選んだときに比べた兵種と施設（記録中だけ）
+    why: Option<Comparison>,
 }
+
+/// 陸路で敵に届かない盤面の購入を決める規則。
+const NO_LAND_ROUTE_RULE: &str =
+    "陸路で敵に届かないので、対空・間接・直接の順に足りない部隊を買います";
+
+/// 一本橋の盤面の購入を決める規則。
+const SINGLE_BRIDGE_RULE: &str = "橋を突破するため、占領役・間接部隊・戦車を決まった順にそろえます";
 
 struct AntiAirCandidate<'a> {
     total_cost_gold: u32,
@@ -171,7 +185,9 @@ impl<'a> AllocationContext<'a> {
             op_anchor,
             deployment,
             capture_intent,
+            why,
         } = order;
+        note_purchase(|| why);
         let rem_before = self.rem_funds;
         self.rem_funds = self.rem_funds.saturating_sub(stats.cost);
         self.used_facs.insert(fac);
@@ -325,6 +341,7 @@ pub(super) fn plan_unified_production_with_mode(
                         op_anchor: p.anchor,
                         deployment: dep,
                         capture_intent: None,
+                        why: Comparison::ruled_purchase(p.fac, p.unit_type, SINGLE_BRIDGE_RULE),
                     },
                     &profiles,
                 );
@@ -830,6 +847,11 @@ fn allocate_anti_air_phase(
                 op_anchor: target_pos,
                 deployment: Some(dep),
                 capture_intent: None,
+                why: Comparison::ruled_purchase(
+                    chosen.fac,
+                    chosen.stats.unit_type,
+                    NO_LAND_ROUTE_RULE,
+                ),
             },
             profiles,
         );
@@ -1116,6 +1138,7 @@ fn allocate_capture_and_airlift_phase(
     // 空輸輸送機：空輸で解放または 2 ターン以上短縮できる未所有物件数が既存輸送機数を上回る場合だけ 1 機追加
     let mut airlift_needed_props: HashSet<usize> = HashSet::default();
     let mut best_airlift: Option<AirliftCandidate<'_>> = None;
+    let mut airlift_rivals = Rivals::begin();
     for &(fac, terrain) in free_facilities {
         if alloc.used_facs.contains(&fac) {
             continue;
@@ -1161,6 +1184,24 @@ fn allocate_capture_and_airlift_phase(
                     usize::MAX - fac.y,
                     usize::MAX - fac.x,
                 );
+                airlift_rivals.offer(|| {
+                    let unreachable =
+                        Key::higher("歩いては届かない拠点か", u32::from(eff_foot == u32::MAX));
+                    let income = Key::higher("拠点の収入", cp.income);
+                    let arrival = Key::lower("占領を終えるまでの手番", airlift_arr);
+                    let keys = if eff_foot == u32::MAX {
+                        // 歩いて終わる手番がないので、短縮する手番の順は、早く終わる順と同じになる
+                        vec![unreachable.with_text("届かない"), arrival, income]
+                    } else {
+                        vec![
+                            unreachable.with_text("届く"),
+                            Key::higher("歩くより早く終わる手番の数", gain_rank),
+                            income,
+                            arrival,
+                        ]
+                    };
+                    Choice::new(Subject::Purchase(fac, ut), keys)
+                });
                 if best_airlift.as_ref().is_none_or(|b| score_key > b.score) {
                     best_airlift = Some(AirliftCandidate {
                         score: score_key,
@@ -1175,6 +1216,10 @@ fn allocate_capture_and_airlift_phase(
     if airlift_needed_props.len() > alloc.existing_air_transports
         && let Some(chosen) = best_airlift
     {
+        let need = Need {
+            role: "空輸で取る拠点のうち、輸送機がない分",
+            missing: (airlift_needed_props.len() - alloc.existing_air_transports) as u32,
+        };
         let fac = chosen.fac;
         let stats = chosen.stats;
         let target = chosen.target;
@@ -1203,6 +1248,7 @@ fn allocate_capture_and_airlift_phase(
                 op_anchor: target,
                 deployment: None,
                 capture_intent: Some(intent),
+                why: airlift_rivals.purchase(fac, stats.unit_type, SITE_ORDER, Some(need)),
             },
             profiles,
         );
@@ -1301,6 +1347,7 @@ fn allocate_capture_and_airlift_phase(
             &'k str,
         );
         let mut best_cap: Option<(CaptureKey<'_>, GridPosition, &UnitStats, usize)> = None;
+        let mut rivals = Rivals::begin();
 
         for (pidx, cp) in props.iter().enumerate() {
             let (min_arr, min_arr_fac_count) = prop_best[pidx];
@@ -1345,6 +1392,28 @@ fn allocate_capture_and_airlift_phase(
                         fac.x,
                         ut.as_str(),
                     );
+                    rivals.offer(|| {
+                        let mouth = Key::higher(
+                            "首都の近くの、地上部隊を作れる拠点か",
+                            i32::from(cp.is_prod_mouth),
+                        );
+                        let text = if cp.is_prod_mouth {
+                            "はい"
+                        } else {
+                            "いいえ"
+                        };
+                        Choice::new(
+                            Subject::Purchase(fac, ut),
+                            vec![
+                                mouth.with_text(text),
+                                Key::lower("占領を終えるまでの手番", new_arr),
+                                Key::lower("同じ早さで着ける施設の数", min_arr_fac_count as f64),
+                                Key::higher("拠点の収入", cp.income),
+                                Key::lower("費用", stats.cost),
+                                Key::higher("施設と拠点の距離", dist),
+                            ],
+                        )
+                    });
                     if best_cap.as_ref().is_none_or(|b| key < b.0) {
                         best_cap = Some((key, fac, stats, pidx));
                     }
@@ -1393,6 +1462,15 @@ fn allocate_capture_and_airlift_phase(
                 op_anchor: target,
                 deployment: Some(dep),
                 capture_intent: Some(intent),
+                why: rivals.purchase(
+                    fac,
+                    stats.unit_type,
+                    SITE_ORDER,
+                    Some(Need {
+                        role: "占領役（この手番に作れる残りの数）",
+                        missing: (max_capture_slots - issued_caps) as u32,
+                    }),
+                ),
             },
             profiles,
         );
@@ -1692,6 +1770,7 @@ fn allocate_indirect_phase(
                     op_anchor: anchor,
                     deployment: Some(dep),
                     capture_intent: None,
+                    why: Comparison::ruled_purchase(fac, stats.unit_type, NO_LAND_ROUTE_RULE),
                 },
                 profiles,
             );
@@ -2139,6 +2218,7 @@ fn allocate_direct_combat_phase(
                     op_anchor: anchor,
                     deployment: Some(dep),
                     capture_intent: None,
+                    why: Comparison::ruled_purchase(fac, stats.unit_type, NO_LAND_ROUTE_RULE),
                 },
                 profiles,
             );

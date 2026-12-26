@@ -14,7 +14,9 @@ use super::force_balance::LandingForceBalance;
 use super::landmass::{AdvanceRoutes, Landmasses, is_ground};
 use super::sealift::{is_ground_carrier, is_sealift_transport};
 use super::theater::MaritimeTheater;
+use crate::ai::comparison::Comparison;
 use crate::ai::context::board::PlayerBoard;
+use crate::ai::decision_record::note_purchase;
 use crate::collections::HashSet;
 use crate::components::{GridPosition, PlayerId, UnitStats};
 use crate::events::ProduceUnitCommand;
@@ -470,6 +472,10 @@ pub(crate) fn decide_supplementary_production(
                 && can_produce_at(world, player_id, site.x, site.y, unit_type, &master).is_ok()
         });
         if let Some(site) = site {
+            note_purchase(|| {
+                let rule = "余った資金で、海を渡る輸送と、海と空の戦力を補います";
+                Comparison::ruled_purchase(site, unit_type, rule)
+            });
             return Some(ProduceUnitCommand {
                 player_id,
                 target_x: site.x,

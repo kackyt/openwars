@@ -2,7 +2,7 @@
 use crate::components::GridPosition;
 use bevy_ecs::entity::Entity;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AiCommand {
     Attack {
         target_pos: GridPosition,

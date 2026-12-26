@@ -201,5 +201,6 @@ pub(super) fn evaluate_opening_package_static(
         candidates_considered: 0,
         candidates_pruned: 0,
         search_truncated: false,
+        why: Vec::new(),
     }
 }

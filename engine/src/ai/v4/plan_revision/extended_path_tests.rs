@@ -40,6 +40,7 @@ fn feasible_plan(build_turn: u32) -> ForcePackagePlan {
         candidates_considered: 1,
         candidates_pruned: 0,
         search_truncated: false,
+        why: Vec::new(),
     }
 }
 

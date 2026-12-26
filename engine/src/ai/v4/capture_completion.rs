@@ -13,6 +13,8 @@
 //! 対応づけ（ハンガリー法）は O(n²m)。
 
 use crate::ai::command::AiCommand;
+use crate::ai::comparison::{Choice, Comparison, Key, Part, Relation, Rivals, Subject};
+use crate::ai::decision_record::{note_comparison, note_rule, recording};
 use crate::collections::{HashMap, HashSet};
 use crate::components::{
     ActionCompleted, Ammo, CargoCapacity, Faction, Fuel, GridPosition, HasMoved, Health, PlayerId,
@@ -436,6 +438,10 @@ pub(crate) fn decide_indirect_shot(
     if let Some(destination) =
         indirect_value::vacate_for_production_if_needed(world, player, &choice, &all, &occupied)
     {
+        note_rule(
+            choice.shooter,
+            "この射撃より、施設を空けて部隊を作る方が価値があります",
+        );
         return Some((
             choice.shooter,
             AiCommand::Wait {
@@ -513,6 +519,7 @@ pub(crate) fn decide_softening_shot(
             ) >= target.hp
     };
     let mut best_chip: Option<(u64, Entity, GridPosition, Entity)> = None;
+    let mut rivals = Rivals::begin();
     for (attacker, reach) in &directs {
         if holders.contains(&attacker.entity) || !attacker.stats.can_capture {
             continue;
@@ -592,19 +599,32 @@ pub(crate) fn decide_softening_shot(
                 continue;
             }
             let value = u64::from(target.stats.cost) * u64::from(target.hp);
+            rivals.offer(|| {
+                let command = AiCommand::Attack {
+                    target_pos: from,
+                    target_entity: target.entity,
+                };
+                Choice::new(
+                    Subject::Unit(attacker.entity, command),
+                    // 価格×HP を金額（満タンの HP が 100）にそろえる
+                    vec![Key::higher("倒す敵の価値", value as f64 / 100.0)],
+                )
+            });
             if best_chip.as_ref().is_none_or(|(v, ..)| value > *v) {
                 best_chip = Some((value, attacker.entity, from, target.entity));
             }
         }
     }
     let (_, attacker, from, target) = best_chip?;
-    Some((
-        attacker,
-        AiCommand::Attack {
-            target_pos: from,
-            target_entity: target,
-        },
-    ))
+    let command = AiCommand::Attack {
+        target_pos: from,
+        target_entity: target,
+    };
+    if let Some(comparison) = rivals.unit_move(attacker, &command, None, "先に調べた手を選びます")
+    {
+        note_comparison(attacker, || comparison);
+    }
+    Some((attacker, command))
 }
 
 fn decide(world: &World, player: PlayerId, skip: &HashSet<Entity>) -> Option<LinePlan> {
@@ -784,7 +804,7 @@ fn decide(world: &World, player: PlayerId, skip: &HashSet<Entity>) -> Option<Lin
     // 敵の生産拠点の上にいれば敵はそこで生産できず、占領を終えれば生産拠点が減る（人間戦 T13: 人間は
     // この手番で終えられる手前の都市 (2,9) より、敵の首都周りの生産拠点 (2,11)(3,10) へ歩兵を送った）。
     let production_sites = enemy_production_cells(world, player);
-    let tiered = |job: Job| -> u64 { tiered_weight(job, total, &production_sites) };
+    let tiered = |job: Job| -> u64 { assignment_weight(job, total, &production_sites) };
     // 段の重みが同じ割当の決着。歩兵と仕事の組ごとに
     // 移動距離の短さ（近い仕事を近い歩兵へ。遠くの歩兵を引き抜くと、その歩兵の近くの仕事が空く）、
     // 次に「HP × 仕事のマスの危険度」（強い歩兵を危ないマスへ。弱った歩兵は次の敵手番にほぼ倒される）を、
@@ -793,9 +813,9 @@ fn decide(world: &World, player: PlayerId, skip: &HashSet<Entity>) -> Option<Lin
     // 残る中立拠点は敵首都に近い方を先に選ぶ（敵所有拠点には適用しない）。
     const THREAT_CAP: u64 = 10;
     const DISTANCE_CAP: u64 = 31;
-    let hp_threat_unit = 100 * THREAT_CAP + 1;
-    let dist_unit = (DISTANCE_CAP + 1) * hp_threat_unit;
-    let pair_unit = (DISTANCE_CAP + 2) * dist_unit;
+    const HP_THREAT_UNIT: u64 = 100 * THREAT_CAP + 1;
+    const DIST_UNIT: u64 = (DISTANCE_CAP + 1) * HP_THREAT_UNIT;
+    let pair_unit = (DISTANCE_CAP + 2) * DIST_UNIT;
     let scale = pair_unit * total + 1;
     let job_threat = jobs
         .iter()
@@ -866,8 +886,8 @@ fn decide(world: &World, player: PlayerId, skip: &HashSet<Entity>) -> Option<Lin
             .min(DISTANCE_CAP);
         let cap_bonus = neutral_capital_priority.get(j).copied().unwrap_or(0);
         base * scale
-            + cap_bonus * dist_unit
-            + (DISTANCE_CAP - distance) * hp_threat_unit
+            + cap_bonus * DIST_UNIT
+            + (DISTANCE_CAP - distance) * HP_THREAT_UNIT
             + u64::from(unit.hp.min(100)) * job_threat[j]
     };
     // 入れ替えが要る完了占領は、少しだけ軽くする（同数なら入れ替えの少ない割当）
@@ -917,7 +937,7 @@ fn decide(world: &World, player: PlayerId, skip: &HashSet<Entity>) -> Option<Lin
                 }
                 Job::UrgentLine(_) => {
                     if here || free {
-                        job.weight(total)
+                        tiered(*job)
                     } else {
                         0
                     }
@@ -932,42 +952,64 @@ fn decide(world: &World, player: PlayerId, skip: &HashSet<Entity>) -> Option<Lin
         weights[i] = row;
     }
 
-    // 最大重みの対応づけ = 費用 (BIG - 重み) の最小費用割当。実行できない組は割当なしより悪くする
-    // 重みが下の桁の分だけ大きくなるので、費用の上限も大きく取る
-    let big: u64 = 1 << 60;
-    let costs = weights
-        .iter()
-        .map(|row| {
-            row.iter()
-                .map(|&w| if w == 0 { big * 2 } else { big - w })
-                .collect::<Vec<_>>()
-        })
-        .collect::<Vec<_>>();
-    let matching = if jobs.is_empty() {
-        vec![None; capturers.len()]
-    } else {
-        // 割当なしの列（費用 big）を歩兵の数だけ足し、誰も無理に割り当てないようにする
-        let padded = costs
-            .iter()
-            .map(|row| {
-                let mut row = row.clone();
-                row.extend(std::iter::repeat_n(big, capturers.len()));
-                row
-            })
-            .collect::<Vec<_>>();
-        crate::ai::assignment_solver::min_cost_assignment(&padded, big * 2)
-            .into_iter()
-            .map(|j| j.filter(|&j| j < jobs.len()))
-            .collect()
-    };
-    let pairs = matching
-        .iter()
-        .enumerate()
-        .filter_map(|(i, j)| j.filter(|&j| weights[i][j] > 0).map(|j| (i, j)))
-        .collect::<Vec<_>>();
+    let pairs = solve_assignment(&weights);
     if pairs.is_empty() {
         return None;
     }
+    // 判断の記録: 組 (歩兵, 仕事) を選んだ割当と、次点の割当。割当を何度も解き直すので、記録中だけ使う
+    let tiers = AssignmentTiers {
+        jobs: &jobs,
+        units: total,
+        scale,
+        fine_units: (DIST_UNIT, HP_THREAT_UNIT),
+        sites: &production_sites,
+    };
+    let note_pair = |entity: Entity, (i, j): (usize, usize)| {
+        if !recording() {
+            return;
+        }
+        let choice = |pair: (usize, usize), pairs: &[(usize, usize)]| {
+            let (unit, command) = command_for(
+                capturers[pair.0],
+                jobs[pair.1],
+                world,
+                map,
+                registry,
+                &by_position,
+                player,
+            );
+            Choice {
+                parts: tiers.fine_parts(&weights, pairs),
+                ..Choice::new(Subject::Unit(unit, command), tiers.keys(&weights, pairs))
+            }
+        };
+        // 組を 1 つずつ固定して解き、重みの合計が最大の割当を次点にする
+        let runner_up = |candidates: &mut dyn Iterator<Item = (usize, usize)>| {
+            let sum = |pairs: &[(usize, usize)]| -> u64 {
+                pairs.iter().map(|&(i, j)| weights[i][j]).sum()
+            };
+            candidates
+                .filter_map(|pair| Some((pair, best_assignment_with(&weights, pair)?)))
+                .max_by_key(|(pair, pairs)| (sum(pairs), std::cmp::Reverse(*pair)))
+                .map(|(pair, pairs)| choice(pair, &pairs))
+        };
+        let own = runner_up(&mut (0..jobs.len()).filter(|other| *other != j).map(|j| (i, j)));
+        let other = runner_up(
+            &mut (0..capturers.len())
+                .filter(|other| *other != i)
+                .map(|i| (i, j)),
+        );
+        note_comparison(entity, || Comparison {
+            first: choice((i, j), &pairs),
+            others: [(Relation::SameUnit, own), (Relation::OtherUnit, other)]
+                .into_iter()
+                .filter_map(|(relation, choice)| Some((relation, choice?)))
+                .collect(),
+            tie: "割り当ての計算で先に見つかった組を選びます",
+            rule: None,
+            need: None,
+        });
+    };
 
     // 保持役（陣地線のマスにとどまる歩兵）と、まだ入っていない入線役を記録する
     let mut holders = HashSet::default();
@@ -997,6 +1039,7 @@ fn decide(world: &World, player: PlayerId, skip: &HashSet<Entity>) -> Option<Lin
                         })
                     );
                 }
+                note_pair(capturers[i].entity, (i, j));
                 command_for(
                     capturers[i],
                     jobs[j],
@@ -1026,6 +1069,7 @@ fn decide(world: &World, player: PlayerId, skip: &HashSet<Entity>) -> Option<Lin
         // 実行順: 完了（入れ替え不要）→ 入れ替えの退去 → 陣地線 → 占領開始
         for &(i, j) in &pairs {
             if matches!(jobs[j], Job::Complete(_)) && !needs_swap[i][j] {
+                note_pair(capturers[i].entity, (i, j));
                 return Some((
                     capturers[i].entity,
                     AiCommand::Capture {
@@ -1038,8 +1082,8 @@ fn decide(world: &World, player: PlayerId, skip: &HashSet<Entity>) -> Option<Lin
             .iter()
             .map(|&(_, j)| (jobs[j].position().x, jobs[j].position().y))
             .collect::<HashSet<_>>();
-        // 退く味方が拠点の隣などの空きマスへ動く手
-        let step_aside = |occupant: &UnitView| {
+        // 組 `pair` の歩兵に場所をゆずるため、退く味方が拠点の隣などの空きマスへ動く手
+        let step_aside = |occupant: &UnitView, pair: (usize, usize)| {
             let position = occupant.position;
             reachable(map, registry, &occupied, occupant)
                 .into_iter()
@@ -1051,6 +1095,11 @@ fn decide(world: &World, player: PlayerId, skip: &HashSet<Entity>) -> Option<Lin
                 })
                 .min_by_key(|&(x, y)| (map.distance(x, y, position.x, position.y), y, x))
                 .map(|(x, y)| {
+                    note_pair(occupant.entity, pair);
+                    note_rule(
+                        occupant.entity,
+                        "この拠点の占領を終えられる歩兵に、場所をゆずります",
+                    );
                     (
                         occupant.entity,
                         AiCommand::Wait {
@@ -1076,9 +1125,10 @@ fn decide(world: &World, player: PlayerId, skip: &HashSet<Entity>) -> Option<Lin
             {
                 // その仕事も入れ替え待ちなら、まだ行き先に味方がいる。先頭の味方が退く手を探す
                 if needs_swap[oi][oj] {
-                    waiting.push(*occupant);
+                    waiting.push((*occupant, (i, j)));
                     continue;
                 }
+                note_pair(occupant.entity, (oi, oj));
                 return Some(command_for(
                     capturers[oi],
                     jobs[oj],
@@ -1089,22 +1139,32 @@ fn decide(world: &World, player: PlayerId, skip: &HashSet<Entity>) -> Option<Lin
                     player,
                 ));
             }
-            if let Some(action) = step_aside(occupant) {
+            if let Some(action) = step_aside(occupant, (i, j)) {
                 return Some(action);
             }
         }
         // 互いに相手の拠点へ入ろうとしている。1 体が退けば、もう 1 体は占領を終えられる
-        if let Some(action) = waiting.into_iter().find_map(step_aside) {
+        if let Some(action) = waiting
+            .into_iter()
+            .find_map(|(occupant, pair)| step_aside(occupant, pair))
+        {
             return Some(action);
         }
         // 陣地線の交代（入線と占領開始より先に、空くマスを作る）
-        if let Some(action) = relief {
-            return Some(action);
+        if let Some((entity, command)) = relief {
+            note_comparison(entity, || {
+                Comparison::ruled(
+                    Subject::Unit(entity, command.clone()),
+                    "弱った部隊を合流させ、元気な歩兵に守りを替わります",
+                )
+            });
+            return Some((entity, command));
         }
         // 陣地線への入線は後の層（[`LinePlan::entry`]）が出す。保持役（すでに陣地線のマスにいる）は
         // 後で decide_holder_action が動かす。
         for &(i, j) in &pairs {
             if matches!(jobs[j], Job::Start(_, _)) {
+                note_pair(capturers[i].entity, (i, j));
                 return Some(command_for(
                     capturers[i],
                     jobs[j],
@@ -1126,6 +1186,125 @@ fn decide(world: &World, player: PlayerId, skip: &HashSet<Entity>) -> Option<Lin
     })
 }
 
+/// 重み（行が歩兵、列が仕事。0 は実行できない組）の合計が最大の割当を、組の一覧で返す。
+fn solve_assignment(weights: &[Vec<u64>]) -> Vec<(usize, usize)> {
+    let jobs = weights.first().map_or(0, Vec::len);
+    if jobs == 0 {
+        return Vec::new();
+    }
+    // 最大重みの対応づけ = 費用 (BIG - 重み) の最小費用割当。実行できない組は割当なしより悪くする
+    // 重みが下の桁の分だけ大きくなるので、費用の上限も大きく取る
+    let big: u64 = 1 << 60;
+    // 割当なしの列（費用 big）を歩兵の数だけ足し、誰も無理に割り当てないようにする
+    let costs = weights
+        .iter()
+        .map(|row| {
+            row.iter()
+                .map(|&w| if w == 0 { big * 2 } else { big - w })
+                .chain(std::iter::repeat_n(big, weights.len()))
+                .collect::<Vec<_>>()
+        })
+        .collect::<Vec<_>>();
+    crate::ai::assignment_solver::min_cost_assignment(&costs, big * 2)
+        .into_iter()
+        .enumerate()
+        .filter_map(|(i, j)| Some((i, j.filter(|&j| j < jobs && weights[i][j] > 0)?)))
+        .collect()
+}
+
+/// 組 `fixed` を必ず使うときの、重みの合計が最大の割当。その組を実行できなければ None。
+fn best_assignment_with(
+    weights: &[Vec<u64>],
+    fixed: (usize, usize),
+) -> Option<Vec<(usize, usize)>> {
+    let (row, column) = fixed;
+    if weights[row][column] == 0 {
+        return None;
+    }
+    let mut rest = weights.to_vec();
+    rest[row].fill(0);
+    for weights in &mut rest {
+        weights[column] = 0;
+    }
+    let mut pairs = solve_assignment(&rest);
+    pairs.push(fixed);
+    Some(pairs)
+}
+
+/// 割当の重みの合計を、段ごとの値に分ける（判断の記録用）。段の区切りは [`assignment_weight`] と同じ。
+struct AssignmentTiers<'a> {
+    jobs: &'a [Job],
+    units: u64,
+    /// 段の重みに掛けた数。これで割った余りが、段の同じ割当の決着に使う値
+    scale: u64,
+    /// 余りのうち、拠点の優先 1 と、近さ 1 マスの重さ
+    fine_units: (u64, u64),
+    sites: &'a [GridPosition],
+}
+
+impl AssignmentTiers<'_> {
+    /// 比べた順に並べた値。順は重みの合計の順と一致する。
+    fn keys(&self, weights: &[Vec<u64>], pairs: &[(usize, usize)]) -> Vec<Key> {
+        let step = self.units + 1;
+        let (mut completed, mut site_starts, mut starts) = (0, 0, 0);
+        let (mut swaps, mut fine) = (0, 0);
+        for &(i, j) in pairs {
+            let weight = weights[i][j] / self.scale;
+            fine += weights[i][j] % self.scale;
+            match self.jobs[j] {
+                Job::Complete(_) => {
+                    completed += 1;
+                    // 入れ替えが要る組は、重みを 1 だけ軽くしてある
+                    swaps += u64::from(weight < 512 * step.pow(4));
+                }
+                Job::Start(position, _) if self.sites.contains(&position) => {
+                    site_starts += weight / (64 * step.pow(3));
+                }
+                // 守る線への入線は、始める占領の 1 手番分と同じ重さなので、合わせて 1 つの値にする
+                Job::Start(..) | Job::UrgentLine(_) => starts += weight / (8 * step.pow(2)),
+            }
+        }
+        vec![
+            Key::higher("この手番に終える占領の数", completed as f64),
+            Key::higher(
+                "敵の生産拠点で始める占領（早く終わるほど大きい）",
+                site_starts as f64,
+            ),
+            Key::higher(
+                "始める占領と守る線の点（早く終わる占領ほど大きい）",
+                starts as f64,
+            ),
+            Key::lower("場所の入れ替えの数", swaps as f64),
+            Key::higher("拠点の優先・近さ・危険度の点", fine as f64),
+        ]
+    }
+
+    /// 最後の値の内訳。部隊ごとの点を足すと下の桁が上の桁へ繰り上がるので、V4 は 3 つを別々には
+    /// 比べない。比べるのは合計だけである。
+    fn fine_parts(&self, weights: &[Vec<u64>], pairs: &[(usize, usize)]) -> Vec<Part> {
+        let (priority_unit, near_unit) = self.fine_units;
+        let (mut priority, mut near, mut danger) = (0, 0, 0);
+        for &(i, j) in pairs {
+            let fine = weights[i][j] % self.scale;
+            priority += fine - fine % priority_unit;
+            near += fine % priority_unit - fine % near_unit;
+            danger += fine % near_unit;
+        }
+        let part = |name, value: u64| Part {
+            name,
+            value: value as i32,
+        };
+        vec![
+            part(
+                "拠点の優先（自軍の首都の近くの生産拠点、次に敵の首都に近い拠点）",
+                priority,
+            ),
+            part("近さ", near),
+            part("強い歩兵を危ないマスへ送る点", danger),
+        ]
+    }
+}
+
 /// 仕事の重み。段: 占領を終える（拠点の種類によらず）＞ 生産拠点（`sites`: 敵の生産拠点）で占領を始める
 /// （完了までの手番の少ない順）＞ 生産拠点以外で占領を始める ＞ 急ぎの陣地線。各段は下の段をすべて合わせた
 /// より重い（`units` 体まで）。占領の開始は急ぎの陣地線より上の段にする。
@@ -1141,6 +1320,15 @@ fn tiered_weight(job: Job, units: u64, sites: &[GridPosition]) -> u64 {
         Job::Start(_, actions) if on_site => 64 * step.pow(3) * left(actions),
         Job::Start(_, actions) => 8 * step.pow(2) * left(actions),
         Job::UrgentLine(_) => 8 * step,
+    }
+}
+
+/// 割当に使う仕事の重み。急ぎの陣地線だけは [`tiered_weight`] より重く、生産拠点以外で始める占領の
+/// 1 手番分と同じ重さになる。
+fn assignment_weight(job: Job, units: u64, sites: &[GridPosition]) -> u64 {
+    match job {
+        Job::UrgentLine(_) => job.weight(units),
+        Job::Complete(_) | Job::Start(..) => tiered_weight(job, units, sites),
     }
 }
 
@@ -1421,6 +1609,177 @@ mod tiered_tests {
         assert!(w(Job::Start(other, 7)) > n * w(Job::UrgentLine(other)));
     }
 
+    /// 固定なしの最適の割り当てに入る組は、固定しても合計が変わらず、ほかの組を固定した合計以上になる。
+    #[test]
+    fn fixing_the_chosen_pair_gives_the_best_total() {
+        let weights = vec![vec![9, 8, 0], vec![9, 5, 4], vec![0, 7, 6]];
+        let total =
+            |pairs: &[(usize, usize)]| pairs.iter().map(|&(i, j)| weights[i][j]).sum::<u64>();
+        let best = solve_assignment(&weights);
+        assert_eq!(total(&best), 23);
+        for i in 0..3 {
+            for j in 0..3 {
+                let fixed = best_assignment_with(&weights, (i, j));
+                if weights[i][j] == 0 {
+                    assert_eq!(fixed, None);
+                    continue;
+                }
+                let fixed = fixed.unwrap();
+                assert!(fixed.contains(&(i, j)));
+                let columns: HashSet<_> = fixed.iter().map(|&(_, j)| j).collect();
+                assert_eq!(columns.len(), fixed.len(), "同じ仕事を 2 度使わない");
+                assert!(total(&fixed) <= 23);
+                assert_eq!(total(&fixed) == 23, best.contains(&(i, j)));
+            }
+        }
+    }
+
+    /// 段ごとに分けた値の順が、重みの合計の順と一致する。
+    #[test]
+    fn assignment_keys_order_like_the_weights() {
+        let at = |x| GridPosition { x, y: 0 };
+        let jobs = [
+            Job::Complete(at(0)),
+            Job::Start(at(1), 2),
+            Job::Start(at(2), 2),
+            Job::UrgentLine(at(3)),
+            Job::Start(at(4), 2),
+        ];
+        let sites = [at(1)];
+        let (units, scale) = (3_u64, 1_000_u64);
+        let weights: Vec<Vec<u64>> = (0..units)
+            .map(|i| {
+                (0..5_u64)
+                    .map(|j| {
+                        // 占領にかかる手番は歩兵ごとに違い、2 人目が終える占領には入れ替えが要る
+                        let job = match jobs[j as usize] {
+                            Job::Start(p, _) => Job::Start(p, 2 + i as u32),
+                            job => job,
+                        };
+                        let swap = u64::from(i == 1 && j == 0);
+                        let base = assignment_weight(job, units, &sites) - swap;
+                        base * scale + (i * 37 + j * 91) % 300
+                    })
+                    .collect()
+            })
+            .collect();
+        let tiers = AssignmentTiers {
+            jobs: &jobs,
+            units,
+            scale,
+            fine_units: (100, 10),
+            sites: &sites,
+        };
+        // すべての割り当て（None は仕事なし）
+        let mut all = vec![Vec::new()];
+        for i in 0..units as usize {
+            all = all
+                .into_iter()
+                .flat_map(|pairs: Vec<(usize, usize)>| {
+                    let free = (0..5).filter(|j| !pairs.iter().any(|(_, used)| used == j));
+                    let taken: Vec<_> = free
+                        .map(|j| pairs.iter().copied().chain([(i, j)]).collect())
+                        .collect();
+                    std::iter::once(pairs.clone()).chain(taken)
+                })
+                .collect();
+        }
+        assert!(all.len() > 100);
+        let total =
+            |pairs: &[(usize, usize)]| pairs.iter().map(|&(i, j)| weights[i][j]).sum::<u64>();
+        for a in &all {
+            for b in &all {
+                assert_eq!(
+                    crate::ai::comparison::compare(
+                        &tiers.keys(&weights, a),
+                        &tiers.keys(&weights, b)
+                    ),
+                    total(a).cmp(&total(b)),
+                    "{a:?} {b:?}"
+                );
+            }
+        }
+    }
+
+    /// 占領の割り当ての次点は、その歩兵の別の仕事と、その仕事を受け持つ別の歩兵。
+    #[test]
+    fn the_capture_plan_reports_another_job_and_another_unit() {
+        use crate::ai::comparison::Relation;
+        use crate::ai::decision_record::{DecisionLayer, capture, note_layer};
+        use crate::resources::{Terrain, UnitType};
+        let mut world = test_world();
+        for y in [3, 5] {
+            world.spawn((
+                GridPosition { x: 5, y },
+                Property::new(Terrain::City, None, 200),
+            ));
+            spawn_test_unit(&mut world, 2, UnitType::Infantry, (4, y));
+        }
+        let (action, record) = capture(|| {
+            let action = plan(&world, PlayerId(2), &HashSet::default())
+                .action
+                .unwrap();
+            note_layer(action.0, DecisionLayer::CapturePlan);
+            action
+        });
+        let comparison = record.comparison.expect("比較の記録がない");
+        assert_eq!(
+            comparison.first.subject,
+            Subject::Unit(action.0, action.1.clone())
+        );
+        let [(Relation::SameUnit, own), (Relation::OtherUnit, other)] =
+            comparison.others.as_slice()
+        else {
+            panic!("次点がそろっていない: {comparison:?}");
+        };
+        // 同じ歩兵は別の拠点へ、別の歩兵は同じ拠点へ向かう
+        assert!(matches!(own.subject, Subject::Unit(unit, _) if unit == action.0));
+        assert!(
+            matches!(&other.subject, Subject::Unit(unit, command) if *unit != action.0 && *command == action.1)
+        );
+    }
+
+    /// 近い拠点より優先した拠点を選んだとき、近さでなく拠点の優先で決まったことが内訳で分かる。
+    #[test]
+    fn a_farther_site_is_explained_by_its_priority() {
+        use crate::ai::decision_record::{DecisionLayer, capture, note_layer};
+        use crate::resources::{Terrain, UnitType};
+        let mut world = test_world();
+        world.spawn((
+            GridPosition { x: 5, y: 10 },
+            Property::new(Terrain::Capital, Some(PlayerId(1)), 400),
+        ));
+        // (5,5) は (5,3) より遠いが、敵の首都に近い
+        for y in [3, 5] {
+            world.spawn((
+                GridPosition { x: 5, y },
+                Property::new(Terrain::City, None, 200),
+            ));
+        }
+        spawn_test_unit(&mut world, 2, UnitType::Infantry, (4, 3));
+        let (_, record) = capture(|| {
+            let (unit, command) = plan(&world, PlayerId(2), &HashSet::default())
+                .action
+                .unwrap();
+            note_layer(unit, DecisionLayer::CapturePlan);
+            command
+        });
+        let comparison = record.comparison.expect("比較の記録がない");
+        let near = &comparison.others[0].1;
+        let part = |choice: &Choice, name: &str| {
+            let part = choice.parts.iter().find(|part| part.name.starts_with(name));
+            part.unwrap_or_else(|| panic!("{name} がない: {choice:?}"))
+                .value
+        };
+        let first = &comparison.first;
+        assert!(part(first, "拠点の優先") > part(near, "拠点の優先"));
+        assert!(part(first, "近さ") < part(near, "近さ"));
+        for choice in [first, near] {
+            let total: i32 = choice.parts.iter().map(|part| part.value).sum();
+            assert_eq!(choice.keys.last().unwrap().value, f64::from(total));
+        }
+    }
+
     fn test_world() -> World {
         let master = MasterDataRegistry::load().unwrap();
         let (mut world, _) =
@@ -1589,9 +1948,22 @@ mod tiered_tests {
         let weak = spawn_test_unit(&mut world, 2, UnitType::Infantry, (6, 5));
         world.get_mut::<Health>(weak).unwrap().current = 50;
 
-        let (aside, command) = plan(&world, PlayerId(2), &HashSet::default())
-            .action
-            .expect("1 体が退く");
+        let ((aside, command), record) = crate::ai::decision_record::capture(|| {
+            let action = plan(&world, PlayerId(2), &HashSet::default())
+                .action
+                .expect("1 体が退く");
+            crate::ai::decision_record::note_layer(
+                action.0,
+                crate::ai::decision_record::DecisionLayer::CapturePlan,
+            );
+            action
+        });
+        let comparison = record.comparison.expect("比較の記録がない");
+        assert!(
+            comparison
+                .rule
+                .is_some_and(|rule| rule.contains("ゆずります"))
+        );
         let AiCommand::Wait { target_pos } = command else {
             panic!("退く手ではない: {command:?}");
         };

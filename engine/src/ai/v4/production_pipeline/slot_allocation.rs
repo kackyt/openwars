@@ -1,6 +1,8 @@
 //! 最不足枠の選択、継続計画の評価、1枠の発注。
 
 use super::*;
+use crate::ai::comparison::{Comparison, Need};
+use crate::ai::decision_record::{note_need, note_purchase};
 pub(super) fn allocate_operation_slots(
     input: &ProductionInputs<'_>,
     state: &mut ProductionState,
@@ -351,6 +353,19 @@ pub(super) fn purchase_operation_slot(
         record_missing_slot(ledger, plan_trace, request, rolling_plan);
         return true;
     };
+    if slot_kind != SlotKind::Combat {
+        let operation = &operations[op_index];
+        note_need(Need {
+            role: match slot_kind {
+                SlotKind::Transport => "輸送（運べる部隊の数）",
+                _ => slot_kind.description(),
+            },
+            missing: input
+                .policy
+                .allocation_slots(operation, op_index, ledger)
+                .missing(slot_kind, &operation.filled),
+        });
+    }
 
     // 見送り購入: 一括編成が必要な作戦で、今買える範囲に適合候補が無く、
     // 数ターン待てばより適合する候補が買えるなら、資金を貯める。
@@ -768,6 +783,7 @@ fn record_slot_order(
         ledger,
         plan_trace,
         commands,
+        rolling_plans,
         ..
     } = state;
     let SlotOrder {
@@ -806,6 +822,23 @@ fn record_slot_order(
             effective_slot_kind,
             &candidate,
         );
+    }
+    // 部隊編成の計画が決めた購入の比較。ほかの枠の比較は、候補を選んだときに記録している
+    if let Some(purchase) = order.planned_purchase {
+        note_purchase(|| {
+            let planned = rolling_plans
+                .get(&op_index)
+                .and_then(|plan| plan.plan.why.iter().find(|(other, _)| *other == purchase))
+                .map(|(_, comparison)| comparison.clone());
+            // 前の計画を続けたときは、編成案を探していない
+            planned.or_else(|| {
+                Comparison::ruled_purchase(
+                    purchase.facility,
+                    purchase.unit_type,
+                    rolling_plan::CONTINUED_PLAN,
+                )
+            })
+        });
     }
     // 発注する命令とtraceは実単価で記録する（輸送車の分の上乗せは含めない）。
     let issued_cost =
