@@ -150,20 +150,27 @@ pub(super) fn sentence(comparison: Option<&Comparison>) -> String {
 /// `key` 番目の値に内訳があるとき、1 位の手が次点に最も差を付けた内訳。
 fn main_difference(first: &Choice, other: &Choice, key: usize) -> Option<&'static str> {
     let explains = |choice: &Choice| {
-        let total: i64 = choice.parts.iter().map(|part| i64::from(part.value)).sum();
-        !choice.parts.is_empty() && choice.keys[key].value == total as f64
+        let key = &choice.keys[key];
+        // 言葉で示す値（優先度など）は、内訳の合計ではない
+        !choice.parts.is_empty() && key.text.is_none() && {
+            let total: i64 = choice.parts.iter().map(|part| i64::from(part.value)).sum();
+            key.value == total as f64
+        }
     };
     if !explains(first) || !explains(other) {
         return None;
     }
-    // 内訳はどの候補でも同じ項目が同じ順に並ぶ
+    // 攻撃と待機のように、候補によって内訳の項目は違う。片方にしかない項目は、もう片方を 0 とみなす
+    let value = |choice: &Choice, name: &str| {
+        let part = choice.parts.iter().find(|part| part.name == name);
+        part.map_or(0, |part| i64::from(part.value))
+    };
     first
         .parts
         .iter()
-        .zip(&other.parts)
-        .map(|(a, b)| (i64::from(a.value) - i64::from(b.value), a.name))
-        .max_by_key(|(difference, _)| *difference)
-        .map(|(_, name)| name)
+        .chain(&other.parts)
+        .map(|part| part.name)
+        .max_by_key(|name| value(first, name) - value(other, name))
 }
 
 /// 差が付いた値の、1 位の手と次点の分。
@@ -275,6 +282,47 @@ mod tests {
             rule: None,
             need: None,
         }
+    }
+
+    /// 内訳の合計が最後の値になる候補。
+    fn with_parts(priority: i32, parts: &[(&'static str, i32)]) -> Choice {
+        let score: i32 = parts.iter().map(|(_, value)| value).sum();
+        Choice {
+            parts: parts
+                .iter()
+                .map(|&(name, value)| Part { name, value })
+                .collect(),
+            ..Choice::new(
+                Subject::Purchase(SITE, UnitType::Infantry),
+                vec![
+                    Key::higher("優先度", priority).with_text("通常"),
+                    Key::higher("価値", score),
+                ],
+            )
+        }
+    }
+
+    /// 攻撃と待機のように内訳の項目が違う候補は、並び順でなく項目の名前で比べる。
+    #[test]
+    fn the_main_difference_matches_parts_by_name() {
+        let attack = with_parts(0, &[("与える損害", 50), ("地形", 10)]);
+        let wait = with_parts(0, &[("地形", 30), ("敵の射程に入る危険", -20)]);
+        assert_eq!(main_difference(&attack, &wait, 1), Some("与える損害"));
+        // 次点だけにある減点も、差の理由になる
+        let safe = with_parts(0, &[("地形", 10)]);
+        let exposed = with_parts(0, &[("地形", 10), ("敵の射程に入る危険", -40)]);
+        assert_eq!(
+            main_difference(&safe, &exposed, 1),
+            Some("敵の射程に入る危険")
+        );
+    }
+
+    /// 優先度のように言葉で示す値は、内訳の合計とたまたま同じ数でも、内訳で説明しない。
+    #[test]
+    fn a_worded_value_is_not_explained_by_parts() {
+        let high = with_parts(3, &[("地形", 3)]);
+        let low = with_parts(1, &[("地形", 1)]);
+        assert_eq!(main_difference(&high, &low, 0), None);
     }
 
     const CAPTURE: (i32, &str) = (9, "担当の拠点を占領します");
