@@ -106,7 +106,7 @@ impl CampaignProductionRecord {
     }
 }
 
-#[derive(Resource, Debug, Default)]
+#[derive(Resource, Debug, Default, Clone)]
 pub struct V4CampaignExecutionRegistry {
     records: Vec<CampaignProductionRecord>,
     next_forming_slot: u64,

@@ -25,7 +25,7 @@
 //! 少ない → 被弾が少ない → 目的地に近い。被弾は同じ前進量の中での選び分けにだけ使い、
 //! 撃沈されない限り揚陸地点への接近を止めない。
 
-mod assault;
+pub(in crate::ai::v4) mod assault;
 mod flight_fuel;
 mod landing_site;
 

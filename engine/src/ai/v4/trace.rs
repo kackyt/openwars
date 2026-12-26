@@ -67,6 +67,8 @@ pub struct ProductionStepTrace {
 pub struct ProductionOperationTrace {
     pub kind: OperationKind,
     pub anchor: GridPosition,
+    /// 取る、または守る対象の拠点。
+    pub objectives: Vec<GridPosition>,
     pub slots: OperationSlots,
     /// 永続Roadmap上の占領担当撃破に対する再契約が未完了か。
     pub capture_replacement_pending: bool,
@@ -289,6 +291,13 @@ impl ProductionTraceDiagnostics {
         (self.has_plan_turns.get(&player_id) == Some(&turn))
             .then(|| self.by_player.get(&player_id))
             .flatten()
+    }
+
+    /// 記録を捨てる。計画を立て直すとき、前の計画の不足や予定を新しい記録に混ぜないために使う。
+    pub(crate) fn forget(&mut self, player_id: PlayerId) {
+        self.by_player.remove(&player_id);
+        self.recorded_turns.remove(&player_id);
+        self.has_plan_turns.remove(&player_id);
     }
 
     /// 1手番中の生産判断を集約する。

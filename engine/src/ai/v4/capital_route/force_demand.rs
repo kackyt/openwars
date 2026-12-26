@@ -1554,7 +1554,7 @@ pub(in crate::ai::v4) struct RouteProspect {
 
 /// 決めた進軍路の配分案（主戦場）。主戦場を決めたら攻略・防衛の作戦を遂行し、
 /// 首都ルートDAGの地域の保持者が変わるまで比べ直さない。生産とSquadの両方が読む。
-#[derive(bevy_ecs::prelude::Resource, Debug, Default)]
+#[derive(bevy_ecs::prelude::Resource, Debug, Default, Clone)]
 pub(crate) struct RoutePostureMemory {
     pub(crate) by_player: HashMap<PlayerId, RoutePostureDecision>,
 }

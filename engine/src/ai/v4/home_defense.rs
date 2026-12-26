@@ -27,13 +27,13 @@ struct DefenseOrder {
     departure_due: bool,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 struct DefensePlan {
     turn: u32,
     orders: Vec<DefenseOrder>,
 }
 
-#[derive(Resource, Default)]
+#[derive(Resource, Default, Clone)]
 pub(in crate::ai::v4) struct HomeDefenseRegistry {
     plans: HashMap<PlayerId, DefensePlan>,
 }
@@ -538,6 +538,19 @@ fn command_for_order(
         }
     };
     Some((unit.entity, command))
+}
+
+/// この手番の、守る拠点と担当の部隊の組。まだ割り当てていなければ空。
+pub(crate) fn assignments(world: &World, player: PlayerId) -> Vec<(GridPosition, Entity)> {
+    let turn = world
+        .get_resource::<MatchState>()
+        .map_or(0, |state| state.current_turn_number.0);
+    world
+        .get_resource::<HomeDefenseRegistry>()
+        .and_then(|registry| registry.plans.get(&player))
+        .filter(|plan| plan.turn == turn)
+        .map(|plan| plan.orders.iter().map(|o| (o.property, o.unit)).collect())
+        .unwrap_or_default()
 }
 
 /// 既存の戦役所属を保ち、防衛担当の行動だけを通常進軍より先に実行する。

@@ -532,6 +532,7 @@ fn production_operation_trace(
     ProductionOperationTrace {
         kind: op.kind,
         anchor: op.anchor,
+        objectives: op.objective_properties.clone(),
         slots: effective_slots(op, index, ledger),
         capture_replacement_pending: policy.reports_property_control()
             && op.capture_replacement_pending,

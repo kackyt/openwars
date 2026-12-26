@@ -5,13 +5,13 @@ use crate::components::PlayerId;
 use bevy_ecs::prelude::*;
 use std::collections::VecDeque;
 
-#[derive(Resource, Default)]
+#[derive(Resource, Default, Clone)]
 pub struct AiProductionCooldown(pub HashSet<(usize, usize)>);
 
 /// 同じ手番に一度作った複数施設分の生産命令を順番に発行します。
 /// 生産計画は予算と使用施設を全命令分シミュレート済みなので、1体ごとに盤面分析から
 /// やり直さず、敵が行動しない同一生産フェーズでは計画列をそのまま消費します。
-#[derive(Resource, Default)]
+#[derive(Resource, Default, Clone)]
 pub(crate) struct AiProductionCommandQueue {
     pub(crate) player_id: Option<PlayerId>,
     pub(crate) turn: u32,

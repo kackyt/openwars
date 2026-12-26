@@ -29,6 +29,8 @@ pub mod islands;
 pub mod missions;
 pub mod objectives;
 pub mod operation_assignment;
+/// V4の計画を、助言の使い捨ての盤面へ写す
+pub(crate) mod plan_copy;
 pub mod planner;
 pub mod production;
 pub mod pruning;

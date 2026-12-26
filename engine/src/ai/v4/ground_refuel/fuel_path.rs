@@ -216,6 +216,7 @@ pub(crate) fn min_turns_and_fuel_to_any(
 }
 
 /// 逆方向探索は盤面の大半を訪れる。到達不能だけを None として保持する。
+#[derive(Clone)]
 pub(crate) struct FuelField {
     width: usize,
     costs: Vec<Option<(FuelCost, u32)>>,

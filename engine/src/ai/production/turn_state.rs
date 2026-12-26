@@ -13,7 +13,7 @@ pub(crate) struct CampaignIssue {
     pub(crate) planned_turn: u32,
 }
 
-#[derive(Resource, Default)]
+#[derive(Resource, Default, Clone)]
 pub(crate) struct ProductionTurnState {
     player_id: Option<PlayerId>,
     planned_turn: u32,

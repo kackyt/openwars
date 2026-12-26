@@ -3,14 +3,14 @@ use crate::ai::islands::IslandId;
 use crate::collections::{HashMap, HashSet};
 use crate::components::PlayerId;
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct CampaignRoleIntent {
     capture: HashSet<Entity>,
     combat: HashSet<Entity>,
 }
 use bevy_ecs::prelude::*;
 
-#[derive(Resource, Default)]
+#[derive(Resource, Default, Clone)]
 pub(crate) struct AdoptedTurnPortfolio {
     player_id: Option<PlayerId>,
     role_intents: HashMap<IslandId, CampaignRoleIntent>,

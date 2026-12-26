@@ -188,7 +188,7 @@ struct FormingSquadReservation {
 }
 
 /// V4の未照合発注・購入履歴。小規模だけ旧局地配備の予約も保持する。
-#[derive(Resource, Debug, Default)]
+#[derive(Resource, Debug, Default, Clone)]
 pub struct V4DeploymentRegistry {
     pending: VecDeque<PendingDeployment>,
     assigned: HashMap<Entity, AssignedDeployment>,

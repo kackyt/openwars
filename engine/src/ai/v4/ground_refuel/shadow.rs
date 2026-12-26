@@ -67,7 +67,7 @@ fn profile_enabled() -> bool {
     })
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct TurnProfile {
     calls: u64,
     plan_builds: u64,
@@ -102,7 +102,7 @@ impl TurnProfile {
 
 /// 手番単位で保持する給油計画と仮予約。
 /// 対局の盤面と助言用の控えの盤面が互いの計画を捨てないように、World ごとに持つ。
-#[derive(Resource)]
+#[derive(Resource, Clone)]
 #[cfg_attr(test, allow(dead_code))]
 pub(crate) struct TurnRefuelPlan {
     player_id: u32,

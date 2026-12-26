@@ -120,7 +120,7 @@ pub fn is_terrain_reachable(
 }
 
 /// ターン数ベースの距離計算をキャッシュするためのリソース
-#[derive(Resource, Default)]
+#[derive(Resource, Default, Clone)]
 pub struct TurnDistanceCache {
     /// キー: (出発地x, 出発地y, 目標地x, 目標地y, 移動タイプ, 移動力, 最小射程, 最大射程, 勢力ID)
     /// 値: 到達ターン数と消費移動力を保持する TurnDistance 構造体

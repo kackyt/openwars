@@ -210,7 +210,7 @@ pub(in crate::ai::v4) struct ReinforcementContingency {
 
 /// 1手番の全施設について一度だけ作ったV4生産計画。
 /// 1命令ごとの再計画で残存脅威台帳を初期化しないため、同じ計画を順に消費する。
-#[derive(Resource, Debug, Default)]
+#[derive(Resource, Debug, Default, Clone)]
 pub(in crate::ai::v4) struct V4ProductionTurnPlan {
     pub(in crate::ai::v4) player_id: Option<PlayerId>,
     pub(in crate::ai::v4) turn: u32,
@@ -218,7 +218,7 @@ pub(in crate::ai::v4) struct V4ProductionTurnPlan {
 }
 
 /// 生産命令を施設ごとに返す間も、作戦実績の盤面scanは1手番に一度だけ行います。
-#[derive(Resource, Debug, Default)]
+#[derive(Resource, Debug, Default, Clone)]
 pub(in crate::ai::v4) struct V4ProductionObservationCache {
     pub(in crate::ai::v4) player_id: Option<PlayerId>,
     pub(in crate::ai::v4) turn: u32,
@@ -255,7 +255,7 @@ pub(in crate::ai::v4) struct CandidateConstraints {
 /// 生産命令と、その命令だけが持つV4作戦意図。
 ///
 /// 役割・費用・目的は購入案自身が持ち、価格や兵種から後で推測しない。
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(in crate::ai::v4) struct PlannedProduction {
     pub(in crate::ai::v4) command: ProduceUnitCommand,
     /// 購入した枠の役割。
@@ -271,7 +271,7 @@ pub(in crate::ai::v4) struct PlannedProduction {
 }
 
 /// Combat / Intercept枠からpending deploymentへ渡す情報。
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(in crate::ai::v4) struct PlannedDeployment {
     pub(in crate::ai::v4) anchor: GridPosition,
     pub(in crate::ai::v4) staging_anchor: GridPosition,

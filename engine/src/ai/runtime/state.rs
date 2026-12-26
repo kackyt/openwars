@@ -4,7 +4,7 @@ use crate::collections::HashSet;
 use crate::components::PlayerId;
 use bevy_ecs::prelude::*;
 
-#[derive(Resource, Default)]
+#[derive(Resource, Default, Clone)]
 pub struct AiActionCooldown(pub HashSet<Entity>);
 
 /// ターン開始時にAIの冷却リストをクリアするシステム。
@@ -40,7 +40,7 @@ pub(crate) fn reset_turn_plan(world: &mut World) {
     crate::ai::v4::reset_turn_plan(world);
 }
 
-#[derive(Resource, Default)]
+#[derive(Resource, Default, Clone)]
 pub(crate) struct AiTurnProgress {
     player_id: Option<PlayerId>,
     squads_planned: bool,

@@ -20,8 +20,8 @@ use bevy_ecs::prelude::*;
 
 /// 直前に求めた判定（同じ盤面・同じプレイヤー・同じマスなら使い回す）。
 /// 1手の中で、占領・陣地線の割当と要地評価が同じ盤面で同じ判定をするため。
-#[derive(Resource)]
-struct Cache {
+#[derive(Resource, Clone)]
+pub(in crate::ai::v4) struct Cache {
     player: PlayerId,
     board: u64,
     cells: HashSet<GridPosition>,

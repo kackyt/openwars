@@ -62,7 +62,7 @@ pub struct V4LogisticsPlan {
 }
 
 /// 毎ターン変わる候補評価と、実行中の兵站経路を分離して保持する。
-#[derive(Resource, Debug, Default)]
+#[derive(Resource, Debug, Default, Clone)]
 pub struct V4LogisticsPlanRegistry {
     next_plan_id: u64,
     plans: HashMap<PlayerId, V4LogisticsPlan>,

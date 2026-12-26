@@ -29,7 +29,7 @@ pub(in crate::ai::v4) struct PendingEnemyProductionForecast {
 }
 
 /// 敵生産の実績・予測誤差を、自軍AIごとに保持する状態。
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub(in crate::ai::v4) struct EnemyProductionEstimatorState {
     pub(in crate::ai::v4) initialized: bool,
     pub(in crate::ai::v4) known_entities: HashSet<Entity>,
@@ -44,7 +44,7 @@ pub(in crate::ai::v4) struct EnemyProductionEstimatorState {
 ///
 /// 初回走査で盤上にいる敵は開幕配置か既存戦力かを区別できないため、学習対象にしない。
 /// 以後に新規出現したEntityだけを実生産として扱う。
-#[derive(Resource, Debug, Default)]
+#[derive(Resource, Debug, Default, Clone)]
 pub(in crate::ai::v4) struct EnemyProductionEstimator {
     pub(in crate::ai::v4) by_observer: HashMap<PlayerId, EnemyProductionEstimatorState>,
 }

@@ -74,8 +74,8 @@ pub(super) mod screen;
 #[cfg(test)]
 pub(crate) use foot_plan::reserve_gun_sites_for_test;
 pub(crate) use foot_plan::{
-    FerryDeferred, FerryFootPlans, deferred_carriers, final_ferry_pass, gun_site_blockers,
-    mark_gun_site_blocker_tried, reserved_gun_sites,
+    FerryDeferred, FerryFootPlans, FerryTerrainCostCache, deferred_carriers, final_ferry_pass,
+    gun_site_blockers, mark_gun_site_blocker_tried, reserved_gun_sites,
 };
 pub(crate) use screen::decide_screen;
 

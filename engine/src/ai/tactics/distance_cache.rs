@@ -3,7 +3,7 @@ use crate::ai::turn_distance::TurnDistanceCache;
 use crate::components::PlayerId;
 use bevy_ecs::prelude::*;
 
-#[derive(Resource, Default)]
+#[derive(Resource, Default, Clone)]
 pub(crate) struct ActionDistanceCache {
     player_id: Option<PlayerId>,
     action_distance_enemy_positions: Vec<(usize, usize)>,
