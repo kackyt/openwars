@@ -1,0 +1,243 @@
+/**
+ * @file tools.ts
+ * @description LLM に渡す tool の定義と、呼ばれたときの処理。
+ * 盤面を変える tool は渡しません。
+ */
+import type { Remote } from "comlink";
+import { FACTION_BLUE, FACTION_GREEN, PHASE_P1, UNIT_MAP } from "../../../constants/mappings";
+import { type GameState, useGameStore } from "../../../store/gameStore";
+import type { EngineWorker } from "../../../worker/engineWorker";
+import {
+  AdvisorQueryError,
+  queryAnalysis,
+  queryCandidates,
+  queryCompare,
+  queryStrategy,
+} from "../api";
+import type { BoardView } from "../overlay/model";
+import { canQueryEngine } from "../store/advisorStore";
+import type { ComparedMove, MoveInput, ProposedMove } from "../types";
+import type { ToolDefinition } from "./client";
+import { analysisForLlm, toJson } from "./view";
+
+export const OFFER_CHOICES = "offer_choices";
+
+const cell = {
+  type: "object",
+  properties: { x: { type: "integer" }, y: { type: "integer" } },
+  required: ["x", "y"],
+};
+const unitId = (description: string) => ({ type: "string", description });
+const unitTypes = Object.entries(UNIT_MAP)
+  .map(([code, name]) => `${code}=${name}`)
+  .join("、");
+
+const define = (name: string, description: string, properties: object = {}, required = [""]) => ({
+  type: "function" as const,
+  function: {
+    name,
+    description,
+    parameters: { type: "object", properties, required: required.filter(Boolean) },
+  },
+});
+
+export const TOOLS: ToolDefinition[] = [
+  define(
+    "get_board_analysis",
+    "今の盤面を調べる。両軍の形勢、次の敵手番の危険（部隊と拠点）、この手番の好機、全部隊と全拠点の一覧（ID と座標）を返す。",
+  ),
+  define(
+    "get_candidates",
+    "勧める手の候補を返す。1 番目が V4 の選んだ手で、V4 の判断の理由が付く。各手に move_id と、ルールから計算した事実が付く。",
+  ),
+  define(
+    "compare_moves",
+    "2〜4 手を同じ項目で比べる。プレイヤーが考えた手も比べられる。合法でない手には理由（illegal）が返る。",
+    {
+      moves: {
+        type: "array",
+        minItems: 1,
+        maxItems: 4,
+        items: {
+          type: "object",
+          description:
+            "前の答えの move_id だけを書くか、kind と、その kind に要る項目を書く。" +
+            "wait と capture は unit と to。attack、supply、merge は unit と to と target。" +
+            "load は unit と to と transport。drop は unit と to と cargo と drop_to。" +
+            "produce は site と unit_type。to は移動先で、動かないなら今いるマス。",
+          properties: {
+            move_id: { type: "string", description: "前の答えにある手の番号" },
+            kind: {
+              type: "string",
+              enum: ["wait", "attack", "capture", "supply", "merge", "load", "drop", "produce"],
+            },
+            unit: unitId("行動する自軍部隊の ID"),
+            to: { ...cell, description: "移動先のマス" },
+            target: unitId("攻撃、補給、合流の相手の部隊の ID"),
+            transport: unitId("乗り込む輸送部隊の ID"),
+            cargo: unitId("降ろす部隊の ID"),
+            drop_to: { ...cell, description: "降ろすマス" },
+            site: { ...cell, description: "生産する施設のマス" },
+            unit_type: { type: "string", description: `作る兵種。${unitTypes}` },
+          },
+        },
+      },
+    },
+    ["moves"],
+  ),
+  define(
+    "get_strategy",
+    "V4 の数手番先までの方針を返す。勝ち筋、取る拠点、守る拠点、生産の計画、前の手番からの変化。" +
+      "other_captures と other_threats は、V4 の計画にはない拠点。",
+  ),
+  define(
+    OFFER_CHOICES,
+    "返答の最後に、プレイヤーが次に選べる選択肢を 2〜4 個出す。返答の本文と一緒に呼ぶ。",
+    {
+      choices: {
+        type: "array",
+        minItems: 2,
+        maxItems: 4,
+        items: {
+          type: "object",
+          properties: {
+            kind: {
+              type: "string",
+              enum: ["question", "compare", "show"],
+              description:
+                "question は次の質問、compare は手の比較（move_ids が要る）、show は画面の欄か候補の表示（tab が要る）",
+            },
+            label: { type: "string", description: "ボタンに出す 20 字以内の文" },
+            prompt: { type: "string", description: "question で、送る質問の全文" },
+            move_ids: { type: "array", items: { type: "string" } },
+            tab: { type: "string", enum: ["recommend", "strategy", "threat"] },
+            move_id: { type: "string", description: "show で、選んで見せる候補" },
+          },
+          required: ["kind", "label"],
+        },
+      },
+    },
+    ["choices"],
+  ),
+];
+
+/** 答えに出てきた手。番号から引けるように覚えておく */
+export interface NamedMove {
+  move: ProposedMove;
+  label: string;
+}
+
+export interface ToolOutcome {
+  /** LLM に返す JSON */
+  content: string;
+  /** 答えに出てきた手。鍵は move_id */
+  moves: Record<string, NamedMove>;
+  comparison: ComparedMove[] | null;
+}
+
+const outcome = (value: unknown, extra: Partial<ToolOutcome> = {}): ToolOutcome => ({
+  content: toJson(value),
+  moves: {},
+  comparison: null,
+  ...extra,
+});
+const failure = (code: string, message: string) => outcome({ error: { code, message } });
+
+export const boardOf = (game: GameState): BoardView => ({
+  units: game.unitData,
+  properties: game.propertyData,
+  faction: game.turnInfo?.phase === PHASE_P1 ? FACTION_GREEN : FACTION_BLUE,
+});
+
+const parseArguments = (text: string): Record<string, unknown> | null => {
+  try {
+    const value: unknown = JSON.parse(text.trim() || "{}");
+    return value && typeof value === "object" ? (value as Record<string, unknown>) : null;
+  } catch {
+    return null;
+  }
+};
+
+/** LLM が書いた手を、エンジンへ渡す形に整えます。合法かどうかはエンジンが確かめます。 */
+const toMoveInput = (raw: unknown): MoveInput | null => {
+  if (!raw || typeof raw !== "object") return null;
+  const { move_id: moveId, ...rest } = raw as Record<string, unknown>;
+  if (typeof moveId === "string" && moveId) return { move_id: moveId };
+  const move = Object.fromEntries(
+    Object.entries(rest)
+      // 使わない項目に null を書くモデルがある
+      .filter(([, value]) => value !== null && value !== undefined)
+      // 部隊の ID を数値で書くモデルがある
+      .map(([key, value]) => [key, typeof value === "number" ? String(value) : value]),
+  );
+  return typeof move.kind === "string" ? (move as unknown as ProposedMove) : null;
+};
+
+const candidatesTool = async (worker: Remote<EngineWorker>) => {
+  const candidates = await queryCandidates(worker);
+  return outcome(candidates, {
+    moves: Object.fromEntries(
+      candidates.map(({ move_id, move, label }) => [move_id, { move, label }]),
+    ),
+  });
+};
+
+const compareTool = async (worker: Remote<EngineWorker>, args: Record<string, unknown>) => {
+  const inputs = Array.isArray(args.moves) ? args.moves.map(toMoveInput) : [];
+  const moves = inputs.filter((input): input is MoveInput => input !== null);
+  if (moves.length === 0 || moves.length < inputs.length) {
+    return failure("invalid_request", "moves に、比べる手を 1〜4 個書いてください");
+  }
+  const comparison = await queryCompare(worker, moves);
+  // 答えは依頼と同じ順に並ぶ。番号で渡した手は、前の答えで覚えている
+  const named = comparison.flatMap(({ move_id, label }, i) => {
+    const input = moves[i];
+    return move_id && input && !("move_id" in input)
+      ? [[move_id, { move: input, label }] as const]
+      : [];
+  });
+  return outcome(comparison, { comparison, moves: Object.fromEntries(named) });
+};
+
+/** LLM が呼んだ tool を実行します。失敗しても例外にせず、LLM が読める理由を返します。 */
+export const runTool = async (name: string, argumentsText: string): Promise<ToolOutcome> => {
+  const args = parseArguments(argumentsText);
+  if (!args) return failure("invalid_request", "引数の JSON を読めません");
+  const game = useGameStore.getState();
+  const { engineWorker } = game;
+  // 敵の手番中に問い合わせると、敵 AI の計算に割り込む
+  if (!engineWorker || !canQueryEngine(game)) {
+    return failure("enemy_turn", "敵の手番中か決着後なので、盤面を調べられません");
+  }
+  try {
+    switch (name) {
+      case "get_board_analysis":
+        return outcome(analysisForLlm(await queryAnalysis(engineWorker), boardOf(game)));
+      case "get_candidates":
+        return await candidatesTool(engineWorker);
+      case "compare_moves":
+        return await compareTool(engineWorker, args);
+      case "get_strategy":
+        return outcome(await queryStrategy(engineWorker));
+      default:
+        return failure("invalid_request", `知らない tool です: ${name}`);
+    }
+  } catch (error) {
+    if (error instanceof AdvisorQueryError) return failure(error.code, error.message);
+    return failure("engine_error", "エンジンが答えられませんでした");
+  }
+};
+
+/** tool に対応しないモデルへ、質問に添えて渡す盤面の情報。敵の手番中などは null */
+export const boardSnapshot = async (): Promise<ToolOutcome | null> => {
+  const game = useGameStore.getState();
+  const { engineWorker } = game;
+  if (!engineWorker || !canQueryEngine(game)) return null;
+  const candidates = await candidatesTool(engineWorker);
+  const analysis = analysisForLlm(await queryAnalysis(engineWorker), boardOf(game));
+  const strategy = await queryStrategy(engineWorker);
+  return {
+    ...candidates,
+    content: `候補: ${candidates.content}\n盤面分析: ${toJson(analysis)}\n戦略: ${toJson(strategy)}`,
+  };
+};
