@@ -44,8 +44,8 @@ describe("LLM に渡す tool", () => {
   it("候補の番号と手の対応を覚える", async () => {
     const { value, moves } = await run("get_candidates");
     expect(value).toHaveLength(smallMap.candidates.length);
-    for (const { move_id, move, label } of smallMap.candidates) {
-      expect(moves[move_id]).toEqual({ move, label });
+    for (const { move_id, move, label, reason } of smallMap.candidates) {
+      expect(moves[move_id]).toEqual({ move, label, reason });
     }
   });
 
@@ -98,7 +98,7 @@ describe("LLM に渡す tool", () => {
     const answer = { ...smallMap.comparison[0], move_id: "9:9", label: "自分の案" };
     engine.advisorCompare.mockResolvedValue({ moves: [answer] });
     const { moves } = await run("compare_moves", JSON.stringify({ moves: [move] }));
-    expect(moves["9:9"]).toEqual({ move, label: "自分の案" });
+    expect(moves["9:9"]).toEqual({ move, label: "自分の案", reason: null });
   });
 
   it.each([

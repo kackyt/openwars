@@ -16,7 +16,7 @@ import {
 } from "../api";
 import type { BoardView } from "../overlay/model";
 import { canQueryEngine } from "../store/advisorStore";
-import type { ComparedMove, MoveInput, ProposedMove } from "../types";
+import type { ComparedMove, DecisionReason, MoveInput, ProposedMove } from "../types";
 import type { ToolDefinition } from "./client";
 import { analysisForLlm, toJson } from "./view";
 
@@ -125,6 +125,8 @@ export const TOOLS: ToolDefinition[] = [
 export interface NamedMove {
   move: ProposedMove;
   label: string;
+  /** V4 の判断の記録。V4 が選んだ手にだけある */
+  reason: DecisionReason | null;
 }
 
 export interface ToolOutcome {
@@ -177,7 +179,7 @@ const candidatesTool = async (worker: Remote<EngineWorker>) => {
   const candidates = await queryCandidates(worker);
   return outcome(candidates, {
     moves: Object.fromEntries(
-      candidates.map(({ move_id, move, label }) => [move_id, { move, label }]),
+      candidates.map(({ move_id, move, label, reason }) => [move_id, { move, label, reason }]),
     ),
   });
 };
@@ -193,7 +195,7 @@ const compareTool = async (worker: Remote<EngineWorker>, args: Record<string, un
   const named = comparison.flatMap(({ move_id, label }, i) => {
     const input = moves[i];
     return move_id && input && !("move_id" in input)
-      ? [[move_id, { move: input, label }] as const]
+      ? [[move_id, { move: input, label, reason: null }] as const]
       : [];
   });
   return outcome(comparison, { comparison, moves: Object.fromEntries(named) });

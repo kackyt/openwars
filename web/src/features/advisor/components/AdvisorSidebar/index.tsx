@@ -1,6 +1,8 @@
 import { Button, CloseButton, Tabs } from "@mantine/core";
 import { useEffect } from "react";
 import { type AdvisorTab, startAdvisorSync, useAdvisorStore } from "../../store/advisorStore";
+import { startChatSync } from "../../store/chatStore";
+import { ChatPanel } from "../ChatPanel";
 import { RecommendTab } from "../RecommendTab";
 import { StrategyTab } from "../StrategyTab";
 import { ThreatTab } from "../ThreatTab";
@@ -55,6 +57,7 @@ export const AdvisorSidebar = () => {
   const setTab = useAdvisorStore((state) => state.setTab);
 
   useEffect(startAdvisorSync, []);
+  useEffect(startChatSync, []);
   useToggleKey();
 
   if (!open) return null;
@@ -82,6 +85,7 @@ export const AdvisorSidebar = () => {
         {tab === "strategy" && <StrategyTab />}
         {tab === "threat" && <ThreatTab />}
       </div>
+      <ChatPanel />
     </aside>
   );
 };

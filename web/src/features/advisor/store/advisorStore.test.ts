@@ -238,4 +238,28 @@ describe("advisorStore", () => {
       expect(advisor().moveFacts[moveKey(move)]).toEqual(answer.facts);
     });
   });
+
+  describe("返答の強調", () => {
+    const ref = { kind: "unit", id: smallMap.units[0].id } as const;
+
+    it("返答が何にも触れていなければ、見る範囲を動かす予約をしない", () => {
+      advisor().clearCameraRequest();
+      advisor().showRefs([]);
+      expect(advisor().cameraRequest).toBeNull();
+      advisor().showRefs([ref]);
+      expect(advisor().cameraRequest).toBe("reply");
+    });
+
+    it.each([
+      ["盤面が変わる", () => changeBoard()],
+      ["欄を切り替える", () => advisor().setTab("threat")],
+      ["別の対象を選ぶ", () => advisor().pin({ kind: "unit", id: smallMap.units[1].id })],
+    ])("%sと消える", (_, change) => {
+      advisor().showRefs([ref]);
+      advisor().touchRef(ref);
+      change();
+      expect(advisor().replyRefs).toEqual([]);
+      expect(advisor().touchedRef).toBeNull();
+    });
+  });
 });

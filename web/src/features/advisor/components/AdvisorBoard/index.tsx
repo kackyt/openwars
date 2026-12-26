@@ -4,7 +4,7 @@ import { useCameraStore } from "../../../../store/cameraStore";
 import type { ReservedSpace } from "../../layout";
 import { AdvisorOverlay, AdvisorUnderlay } from "../../overlay/AdvisorLayer";
 import { overlayCells } from "../../overlay/model";
-import { useOverlay } from "../../overlay/useOverlay";
+import { useOverlay, useReplyOverlay } from "../../overlay/useOverlay";
 import { useAdvisorStore } from "../../store/advisorStore";
 
 /** 助言に関係のない部隊の濃さ */
@@ -20,6 +20,7 @@ interface AdvisorBoardProps {
  */
 export const AdvisorBoard = ({ reserved }: AdvisorBoardProps) => {
   const overlay = useOverlay();
+  const reply = useReplyOverlay();
   const cameraRequest = useAdvisorStore((state) => state.cameraRequest);
   const clearCameraRequest = useAdvisorStore((state) => state.clearCameraRequest);
   const focusCells = useCameraStore((state) => state.focusCells);
@@ -28,12 +29,12 @@ export const AdvisorBoard = ({ reserved }: AdvisorBoardProps) => {
   // 欄を切り替えたか開いた後、最初に印が出たときに、見る範囲を合わせる
   useEffect(() => {
     if (!cameraRequest) return;
-    const cells = overlayCells(overlay);
+    const cells = overlayCells(cameraRequest === "reply" ? reply : overlay);
     if (cells.length === 0) return;
     if (cameraRequest === "focus") focusCells(cells);
     else revealCells(cells);
     clearCameraRequest();
-  }, [cameraRequest, overlay, focusCells, revealCells, clearCameraRequest]);
+  }, [cameraRequest, overlay, reply, focusCells, revealCells, clearCameraRequest]);
 
   const { litUnits } = overlay;
   const unitAlpha = useCallback(
