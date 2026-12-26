@@ -77,7 +77,7 @@ export const listenWheel = (
     const box = element.getBoundingClientRect();
     onZoom(
       { x: event.clientX - box.left, y: event.clientY - box.top },
-      wheelFactor(event.deltaY, event.deltaMode),
+      wheelFactor(event.deltaY, event.deltaMode, event.ctrlKey),
     );
   };
   element.addEventListener("wheel", handleWheel, { passive: false });
