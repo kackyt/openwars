@@ -12,7 +12,7 @@ import { Reply } from "./Reply";
 
 /** 矢印キー 1 回で変わる高さ (px) */
 const HEIGHT_STEP = 24;
-/** 下端からこの幅 (px) までにいれば、最新の返答を追っているとみなす */
+/** 最新の返答の始まりからこの幅 (px) までにいれば、追っているとみなす */
 const FOLLOW_MARGIN = 40;
 
 /** 上の欄との境目。ドラッグか上下の矢印キーで、会話の高さを変えます。 */
@@ -78,6 +78,7 @@ const QuestionForm = () => {
   const send = useChatStore((state) => state.send);
   const choose = useChatStore((state) => state.choose);
   const stop = useChatStore((state) => state.stop);
+  const offered = useChatStore((state) => state.offered);
   const streaming = useChatStore((state) =>
     state.turns.some(({ status }) => status === "streaming"),
   );
@@ -95,8 +96,8 @@ const QuestionForm = () => {
   return (
     <>
       <QuestionTarget />
-      <Group gap={6}>
-        {defaultChoices(tab, pinned).map((choice) => (
+      <Group gap={6} role="group" aria-label="選択肢">
+        {(offered.length > 0 ? offered : defaultChoices(tab, pinned)).map((choice) => (
           <Button
             key={choice.label}
             size="compact-xs"
@@ -139,7 +140,7 @@ const QuestionForm = () => {
   );
 };
 
-/** 質問と返答の一覧。下端を見ている間は、届いた返答を追って動きます。 */
+/** 質問と返答の一覧。最新の返答を見ている間は、届いた分を追って動きます。 */
 const ChatLog = () => {
   const turns = useChatStore((state) => state.turns);
   const ref = useRef<HTMLDivElement>(null);
@@ -148,7 +149,11 @@ const ChatLog = () => {
   // biome-ignore lint/correctness/useExhaustiveDependencies: 返答が届くたびに、下端へ動かす
   useEffect(() => {
     const element = ref.current;
-    if (element && following.current) element.scrollTop = element.scrollHeight;
+    const last = element?.lastElementChild;
+    if (!element || !(last instanceof HTMLElement) || !following.current) return;
+    // 長い返答では、下端でなく質問から読めるようにする
+    const bottom = element.scrollHeight - element.clientHeight;
+    element.scrollTop = Math.min(bottom, last.offsetTop - element.offsetTop);
   }, [turns]);
 
   return (
@@ -157,8 +162,12 @@ const ChatLog = () => {
       role="log"
       aria-label="会話"
       className={log}
-      onScroll={({ currentTarget: { scrollTop, scrollHeight, clientHeight } }) => {
-        following.current = scrollHeight - scrollTop - clientHeight < FOLLOW_MARGIN;
+      onScroll={({ currentTarget: element }) => {
+        const last = element.lastElementChild;
+        const start = last instanceof HTMLElement ? last.offsetTop - element.offsetTop : 0;
+        const bottom = element.scrollHeight - element.clientHeight;
+        // 前の会話を読み返している間は、返答が届いても動かさない
+        following.current = element.scrollTop >= Math.min(bottom, start) - FOLLOW_MARGIN;
       }}
     >
       {turns.length === 0 && (
@@ -166,8 +175,8 @@ const ChatLog = () => {
           見ている内容について質問できます。一覧の行を押すと、その対象について聞けます。
         </Text>
       )}
-      {turns.map((turn, i) => (
-        <Reply key={turn.id} turn={turn} isLast={i === turns.length - 1} />
+      {turns.map((turn) => (
+        <Reply key={turn.id} turn={turn} />
       ))}
     </div>
   );

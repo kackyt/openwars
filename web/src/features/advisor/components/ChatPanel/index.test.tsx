@@ -138,6 +138,32 @@ describe("ChatPanel", () => {
     expect(log()).toHaveTextContent("なぜこの手？");
   });
 
+  it("返答の後は、LLM が出した選択肢を定型の代わりに出し、対象を変えると定型に戻す", async () => {
+    const choices = [
+      { kind: "question", label: "この先の危険は？" },
+      { kind: "show", label: "脅威を見る", tab: "threat" },
+    ];
+    answerWith("説明です。", {
+      toolCalls: [
+        {
+          id: "a",
+          type: "function",
+          function: { name: "offer_choices", arguments: JSON.stringify({ choices }) },
+        },
+      ],
+    });
+    await ask("？");
+    const options = () =>
+      within(screen.getByRole("group", { name: "選択肢" }))
+        .getAllByRole("button")
+        .map((button) => button.textContent);
+    expect(options()).toEqual(["この先の危険は？", "脅威を見る"]);
+
+    act(() => advisor().pin({ kind: "unit", id: unit.id }));
+    expect(options()).toContain("なぜ危ない？");
+    expect(options()).not.toContain("この先の危険は？");
+  });
+
   it("返答を待つ間は「止める」を出し、押すと届いた分を残して止まる", async () => {
     streamChat.mockImplementation(
       (_s: unknown, _r: ChatRequest, onText: OnText, signal: AbortSignal) =>
