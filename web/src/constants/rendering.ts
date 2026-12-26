@@ -121,6 +121,10 @@ export const CAMERA_FIT_MARGIN = 16;
 export const ZOOM_BUTTON_FACTOR = 1.25;
 /** ホイール 1px あたりの拡大の速さ */
 export const WHEEL_ZOOM_SPEED = 0.0015;
+/** トラックパッドのピンチの、1px あたりの拡大の速さ。指を広げた倍率とマップの倍率がそろう値 */
+export const PINCH_ZOOM_SPEED = 0.01;
+/** ピンチの扱いの wheel 1 回で変わる量の上限。Ctrl を押しながらマウスのホイールを回したときのため */
+export const PINCH_ZOOM_LIMIT = 0.25;
 
 /** 行動メニューの大きさの見込み (px)。画面からはみ出さない位置を決めるのに使う */
 export const ACTION_MENU_SIZE = { width: 220, height: 250 };

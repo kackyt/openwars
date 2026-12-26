@@ -234,6 +234,19 @@ describe("camera utils", () => {
       expect(wheelFactor(-3, 1)).toBeCloseTo(wheelFactor(-48, 0));
       expect(wheelFactor(-1, 2)).toBeCloseTo(wheelFactor(-400, 0));
     });
+
+    it("トラックパッドで 2 倍に広げると、マップも 2 倍になる", () => {
+      // ブラウザは、ピンチを ctrlKey 付きの細かい wheel に変える。deltaY の合計は -100 × ln(倍率)
+      const steps = 20;
+      const step = (-100 * Math.log(2)) / steps;
+      const total = Array.from({ length: steps }, () => wheelFactor(step, 0, true));
+      expect(total.reduce((a, b) => a * b, 1)).toBeCloseTo(2);
+    });
+
+    it("Ctrl を押しながらマウスのホイールを回しても、1 目盛りで変わりすぎない", () => {
+      expect(wheelFactor(-100, 0, true)).toBeLessThan(1.3);
+      expect(wheelFactor(100, 0, true)).toBeGreaterThan(1 / 1.3);
+    });
   });
 
   describe("menuPosition", () => {

@@ -10,6 +10,8 @@ import {
   CAMERA_PADDING_LEFT,
   CAMERA_PADDING_RIGHT,
   CAMERA_PADDING_TOP,
+  PINCH_ZOOM_LIMIT,
+  PINCH_ZOOM_SPEED,
   POPUP_MENU_MIN_MARGIN,
   TILE_SIZE,
   WHEEL_ZOOM_SPEED,
@@ -162,9 +164,18 @@ export const pinch = (
   return clampCamera(rescale(camera, middle(before), middle(after), scale), map, viewport);
 };
 
-/** ホイールの回転量を、倍率に掛ける係数に変えます。奥へ回すと 1 より大きくなります。 */
-export const wheelFactor = (deltaY: number, deltaMode: number): number =>
-  Math.exp(-deltaY * (WHEEL_DELTA_UNITS[deltaMode] ?? 1) * WHEEL_ZOOM_SPEED);
+/**
+ * ホイールの回転量を、倍率に掛ける係数に変えます。奥へ回すと 1 より大きくなります。
+ * トラックパッドのピンチは、ブラウザが ctrlKey 付きの wheel にして届けます（`isPinch`）。
+ */
+export const wheelFactor = (deltaY: number, deltaMode: number, isPinch = false): number => {
+  const distance = -deltaY * (WHEEL_DELTA_UNITS[deltaMode] ?? 1);
+  return Math.exp(
+    isPinch
+      ? clamp(distance * PINCH_ZOOM_SPEED, -PINCH_ZOOM_LIMIT, PINCH_ZOOM_LIMIT)
+      : distance * WHEEL_ZOOM_SPEED,
+  );
+};
 
 /** セルに対する、大きさ `menu` のメニューの表示位置 (px) を、画面からはみ出さないように求めます。 */
 export const menuPosition = (
