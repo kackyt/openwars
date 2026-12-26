@@ -351,6 +351,10 @@ export const useGameStore = create<GameState>((set, get) => ({
   },
 
   cancelInteraction: () => {
+    // 降車は、移動の命令を送ってから降ろす部隊を選ぶ。途中でやめても部隊は動いているので、位置を取り込む
+    const hasMoved = ["drop_unit_selection", "drop_target_selection"].includes(
+      get().interactionState,
+    );
     set({
       interactionState: "idle",
       selectedUnitId: null,
@@ -363,6 +367,7 @@ export const useGameStore = create<GameState>((set, get) => ({
       loadedUnits: [],
       dropCargoId: null,
     });
+    if (hasMoved) void get().syncGameState();
   },
 
   executeAction: async (actionType: string, targetId?: string) => {

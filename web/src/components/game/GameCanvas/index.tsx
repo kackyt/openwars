@@ -8,6 +8,7 @@ import {
   STAGE_BACKGROUND_COLOR,
   TILE_SIZE,
 } from "../../../constants/rendering";
+import { useWindowSize } from "../../../hooks/useWindowSize";
 import { useCameraStore } from "../../../store/cameraStore";
 import { useGameStore } from "../../../store/gameStore";
 import { globalToGrid, menuPosition, type Point, type Size } from "../../../utils/camera";
@@ -18,12 +19,18 @@ import { ReachableLayer } from "../ReachableLayer";
 import { UnitLayer } from "../UnitLayer";
 import { gameSurface } from "./index.css";
 
+interface GameCanvasProps {
+  /** 窓のうち、盤面に使わない右側と下側の幅 (px) */
+  reservedRight: number;
+  reservedBottom: number;
+}
+
 /**
  * ゲームキャンバスコンポーネント
  * PixiJSのStage上にマップやユニット、カーソル等のゲーム盤面を描画し、
  * ドラッグによる移動、ホイールとピンチによる拡大縮小、クリックによる操作のハンドリングを行います。
  */
-export const GameCanvas = () => {
+export const GameCanvas = ({ reservedRight, reservedBottom }: GameCanvasProps) => {
   // Zustand のセレクタを用いて必要な状態のみを個別に購読する (再描画の抑制)
   const mapData = useGameStore((state) => state.mapData);
   const unitData = useGameStore((state) => state.unitData);
@@ -51,14 +58,12 @@ export const GameCanvas = () => {
   const columns = mapData[0]?.length || 0;
   const rows = mapData.length;
 
-  // ウィンドウサイズ変更時に、盤面の表示領域を追従させる
-  useEffect(() => {
-    const handleResize = () =>
-      setViewport({ width: window.innerWidth, height: window.innerHeight });
-    handleResize();
-    window.addEventListener("resize", handleResize);
-    return () => window.removeEventListener("resize", handleResize);
-  }, [setViewport]);
+  // 窓の大きさと、ほかのパネルが取る場所に、盤面の表示領域を追従させる
+  const { width, height } = useWindowSize();
+  useEffect(
+    () => setViewport({ width: width - reservedRight, height: height - reservedBottom }),
+    [width, height, reservedRight, reservedBottom, setViewport],
+  );
 
   useEffect(() => setMap(columns, rows, topology), [columns, rows, topology, setMap]);
 

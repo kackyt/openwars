@@ -5,10 +5,14 @@
  */
 
 import { create } from "zustand";
+import { CAMERA_MOVE_MS } from "../constants/rendering";
 import {
   type Camera,
+  type Cell,
   clampCamera,
   fitAll,
+  focusOn,
+  isCellVisible,
   mapPixelSize,
   type Point,
   pinch,
@@ -36,6 +40,10 @@ interface CameraState {
   zoomAt: (point: Point, factor: number) => void;
   zoomCenter: (factor: number) => void;
   fitAll: () => void;
+  /** 渡したセルがすべて入るように、見る範囲と倍率を変えます */
+  focusCells: (cells: Cell[]) => void;
+  /** 渡したセルに見えていないものがあるときだけ、できるだけ倍率を変えずに見せます */
+  revealCells: (cells: Cell[]) => void;
 }
 
 export const useCameraStore = create<CameraState>((set, get) => {
@@ -44,27 +52,57 @@ export const useCameraStore = create<CameraState>((set, get) => {
     return mapPixelSize(columns, rows, topology);
   };
 
+  /** 進行中の、見る範囲の移動 */
+  let frame = 0;
+  /** 見え方をすぐに変えます。進行中の移動があれば、そこでやめます。 */
+  const place = (camera: Camera) => {
+    cancelAnimationFrame(frame);
+    set({ camera });
+  };
+  /** 見え方を、少しずつ変えます。動きを減らす設定なら、すぐに変えます。 */
+  const glide = (to: Camera) => {
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      place(to);
+      return;
+    }
+    cancelAnimationFrame(frame);
+    const from = get().camera;
+    const start = performance.now();
+    const step = (now: number) => {
+      const t = Math.min(1, Math.max(0, now - start) / CAMERA_MOVE_MS);
+      const eased = 1 - (1 - t) ** 2;
+      const mix = (a: number, b: number) => a + (b - a) * eased;
+      set({
+        camera:
+          t === 1
+            ? to
+            : { x: mix(from.x, to.x), y: mix(from.y, to.y), scale: mix(from.scale, to.scale) },
+      });
+      if (t < 1) frame = requestAnimationFrame(step);
+    };
+    frame = requestAnimationFrame(step);
+  };
+
   return {
     camera: INITIAL_CAMERA,
     viewport: { width: 0, height: 0 },
     map: { columns: 0, rows: 0, topology: "square" },
 
     setViewport: (viewport) => {
-      set({ viewport, camera: clampCamera(get().camera, mapSize(), viewport) });
+      set({ viewport });
+      place(clampCamera(get().camera, mapSize(), viewport));
     },
 
     setMap: (columns, rows, topology) => {
       const { map, viewport } = get();
       if (map.columns === columns && map.rows === rows && map.topology === topology) return;
       const size = mapPixelSize(columns, rows, topology);
-      set({
-        map: { columns, rows, topology },
-        camera: clampCamera(INITIAL_CAMERA, size, viewport),
-      });
+      set({ map: { columns, rows, topology } });
+      place(clampCamera(INITIAL_CAMERA, size, viewport));
     },
 
     moveTo: (camera) => {
-      set({ camera: clampCamera(camera, mapSize(), get().viewport) });
+      place(clampCamera(camera, mapSize(), get().viewport));
     },
 
     panBy: (dx, dy) => {
@@ -74,12 +112,12 @@ export const useCameraStore = create<CameraState>((set, get) => {
 
     pinch: (before, after) => {
       const { camera, viewport } = get();
-      set({ camera: pinch(camera, before, after, mapSize(), viewport) });
+      place(pinch(camera, before, after, mapSize(), viewport));
     },
 
     zoomAt: (point, factor) => {
       const { camera, viewport } = get();
-      set({ camera: zoomAt(camera, point, camera.scale * factor, mapSize(), viewport) });
+      place(zoomAt(camera, point, camera.scale * factor, mapSize(), viewport));
     },
 
     zoomCenter: (factor) => {
@@ -88,7 +126,19 @@ export const useCameraStore = create<CameraState>((set, get) => {
     },
 
     fitAll: () => {
-      set({ camera: fitAll(mapSize(), get().viewport) });
+      place(fitAll(mapSize(), get().viewport));
+    },
+
+    focusCells: (cells) => {
+      if (cells.length === 0) return;
+      const { map, viewport } = get();
+      glide(focusOn(cells, map.topology, mapSize(), viewport));
+    },
+
+    revealCells: (cells) => {
+      const { camera, map, viewport } = get();
+      if (cells.every((cell) => isCellVisible(cell, camera, map.topology, viewport))) return;
+      glide(focusOn(cells, map.topology, mapSize(), viewport, camera.scale));
     },
   };
 });

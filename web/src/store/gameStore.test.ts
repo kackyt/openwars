@@ -43,6 +43,23 @@ describe("gameStore", () => {
       expect(state.actionMenu).toBeNull();
       expect(state.dropCargoId).toBeNull();
     });
+
+    it.each([
+      "drop_unit_selection",
+      "drop_target_selection",
+    ] as const)("降車を %s でやめたら、もう動いている部隊の位置を取り込む", (interactionState) => {
+      const syncGameState = vi.fn(async () => undefined);
+      useGameStore.setState({ interactionState, syncGameState });
+      useGameStore.getState().cancelInteraction();
+      expect(syncGameState).toHaveBeenCalledOnce();
+    });
+
+    it("移動の命令を送る前の取り消しでは、同期しない", () => {
+      const syncGameState = vi.fn(async () => undefined);
+      useGameStore.setState({ interactionState: "action_menu", syncGameState });
+      useGameStore.getState().cancelInteraction();
+      expect(syncGameState).not.toHaveBeenCalled();
+    });
   });
 
   describe("setHoveredCell", () => {

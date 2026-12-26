@@ -1,5 +1,5 @@
-import { beforeEach, describe, expect, it } from "vitest";
-import { fitAll, mapPixelSize, minScale } from "../utils/camera";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { fitAll, gridToGlobal, mapPixelSize, minScale } from "../utils/camera";
 import { useCameraStore } from "./cameraStore";
 
 const PHONE = { width: 375, height: 667 };
@@ -90,5 +90,103 @@ describe("cameraStore", () => {
     expect(useCameraStore.getState().camera).toEqual(
       fitAll(mapPixelSize(100, 80, "square"), DESKTOP),
     );
+  });
+
+  describe("見る範囲の移動", () => {
+    beforeEach(() => {
+      // 動きを減らす設定では、すぐに移る
+      vi.spyOn(window, "matchMedia").mockReturnValue({ matches: true } as MediaQueryList);
+      useCameraStore.getState().setViewport({ width: 810, height: 800 });
+      return () => vi.restoreAllMocks();
+    });
+
+    const isVisible = (cell: { x: number; y: number }) => {
+      const { camera, map, viewport } = useCameraStore.getState();
+      const corner = gridToGlobal(cell.x, cell.y, camera, map.topology);
+      const size = 48 * camera.scale;
+      return (
+        corner.x >= 0 &&
+        corner.y >= 0 &&
+        corner.x + size <= viewport.width &&
+        corner.y + size <= viewport.height
+      );
+    };
+
+    it.each([
+      [
+        "離れた 2 マス",
+        [
+          { x: 10, y: 10 },
+          { x: 40, y: 25 },
+        ],
+      ],
+      ["1 マス", [{ x: 50, y: 40 }]],
+      [
+        "マップの四隅",
+        [
+          { x: 0, y: 0 },
+          { x: 99, y: 79 },
+        ],
+      ],
+      [
+        "右下の端",
+        [
+          { x: 98, y: 78 },
+          { x: 99, y: 79 },
+        ],
+      ],
+    ])("focusCells の後、%sがすべて画面に入る", (_, cells) => {
+      useCameraStore.getState().focusCells(cells);
+      expect(cells.every(isVisible)).toBe(true);
+      expect(useCameraStore.getState().camera.scale).toBeLessThanOrEqual(1.5);
+    });
+
+    it("revealCells は、すべて見えているなら動かさない", () => {
+      const store = useCameraStore.getState();
+      store.moveTo({ x: -480, y: -480, scale: 1 });
+      const before = useCameraStore.getState().camera;
+      store.revealCells([{ x: 12, y: 12 }]);
+      expect(useCameraStore.getState().camera).toEqual(before);
+    });
+
+    it("revealCells は、見えないマスがあれば、倍率を変えずに見える所へ動かす", () => {
+      const store = useCameraStore.getState();
+      store.moveTo({ x: -480, y: -480, scale: 1 });
+      const cells = [
+        { x: 60, y: 50 },
+        { x: 62, y: 51 },
+      ];
+      store.revealCells(cells);
+      expect(cells.every(isVisible)).toBe(true);
+      expect(useCameraStore.getState().camera.scale).toBe(1);
+    });
+
+    it("revealCells は、今の倍率では入りきらない範囲なら、入る倍率まで縮める", () => {
+      const store = useCameraStore.getState();
+      store.moveTo({ x: -480, y: -480, scale: 2 });
+      const cells = [
+        { x: 10, y: 10 },
+        { x: 40, y: 25 },
+      ];
+      store.revealCells(cells);
+      expect(cells.every(isVisible)).toBe(true);
+    });
+
+    it("マスがなければ何もしない", () => {
+      const before = useCameraStore.getState().camera;
+      useCameraStore.getState().focusCells([]);
+      useCameraStore.getState().revealCells([]);
+      expect(useCameraStore.getState().camera).toEqual(before);
+    });
+
+    it("動いている途中でドラッグすると、そこで止まる", async () => {
+      vi.spyOn(window, "matchMedia").mockReturnValue({ matches: false } as MediaQueryList);
+      const store = useCameraStore.getState();
+      store.focusCells([{ x: 90, y: 70 }]);
+      store.panBy(-5, 0);
+      const stopped = useCameraStore.getState().camera;
+      await new Promise((resolve) => setTimeout(resolve, 60));
+      expect(useCameraStore.getState().camera).toEqual(stopped);
+    });
   });
 });
