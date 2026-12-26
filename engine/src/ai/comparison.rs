@@ -199,7 +199,7 @@ impl Comparison {
     }
 }
 
-/// 購入の選定の途中で候補を控える。記録中でなければ何もしない。
+/// 選定の途中で候補を控える。記録中でなければ何もしない。
 pub(crate) struct Rivals(Option<Vec<Choice>>);
 
 impl Rivals {
@@ -213,25 +213,59 @@ impl Rivals {
         }
     }
 
+    /// 条件に合う候補のうち、最もよいもの。同じ値なら、先に控えた候補。
+    fn best(&self, wanted: &dyn Fn(&Choice) -> bool) -> Option<Choice> {
+        self.0
+            .as_ref()?
+            .iter()
+            .filter(|choice| wanted(choice))
+            .rev()
+            .max_by(|a, b| compare(&a.keys, &b.keys))
+            .cloned()
+    }
+
+    /// 選んだ手を 1 位にし、同じ部隊の別の手と、別の部隊の手の最良を次点にする。
+    pub(crate) fn unit_move(
+        &self,
+        unit: Entity,
+        command: &AiCommand,
+        follow_up: Option<&(Entity, AiCommand)>,
+        tie: &'static str,
+    ) -> Option<Comparison> {
+        let chosen = Subject::Unit(unit, command.clone());
+        let first = self
+            .best(&|choice| choice.subject == chosen && choice.follow_up.as_ref() == follow_up)?;
+        let is_own =
+            |choice: &Choice| matches!(choice.subject, Subject::Unit(own, _) if own == unit);
+        let same_unit = self.best(&|choice| is_own(choice) && choice.subject != chosen);
+        let other_unit = self.best(&|choice| !is_own(choice));
+        Some(Comparison {
+            first,
+            others: [
+                (Relation::SameUnit, same_unit),
+                (Relation::OtherUnit, other_unit),
+            ]
+            .into_iter()
+            .filter_map(|(relation, choice)| Some((relation, choice?)))
+            .collect(),
+            tie,
+            rule: None,
+            need: None,
+        })
+    }
+
     /// 選んだ購入を 1 位にし、別の兵種の最良と、同じ兵種で別の施設の最良を次点にする。
     pub(crate) fn purchase(
-        self,
+        &self,
         site: GridPosition,
         unit_type: UnitType,
         tie: &'static str,
         need: Option<Need>,
     ) -> Option<Comparison> {
-        let choices = self.0?;
-        // 同じ値なら、先に控えた候補を選ぶ
         let best = |wanted: &dyn Fn(GridPosition, UnitType) -> bool| {
-            choices
-                .iter()
-                .filter(|choice| {
-                    matches!(choice.subject, Subject::Purchase(at, kind) if wanted(at, kind))
-                })
-                .rev()
-                .max_by(|a, b| compare(&a.keys, &b.keys))
-                .cloned()
+            self.best(
+                &|choice| matches!(choice.subject, Subject::Purchase(at, kind) if wanted(at, kind)),
+            )
         };
         let first = best(&|at, kind| at == site && kind == unit_type)?;
         let other_type = best(&|_, kind| kind != unit_type);

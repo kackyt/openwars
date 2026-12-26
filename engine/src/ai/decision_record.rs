@@ -343,6 +343,16 @@ pub(crate) fn note_comparison(entity: Entity, comparison: impl FnOnce() -> Compa
     }
 }
 
+/// 最後に記録した `entity` の比較に、手を替えた後段の規則を添える。
+pub(crate) fn note_rule(entity: Entity, rule: &'static str) {
+    update(|pending| {
+        let last = pending.comparisons.iter_mut().rfind(|(e, _)| *e == entity);
+        if let Some((_, comparison)) = last {
+            comparison.rule = Some(rule);
+        }
+    });
+}
+
 /// 購入を計画したときに比べた候補を記録する。
 #[allow(dead_code)] // #33 PR 2 の Task 6 で使い始めるときに外す
 pub(crate) fn note_purchase(comparison: impl FnOnce() -> Option<Comparison>) {

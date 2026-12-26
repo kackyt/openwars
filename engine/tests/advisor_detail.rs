@@ -4,6 +4,7 @@
 mod advisor_game;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::LazyLock;
 
 use advisor_game::{follow_proposal, play, session};
 use engine::advisor::{ComparedOption, DecidedBy, DetailReason, Proposal};
@@ -109,9 +110,14 @@ fn check(map: &str, turns: u32) -> Coverage {
     coverage
 }
 
+/// 小規模マップの対局。射撃・撃破・占領計画・分隊の手がそろう。
+static SMALL: LazyLock<Coverage> = LazyLock::new(|| check("map_1", 8));
+/// 標準マップの対局。間接部隊の先撃ちと、作戦の購入が多い。
+static STANDARD: LazyLock<Coverage> = LazyLock::new(|| check("map_52", 8));
+
 #[test]
 fn standard_tactics_compare_the_same_unit_and_another_unit() {
-    let coverage = check("map_6", 3);
+    let coverage = &*STANDARD;
     coverage.assert_complete("tactics");
     assert!(coverage.relations.contains("same_unit"));
     assert!(coverage.relations.contains("other_unit"));
@@ -119,10 +125,16 @@ fn standard_tactics_compare_the_same_unit_and_another_unit() {
 
 #[test]
 fn small_map_squads_compare_their_moves() {
-    let coverage = check("map_1", 6);
+    let coverage = &*SMALL;
     coverage.assert_complete("squad_action");
     assert!(
         coverage.count("squad_action").rules > 0,
         "規則で上書きされた手がない"
     );
+}
+
+#[test]
+fn indirect_shots_compare_targets() {
+    SMALL.assert_complete("softening");
+    STANDARD.assert_complete("indirect_first");
 }

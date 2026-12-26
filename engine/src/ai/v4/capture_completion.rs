@@ -13,6 +13,8 @@
 //! 対応づけ（ハンガリー法）は O(n²m)。
 
 use crate::ai::command::AiCommand;
+use crate::ai::comparison::{Choice, Key, Rivals, Subject};
+use crate::ai::decision_record::{note_comparison, note_rule};
 use crate::collections::{HashMap, HashSet};
 use crate::components::{
     ActionCompleted, Ammo, CargoCapacity, Faction, Fuel, GridPosition, HasMoved, Health, PlayerId,
@@ -436,6 +438,10 @@ pub(crate) fn decide_indirect_shot(
     if let Some(destination) =
         indirect_value::vacate_for_production_if_needed(world, player, &choice, &all, &occupied)
     {
+        note_rule(
+            choice.shooter,
+            "この射撃より、施設を空けて部隊を作る方が価値があります",
+        );
         return Some((
             choice.shooter,
             AiCommand::Wait {
@@ -513,6 +519,7 @@ pub(crate) fn decide_softening_shot(
             ) >= target.hp
     };
     let mut best_chip: Option<(u64, Entity, GridPosition, Entity)> = None;
+    let mut rivals = Rivals::begin();
     for (attacker, reach) in &directs {
         if holders.contains(&attacker.entity) || !attacker.stats.can_capture {
             continue;
@@ -592,19 +599,31 @@ pub(crate) fn decide_softening_shot(
                 continue;
             }
             let value = u64::from(target.stats.cost) * u64::from(target.hp);
+            rivals.offer(|| {
+                let command = AiCommand::Attack {
+                    target_pos: from,
+                    target_entity: target.entity,
+                };
+                Choice::new(
+                    Subject::Unit(attacker.entity, command),
+                    vec![Key::higher("倒す敵の価値", value as f64)],
+                )
+            });
             if best_chip.as_ref().is_none_or(|(v, ..)| value > *v) {
                 best_chip = Some((value, attacker.entity, from, target.entity));
             }
         }
     }
     let (_, attacker, from, target) = best_chip?;
-    Some((
-        attacker,
-        AiCommand::Attack {
-            target_pos: from,
-            target_entity: target,
-        },
-    ))
+    let command = AiCommand::Attack {
+        target_pos: from,
+        target_entity: target,
+    };
+    if let Some(comparison) = rivals.unit_move(attacker, &command, None, "先に調べた手を選びます")
+    {
+        note_comparison(attacker, || comparison);
+    }
+    Some((attacker, command))
 }
 
 fn decide(world: &World, player: PlayerId, skip: &HashSet<Entity>) -> Option<LinePlan> {
