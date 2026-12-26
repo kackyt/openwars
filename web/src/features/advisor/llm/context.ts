@@ -6,7 +6,7 @@ import { useGameStore } from "../../../store/gameStore";
 import { propertyAt, propertyLabel, unitLabel } from "../labels";
 import { sameCell, sameMove } from "../moves";
 import { type AdvisorTab, type AdvisorTarget, useAdvisorStore } from "../store/advisorStore";
-import type { Candidate, ProposedMove, Strategy } from "../types";
+import type { Candidate, Cell, ProposedMove, Strategy } from "../types";
 import { toJson } from "./view";
 
 export const TAB_NAMES: Record<AdvisorTab, string> = {
@@ -34,10 +34,18 @@ const moveContext = (move: ProposedMove, candidates: Candidate[]): QuestionConte
   };
 };
 
-const captureNumber = (strategy: Strategy | null, target: AdvisorTarget): string => {
-  if (target.kind !== "capture" || strategy?.captures.status !== "planned") return "";
-  const index = strategy.captures.value.findIndex(({ at }) => sameCell(at, target.at));
-  return index < 0 ? "" : `V4 が取る拠点 ${index + 1} `;
+/** 拠点が V4 の計画に入っているか。戦略を求めていなければ、何も言わない */
+const planNote = (
+  strategy: Strategy | null,
+  target: Extract<AdvisorTarget, { at: Cell }>,
+): string => {
+  if (!strategy) return "";
+  const isCapture = target.kind === "capture";
+  const planned = isCapture ? strategy.captures : strategy.defenses;
+  const listed: { at: Cell }[] = planned.status === "planned" ? planned.value : [];
+  const index = listed.findIndex(({ at }) => sameCell(at, target.at));
+  if (index < 0) return "V4 の計画にはない拠点 ";
+  return isCapture ? `V4 が取る拠点 ${index + 1} ` : "V4 が守る拠点 ";
 };
 
 const targetContext = (target: AdvisorTarget): QuestionContext | null => {
@@ -55,7 +63,7 @@ const targetContext = (target: AdvisorTarget): QuestionContext | null => {
     case "defense": {
       const property = propertyAt(propertyData, target.at);
       if (!property) return null;
-      const name = `${captureNumber(strategy.value, target)}${propertyLabel(property)}`;
+      const name = `${planNote(strategy.value, target)}${propertyLabel(property)}`;
       return { label: name, text: `${name} [[base:${property.x},${property.y}]]` };
     }
   }

@@ -1,9 +1,10 @@
 import { Checkbox, Stack, Text, Title } from "@mantine/core";
+import { useGameStore } from "../../../../store/gameStore";
 import { useBoardView, useSelectedMove } from "../../hooks";
 import { KILL_TEXT } from "../../labels";
 import { sameMove } from "../../moves";
 import { type BoardView, hpText } from "../../overlay/model";
-import { useAdvisorStore } from "../../store/advisorStore";
+import { canAsk, useAdvisorStore } from "../../store/advisorStore";
 import type { BoardAnalysis, Candidate, MoveFacts, ProposedMove } from "../../types";
 import { AnswerView } from "../AnswerView";
 import { CompareTable } from "../CompareTable";
@@ -31,6 +32,7 @@ const resultText = ({ combat, capture }: MoveFacts): string | null => {
 const CompareBox = ({ move, label }: { move: ProposedMove; label: string }) => {
   const compareList = useAdvisorStore((state) => state.compareList);
   const toggleCompare = useAdvisorStore((state) => state.toggleCompare);
+  const askable = useGameStore(canAsk);
   const checked = compareList.some((other) => sameMove(other, move));
   return (
     <Checkbox
@@ -39,6 +41,7 @@ const CompareBox = ({ move, label }: { move: ProposedMove; label: string }) => {
       aria-label={`${label}を比べる`}
       title="比べる"
       checked={checked}
+      disabled={!askable}
       onChange={() => toggleCompare(move)}
     />
   );

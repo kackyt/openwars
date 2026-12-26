@@ -1,5 +1,6 @@
 import { act, fireEvent, screen, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it } from "vitest";
+import { useGameStore } from "../../../../store/gameStore";
 import { useAdvisorStore } from "../../store/advisorStore";
 import { smallMap } from "../../testing/fixtures";
 import { resetAdvisor, settle, showScene } from "../../testing/game";
@@ -64,6 +65,13 @@ describe("RecommendTab", () => {
     }
     await act(settle);
     expect(screen.getByRole("table", { name: "手の比較" })).toBeInTheDocument();
+  });
+
+  it("部隊を操作している途中は、比較を始められない", () => {
+    const box = screen.getByRole("checkbox", { name: `${first.label}を比べる` });
+    expect(box).toBeEnabled();
+    act(() => useGameStore.setState({ interactionState: "unit_selected" }));
+    expect(box).toBeDisabled();
   });
 
   it("撃破できる攻撃と、できる占領も並べる", () => {

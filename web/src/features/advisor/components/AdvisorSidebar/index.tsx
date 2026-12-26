@@ -1,5 +1,6 @@
 import { Button, CloseButton, Tabs } from "@mantine/core";
 import { useEffect } from "react";
+import { useReservedSpace } from "../../layout";
 import { type AdvisorTab, startAdvisorSync, useAdvisorStore } from "../../store/advisorStore";
 import { startChatSync } from "../../store/chatStore";
 import { ChatPanel } from "../ChatPanel";
@@ -23,7 +24,10 @@ const isTyping = (target: EventTarget | null) =>
 const useToggleKey = () => {
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key.toLowerCase() !== "a" || event.repeat || event.isComposing) return;
+      // 入力の補完などでは、key のないイベントが届くことがある
+      if (event.key?.toLowerCase() !== "a" || event.repeat || event.isComposing) return;
+      // 設定などの画面を開いているときに閉じると、入力の途中の内容が消える
+      if (document.querySelector('[aria-modal="true"]')) return;
       if (event.ctrlKey || event.metaKey || event.altKey || isTyping(event.target)) return;
       const { open, setOpen } = useAdvisorStore.getState();
       setOpen(!open);
@@ -56,6 +60,7 @@ export const AdvisorSidebar = () => {
   const setOpen = useAdvisorStore((state) => state.setOpen);
   const setTab = useAdvisorStore((state) => state.setTab);
 
+  const { bottom } = useReservedSpace();
   useEffect(startAdvisorSync, []);
   useEffect(startChatSync, []);
   useToggleKey();
@@ -63,7 +68,7 @@ export const AdvisorSidebar = () => {
   if (!open) return null;
 
   return (
-    <aside aria-label="助言" className={sidebar}>
+    <aside aria-label="助言" className={bottom > 0 ? sidebar.bottom : sidebar.right}>
       <div className={header}>
         <Tabs value={tab} onChange={(value) => value && setTab(value as AdvisorTab)}>
           <Tabs.List grow>

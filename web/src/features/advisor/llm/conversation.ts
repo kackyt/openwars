@@ -6,6 +6,7 @@ import type { ComparedMove } from "../types";
 import type { Choice } from "./choices";
 import type { WireMessage, WireToolCall } from "./client";
 import { systemPrompt } from "./prompt";
+import type { ReplyBlock } from "./reply";
 import type { NamedMove } from "./tools";
 
 /** 返答の中で起きたこと。LLM の発言か、tool の結果 */
@@ -28,6 +29,11 @@ export interface ChatTurn {
   contextLabel: string;
   steps: ConversationStep[];
   text: string;
+  /**
+   * 終わった返答を、そのときの盤面で文と札に分けたもの。届いている途中は null。
+   * 部隊が動いたり倒されたりしても、前の返答の文が書き変わらないように取っておく
+   */
+  blocks: ReplyBlock[] | null;
   choices: Choice[];
   comparison: ComparedMove[] | null;
   moves: Record<string, KnownMove>;
@@ -49,33 +55,80 @@ interface WireOptions {
   snapshot: string | null;
 }
 
-/** 1 つの質問への返答を、LLM へ送る形にします。 */
-const answerMessages = (turn: ChatTurn, { revision, toolSupport }: WireOptions): WireMessage[] => {
-  const final: WireMessage = { role: "assistant", content: turn.text || NO_ANSWER };
-  if (!toolSupport) return [final];
-
-  const messages = turn.steps.flatMap((step): WireMessage[] => {
-    if (step.kind !== "assistant") return [];
-    if (step.toolCalls.length === 0) return [{ role: "assistant", content: step.text }];
-    // 呼び出しには、必ず結果を 1 つずつ続ける。途中で止めて結果がないものも、対を崩さない
-    const results = step.toolCalls.map(({ id }): WireMessage => {
-      const result = turn.steps.find((other) => other.kind === "tool" && other.callId === id);
-      const content = result?.kind !== "tool" ? NO_RESULT : contentOf(result, revision);
-      return { role: "tool", tool_call_id: id, content };
-    });
-    return [
-      { role: "assistant", content: step.text || null, tool_calls: step.toolCalls },
-      ...results,
-    ];
-  });
-  const ended = messages[messages.length - 1]?.role === "assistant";
-  return turn.status === "streaming" || ended ? messages : [...messages, final];
+/** 接続先が JSON として読める引数。引数のない tool に、空文字を書くモデルがある */
+const readableArguments = (text: string): string => {
+  try {
+    const value: unknown = JSON.parse(text);
+    return value && typeof value === "object" ? text : "{}";
+  } catch {
+    return "{}";
+  }
 };
 
 const contentOf = (
-  result: Extract<ConversationStep, { kind: "tool" }>,
+  result: Extract<ConversationStep, { kind: "tool" }> | undefined,
   revision: number,
-): string => (result.revision === revision ? result.content : OMITTED_RESULT);
+): string => {
+  if (!result) return NO_RESULT;
+  return result.revision === revision ? result.content : OMITTED_RESULT;
+};
+
+/** 往復で送る発言に入らない、返答の残り。途中で切れて届いた分など */
+const remainingText = (turn: ChatTurn): string => {
+  const sent = turn.steps
+    .flatMap((step) => (step.kind === "assistant" && step.text ? [step.text] : []))
+    .join("\n\n");
+  return turn.text.startsWith(sent) ? turn.text.slice(sent.length).trim() : "";
+};
+
+/** 1 つの質問への返答を、LLM へ送る形にします。 */
+const answerMessages = (turn: ChatTurn, { revision, toolSupport }: WireOptions): WireMessage[] => {
+  if (!toolSupport) return [{ role: "assistant", content: turn.text || NO_ANSWER }];
+
+  const messages = turn.steps.flatMap((step, i): WireMessage[] => {
+    if (step.kind !== "assistant") return [];
+    if (step.toolCalls.length === 0) {
+      return step.text ? [{ role: "assistant", content: step.text }] : [];
+    }
+    // 結果は、この呼び出しから次の発言までの間にある。往復ごとに同じ ID を使う接続先があるので、
+    // 会話全体からは探さない
+    const next = turn.steps.findIndex((other, k) => k > i && other.kind === "assistant");
+    const results = turn.steps
+      .slice(i + 1, next < 0 ? undefined : next)
+      .filter((other) => other.kind === "tool");
+    return [
+      {
+        role: "assistant",
+        content: step.text || null,
+        tool_calls: step.toolCalls.map((call) => ({
+          ...call,
+          function: {
+            ...call.function,
+            arguments: readableArguments(call.function.arguments),
+          },
+        })),
+      },
+      // 呼び出しには、必ず結果を 1 つずつ続ける。途中で止めて結果がないものも、対を崩さない
+      ...step.toolCalls.map(
+        ({ id }): WireMessage => ({
+          role: "tool",
+          tool_call_id: id,
+          content: contentOf(
+            results.find(({ callId }) => callId === id),
+            revision,
+          ),
+        }),
+      ),
+    ];
+  });
+  if (turn.status === "streaming") return messages;
+
+  const rest = remainingText(turn);
+  if (rest) return [...messages, { role: "assistant", content: rest }];
+  const spoken = turn.steps.filter((step) => step.kind === "assistant").pop()?.text;
+  // 質問が 2 つ続かないように、返答がなかったことを挟む
+  return spoken ? messages : [...messages, { role: "assistant", content: NO_ANSWER }];
+};
 
 /** これまでの会話を、LLM へ送る形に組み立てます。最後の会話は、いま答えを求めているものです。 */
 export const buildWireMessages = (turns: ChatTurn[], options: WireOptions): WireMessage[] => {

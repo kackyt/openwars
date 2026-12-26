@@ -74,6 +74,6 @@ const chipBase = style({
 
 export const chips = styleVariants({
   unit: [chipBase, { background: "#ffffff22", boxShadow: "inset 0 0 0 1px #fff" }],
-  base: [chipBase, { background: "#ffc93626", boxShadow: "inset 0 0 0 1px #ffc936" }],
+  base: [chipBase, { background: "#ffffff11", boxShadow: "inset 0 0 0 1px #aeb8c2" }],
   move: [chipBase, { background: "#7fe3ff26", boxShadow: "inset 0 0 0 1px #7fe3ff" }],
 });

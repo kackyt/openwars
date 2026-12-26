@@ -8,12 +8,12 @@ import { useAdvisorStore } from "./store/advisorStore";
 
 /** 右側に出すときの幅 (px) */
 export const SIDEBAR_WIDTH = 390;
-/** これ以上の幅の窓では、盤面を狭めて並べる。狭い窓では盤面に重ねる */
+/** これ以上の幅の窓では、右に出す */
 const DOCK_MIN_WIDTH = 900;
-/** これより狭い窓では、盤面が隠れないように下に出す */
-export const SHEET_MAX_WIDTH = 600;
+/** 横長の窓なら、この幅までは右に出す。低い窓で下に出すと、盤面がほとんど残らないため */
+const DOCK_MIN_WIDTH_LANDSCAPE = 600;
 /** 下に出すときの、窓の高さに対する割合 */
-export const SHEET_HEIGHT_RATIO = 0.55;
+const SHEET_HEIGHT_RATIO = 0.55;
 
 /** 盤面に使わない、右と下の幅 (px) */
 export interface ReservedSpace {
@@ -21,13 +21,16 @@ export interface ReservedSpace {
   bottom: number;
 }
 
-export const reservedSpace = (open: boolean, windowSize: Size): ReservedSpace => {
-  const { width, height } = windowSize;
+/**
+ * サイドバーを出す場所。盤面はその分だけ狭め、重ねることはしません。
+ * 重ねると、見せたいマスや End Turn などのボタンが、サイドバーの下に隠れるためです。
+ */
+export const reservedSpace = (open: boolean, { width, height }: Size): ReservedSpace => {
   if (!open) return { right: 0, bottom: 0 };
-  if (width < SHEET_MAX_WIDTH) {
-    return { right: 0, bottom: Math.round(height * SHEET_HEIGHT_RATIO) };
-  }
-  return { right: width >= DOCK_MIN_WIDTH ? SIDEBAR_WIDTH : 0, bottom: 0 };
+  const docked = width >= DOCK_MIN_WIDTH || (width >= DOCK_MIN_WIDTH_LANDSCAPE && width > height);
+  return docked
+    ? { right: SIDEBAR_WIDTH, bottom: 0 }
+    : { right: 0, bottom: Math.round(height * SHEET_HEIGHT_RATIO) };
 };
 
 export const useReservedSpace = (): ReservedSpace => {

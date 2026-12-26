@@ -89,7 +89,12 @@ describe("defaultChoices", () => {
   it("対象を選ぶと、その対象についての質問に変わる", () => {
     const labels = (target: Parameters<typeof defaultChoices>[1]) =>
       defaultChoices("strategy", target).map(({ label }) => label);
-    expect(labels({ kind: "capture", at: { x: 1, y: 1 } })).toContain("なぜここを取る？");
-    expect(labels(null)).not.toContain("なぜここを取る？");
+    expect(labels({ kind: "capture", at: { x: 1, y: 1 } })).toContain("ここを取る利点は？");
+    expect(labels(null)).not.toContain("ここを取る利点は？");
+  });
+
+  it("計画にない拠点も選べるので、V4 が取ると決めた聞き方をしない", () => {
+    const texts = defaultChoices("strategy", { kind: "capture", at: { x: 1, y: 1 } });
+    expect(JSON.stringify(texts)).not.toMatch(/なぜここを取る/);
   });
 });

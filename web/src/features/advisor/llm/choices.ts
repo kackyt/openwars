@@ -81,7 +81,10 @@ export const defaultChoices = (tab: AdvisorTab, target: AdvisorTarget | null): C
       ];
     case "capture":
       return [
-        ask("なぜここを取る？", "この拠点を取ると、何がよくなりますか？"),
+        ask(
+          "ここを取る利点は？",
+          "この拠点を取ると、何がよくなりますか？ V4 の計画に入っているかも教えてください。",
+        ),
         ask("取るのに足りないものは？", "この拠点を取るのに、足りない戦力はありますか？"),
       ];
     case "defense":

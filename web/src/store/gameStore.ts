@@ -100,6 +100,11 @@ export interface GameState {
   gameOver: { winner: number } | { draw: boolean } | null;
   /** 新しい対局とロードのたびに 1 進む番号。前の対局の結果を見分けるのに使う */
   gameEpoch: number;
+  /**
+   * End Turn を押してから、次の手番の盤面を取り込むまでの間か。
+   * この間は、エンジンの手番と画面の手番がずれている
+   */
+  endingTurn: boolean;
 
   // UI / Interaction State
   interactionState:
@@ -185,6 +190,7 @@ export const useGameStore = create<GameState>((set, get) => ({
   terrainDefs: {},
   gameOver: null,
   gameEpoch: 0,
+  endingTurn: false,
 
   interactionState: "idle",
   selectedUnitId: null,
@@ -630,12 +636,14 @@ export const useGameStore = create<GameState>((set, get) => ({
     const { engineWorker } = get();
     if (!engineWorker) return;
 
+    set({ endingTurn: true });
     try {
       const gameOverObj = await engineWorker.checkGameOver();
       if (gameOverObj) return;
 
       await engineWorker.endTurn();
       await get().syncGameState();
+      set({ endingTurn: false });
 
       const { turnInfo, playerSettings } = get();
       if (turnInfo) {
@@ -649,6 +657,8 @@ export const useGameStore = create<GameState>((set, get) => ({
     } catch (e) {
       console.error("Failed to end turn:", e);
       set({ interactionState: "idle" });
+    } finally {
+      set({ endingTurn: false });
     }
   },
 

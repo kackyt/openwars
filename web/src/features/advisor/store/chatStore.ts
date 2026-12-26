@@ -135,13 +135,12 @@ export const useChatStore = create<ChatState>((set, get) => {
     }
   };
 
-  /** 返答が触れた場所を、見ている欄の表示に重ねます。欄は切り替えません。 */
-  const highlight = (id: number) => {
-    const turn = turnOf(id);
-    if (!turn) return;
+  /** 終わった返答を、今の盤面で文と札に分けて残します。 */
+  const freeze = (id: number) => {
     const { unitData: units, propertyData: properties } = useGameStore.getState();
-    const blocks = parseReply(turn.text, { units, properties, moves: turn.moves }, false);
-    useAdvisorStore.getState().showRefs(refsOf(blocks));
+    patch(id, ({ text, moves }) => ({
+      blocks: parseReply(text, { units, properties, moves }, false),
+    }));
   };
 
   /** 返答が終わったときの、選択肢と本文の仕上げ */
@@ -165,8 +164,12 @@ export const useChatStore = create<ChatState>((set, get) => {
         ),
       };
     });
-    highlight(id);
-    set({ offered: turnOf(id)?.choices ?? [] });
+    freeze(id);
+    const turn = turnOf(id);
+    if (!turn) return;
+    // 触れた場所を、見ている欄の表示に重ねる。欄は切り替えない
+    useAdvisorStore.getState().showRefs(refsOf(turn.blocks ?? []));
+    set({ offered: turn.choices });
   };
 
   /** `question` を画面に出し、`body` に見ている画面の説明を添えて LLM へ送ります。 */
@@ -188,6 +191,7 @@ export const useChatStore = create<ChatState>((set, get) => {
       contextLabel: context.label,
       steps: [],
       text: "",
+      blocks: null,
       choices: [],
       comparison: null,
       moves: {},
@@ -209,6 +213,7 @@ export const useChatStore = create<ChatState>((set, get) => {
         status: stopped ? "stopped" : "error",
         error: stopped ? null : error instanceof Error ? error.message : String(error),
       }));
+      freeze(id);
     } finally {
       if (request === controller) request = null;
     }

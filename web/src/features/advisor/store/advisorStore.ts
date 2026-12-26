@@ -65,6 +65,8 @@ interface AdvisorState extends BoardBound {
   tab: AdvisorTab;
   /** 押して選んだ対象。会話の対象にもなる */
   pinned: AdvisorTarget | null;
+  /** pinned を選んだときの revision */
+  pinnedRevision: number;
   /** 触れている対象。離すと pinned の表示に戻る */
   hovered: AdvisorTarget | null;
   /** 盤面が変わるたびに 1 進む番号。違う番号のときの答えは使わない */
@@ -138,7 +140,13 @@ export const canQueryEngine = (game: GameState): boolean =>
   !game.gameOver &&
   !!game.turnInfo &&
   !isAiPhase(game.turnInfo.phase, game.playerSettings) &&
+  // エンジンが先に敵の手番へ移っていると、敵の側から見た答えが返る
+  !game.endingTurn &&
   game.interactionState !== "ai_thinking";
+
+/** 見ている欄に要る答えが、すべて届いたか。断られたものも、届いたものとする */
+export const isTabAnswered = (state: Answers & { tab: AdvisorTab }): boolean =>
+  NEEDS[state.tab].every((key) => ["ready", "error"].includes(state[key].status));
 
 /** 助言を求められるか。部隊を操作している途中は求めない */
 export const canAsk = (game: GameState): boolean =>
@@ -216,8 +224,10 @@ export const useAdvisorStore = create<AdvisorState>((set, get) => {
         },
       }));
     }
-    const { pinned } = get();
-    if (pinned && !stillThere(pinned, get())) set({ pinned: null });
+    const { pinned, pinnedRevision } = get();
+    // 今の盤面で選んだものは確かめない。LLM が比べた手のように、一覧にない手も選べる
+    const carriedOver = pinnedRevision !== revision;
+    if (pinned && carriedOver && !stillThere(pinned, get())) set({ pinned: null });
   };
 
   /** 手を比べて、事実を覚えます。盤面が変わっていたら null を返します。 */
@@ -236,6 +246,7 @@ export const useAdvisorStore = create<AdvisorState>((set, get) => {
     open: loadOpen(),
     tab: "recommend",
     pinned: null,
+    pinnedRevision: 0,
     hovered: null,
     revision: 0,
     cameraRequest: null,
@@ -248,7 +259,7 @@ export const useAdvisorStore = create<AdvisorState>((set, get) => {
 
     setOpen: (open) => {
       saveOpen(open);
-      set({ open, hovered: null, cameraRequest: open ? "reveal" : null });
+      set({ open, hovered: null, touchedRef: null, cameraRequest: open ? "reveal" : null });
       void get().refresh();
     },
 
@@ -258,7 +269,7 @@ export const useAdvisorStore = create<AdvisorState>((set, get) => {
     },
 
     pin: (pinned) => {
-      set({ pinned, ...noRefs });
+      set({ pinned, pinnedRevision: get().revision, ...noRefs });
       if (pinned?.kind !== "move" || get().moveFacts[moveKey(pinned.move)]) return;
       if (!canAsk(useGameStore.getState())) return;
       // 事実がなくても、手の動きは示せる。断られても画面のほかの部分は変えない
@@ -343,6 +354,10 @@ export const startAdvisorSync = (): (() => void) => {
   };
 
   const unsubscribe = useGameStore.subscribe((game, previous) => {
+    // 別の対局の部隊は、ID が同じでも別の部隊
+    if (game.gameEpoch !== previous.gameEpoch) {
+      useAdvisorStore.setState({ pinned: null, hovered: null, ...noRefs });
+    }
     const boardChanged =
       game.unitData !== previous.unitData ||
       game.propertyData !== previous.propertyData ||
