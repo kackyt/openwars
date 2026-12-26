@@ -164,13 +164,19 @@ describe("gameStore", () => {
         reachableCells: [{ x: 9, y: 9 }],
       });
 
-      await useGameStore.getState().selectUnit("own-unit");
+      await useGameStore.getState().selectUnit("own-unit", 300, 200);
 
       const state = useGameStore.getState();
       expect(state.interactionState).toBe("action_menu");
       expect(state.selectedTargetPos).toEqual({ x: 1, y: 1 });
       expect(state.reachableCells).toEqual([]);
-      expect(state.actionMenu?.actions).toEqual(["Attack", "Wait"]);
+      // メニューは、マスの座標でなく、渡した画面の位置に出す
+      expect(state.actionMenu).toEqual({
+        x: 300,
+        y: 200,
+        unitId: "own-unit",
+        actions: ["Attack", "Wait"],
+      });
     });
 
     it("blocks unit selection and production during an AI phase", async () => {

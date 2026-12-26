@@ -28,4 +28,21 @@ globalThis.Worker = WorkerMock as unknown as typeof Worker;
 // PixiJSやその他のライブラリで使われるURLオブジェクトなどのモック
 globalThis.URL.createObjectURL = vi.fn(() => "mock-url");
 
-// React/PixiJS の警告を抑えるためのモック定義など
+// jsdom にない、Mantine が使うブラウザの機能
+window.matchMedia = (query: string) =>
+  ({
+    matches: false,
+    media: query,
+    onchange: null,
+    addListener: () => {},
+    removeListener: () => {},
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    dispatchEvent: () => false,
+  }) as MediaQueryList;
+
+globalThis.ResizeObserver = class {
+  observe() {}
+  unobserve() {}
+  disconnect() {}
+};

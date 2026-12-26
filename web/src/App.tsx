@@ -11,6 +11,7 @@ import { ProduceMenu } from "./components/ui/ProduceMenu";
 import { SaveLoadModal } from "./components/ui/SaveLoadModal";
 import { TurnIndicator } from "./components/ui/TurnIndicator";
 import { UnitInfoPanel } from "./components/ui/UnitInfoPanel";
+import { ZoomControls } from "./components/ui/ZoomControls";
 import { FACTION_BLUE, FACTION_GREEN, TERRAIN_CAPITAL } from "./constants/mappings";
 import { useGameStore } from "./store/gameStore";
 
@@ -112,6 +113,7 @@ function App() {
           )}
 
           <UnitInfoPanel unit={hoveredUnit} terrain={hoveredTerrain} />
+          <ZoomControls />
 
           {actionMenu && (
             <ActionMenu

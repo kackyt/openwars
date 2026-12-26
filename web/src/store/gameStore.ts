@@ -137,7 +137,8 @@ export interface GameState {
   closeActionMenu: () => void;
 
   // Interaction Actions
-  selectUnit: (unitId: string) => Promise<void>;
+  /** 動けない部隊なら、画面の (screenX, screenY) に行動メニューを開く */
+  selectUnit: (unitId: string, screenX?: number, screenY?: number) => Promise<void>;
   selectMoveTarget: (x: number, y: number, screenX?: number, screenY?: number) => Promise<void>;
   cancelInteraction: () => void;
   executeAction: (actionType: string, targetId?: string) => Promise<void>;
@@ -287,7 +288,7 @@ export const useGameStore = create<GameState>((set, get) => ({
     get().cancelInteraction();
   },
 
-  selectUnit: async (unitId: string) => {
+  selectUnit: async (unitId: string, screenX?: number, screenY?: number) => {
     const { engineWorker, unitData, turnInfo, playerSettings } = get();
     if (!engineWorker) return;
     try {
@@ -310,7 +311,7 @@ export const useGameStore = create<GameState>((set, get) => ({
             selectedTargetPos: { x: unit.x, y: unit.y },
             reachableCells: [],
           });
-          get().openActionMenu(unit.x, unit.y, unitId, actions);
+          get().openActionMenu(screenX ?? unit.x, screenY ?? unit.y, unitId, actions);
         } else {
           get().cancelInteraction();
         }

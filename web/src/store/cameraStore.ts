@@ -11,6 +11,7 @@ import {
   fitAll,
   mapPixelSize,
   type Point,
+  pinch,
   type Size,
   type Topology,
   zoomAt,
@@ -28,6 +29,9 @@ interface CameraState {
   /** マップの大きさか形式が変わったときだけ、見え方を最初に戻します */
   setMap: (columns: number, rows: number, topology: Topology) => void;
   moveTo: (camera: Camera) => void;
+  panBy: (dx: number, dy: number) => void;
+  /** 2 本の指の動く前と後の位置に合わせて、拡大縮小と移動をします */
+  pinch: (before: [Point, Point], after: [Point, Point]) => void;
   /** 画面の `point` を中心に、倍率を `factor` 倍します */
   zoomAt: (point: Point, factor: number) => void;
   zoomCenter: (factor: number) => void;
@@ -61,6 +65,16 @@ export const useCameraStore = create<CameraState>((set, get) => {
 
     moveTo: (camera) => {
       set({ camera: clampCamera(camera, mapSize(), get().viewport) });
+    },
+
+    panBy: (dx, dy) => {
+      const { camera } = get();
+      get().moveTo({ ...camera, x: camera.x + dx, y: camera.y + dy });
+    },
+
+    pinch: (before, after) => {
+      const { camera, viewport } = get();
+      set({ camera: pinch(camera, before, after, mapSize(), viewport) });
     },
 
     zoomAt: (point, factor) => {

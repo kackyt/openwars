@@ -1,19 +1,22 @@
 import { Container, Sprite, Stage } from "@pixi/react";
 import * as PIXI from "pixi.js";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { PRODUCIBLE_TERRAINS } from "../../../constants/mappings";
-import { DRAG_THRESHOLD, STAGE_BACKGROUND_COLOR, TILE_SIZE } from "../../../constants/rendering";
+import { STAGE_BACKGROUND_COLOR, TILE_SIZE } from "../../../constants/rendering";
+import { useCameraStore } from "../../../store/cameraStore";
 import { useGameStore } from "../../../store/gameStore";
-import { clampCamera, globalToGrid, mapPixelSize, menuPosition } from "../../../utils/camera";
+import { globalToGrid, menuPosition, type Point } from "../../../utils/camera";
+import { listenWheel, MapGestures } from "../../../utils/mapGestures";
 import { CursorLayer } from "../CursorLayer";
 import { MapLayer } from "../MapLayer";
 import { ReachableLayer } from "../ReachableLayer";
 import { UnitLayer } from "../UnitLayer";
+import { gameSurface } from "./index.css";
 
 /**
  * ゲームキャンバスコンポーネント
  * PixiJSのStage上にマップやユニット、カーソル等のゲーム盤面を描画し、
- * ドラッグによるカメラ移動やクリックによる操作イベントのハンドリングを行います。
+ * ドラッグによる移動、ホイールとピンチによる拡大縮小、クリックによる操作のハンドリングを行います。
  */
 export const GameCanvas = () => {
   // Zustand のセレクタを用いて必要な状態のみを個別に購読する (再描画の抑制)
@@ -32,37 +35,56 @@ export const GameCanvas = () => {
   const openProduceMenu = useGameStore((state) => state.openProduceMenu);
   const executeDropTarget = useGameStore((state) => state.executeDropTarget);
 
-  const [windowSize, setWindowSize] = useState({
-    width: window.innerWidth,
-    height: window.innerHeight,
-  });
+  const camera = useCameraStore((state) => state.camera);
+  const viewport = useCameraStore((state) => state.viewport);
+  const setViewport = useCameraStore((state) => state.setViewport);
+  const setMap = useCameraStore((state) => state.setMap);
+  const panBy = useCameraStore((state) => state.panBy);
+  const pinch = useCameraStore((state) => state.pinch);
+  const zoomAt = useCameraStore((state) => state.zoomAt);
 
-  // ウィンドウサイズ変更時にPixiのStageサイズを追従させる
+  const columns = mapData[0]?.length || 0;
+  const rows = mapData.length;
+
+  // ウィンドウサイズ変更時に、盤面の表示領域を追従させる
   useEffect(() => {
     const handleResize = () =>
-      setWindowSize({ width: window.innerWidth, height: window.innerHeight });
+      setViewport({ width: window.innerWidth, height: window.innerHeight });
+    handleResize();
     window.addEventListener("resize", handleResize);
     return () => window.removeEventListener("resize", handleResize);
-  }, []);
+  }, [setViewport]);
+
+  useEffect(() => setMap(columns, rows, topology), [columns, rows, topology, setMap]);
+
+  const surfaceRef = useRef<HTMLDivElement>(null);
+  const [gestures] = useState(() => new MapGestures());
+
+  useEffect(() => {
+    const surface = surfaceRef.current;
+    if (!surface) return;
+    const stopWheel = listenWheel(surface, zoomAt);
+    // ブラウザが指の操作を取り上げたときは、押したままの指として残さない
+    const handleCancel = (e: PointerEvent) => gestures.cancel(e.pointerId);
+    surface.addEventListener("pointercancel", handleCancel);
+    return () => {
+      stopWheel();
+      surface.removeEventListener("pointercancel", handleCancel);
+    };
+  }, [zoomAt, gestures]);
 
   const [hoverX, setHoverX] = useState(-1);
   const [hoverY, setHoverY] = useState(-1);
 
-  const [isDragging, setIsDragging] = useState(false);
-  const [dragStart, setDragStart] = useState({ x: 0, y: 0 });
-  const [pointerStart, setPointerStart] = useState({ x: 0, y: 0 });
-  const [cameraPos, setCameraPos] = useState({ x: 0, y: 0, scale: 1 });
-
   /**
-   * 画面上の絶対座標 (px) からグリッド上のセル情報・座標・ユニットを取得する
-   * @param globalX 画面絶対X座標
-   * @param globalY 画面絶対Y座標
+   * 画面上の位置 (px) からグリッド上のセル情報・座標・ユニットを取得する
+   * @param point 画面上の位置
    */
-  const getCellData = (globalX: number, globalY: number) => {
-    const { gridX, gridY } = globalToGrid({ x: globalX, y: globalY }, cameraPos, topology);
+  const getCellData = (point: Point) => {
+    const { gridX, gridY } = globalToGrid(point, camera, topology);
 
     // グリッド範囲外チェック
-    if (gridY < 0 || gridY >= mapData.length || gridX < 0 || gridX >= (mapData[0]?.length || 0)) {
+    if (gridY < 0 || gridY >= rows || gridX < 0 || gridX >= columns) {
       return null;
     }
 
@@ -71,40 +93,22 @@ export const GameCanvas = () => {
     return { gridX, gridY, cellType, unit };
   };
 
-  /**
-   * カメラ（スクロール）位置がマップ描画範囲外に行かないようにクランプ（制限）する
-   * @param newX クランプ前のX座標
-   * @param newY クランプ前のY座標
-   */
-  const clampCameraPos = (newX: number, newY: number) => {
-    const mapSize = mapPixelSize(mapData[0]?.length || 0, mapData.length, topology);
-    return clampCamera({ x: newX, y: newY, scale: 1 }, mapSize, windowSize);
-  };
-
-  /**
-   * 指定のグリッド座標における、画面上の表示ピクセル位置（ポップアップ用）を取得する
-   * @param gridX グリッドX
-   * @param gridY グリッドY
-   */
-  const getScreenPos = (gridX: number, gridY: number) =>
-    menuPosition(gridX, gridY, cameraPos, topology, windowSize);
-
-  /** ポインターが押された（ドラッグ開始）時のイベントハンドラー */
+  /** ポインターが押された時のイベントハンドラー */
   const handlePointerDown = (e: PIXI.FederatedPointerEvent) => {
-    setIsDragging(true);
-    setDragStart({ x: e.data.global.x - cameraPos.x, y: e.data.global.y - cameraPos.y });
-    setPointerStart({ x: e.data.global.x, y: e.data.global.y });
+    gestures.down(e.pointerId, { x: e.global.x, y: e.global.y });
   };
 
   /** ポインターが動いた時のイベントハンドラー */
   const handlePointerMove = (e: PIXI.FederatedPointerEvent) => {
-    if (isDragging) {
-      const newX = e.data.global.x - dragStart.x;
-      const newY = e.data.global.y - dragStart.y;
-      setCameraPos(clampCameraPos(newX, newY));
+    const point = { x: e.global.x, y: e.global.y };
+    const effect = gestures.move(e.pointerId, point);
+    if (effect.kind === "pan") {
+      panBy(effect.dx, effect.dy);
+    } else if (effect.kind === "pinch") {
+      pinch(effect.before, effect.after);
     }
 
-    const cellData = getCellData(e.data.global.x, e.data.global.y);
+    const cellData = getCellData(point);
     if (cellData) {
       const { gridX, gridY } = cellData;
       if (gridX !== hoverX || gridY !== hoverY) {
@@ -118,106 +122,98 @@ export const GameCanvas = () => {
     }
   };
 
-  /** ポインターが離された（ドラッグ終了 / クリック判定）時のイベントハンドラー */
+  /** ポインターが離された時のイベントハンドラー。クリックなら、状態に応じた操作をする */
   const handlePointerUp = (e: PIXI.FederatedPointerEvent) => {
-    setIsDragging(false);
+    const effect = gestures.up(e.pointerId, { x: e.global.x, y: e.global.y });
+    if (effect.kind !== "tap") return;
 
-    const dx = e.data.global.x - pointerStart.x;
-    const dy = e.data.global.y - pointerStart.y;
-    const dist = Math.abs(dx) + Math.abs(dy);
+    const cellData = getCellData(effect.point);
+    if (!cellData) return;
+    const { gridX, gridY, unit, cellType } = cellData;
+    // メニューは、押したマスの所に、画面からはみ出さないように開く
+    const { screenX, screenY } = menuPosition(gridX, gridY, camera, topology, viewport);
 
-    // ドラッグ距離が閾値未満であれば「クリック（タップ）」とみなす
-    if (dist < DRAG_THRESHOLD) {
-      const cellData = getCellData(e.data.global.x, e.data.global.y);
-      if (!cellData) return;
-      const { gridX, gridY, unit, cellType } = cellData;
+    // AI思考中は一切のプレイヤー入力を無視
+    if (interactionState === "ai_thinking") {
+      return;
+    }
 
-      // AI思考中は一切のプレイヤー入力を無視
-      if (interactionState === "ai_thinking") {
-        return;
-      }
-
-      // インタラクションの状態マシン
-      if (interactionState === "idle") {
-        if (unit) {
-          // ユニットがタップされたら選択状態に
-          selectUnit(unit.id);
-        } else if (PRODUCIBLE_TERRAINS.includes(cellType)) {
-          // 生産可能な拠点がタップされたら生産メニューを開く
-          const { screenX, screenY } = getScreenPos(gridX, gridY);
-          openProduceMenu(gridX, gridY, screenX, screenY);
-        } else {
-          cancelInteraction();
-        }
-      } else if (interactionState === "unit_selected") {
-        const isReachable = reachableCells.some((c) => c.x === gridX && c.y === gridY);
-        if (isReachable) {
-          // 移動範囲内であれば目的地を選択
-          const { screenX, screenY } = getScreenPos(gridX, gridY);
-          selectMoveTarget(gridX, gridY, screenX, screenY);
-        } else {
-          cancelInteraction();
-        }
-      } else if (interactionState === "target_selection") {
-        const target = targetableUnits.find(
-          (candidate) => candidate.x === gridX && candidate.y === gridY,
-        );
-        if (target && pendingTargetAction) {
-          // engine が返した対象だけに、選択中のアクションを実行する
-          executeAction(pendingTargetAction, target.id);
-        } else {
-          cancelInteraction();
-        }
-      } else if (interactionState === "drop_target_selection") {
-        // 降車可能マスが選択されたら降車処理実行
-        const isDroppable = reachableCells.some((c) => c.x === gridX && c.y === gridY);
-        if (isDroppable) {
-          executeDropTarget(gridX, gridY);
-        } else {
-          cancelInteraction();
-        }
-      } else if (
-        interactionState === "action_menu" ||
-        interactionState === "produce_menu" ||
-        interactionState === "drop_unit_selection"
-      ) {
+    // インタラクションの状態マシン
+    if (interactionState === "idle") {
+      if (unit) {
+        // ユニットがタップされたら選択状態に
+        selectUnit(unit.id, screenX, screenY);
+      } else if (PRODUCIBLE_TERRAINS.includes(cellType)) {
+        // 生産可能な拠点がタップされたら生産メニューを開く
+        openProduceMenu(gridX, gridY, screenX, screenY);
+      } else {
         cancelInteraction();
       }
+    } else if (interactionState === "unit_selected") {
+      const isReachable = reachableCells.some((c) => c.x === gridX && c.y === gridY);
+      if (isReachable) {
+        // 移動範囲内であれば目的地を選択
+        selectMoveTarget(gridX, gridY, screenX, screenY);
+      } else {
+        cancelInteraction();
+      }
+    } else if (interactionState === "target_selection") {
+      const target = targetableUnits.find(
+        (candidate) => candidate.x === gridX && candidate.y === gridY,
+      );
+      if (target && pendingTargetAction) {
+        // engine が返した対象だけに、選択中のアクションを実行する
+        executeAction(pendingTargetAction, target.id);
+      } else {
+        cancelInteraction();
+      }
+    } else if (interactionState === "drop_target_selection") {
+      // 降車可能マスが選択されたら降車処理実行
+      const isDroppable = reachableCells.some((c) => c.x === gridX && c.y === gridY);
+      if (isDroppable) {
+        executeDropTarget(gridX, gridY);
+      } else {
+        cancelInteraction();
+      }
+    } else if (
+      interactionState === "action_menu" ||
+      interactionState === "produce_menu" ||
+      interactionState === "drop_unit_selection"
+    ) {
+      cancelInteraction();
     }
   };
 
-  /** マウスホイール（スクロール）によるカメラ移動のハンドラー */
-  const handleWheel = (e: React.WheelEvent<HTMLCanvasElement>) => {
-    setCameraPos((prev) => clampCameraPos(prev.x - e.deltaX, prev.y - e.deltaY));
-  };
-
   return (
-    <Stage
-      width={windowSize.width}
-      height={windowSize.height}
-      options={{ backgroundColor: STAGE_BACKGROUND_COLOR }}
-      onWheel={handleWheel}
-    >
-      <Container
-        interactive={true}
-        pointerdown={handlePointerDown}
-        pointermove={handlePointerMove}
-        pointerup={handlePointerUp}
-        pointerupoutside={handlePointerUp}
+    <div ref={surfaceRef} className={gameSurface}>
+      <Stage
+        width={viewport.width}
+        height={viewport.height}
+        options={{ backgroundColor: STAGE_BACKGROUND_COLOR }}
       >
-        <Sprite
-          texture={PIXI.Texture.WHITE}
-          width={windowSize.width}
-          height={windowSize.height}
-          alpha={0}
-        />
-        <Container x={cameraPos.x} y={cameraPos.y}>
-          <MapLayer />
-          <ReachableLayer tileSize={TILE_SIZE} />
-          <UnitLayer />
-          {hoverX >= 0 && hoverY >= 0 && <CursorLayer x={hoverX} y={hoverY} tileSize={TILE_SIZE} />}
+        <Container
+          interactive={true}
+          pointerdown={handlePointerDown}
+          pointermove={handlePointerMove}
+          pointerup={handlePointerUp}
+          pointerupoutside={handlePointerUp}
+        >
+          <Sprite
+            texture={PIXI.Texture.WHITE}
+            width={viewport.width}
+            height={viewport.height}
+            alpha={0}
+          />
+          <Container x={camera.x} y={camera.y} scale={camera.scale}>
+            <MapLayer />
+            <ReachableLayer tileSize={TILE_SIZE} />
+            <UnitLayer />
+            {hoverX >= 0 && hoverY >= 0 && (
+              <CursorLayer x={hoverX} y={hoverY} tileSize={TILE_SIZE} />
+            )}
+          </Container>
         </Container>
-      </Container>
-    </Stage>
+      </Stage>
+    </div>
   );
 };

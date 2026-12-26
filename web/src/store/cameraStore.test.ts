@@ -48,6 +48,31 @@ describe("cameraStore", () => {
     expect(useCameraStore.getState().camera).toEqual({ x: 60, y: 120, scale: 1 });
   });
 
+  it("続けて動かした分が、すべて足される", () => {
+    const store = useCameraStore.getState();
+    store.moveTo({ x: -800, y: -600, scale: 1.5 });
+    // 再描画を待たずに 2 回届いても、1 回目を取りこぼさない
+    store.panBy(-10, 5);
+    store.panBy(-20, 5);
+    expect(useCameraStore.getState().camera).toEqual({ x: -830, y: -590, scale: 1.5 });
+  });
+
+  it("pinch は、指の間隔の比だけ倍率を変える", () => {
+    const store = useCameraStore.getState();
+    store.moveTo({ x: -800, y: -600, scale: 1 });
+    store.pinch(
+      [
+        { x: 300, y: 300 },
+        { x: 400, y: 300 },
+      ],
+      [
+        { x: 300, y: 300 },
+        { x: 450, y: 300 },
+      ],
+    );
+    expect(useCameraStore.getState().camera.scale).toBeCloseTo(1.5);
+  });
+
   it("zoomCenter は、画面の中央に見えている点を動かさない", () => {
     const store = useCameraStore.getState();
     store.moveTo({ x: -1500, y: -1200, scale: 1 });
