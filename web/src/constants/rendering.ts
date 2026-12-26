@@ -113,9 +113,22 @@ export const CAMERA_PADDING_LEFT = 60;
 /** TurnIndicator の横幅に対応するスクロール余白 (px) */
 export const CAMERA_PADDING_RIGHT = 120;
 
-/** アクションメニュー/生産メニューの概算横幅 (px) */
-export const POPUP_MENU_APPROX_WIDTH = 220;
-/** アクションメニュー/生産メニューの概算縦幅 (px) */
-export const POPUP_MENU_APPROX_HEIGHT = 250;
+/** 拡大の上限 */
+export const CAMERA_MAX_SCALE = 2;
+/** マップ全体を表示するときに、画面の端に空ける幅 (px) */
+export const CAMERA_FIT_MARGIN = 16;
+/** 「＋」「−」ボタン 1 回で変わる倍率 */
+export const ZOOM_BUTTON_FACTOR = 1.25;
+/** ホイール 1px あたりの拡大の速さ */
+export const WHEEL_ZOOM_SPEED = 0.0015;
+/** トラックパッドのピンチの、1px あたりの拡大の速さ。指を広げた倍率とマップの倍率がそろう値 */
+export const PINCH_ZOOM_SPEED = 0.01;
+/** ピンチの扱いの wheel 1 回で変わる量の上限。Ctrl を押しながらマウスのホイールを回したときのため */
+export const PINCH_ZOOM_LIMIT = 0.25;
+
+/** 行動メニューの大きさの見込み (px)。画面からはみ出さない位置を決めるのに使う */
+export const ACTION_MENU_SIZE = { width: 220, height: 250 };
+/** 生産メニューの大きさの見込み (px)。一覧の高さ 300px に、キャンセルのボタンと余白を足したもの */
+export const PRODUCE_MENU_SIZE = { width: 240, height: 370 };
 /** ポップアップメニューの最小画面マージン (px) */
 export const POPUP_MENU_MIN_MARGIN = 10;
