@@ -964,6 +964,7 @@ fn reserve_candidate(
         }
         for entity in &operation.combat_entities {
             if let Some(unit) = catalog.get(entity)
+                && (!releases_existing_combat_units(candidate) || unit.is_transporting)
                 && (unit.assigned_island.is_none() || unit.assigned_island == Some(island_id))
                 && (candidate.assessment.decision != IslandCampaignDecision::Defend
                     || !unit.is_transporting
@@ -1479,11 +1480,47 @@ fn release_assignment(
     }
 }
 
+/// 敵のいない確保・中立拡張フェーズ（Secure / Expand かつ combat_units == 0）では、
+/// 輸送中でない既存戦闘部隊を解放して他島作戦や自由戦力へ回す。
+fn releases_existing_combat_units(candidate: &IslandCampaignCandidate) -> bool {
+    candidate.requirement.combat_units == 0
+        && matches!(
+            candidate.assessment.decision,
+            IslandCampaignDecision::Secure | IslandCampaignDecision::Expand
+        )
+}
+
+/// 敵のいない島（Secure / Expand かつ combat_units == 0）に残留した既存戦闘部隊の島拘束を解き、
+/// 他島作戦・自由戦力へ解放する。輸送中（is_transporting）のカーゴは輸送破綻を防ぐため保持する。
+pub(super) fn release_unneeded_existing_combat_units(
+    candidates: &[IslandCampaignCandidate],
+    pool: &mut CampaignResourcePool,
+) {
+    for candidate in candidates {
+        if !releases_existing_combat_units(candidate) {
+            continue;
+        }
+        let Some(operation) = candidate.existing_operation.as_ref() else {
+            continue;
+        };
+        let island_id = candidate.assessment.island_id;
+        for entity in &operation.combat_entities {
+            if let Some(unit) = pool.units.iter_mut().find(|unit| unit.entity == *entity)
+                && unit.assigned_island == Some(island_id)
+                && !unit.is_transporting
+            {
+                unit.assigned_island = None;
+            }
+        }
+    }
+}
+
 /// 共有資金とEntity候補を1つの可変poolとして扱い、完全編成だけを決定的に予約する。
 pub(crate) fn allocate_campaign_portfolio(
     candidates: Vec<IslandCampaignCandidate>,
     mut pool: CampaignResourcePool,
 ) -> IslandCampaignPortfolio {
+    release_unneeded_existing_combat_units(&candidates, &mut pool);
     let logistics_prerequisite_pending = candidates
         .iter()
         .any(|candidate| candidate.logistics_prerequisite);
@@ -4016,6 +4053,234 @@ mod tests {
         assert_eq!(assignment.purchase_shortfall.combat_units, 2);
         assert_eq!(assignment.purchase_shortfall.total_budget, 22_500);
         assert!(!assignment.operation_ready);
+    }
+
+    #[test]
+    fn releases_unneeded_combat_units_from_secure_island_for_reassignment() {
+        let mut secure = IslandCampaignCandidate {
+            assessment: allocation_assessment(
+                0,
+                IslandCampaignState::Secured,
+                IslandCampaignDecision::Secure,
+            ),
+            target_position: GridPosition { x: 1, y: 1 },
+            capture_target_positions: vec![GridPosition { x: 1, y: 1 }],
+            roi_production_sites: 0,
+            transport_eta: Some(0),
+            ground_sustainment_sites: 1,
+            air_sustainment_sites: 0,
+            sea_sustainment_sites: 0,
+            sustainment_targets: CampaignSustainmentTargets::default(),
+            island_income_per_turn: 1_000,
+            logistics_prerequisite: false,
+            logistics_priority_rank: None,
+            priority_enemy_types: Vec::new(),
+            requirement: IslandCampaignRequirement {
+                preferred_transport: None,
+                transport_slots: 0,
+                capture_units: 1,
+                ground_combat_units: 0,
+                combat_units: 0,
+                total_budget: 1_000,
+            },
+            assault_transport_types: Vec::new(),
+            producible_transports: Vec::new(),
+            existing_operation: Some(ExistingCampaignOperation {
+                island_id: IslandId(0),
+                target_position: GridPosition { x: 1, y: 1 },
+                transport_phase: None,
+                is_forming: false,
+                transport_entities: Vec::new(),
+                capture_entities: vec![Entity::from_raw(10)],
+                combat_entities: vec![Entity::from_raw(11), Entity::from_raw(12)],
+            }),
+        };
+        secure.assessment.neutral_properties = 1;
+
+        let mut contest = IslandCampaignCandidate {
+            assessment: allocation_assessment(
+                1,
+                IslandCampaignState::Contested,
+                IslandCampaignDecision::Contest,
+            ),
+            target_position: GridPosition { x: 8, y: 1 },
+            capture_target_positions: vec![GridPosition { x: 8, y: 1 }],
+            roi_production_sites: 0,
+            transport_eta: Some(0),
+            ground_sustainment_sites: 0,
+            air_sustainment_sites: 0,
+            sea_sustainment_sites: 0,
+            sustainment_targets: CampaignSustainmentTargets::default(),
+            island_income_per_turn: 1_000,
+            logistics_prerequisite: false,
+            logistics_priority_rank: None,
+            priority_enemy_types: vec![UnitType::Tank],
+            requirement: IslandCampaignRequirement {
+                preferred_transport: None,
+                transport_slots: 0,
+                capture_units: 0,
+                ground_combat_units: 0,
+                combat_units: 2,
+                total_budget: 0,
+            },
+            assault_transport_types: Vec::new(),
+            producible_transports: Vec::new(),
+            existing_operation: None,
+        };
+        contest.assessment.enemy_combat_units = 2;
+
+        let mut infantry = unit_candidate(10, UnitType::Infantry, 1_000, true, 0);
+        infantry.island_id = Some(IslandId(0));
+        infantry.assigned_island = Some(IslandId(0));
+
+        let mut bomber = unit_candidate(11, UnitType::Bomber, 22_000, false, 0);
+        bomber.island_id = Some(IslandId(0));
+        bomber.assigned_island = Some(IslandId(0));
+
+        let mut tank = unit_candidate(12, UnitType::Tank, 7_000, false, 0);
+        tank.island_id = Some(IslandId(0));
+        tank.assigned_island = Some(IslandId(0));
+
+        let assessments = vec![secure.assessment.clone(), contest.assessment.clone()];
+        let candidates = vec![secure, contest];
+        let pool = CampaignResourcePool {
+            available_funds: 0,
+            units: vec![infantry, bomber, tank],
+        };
+
+        let legacy = allocate_campaign_portfolio(candidates.clone(), pool.clone());
+        let extended = allocate_campaign_portfolio_with_assessments(candidates, pool, assessments);
+
+        for portfolio in [legacy, extended] {
+            let secure_assignment = portfolio.assignment_for(IslandId(0)).unwrap();
+            assert!(secure_assignment.combat_entities.is_empty());
+            assert_eq!(
+                secure_assignment.capture_entities,
+                vec![Entity::from_raw(10)]
+            );
+
+            let contest_assignment = portfolio.assignment_for(IslandId(1)).unwrap();
+            assert_eq!(
+                contest_assignment.combat_entities,
+                vec![Entity::from_raw(11), Entity::from_raw(12)]
+            );
+        }
+    }
+
+    #[test]
+    fn keeps_transporting_combat_unit_on_secure_island() {
+        let secure = IslandCampaignCandidate {
+            assessment: allocation_assessment(
+                0,
+                IslandCampaignState::Secured,
+                IslandCampaignDecision::Secure,
+            ),
+            target_position: GridPosition { x: 1, y: 1 },
+            capture_target_positions: vec![GridPosition { x: 1, y: 1 }],
+            roi_production_sites: 0,
+            transport_eta: Some(0),
+            ground_sustainment_sites: 1,
+            air_sustainment_sites: 0,
+            sea_sustainment_sites: 0,
+            sustainment_targets: CampaignSustainmentTargets::default(),
+            island_income_per_turn: 1_000,
+            logistics_prerequisite: false,
+            logistics_priority_rank: None,
+            priority_enemy_types: Vec::new(),
+            requirement: IslandCampaignRequirement {
+                preferred_transport: None,
+                transport_slots: 0,
+                capture_units: 0,
+                ground_combat_units: 0,
+                combat_units: 0,
+                total_budget: 0,
+            },
+            assault_transport_types: Vec::new(),
+            producible_transports: Vec::new(),
+            existing_operation: Some(ExistingCampaignOperation {
+                island_id: IslandId(0),
+                target_position: GridPosition { x: 1, y: 1 },
+                transport_phase: Some(TransportPhase::Transit),
+                is_forming: false,
+                transport_entities: Vec::new(),
+                capture_entities: Vec::new(),
+                combat_entities: vec![Entity::from_raw(20)],
+            }),
+        };
+
+        let mut cargo_tank = unit_candidate(20, UnitType::Tank, 7_000, false, 0);
+        cargo_tank.is_transporting = true;
+        cargo_tank.island_id = Some(IslandId(0));
+        cargo_tank.assigned_island = Some(IslandId(0));
+
+        let portfolio = allocate_campaign_portfolio(
+            vec![secure],
+            CampaignResourcePool {
+                available_funds: 0,
+                units: vec![cargo_tank],
+            },
+        );
+
+        let assignment = portfolio.assignment_for(IslandId(0)).unwrap();
+        assert_eq!(assignment.combat_entities, vec![Entity::from_raw(20)]);
+    }
+
+    #[test]
+    fn keeps_existing_combat_units_when_island_requires_combat() {
+        let mut contest = IslandCampaignCandidate {
+            assessment: allocation_assessment(
+                0,
+                IslandCampaignState::Contested,
+                IslandCampaignDecision::Contest,
+            ),
+            target_position: GridPosition { x: 1, y: 1 },
+            capture_target_positions: vec![GridPosition { x: 1, y: 1 }],
+            roi_production_sites: 0,
+            transport_eta: Some(0),
+            ground_sustainment_sites: 0,
+            air_sustainment_sites: 0,
+            sea_sustainment_sites: 0,
+            sustainment_targets: CampaignSustainmentTargets::default(),
+            island_income_per_turn: 1_000,
+            logistics_prerequisite: false,
+            logistics_priority_rank: None,
+            priority_enemy_types: vec![UnitType::Tank],
+            requirement: IslandCampaignRequirement {
+                preferred_transport: None,
+                transport_slots: 0,
+                capture_units: 0,
+                ground_combat_units: 0,
+                combat_units: 1,
+                total_budget: 0,
+            },
+            assault_transport_types: Vec::new(),
+            producible_transports: Vec::new(),
+            existing_operation: Some(ExistingCampaignOperation {
+                island_id: IslandId(0),
+                target_position: GridPosition { x: 1, y: 1 },
+                transport_phase: None,
+                is_forming: false,
+                transport_entities: Vec::new(),
+                capture_entities: Vec::new(),
+                combat_entities: vec![Entity::from_raw(30)],
+            }),
+        };
+        contest.assessment.enemy_combat_units = 1;
+
+        let mut bomber = unit_candidate(30, UnitType::Bomber, 22_000, false, 0);
+        bomber.island_id = Some(IslandId(0));
+        bomber.assigned_island = Some(IslandId(0));
+
+        let portfolio = allocate_campaign_portfolio(
+            vec![contest],
+            CampaignResourcePool {
+                available_funds: 0,
+                units: vec![bomber],
+            },
+        );
+
+        let assignment = portfolio.assignment_for(IslandId(0)).unwrap();
+        assert_eq!(assignment.combat_entities, vec![Entity::from_raw(30)]);
     }
 }
 

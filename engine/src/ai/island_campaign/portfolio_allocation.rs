@@ -4,8 +4,9 @@ use super::{
     IslandCampaignAssessment, IslandCampaignAssignment, IslandCampaignCandidate,
     IslandCampaignDecision, IslandCampaignPauseCause, IslandCampaignPortfolio,
     MAX_ACTIVE_OFFENSIVES, defense_priority_key, mark_unallocated, offensive_priority_key,
-    protect_contest_assets, release_assignment, reserve_candidate, reserve_secure_capture_units,
-    restore_contest_assets, update_assessment_for_assignment,
+    protect_contest_assets, release_assignment, release_unneeded_existing_combat_units,
+    reserve_candidate, reserve_secure_capture_units, restore_contest_assets,
+    update_assessment_for_assignment,
 };
 
 /// 全島評価を保持し、攻勢予約の後に必要な防衛へ資源を再配分する。
@@ -44,6 +45,7 @@ impl CampaignAllocation {
         let has_expansion_candidate = candidates
             .iter()
             .any(|candidate| candidate.assessment.decision == IslandCampaignDecision::Expand);
+        release_unneeded_existing_combat_units(candidates, &mut pool);
         let catalog: HashMap<_, _> = pool
             .units
             .iter()
