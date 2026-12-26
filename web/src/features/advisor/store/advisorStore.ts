@@ -7,11 +7,23 @@ import { create } from "zustand";
 import { type GameState, useGameStore } from "../../../store/gameStore";
 import { isAiPhase } from "../../../types/player";
 import type { EngineWorker } from "../../../worker/engineWorker";
-import { queryAnalysis, queryCandidates, queryStrategy } from "../api";
-import { sameCell, sameMove } from "../moves";
-import type { BoardAnalysis, Candidate, Cell, ProposedMove, Strategy } from "../types";
+import { queryAnalysis, queryCandidates, queryCompare, queryStrategy } from "../api";
+import { moveKey, sameCell, sameMove } from "../moves";
+import { ALL_LAYERS, type StrategyLayers } from "../overlay/strategy";
+import type { ThreatStyle } from "../overlay/threat";
+import type {
+  BoardAnalysis,
+  Candidate,
+  Cell,
+  ComparedMove,
+  MoveFacts,
+  ProposedMove,
+  Strategy,
+} from "../types";
 
 const OPEN_KEY = "openwars_advisor_open";
+/** 一度に比べられる手の数。エンジンの上限と同じ */
+const MAX_COMPARED = 4;
 
 export type AdvisorTab = "recommend" | "strategy" | "threat";
 
@@ -34,7 +46,16 @@ interface Answers {
   strategy: Loadable<Strategy>;
 }
 
-interface AdvisorState extends Answers {
+/** 盤面が変わると捨てるもの */
+interface BoardBound extends Answers {
+  /** 比べるために選んだ手 */
+  compareList: ProposedMove[];
+  comparison: Loadable<ComparedMove[]>;
+  /** 手ごとの事実。鍵は moveKey */
+  moveFacts: Record<string, MoveFacts>;
+}
+
+interface AdvisorState extends BoardBound {
   open: boolean;
   tab: AdvisorTab;
   /** 押して選んだ対象。会話の対象にもなる */
@@ -43,17 +64,37 @@ interface AdvisorState extends Answers {
   hovered: AdvisorTarget | null;
   /** 盤面が変わるたびに 1 進む番号。違う番号のときの答えは使わない */
   revision: number;
+  /** 次に印を描くときに、見る範囲を合わせるか。focus は倍率も変え、reveal は見えないときだけ動かす */
+  cameraRequest: "focus" | "reveal" | null;
+  /** 戦略の欄で、マップに出す種類 */
+  strategyLayers: StrategyLayers;
+  threatStyle: ThreatStyle;
 
   setOpen: (open: boolean) => void;
   setTab: (tab: AdvisorTab) => void;
   pin: (target: AdvisorTarget | null) => void;
   hover: (target: AdvisorTarget | null) => void;
+  /** 比べる手に加えるか、外す。2 手以上になると比べる */
+  toggleCompare: (move: ProposedMove) => void;
+  /** 比べた答えの、手ごとの事実を覚える */
+  rememberFacts: (moves: ProposedMove[], answers: ComparedMove[]) => void;
+  clearCameraRequest: () => void;
+  toggleStrategyLayer: (layer: keyof StrategyLayers) => void;
+  setThreatStyle: (style: ThreatStyle) => void;
   /** 見ている欄に要る答えのうち、今の盤面のものがないものを求める */
   refresh: () => Promise<void>;
 }
 
 const idle = <T>(): Loadable<T> => ({ status: "idle", value: null, message: null });
 const noAnswers = (): Answers => ({ candidates: idle(), analysis: idle(), strategy: idle() });
+const forNewBoard = (): BoardBound => ({
+  ...noAnswers(),
+  compareList: [],
+  comparison: idle(),
+  moveFacts: {},
+});
+
+const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
 const QUERIES: {
   [K in keyof Answers]: (worker: Remote<EngineWorker>) => Promise<NonNullable<Answers[K]["value"]>>;
@@ -119,8 +160,13 @@ const stillThere = (target: AdvisorTarget, state: Answers): boolean => {
         target.kind === "capture"
           ? [strategy.captures, strategy.other_captures]
           : [strategy.defenses, strategy.other_threats];
-      const all = [...(planned.status === "planned" ? planned.value : []), ...others];
-      return all.some(({ at }) => sameCell(at, target.at));
+      const listed: { at: Cell }[] = [
+        ...(planned.status === "planned" ? planned.value : []),
+        ...others,
+        // 脅威の欄の一覧は、戦略でなく盤面分析から作っている
+        ...(target.kind === "defense" ? (state.analysis.value?.property_threats ?? []) : []),
+      ];
+      return listed.some(({ at }) => sameCell(at, target.at));
     }
   }
 };
@@ -135,37 +181,104 @@ export const useAdvisorStore = create<AdvisorState>((set, get) => {
     try {
       answer = { status: "ready", value: await QUERIES[key](worker), message: null };
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      answer = { status: "error", value: null, message };
+      answer = { status: "error", value: null, message: messageOf(error) };
     }
     // 待っている間に盤面が変わっていたら、前の盤面の答えなので捨てる
     if (get().revision !== revision) return;
     put(answer);
+    if (key === "candidates") {
+      const known = get().candidates.value ?? [];
+      set((state) => ({
+        moveFacts: {
+          ...state.moveFacts,
+          ...Object.fromEntries(known.map(({ move, facts }) => [moveKey(move), facts])),
+        },
+      }));
+    }
     const { pinned } = get();
     if (pinned && !stillThere(pinned, get())) set({ pinned: null });
   };
 
+  /** 手を比べて、事実を覚えます。盤面が変わっていたら null を返します。 */
+  const compare = async (moves: ProposedMove[]): Promise<ComparedMove[] | null> => {
+    const { engineWorker } = useGameStore.getState();
+    const { revision } = get();
+    if (!engineWorker) return null;
+    const answers = await queryCompare(engineWorker, moves);
+    if (get().revision !== revision) return null;
+    get().rememberFacts(moves, answers);
+    return answers;
+  };
+
   return {
-    ...noAnswers(),
+    ...forNewBoard(),
     open: loadOpen(),
     tab: "recommend",
     pinned: null,
     hovered: null,
     revision: 0,
+    cameraRequest: null,
+    strategyLayers: ALL_LAYERS,
+    threatStyle: "outline",
 
     setOpen: (open) => {
       saveOpen(open);
-      set({ open, hovered: null });
+      set({ open, hovered: null, cameraRequest: open ? "reveal" : null });
       void get().refresh();
     },
 
     setTab: (tab) => {
-      set({ tab, pinned: null, hovered: null });
+      set({ tab, pinned: null, hovered: null, cameraRequest: "focus" });
       void get().refresh();
     },
 
-    pin: (pinned) => set({ pinned }),
+    pin: (pinned) => {
+      set({ pinned });
+      if (pinned?.kind !== "move" || get().moveFacts[moveKey(pinned.move)]) return;
+      if (!canAsk(useGameStore.getState())) return;
+      // 事実がなくても、手の動きは示せる。断られても画面のほかの部分は変えない
+      compare([pinned.move]).catch((error) => console.warn("手の事実を求められません:", error));
+    },
+
     hover: (hovered) => set({ hovered }),
+
+    toggleCompare: (move) => {
+      const { compareList } = get();
+      const others = compareList.filter((other) => !sameMove(other, move));
+      const next = others.length < compareList.length ? others : [...compareList, move];
+      if (next.length > MAX_COMPARED) return;
+      if (next.length < 2) {
+        set({ compareList: next, comparison: idle() });
+        return;
+      }
+      set({ compareList: next, comparison: { status: "loading", value: null, message: null } });
+      // 待っている間に選び方が変わったら、その答えは使わない
+      const put = (comparison: Loadable<ComparedMove[]>) => {
+        if (get().compareList === next) set({ comparison });
+      };
+      compare(next)
+        .then((value) => value && put({ status: "ready", value, message: null }))
+        .catch((error) => put({ status: "error", value: null, message: messageOf(error) }));
+    },
+
+    rememberFacts: (moves, answers) =>
+      set((state) => ({
+        moveFacts: {
+          ...state.moveFacts,
+          ...Object.fromEntries(
+            answers.flatMap(({ facts }, i) => (facts ? [[moveKey(moves[i]), facts]] : [])),
+          ),
+        },
+      })),
+
+    clearCameraRequest: () => set({ cameraRequest: null }),
+
+    setThreatStyle: (threatStyle) => set({ threatStyle }),
+
+    toggleStrategyLayer: (layer) =>
+      set(({ strategyLayers }) => ({
+        strategyLayers: { ...strategyLayers, [layer]: !strategyLayers[layer] },
+      })),
 
     refresh: async () => {
       const game = useGameStore.getState();
@@ -195,7 +308,7 @@ export const startAdvisorSync = (): (() => void) => {
       game.turnInfo !== previous.turnInfo;
     if (boardChanged) {
       useAdvisorStore.setState((state) => ({
-        ...noAnswers(),
+        ...forNewBoard(),
         revision: state.revision + 1,
         hovered: null,
         pinned: state.pinned && stillThere(state.pinned, noAnswers()) ? state.pinned : null,
