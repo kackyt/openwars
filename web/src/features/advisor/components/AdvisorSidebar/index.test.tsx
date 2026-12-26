@@ -70,6 +70,16 @@ describe("AdvisorSidebar", () => {
     expect(isOpen()).toBe(false);
   });
 
+  it("設定などの画面を開いている間と、文字のないキーでは、開閉しない", () => {
+    fireEvent.keyDown(window, { key: undefined });
+    const dialog = document.createElement("div");
+    dialog.setAttribute("aria-modal", "true");
+    document.body.append(dialog);
+    pressA();
+    expect(isOpen()).toBe(false);
+    dialog.remove();
+  });
+
   it("求めている間は考え中と出し、断られたら理由と「もう一度」を出す", async () => {
     let answer: (value: unknown) => void = () => {};
     engine.advisorCandidates.mockImplementationOnce(
@@ -93,25 +103,34 @@ describe("AdvisorSidebar", () => {
 });
 
 describe("盤面の表示領域", () => {
-  const space = (open: boolean, width: number, height = 800) =>
+  const space = (open: boolean, width: number, height: number) =>
     reservedSpace(open, { width, height });
 
-  it("広い窓では、開いた分だけ盤面の幅を狭める", () => {
-    expect(space(true, 1200)).toEqual({ right: 390, bottom: 0 });
-    expect(space(true, 900)).toEqual({ right: 390, bottom: 0 });
+  it("横に広い窓では、右に出した分だけ盤面の幅を狭める", () => {
+    expect(space(true, 1200, 800)).toEqual({ right: 390, bottom: 0 });
+    expect(space(true, 900, 1200)).toEqual({ right: 390, bottom: 0 });
+    // 横向きのスマートフォン
+    expect(space(true, 844, 390)).toEqual({ right: 390, bottom: 0 });
   });
 
-  it("中くらいの窓では、盤面に重ねる", () => {
-    expect(space(true, 899)).toEqual({ right: 0, bottom: 0 });
-    expect(space(true, 600)).toEqual({ right: 0, bottom: 0 });
-  });
-
-  it("スマートフォンの幅では、下に出して盤面を上に残す", () => {
+  it("縦長の狭い窓では、下に出した分だけ盤面の高さを低くする", () => {
     expect(space(true, 375, 667)).toEqual({ right: 0, bottom: 367 });
+    expect(space(true, 768, 1024)).toEqual({ right: 0, bottom: 563 });
+    expect(space(true, 500, 400)).toEqual({ right: 0, bottom: 220 });
+  });
+
+  it("どの大きさの窓でも、盤面がサイドバーの下に隠れない", () => {
+    for (let width = 320; width <= 1920; width += 40) {
+      for (let height = 320; height <= 1200; height += 40) {
+        const { right, bottom } = space(true, width, height);
+        expect(right + bottom).toBeGreaterThan(0);
+        expect(width - right).toBeGreaterThan(200);
+      }
+    }
   });
 
   it("閉じていれば、盤面をすべて使う", () => {
-    expect(space(false, 1200)).toEqual({ right: 0, bottom: 0 });
-    expect(space(false, 375)).toEqual({ right: 0, bottom: 0 });
+    expect(space(false, 1200, 800)).toEqual({ right: 0, bottom: 0 });
+    expect(space(false, 375, 667)).toEqual({ right: 0, bottom: 0 });
   });
 });

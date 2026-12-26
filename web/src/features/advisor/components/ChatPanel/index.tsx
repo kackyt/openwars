@@ -121,7 +121,9 @@ const QuestionForm = () => {
           onChange={(event) => setDraft(event.currentTarget.value)}
           onKeyDown={(event) => {
             // 日本語の変換を決める Enter では送らない
-            if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing) return;
+            // Safari は、その Enter を変換中とは伝えず、文字の決まらないキー（229）として伝える
+            const composing = event.nativeEvent.isComposing || event.keyCode === 229;
+            if (event.key !== "Enter" || event.shiftKey || composing) return;
             event.preventDefault();
             submit();
           }}

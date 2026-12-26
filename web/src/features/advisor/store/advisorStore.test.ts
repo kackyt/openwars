@@ -50,6 +50,7 @@ describe("advisorStore", () => {
     ["敵 AI の手番中", { turnInfo: { turn: 5, phase: "P2", funds: 0 } }],
     ["敵 AI が考えている間", { interactionState: "ai_thinking" as const }],
     ["部隊を操作している途中", { interactionState: "unit_selected" as const }],
+    ["End Turn を押してから手番が移るまで", { endingTurn: true }],
     ["決着した後", { gameOver: { winner: 1 } }],
   ])("%sは問い合わせない", async (_, state) => {
     useGameStore.setState(state);
@@ -146,6 +147,20 @@ describe("advisorStore", () => {
     changeBoard();
     await settle();
     expect(advisor().pinned).toBeNull();
+  });
+
+  it("ロードすると、同じ ID の部隊がいても、選んでいた対象を外す", () => {
+    advisor().pin({ kind: "unit", id: smallMap.units[0].id });
+    useGameStore.setState((state) => ({ gameEpoch: state.gameEpoch + 1 }));
+    expect(advisor().pinned).toBeNull();
+  });
+
+  it("札に触れたまま閉じても、開き直したときに強調が残らない", () => {
+    advisor().setOpen(true);
+    advisor().touchRef({ kind: "unit", id: smallMap.units[0].id });
+    advisor().setOpen(false);
+    advisor().setOpen(true);
+    expect(advisor().touchedRef).toBeNull();
   });
 
   it("選んでいた部隊がいなくなれば外す", () => {

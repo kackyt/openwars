@@ -152,6 +152,34 @@ describe("streamChat", () => {
     expect(first.id).not.toBe("");
   });
 
+  it("ID を返さない接続先でも、答えをまたいで違う ID を付ける", async () => {
+    const stream = delta(
+      { tool_calls: [{ index: 0, id: "", function: { name: "look" } }] },
+      "tool_calls",
+    );
+    fetchMock.mockImplementation(async () => streamOf(stream + DONE));
+    const ids = [await chat(), await chat()].map(({ result }) => result?.toolCalls[0].id);
+    expect(new Set(ids).size).toBe(2);
+  });
+
+  it("番号がすべて 0 でも、ID が違えば別の呼び出しとして分ける", async () => {
+    const call = (part: object) => delta({ tool_calls: [{ index: 0, ...part }] });
+    const stream = [
+      call({ id: "a", function: { name: "look", arguments: '{"x":' } }),
+      call({ function: { arguments: "1}" } }),
+      call({ id: "b", function: { name: "compare", arguments: "{}" } }),
+      delta({}, "tool_calls"),
+      DONE,
+    ].join("");
+    fetchMock.mockResolvedValue(streamOf(stream));
+    expect(
+      (await chat()).result?.toolCalls.map(({ id, function: f }) => [id, f.name, f.arguments]),
+    ).toEqual([
+      ["a", "look", '{"x":1}'],
+      ["b", "compare", "{}"],
+    ]);
+  });
+
   it("使用トークン数があれば返し、なければ null にする", async () => {
     const answer = delta({ content: "はい" }, "stop");
     fetchMock.mockResolvedValueOnce(
@@ -172,15 +200,17 @@ describe("streamChat", () => {
     ["通信が切れる", "error" as const],
   ])("%sと interrupted になり、届いた分が残る", async (_, end) => {
     fetchMock.mockResolvedValue(streamOf(delta({ content: "途中まで" }), 7, end));
-    const { error } = await chat();
-    expect(error).toMatchObject({ kind: "interrupted", partial: "途中まで" });
+    const { error, shown } = await chat();
+    expect(error?.kind).toBe("interrupted");
+    expect(shown).toBe("途中まで");
   });
 
   it("ストリームの途中のエラーは server になる", async () => {
     const stream = delta({ content: "途中" }) + event({ error: { message: "overloaded" } });
     fetchMock.mockResolvedValue(streamOf(stream));
-    const { error } = await chat();
-    expect(error).toMatchObject({ kind: "server", partial: "途中" });
+    const { error, shown } = await chat();
+    expect(error?.kind).toBe("server");
+    expect(shown).toBe("途中");
     expect(error?.message).toContain("overloaded");
   });
 
@@ -251,7 +281,7 @@ describe("streamChat", () => {
       return new Response(body, { headers: { "Content-Type": "text/event-stream" } });
     });
     const answer = streamChat(settings, { messages }, () => controller.abort(), controller.signal);
-    await expect(answer).rejects.toMatchObject({ kind: "aborted", partial: "途中" });
+    await expect(answer).rejects.toMatchObject({ kind: "aborted" });
   });
 });
 

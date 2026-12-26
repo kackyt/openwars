@@ -1,4 +1,7 @@
+import type { Remote } from "comlink";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { useGameStore } from "../../../store/gameStore";
+import type { EngineWorker } from "../../../worker/engineWorker";
 import {
   isConfigured,
   loadSettings,
@@ -111,6 +114,17 @@ describe("llmSettingsStore", () => {
     expect(() => settings().update({ model: "other" })).not.toThrow();
     expect(settings().model).toBe("other");
     setItem.mockRestore();
+  });
+
+  it("セーブデータに、キーを入れない", async () => {
+    const exportSaveData = vi.fn(async (_name: string) => "OPWS1.payload.signature");
+    useGameStore.setState({
+      engineWorker: { exportSaveData } as unknown as Remote<EngineWorker>,
+    });
+    await useGameStore.getState().saveGame(3);
+    // エンジンへ渡すのはマップの名前だけで、保存するのはエンジンが返した文字列そのもの
+    expect(JSON.stringify(exportSaveData.mock.calls)).not.toContain(KEY);
+    expect(localStorage.getItem("openwars_save_slot_3")).toBe("OPWS1.payload.signature");
   });
 
   it("接続先、キー、モデルがそろうと使える。手元の LLM はキーがなくてもよい", () => {

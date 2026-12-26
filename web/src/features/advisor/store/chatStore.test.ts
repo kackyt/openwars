@@ -40,7 +40,7 @@ const requests = (): ChatRequest[] => streamChat.mock.calls.map(([, request]) =>
 const hang: Stream = (_, onText, signal) =>
   new Promise((_resolve, reject) => {
     onText("途中");
-    signal.addEventListener("abort", () => reject(new LlmError("aborted", "", "途中")));
+    signal.addEventListener("abort", () => reject(new LlmError("aborted")));
   });
 
 describe("chatStore", () => {
@@ -188,6 +188,64 @@ describe("chatStore", () => {
     expect(last()).toMatchObject({ status: "done", boardChanged: true });
   });
 
+  it("計画にない拠点について聞くときは、そのことを添える", async () => {
+    answerWith({ text: "はい" });
+    useAdvisorStore.getState().setTab("strategy");
+    await settle();
+    const [outside] = smallMap.strategy.other_threats;
+    useAdvisorStore.getState().pin({ kind: "defense", at: outside.at });
+    await chat().send("ここは？");
+    expect(last().prompt).toContain("V4 の計画にはない拠点");
+
+    const { defenses } = smallMap.strategy;
+    if (defenses.status !== "planned") throw new Error("計画がない");
+    useAdvisorStore.getState().pin({ kind: "defense", at: defenses.value[0].at });
+    await chat().send("ここは？");
+    expect(last().prompt).toContain("V4 が守る拠点");
+  });
+
+  it("盤面を集めている途中で End Turn を押したら、残りを敵の盤面から取らない", async () => {
+    useLlmSettings.getState().update({ toolSupport: false });
+    answerWith({ text: "はい" });
+    engine.advisorStrategy.mockClear();
+    engine.advisorAnalyze.mockClear();
+    engine.advisorCandidates.mockImplementationOnce(async () => {
+      useGameStore.setState({ endingTurn: true });
+      return { candidates: smallMap.candidates };
+    });
+    await chat().send("？");
+    expect(engine.advisorAnalyze).not.toHaveBeenCalled();
+    expect(engine.advisorStrategy).not.toHaveBeenCalled();
+    const { messages } = requests()[0];
+    expect(messages[messages.length - 1].content).not.toContain("unit_threats");
+  });
+
+  it("部隊が動いたり倒されたりしても、前の返答の文は変わらない", async () => {
+    const [unit, ...rest] = smallMap.units;
+    answerWith({ text: `[[unit:${unit.id}]] が危険です。` });
+    await chat().send("？");
+    const before = last().blocks;
+    expect(JSON.stringify(before)).toContain(`(${unit.x},${unit.y})`);
+    useGameStore.setState({ unitData: rest });
+    expect(last().blocks).toEqual(before);
+  });
+
+  it("LLM が比べた自分の案は、別の欄からでも選んで見られる", async () => {
+    const move = { kind: "wait", unit: smallMap.units[0].id, to: { x: 0, y: 0 } } as const;
+    engine.advisorCompare.mockResolvedValue({
+      moves: [{ ...smallMap.comparison[0], move_id: "9:9", label: "自分の案" }],
+    });
+    answerWith({ toolCalls: [call("compare_moves", { moves: [move] })] }, { text: "比べました。" });
+    useAdvisorStore.getState().setTab("threat");
+    changeBoard();
+    await settle();
+    await chat().send("？");
+    await chat().choose({ kind: "show", label: "見る", tab: "recommend", moveId: "9:9" });
+    await settle();
+    expect(useAdvisorStore.getState().candidates.status).toBe("ready");
+    expect(useAdvisorStore.getState().pinned).toEqual({ kind: "move", move });
+  });
+
   it("途中で自分の手を打つと、盤面が変わったと分かる", async () => {
     answerWith(async () => {
       changeBoard();
@@ -253,7 +311,7 @@ describe("chatStore", () => {
   it("エラーの理由と、届いた分を残し、助言は使い続けられる", async () => {
     answerWith(async (_, onText) => {
       onText("途中まで");
-      throw new LlmError("quota", "", "途中まで");
+      throw new LlmError("quota");
     });
     await chat().send("？");
     expect(last()).toMatchObject({ status: "error", text: "途中まで" });

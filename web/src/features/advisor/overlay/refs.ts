@@ -16,7 +16,8 @@ const refOverlay = (ref: Ref, moves: Record<string, NamedMove>, board: BoardView
       return { ...nothing, litUnits: [ref.id], boxes: [{ cell, tone: "plain", strong: true }] };
     }
     case "base":
-      return { ...nothing, boxes: [{ cell: ref.at, tone: "gold", strong: true }] };
+      // V4 の計画にない拠点にも触れるので、取る拠点の金や、守る拠点の水色は使わない
+      return { ...nothing, boxes: [{ cell: ref.at, tone: "plain", strong: true }] };
     case "move": {
       const known = moves[ref.id];
       return known ? moveOverlay(known.move, null, board) : nothing;

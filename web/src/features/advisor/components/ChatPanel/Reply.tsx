@@ -61,7 +61,8 @@ export const Reply = ({ turn }: ReplyProps) => {
   const properties = useGameStore((state) => state.propertyData);
 
   const streaming = turn.status === "streaming";
-  const blocks = parseReply(turn.text, { units, properties, moves: turn.moves }, streaming);
+  const blocks =
+    turn.blocks ?? parseReply(turn.text, { units, properties, moves: turn.moves }, streaming);
   const records = Object.entries(turn.moves).filter(([, { reason }]) => reason);
 
   return (

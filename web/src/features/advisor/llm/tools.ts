@@ -15,7 +15,7 @@ import {
   queryStrategy,
 } from "../api";
 import type { BoardView } from "../overlay/model";
-import { canQueryEngine } from "../store/advisorStore";
+import { canQueryEngine, useAdvisorStore } from "../store/advisorStore";
 import type { ComparedMove, DecisionReason, MoveInput, ProposedMove } from "../types";
 import type { ToolDefinition } from "./client";
 import { analysisForLlm, toJson } from "./view";
@@ -230,13 +230,23 @@ export const runTool = async (name: string, argumentsText: string): Promise<Tool
   }
 };
 
-/** tool に対応しないモデルへ、質問に添えて渡す盤面の情報。敵の手番中などは null */
+/**
+ * tool に対応しないモデルへ、質問に添えて渡す盤面の情報。敵の手番中などは null。
+ * 3 つの答えを順に求めるので、途中で手番や盤面が変わったら、そこでやめる。
+ * 続けると、敵の盤面で敵の V4 の計画を聞いてしまう。
+ */
 export const boardSnapshot = async (): Promise<ToolOutcome | null> => {
-  const game = useGameStore.getState();
-  const { engineWorker } = game;
-  if (!engineWorker || !canQueryEngine(game)) return null;
+  const { engineWorker } = useGameStore.getState();
+  const { revision } = useAdvisorStore.getState();
+  const isSameBoard = () =>
+    canQueryEngine(useGameStore.getState()) && useAdvisorStore.getState().revision === revision;
+  if (!engineWorker || !isSameBoard()) return null;
+  const board = boardOf(useGameStore.getState());
+
   const candidates = await candidatesTool(engineWorker);
-  const analysis = analysisForLlm(await queryAnalysis(engineWorker), boardOf(game));
+  if (!isSameBoard()) return null;
+  const analysis = analysisForLlm(await queryAnalysis(engineWorker), board);
+  if (!isSameBoard()) return null;
   const strategy = await queryStrategy(engineWorker);
   return {
     ...candidates,

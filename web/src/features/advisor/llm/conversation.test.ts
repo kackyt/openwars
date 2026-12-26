@@ -16,6 +16,7 @@ const turn = (patch: Partial<ChatTurn>): ChatTurn => ({
   contextLabel: "戦略の画面",
   steps: [],
   text: "",
+  blocks: null,
   choices: [],
   comparison: null,
   moves: {},
@@ -90,6 +91,75 @@ describe("buildWireMessages", () => {
     const cut = turn({ status: "error", text: "途中まで", steps: [] });
     const messages = build([cut, asking]);
     expect(messages[2]).toEqual({ role: "assistant", content: "途中まで" });
+  });
+
+  it("往復ごとに同じ ID を使い回す接続先でも、結果を取り違えない", () => {
+    const reused = turn({
+      text: "答え",
+      steps: [
+        { kind: "assistant", text: "", toolCalls: [call("x")] },
+        { kind: "tool", callId: "x", name: "get_strategy", content: "1 回目", revision: 5 },
+        { kind: "assistant", text: "", toolCalls: [call("x", "get_candidates")] },
+        { kind: "tool", callId: "x", name: "get_candidates", content: "2 回目", revision: 5 },
+        { kind: "assistant", text: "答え", toolCalls: [] },
+      ],
+    });
+    const results = build([reused, asking]).filter(({ role }) => role === "tool");
+    expect(results.map(({ content }) => content)).toEqual(["1 回目", "2 回目"]);
+  });
+
+  it.each(["", "{壊れた", "null"])("引数 %j は、接続先が読める空の引数にして送り返す", (args) => {
+    const broken: WireToolCall = {
+      id: "a",
+      type: "function",
+      function: { name: "get_strategy", arguments: args },
+    };
+    const asked = turn({
+      text: "答え",
+      steps: [
+        { kind: "assistant", text: "", toolCalls: [broken] },
+        { kind: "tool", callId: "a", name: "get_strategy", content: "結果", revision: 5 },
+        { kind: "assistant", text: "答え", toolCalls: [] },
+      ],
+    });
+    const [message] = build([asked, asking]).filter(({ role }) => role === "assistant");
+    expect(message).toMatchObject({ tool_calls: [{ function: { arguments: "{}" } }] });
+  });
+
+  it("選択肢を出して終わった返答の本文を、2 度送らない", () => {
+    const offered = turn({
+      text: "説明です。",
+      steps: [
+        { kind: "assistant", text: "説明です。", toolCalls: [call("c", "offer_choices")] },
+        { kind: "tool", callId: "c", name: "offer_choices", content: "表示しました", revision: 5 },
+      ],
+    });
+    const messages = build([offered, asking]);
+    expect(JSON.stringify(messages).split("説明です。")).toHaveLength(2);
+    expectPaired(messages);
+  });
+
+  it("本文のない返答でも、空の発言を送らない", () => {
+    const silent = turn({
+      text: "答えを作れませんでした。",
+      steps: [{ kind: "assistant", text: "", toolCalls: [] }],
+    });
+    const messages = build([silent, asking]);
+    for (const message of messages) expect(message.content).not.toBe("");
+    expect(messages[2]).toEqual({ role: "assistant", content: "答えを作れませんでした。" });
+  });
+
+  it("2 往復目の途中で切れたら、1 往復目に続けて届いた分だけを足す", () => {
+    const cut = turn({
+      status: "error",
+      text: "調べます。\n\n途中まで",
+      steps: [
+        { kind: "assistant", text: "調べます。", toolCalls: [call("a")] },
+        { kind: "tool", callId: "a", name: "get_strategy", content: "結果", revision: 5 },
+      ],
+    });
+    const messages = build([cut, asking]);
+    expect(messages[messages.length - 2]).toEqual({ role: "assistant", content: "途中まで" });
   });
 
   it("tool に対応しないモデルには、tool のやり取りを送らず、盤面を最後の質問にだけ添える", () => {

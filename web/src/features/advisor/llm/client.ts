@@ -62,14 +62,11 @@ const DETAIL_LIMIT = 300;
 
 export class LlmError extends Error {
   readonly kind: LlmErrorKind;
-  /** エラーの前に届いていた本文 */
-  readonly partial: string;
 
-  constructor(kind: LlmErrorKind, detail = "", partial = "") {
+  constructor(kind: LlmErrorKind, detail = "") {
     super(detail ? `${ERROR_TEXT[kind]}（${detail}）` : ERROR_TEXT[kind]);
     this.name = "LlmError";
     this.kind = kind;
-    this.partial = partial;
   }
 }
 
@@ -128,12 +125,16 @@ interface WireChunk {
   error?: unknown;
 }
 
+/** ID を返さない接続先のために補う ID の通し番号。答えをまたいで重ならないようにする */
+let nextCallId = 1;
+
 /** 届いた断片を、1 つの答えにまとめます。 */
 class Answer {
   text = "";
   finished = false;
   private totalTokens: number | null = null;
-  private readonly calls: { id: string; name: string; arguments: string }[] = [];
+  /** 呼び出しごとの断片。index は、接続先が付けた番号 */
+  private readonly calls: { index: number; id: string; name: string; arguments: string }[] = [];
 
   constructor(private readonly onText: (delta: string) => void) {}
 
@@ -148,21 +149,29 @@ class Answer {
       this.onText(part.content);
     }
     part.tool_calls?.forEach((call, position) => {
-      const index = call.index ?? position;
-      this.calls[index] ??= { id: `call_${index}`, name: "", arguments: "" };
-      const target = this.calls[index];
-      if (call.id) target.id = call.id;
+      const target = this.callOf(call.index ?? position, call.id ?? "");
       target.name += call.function?.name ?? "";
       target.arguments += call.function?.arguments ?? "";
     });
   }
 
+  /** 断片の続きを足す呼び出し。番号がどれも同じ接続先があるので、違う ID が来たら別の呼び出しとする */
+  private callOf(index: number, id: string) {
+    const last = this.calls.filter((call) => call.index === index).pop();
+    if (last && (!id || !last.id || last.id === id)) {
+      last.id ||= id;
+      return last;
+    }
+    const call = { index, id, name: "", arguments: "" };
+    this.calls.push(call);
+    return call;
+  }
+
   result(): ChatResult {
     return {
       text: this.text,
-      // 番号が飛んでいても、届いたものだけを返す
-      toolCalls: this.calls.filter(Boolean).map(({ id, name, arguments: args }) => ({
-        id,
+      toolCalls: this.calls.map(({ id, name, arguments: args }) => ({
+        id: id || `call_${nextCallId++}`,
         type: "function",
         function: { name, arguments: args },
       })),
@@ -208,15 +217,15 @@ const readStream = async (
       }
       const chunk = parseChunk(data);
       if (!chunk) continue;
-      if (chunk.error) throw new LlmError("server", detailOf(chunk, apiKey), answer.text);
+      if (chunk.error) throw new LlmError("server", detailOf(chunk, apiKey));
       answer.add(chunk);
     }
   } catch (error) {
     if (error instanceof LlmError) throw error;
-    throw new LlmError(signal.aborted ? "aborted" : "interrupted", "", answer.text);
+    throw new LlmError(signal.aborted ? "aborted" : "interrupted");
   }
-  if (signal.aborted) throw new LlmError("aborted", "", answer.text);
-  if (!answer.finished) throw new LlmError("interrupted", "", answer.text);
+  if (signal.aborted) throw new LlmError("aborted");
+  if (!answer.finished) throw new LlmError("interrupted");
 };
 
 const parseChunk = (data: string): WireChunk | null => {

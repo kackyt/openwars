@@ -1,28 +1,22 @@
-import { style } from "@vanilla-extract/css";
-import { SHEET_HEIGHT_RATIO, SHEET_MAX_WIDTH, SIDEBAR_WIDTH } from "../../layout";
+import { style, styleVariants } from "@vanilla-extract/css";
+import { SIDEBAR_WIDTH } from "../../layout";
 
-/** 画面の右側に、上から下まで出す。スマートフォンの幅では下に出す */
-export const sidebar = style({
+const base = style({
   position: "absolute",
-  top: 0,
   right: 0,
   bottom: 0,
-  width: `${SIDEBAR_WIDTH}px`,
   zIndex: 150,
   display: "flex",
   flexDirection: "column",
   background: "var(--mantine-color-dark-7)",
-  borderLeft: "1px solid var(--mantine-color-dark-4)",
-  "@media": {
-    [`(max-width: ${SHEET_MAX_WIDTH - 0.02}px)`]: {
-      top: "auto",
-      left: 0,
-      width: "auto",
-      height: `${SHEET_HEIGHT_RATIO * 100}%`,
-      borderLeft: "none",
-      borderTop: "1px solid var(--mantine-color-dark-4)",
-    },
-  },
+});
+
+const BORDER = "1px solid var(--mantine-color-dark-4)";
+
+/** 出す場所。どちらにするかと、盤面を狭める量は layout.ts が決める */
+export const sidebar = styleVariants({
+  right: [base, { top: 0, width: `${SIDEBAR_WIDTH}px`, borderLeft: BORDER }],
+  bottom: [base, { left: 0, height: "var(--reserved-bottom)", borderTop: BORDER }],
 });
 
 export const header = style({

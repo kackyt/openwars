@@ -217,6 +217,14 @@ describe("ChatPanel", () => {
     expect(streamChat).toHaveBeenCalledTimes(1);
   });
 
+  it("変換を決める Enter を、変換中と伝えないブラウザ（Safari）でも送らない", async () => {
+    answerWith("はい");
+    fireEvent.change(input(), { target: { value: "書きかけ" } });
+    fireEvent.keyDown(input(), { key: "Enter", keyCode: 229 });
+    await act(settle);
+    expect(streamChat).not.toHaveBeenCalled();
+  });
+
   it("会話だけをたたんでも、ほかの欄は使え、開くと元に戻る", async () => {
     answerWith("返答です。");
     await ask("？");

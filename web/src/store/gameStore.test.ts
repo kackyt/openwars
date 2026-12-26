@@ -306,6 +306,42 @@ describe("gameStore", () => {
     });
   });
 
+  describe("End Turn", () => {
+    it("押してから手番が移って盤面を取り込むまで、印を付ける", async () => {
+      const seen: boolean[] = [];
+      const look = () => seen.push(useGameStore.getState().endingTurn);
+      useGameStore.setState({
+        engineWorker: asEngineWorker({
+          checkGameOver: async () => null,
+          endTurn: async () => {
+            look();
+          },
+        }),
+        syncGameState: async () => {
+          look();
+        },
+      });
+      await useGameStore.getState().endTurn();
+      expect(seen).toEqual([true, true]);
+      expect(useGameStore.getState().endingTurn).toBe(false);
+    });
+
+    it("失敗しても、決着していても、印を残さない", async () => {
+      const log = vi.spyOn(console, "error").mockImplementation(() => {});
+      for (const checkGameOver of [
+        async () => ({ winner: 1 }),
+        async () => {
+          throw new Error("失敗");
+        },
+      ]) {
+        useGameStore.setState({ engineWorker: asEngineWorker({ checkGameOver }) });
+        await useGameStore.getState().endTurn();
+        expect(useGameStore.getState().endingTurn).toBe(false);
+      }
+      log.mockRestore();
+    });
+  });
+
   describe("Supply target selection", () => {
     it("queries legal supply targets without committing movement", async () => {
       const getSuppliableTargets = vi.fn(async () => [{ id: "target-1", x: 3, y: 2 }]);

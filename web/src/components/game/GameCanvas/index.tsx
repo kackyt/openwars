@@ -98,6 +98,10 @@ export const GameCanvas = (props: GameCanvasProps) => {
    * @param point 画面上の位置
    */
   const getCellData = (point: Point) => {
+    // Pixi は盤面の外の動きも伝える。隣のパネルの下にあるはずのマスを指したことにしない
+    if (point.x < 0 || point.y < 0 || point.x > viewport.width || point.y > viewport.height) {
+      return null;
+    }
     const { gridX, gridY } = globalToGrid(point, camera, topology);
 
     // グリッド範囲外チェック

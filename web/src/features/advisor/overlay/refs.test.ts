@@ -31,6 +31,12 @@ describe("refsOverlay", () => {
     expect(overlay.litUnits).toEqual([unit.id]);
   });
 
+  it("拠点の枠は、V4 が取る拠点の金や、守る拠点の水色と違う色にする", () => {
+    const at = { x: property.x, y: property.y };
+    const [box] = refsOverlay([{ kind: "base", at }], moves, board).boxes;
+    expect(["gold", "shield"]).not.toContain(box.tone);
+  });
+
   it("手は、矢印と標的で示す", () => {
     const overlay = refsOverlay([{ kind: "move", id: candidate.move_id }], moves, board);
     expect(overlay.boxes.some(({ tone }) => tone === "danger")).toBe(true);
