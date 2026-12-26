@@ -90,6 +90,8 @@ pub(crate) enum Subject {
     Purchase(GridPosition, UnitType),
     /// この手番は、この施設で何も買わない
     NoPurchase(GridPosition),
+    /// この施設での購入を、次の手番以降に回す
+    Postponed(GridPosition, UnitType),
 }
 
 /// 比べた候補 1 つ。
@@ -182,6 +184,9 @@ impl Comparison {
     }
 
     /// 決め手。次点が複数あれば、最も後ろの値まで競った相手との差を返す。
+    ///
+    /// 購入では「なぜその兵種か」を答えるので、別の兵種を比べていれば、同じ兵種の別の施設との
+    /// 差は見ない。
     pub(crate) fn verdict(&self) -> Verdict {
         if let Some(rule) = self.rule {
             return Verdict::Rule(rule);
@@ -193,8 +198,15 @@ impl Comparison {
                 .zip(&other.keys)
                 .position(|(a, b)| a.cmp_better(b).is_ne())
         };
+        let compares_types = self
+            .others
+            .iter()
+            .any(|(relation, _)| *relation == Relation::OtherType);
         let mut closest = Verdict::OnlyOption;
-        for (index, (_, other)) in self.others.iter().enumerate() {
+        for (index, (relation, other)) in self.others.iter().enumerate() {
+            if compares_types && *relation == Relation::OtherSite {
+                continue;
+            }
             let Some(key) = differs(other) else {
                 return Verdict::Tie;
             };
@@ -416,6 +428,21 @@ mod tests {
         assert_eq!(compare(&arrival(2), &arrival(3)), Ordering::Greater);
         let verdict = comparison(arrival(2), vec![arrival(3)]).verdict();
         assert_eq!(verdict, Verdict::Key { key: 0, other: 0 });
+    }
+
+    /// 購入は、別の施設と同点でも、別の兵種との差を決め手にする（なぜその兵種かを答える）。
+    #[test]
+    fn a_purchase_is_decided_against_the_other_type_first() {
+        let cost = |value: u32| choice(vec![Key::lower("費用", value)]);
+        let mut purchase = comparison(vec![Key::lower("費用", 1000)], vec![]);
+        purchase.others = vec![
+            (Relation::OtherType, cost(2000)),
+            (Relation::OtherSite, cost(1000)),
+        ];
+        assert_eq!(purchase.verdict(), Verdict::Key { key: 0, other: 0 });
+        // ほかの兵種を比べていなければ、施設の比較で答える
+        purchase.others.remove(0);
+        assert_eq!(purchase.verdict(), Verdict::Tie);
     }
 
     #[test]

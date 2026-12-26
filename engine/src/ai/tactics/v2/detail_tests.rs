@@ -32,7 +32,7 @@ fn a_lone_unit_with_one_tile_has_no_other_option() {
     assert_eq!(comparison.first.subject, Subject::Unit(unit, command));
 }
 
-/// 内訳は、位置の点と行動の加点に分かれ、合計が総合点になる。
+/// 内訳は、位置の点と行動の加減点に分かれ、合計が総合点になる。
 #[test]
 fn the_parts_add_up_to_the_total_score() {
     let mut world = world(false);
@@ -50,7 +50,7 @@ fn the_parts_add_up_to_the_total_score() {
         choice
             .parts
             .iter()
-            .find(|part| part.name == "行動の加点")
+            .find(|part| part.name == "行動の加減点")
             .unwrap()
             .value
     };

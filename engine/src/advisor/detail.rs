@@ -24,7 +24,7 @@ pub struct ComparedOption {
     /// 1 位の手は `first`。次点は、1 位の手との関係
     pub relation: &'static str,
     pub label: String,
-    /// 何も買わない案なら None
+    /// 何も買わない案と、購入を後に回す案なら None
     #[serde(rename = "move")]
     pub mv: Option<ProposedMove>,
     /// 組で行う後の手の表記
@@ -177,10 +177,16 @@ fn option(world: &World, relation: &'static str, choice: &Choice) -> ComparedOpt
             site: Cell::from(*site),
             unit_type: UnitTypeKey(*unit_type),
         }),
-        Subject::NoPurchase(_) => None,
+        Subject::NoPurchase(_) | Subject::Postponed(..) => None,
     };
     let label = match (&mv, &choice.subject) {
         (None, Subject::NoPurchase(site)) => format!("({},{}) では買わない", site.x, site.y),
+        (None, Subject::Postponed(site, unit_type)) => format!(
+            "({},{}) での{}の生産を、次の手番以降に回す",
+            site.x,
+            site.y,
+            unit_type.as_str()
+        ),
         (mv, _) => mv.as_ref().map(|mv| mv.label(world)).unwrap_or_default(),
     };
     ComparedOption {
@@ -296,6 +302,14 @@ mod tests {
             json!(120)
         );
         assert_eq!(serde_json::to_value(key(0.5)).unwrap()["value"], json!(0.5));
+    }
+
+    #[test]
+    fn a_postponed_purchase_names_the_unit() {
+        let postponed = Choice::new(Subject::Postponed(SITE, UnitType::Tank), vec![]);
+        let shown = option(&World::new(), "without_it", &postponed);
+        assert_eq!(shown.label, "(3,4) での軽戦車の生産を、次の手番以降に回す");
+        assert_eq!(shown.mv, None);
     }
 
     /// 1 番目が比較で 1 位の手、その後に次点が続く。買わない案には手がない。

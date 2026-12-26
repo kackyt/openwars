@@ -121,7 +121,7 @@ pub(crate) struct ScoreParts {
 }
 
 impl ScoreParts {
-    /// 移動先の点の内訳に、行動の加点を添えた一覧。合計がscoreになる。
+    /// 移動先の点の内訳に、行動の加減点を添えた一覧。合計がscoreになる。
     pub(crate) fn with_action(&self, action: i32) -> Vec<Part> {
         [
             ("地形", self.terrain),
@@ -133,7 +133,7 @@ impl ScoreParts {
             ("拠点・敵への接近", self.capture_or_hunt),
             ("道や橋をふさぐ減点", self.corridor),
             ("敵の生産拠点をふさぐ価値", self.blockade_site),
-            ("行動の加点", action),
+            ("行動の加減点", action),
         ]
         .into_iter()
         .map(|(name, value)| Part { name, value })

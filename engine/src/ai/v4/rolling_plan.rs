@@ -2398,12 +2398,7 @@ impl RunnerUps {
             let Some((other_rank, other)) = runner_up else {
                 return Comparison::ruled(Subject::Purchase(item.0, item.1), CONTINUED_PLAN);
             };
-            let instead = current_items(input, other)
-                .into_iter()
-                .find(|(facility, _)| *facility == item.0)
-                .map_or(Subject::NoPurchase(item.0), |(facility, unit_type)| {
-                    Subject::Purchase(facility, unit_type)
-                });
+            let instead = instead_of(input, item, &searched, other);
             Comparison {
                 first: Choice::new(Subject::Purchase(item.0, item.1), rank.keys()),
                 others: vec![(Relation::WithoutIt, Choice::new(instead, other_rank.keys()))],
@@ -2443,6 +2438,36 @@ impl RunnerUps {
                 (purchase, comparison)
             })
             .collect()
+    }
+}
+
+/// 案 `other` が、購入 `item` の代わりにすること。`chosen` は、選んだ案がこの手番に買うもの。
+fn instead_of(
+    input: &RollingPlanInput,
+    item: (GridPosition, UnitType),
+    chosen: &[(GridPosition, UnitType)],
+    other: &SearchState,
+) -> Subject {
+    let (site, unit_type) = item;
+    let bought = current_items(input, other);
+    let same_site = bought.iter().find(|(at, _)| *at == site);
+    // 選んだ案にない、別の施設での同じ兵種の購入
+    let other_site = || {
+        bought
+            .iter()
+            .find(|other| other.1 == unit_type && !chosen.contains(other))
+    };
+    if let Some(&(at, kind)) = same_site.or_else(other_site) {
+        return Subject::Purchase(at, kind);
+    }
+    let later = other
+        .option_indices
+        .iter()
+        .map(|&index| input.production_options[index].purchase)
+        .find(|purchase| purchase.build_turn > 0 && purchase.unit_type == unit_type);
+    match later {
+        Some(purchase) => Subject::Postponed(purchase.facility, unit_type),
+        None => Subject::NoPurchase(site),
     }
 }
 
@@ -5119,6 +5144,42 @@ mod tests {
                 Subject::Purchase(purchase.facility, purchase.unit_type)
             );
         }
+    }
+
+    /// 次点の案が代わりにすることを示す: 同じ施設の別の兵種、別の施設の同じ兵種、後の手番、
+    /// どれでもなければ買わない。
+    #[test]
+    fn the_runner_up_says_what_it_does_instead() {
+        let mut input = three_options();
+        let mut later = input.production_options[1].clone();
+        later.purchase.build_turn = 1;
+        input.production_options.push(later);
+        // 0: 戦闘ヘリ@0、1: 爆撃機@1、2: 戦闘ヘリ@2、3: 爆撃機@1（次の手番）
+        let at = |x| GridPosition { x, y: 0 };
+        let bomber = (at(1), UnitType::Bomber);
+        let heli = (at(0), UnitType::Bcopters);
+        let state = |option_indices: &[usize]| SearchState {
+            option_indices: option_indices.to_vec(),
+            ..SearchState::default()
+        };
+        let chosen = [bomber, heli];
+        let instead = |item, indices: &[usize]| instead_of(&input, item, &chosen, &state(indices));
+        assert_eq!(
+            instead(heli, &[1, 2]),
+            Subject::Purchase(at(2), UnitType::Bcopters)
+        );
+        assert_eq!(
+            instead(bomber, &[0, 3]),
+            Subject::Postponed(at(1), UnitType::Bomber)
+        );
+        assert_eq!(instead(bomber, &[0]), Subject::NoPurchase(at(1)));
+        let mut other_type = input.production_options[0].clone();
+        other_type.purchase.facility = at(1);
+        input.production_options.push(other_type);
+        assert_eq!(
+            instead_of(&input, bomber, &chosen, &state(&[0, 4])),
+            Subject::Purchase(at(1), UnitType::Bcopters)
+        );
     }
 
     #[test]

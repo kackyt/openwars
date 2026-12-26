@@ -25,6 +25,8 @@ struct Count {
     total: usize,
     with_detail: usize,
     rules: usize,
+    ties: usize,
+    only: usize,
 }
 
 /// 詳しい理由の付き方の集計。
@@ -67,9 +69,14 @@ impl Coverage {
             return;
         };
         count.with_detail += 1;
-        if let DecidedBy::Rule { rule } = detail.decided_by {
-            count.rules += 1;
-            self.rules.insert(rule);
+        match detail.decided_by {
+            DecidedBy::Rule { rule } => {
+                count.rules += 1;
+                self.rules.insert(rule);
+            }
+            DecidedBy::Tie { .. } => count.ties += 1,
+            DecidedBy::OnlyOption => count.only += 1,
+            DecidedBy::Key { .. } => {}
         }
         self.relations
             .extend(detail.options.iter().map(|option| option.relation));
@@ -112,8 +119,12 @@ fn loses_to(a: &ComparedOption, b: &ComparedOption) -> bool {
 
 /// 指定ターンまで P1 の提案どおりに打ち、毎手の詳しい理由を確かめる。
 fn check(map: &str, turns: u32) -> Coverage {
+    check_seed(map, 1, turns)
+}
+
+fn check_seed(map: &str, seed: u64, turns: u32) -> Coverage {
     let mut coverage = Coverage::default();
-    let mut game = session(map, 1, AiVersion::V4, AiVersion::V4);
+    let mut game = session(map, seed, AiVersion::V4, AiVersion::V4);
     play(&mut game, turns, |game| {
         coverage.add(&propose(game));
         follow_proposal(game)
@@ -269,4 +280,75 @@ fn every_purchase_has_a_detail_on_every_kind_of_map() {
             seen("対岸と撃ち合う", &duel);
         });
     });
+}
+
+/// 候補を比べる層。ほかの層の手には、詳しい理由が付かない。
+const COMPARING_LAYERS: [&str; 10] = [
+    "tactics",
+    "reassigned",
+    "squad_action",
+    "indirect_first",
+    "softening",
+    "sure_kill",
+    "sure_kill_finish",
+    "capture_plan",
+    "line_entry",
+    "production",
+];
+
+/// 詳しい理由が付いた手の割合を測る。`--release -- --ignored --nocapture` で実行する。
+#[test]
+#[ignore = "長い対局なので release で実行する"]
+fn detail_coverage() {
+    // map_37 は、歩兵と装甲車しか渡れない道の専用の購入を見る
+    let groups = [
+        (
+            "標準",
+            ["map_3", "map_6", "map_20", "map_37"].as_slice(),
+            0.65,
+        ),
+        ("小規模", ["map_1", "map_2", "map_42"].as_slice(), 0.80),
+    ];
+    for (name, maps, floor) in groups {
+        let games: Vec<Coverage> = std::thread::scope(|scope| {
+            let handles: Vec<_> = maps
+                .iter()
+                .flat_map(|map| [1, 2].map(|seed| (*map, seed)))
+                .map(|(map, seed)| scope.spawn(move || check_seed(map, seed, 12)))
+                .collect();
+            handles.into_iter().map(|h| h.join().unwrap()).collect()
+        });
+        let mut sums = BTreeMap::<&str, Count>::new();
+        let mut all = Count::default();
+        for (layer, count) in games.iter().flat_map(|game| &game.layers) {
+            for sum in [sums.entry(layer).or_default(), &mut all] {
+                sum.total += count.total;
+                sum.with_detail += count.with_detail;
+                sum.rules += count.rules;
+                sum.ties += count.ties;
+                sum.only += count.only;
+            }
+        }
+        println!("== {name} {maps:?}");
+        println!("層 / 手 / 付いた手 / 規則 / 同点 / 候補なし");
+        for (layer, c) in sums.iter().chain([(&"計", &all)]) {
+            println!(
+                "{layer} / {} / {} / {} / {} / {}",
+                c.total, c.with_detail, c.rules, c.ties, c.only
+            );
+        }
+        let rules: BTreeSet<_> = games.iter().flat_map(|game| &game.rules).collect();
+        println!("規則: {rules:#?}");
+        for (layer, count) in &sums {
+            let expected = if COMPARING_LAYERS.contains(layer) {
+                count.total
+            } else {
+                0
+            };
+            assert_eq!(count.with_detail, expected, "{name} {layer}");
+        }
+        let share = all.with_detail as f64 / all.total as f64;
+        println!("詳しい理由が付いた手: {:.1}%", share * 100.0);
+        assert!(share >= floor, "{name}: {share}");
+    }
 }
