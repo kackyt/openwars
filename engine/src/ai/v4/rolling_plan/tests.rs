@@ -23,9 +23,14 @@ use super::{
 use crate::resources::GridTopology;
 use crate::resources::master_data::UnitName;
 
+/// テスト間でマスターデータを共有し、呼び出しごとのディープクローンを避ける。
+fn shared_master_data() -> &'static Arc<MasterDataRegistry> {
+    static MASTER_DATA: std::sync::OnceLock<Arc<MasterDataRegistry>> = std::sync::OnceLock::new();
+    MASTER_DATA.get_or_init(|| Arc::new(MasterDataRegistry::load().unwrap()))
+}
+
 pub(super) fn stats(unit_type: UnitType, cost: u32, movement: u32) -> UnitStats {
-    let master = MasterDataRegistry::load().unwrap();
-    let weapon_stats = master
+    let weapon_stats = shared_master_data()
         .create_unit_stats(&UnitName(unit_type.as_str().to_owned()))
         .unwrap();
     UnitStats {
@@ -50,7 +55,7 @@ pub(super) fn input() -> RollingPlanInput {
     chart.insert_damage(UnitType::Infantry, UnitType::Bcopters, 10);
     RollingPlanInput {
         map: Arc::new(map),
-        master_data: Arc::new(MasterDataRegistry::load().unwrap()),
+        master_data: Arc::clone(shared_master_data()),
         damage_chart: Arc::new(chart),
         current_turn: 1,
         opening_policy: OpeningProductionPolicy::Standard,
@@ -1066,6 +1071,11 @@ fn property_control_bounds_many_factory_combinations_before_simulation() {
 
 #[test]
 fn property_frontier_preserves_fast_screen_profile_before_damage_rank() {
+    // 実際の上限（MANY_FACTORY_PROPERTY_STATE_LIMIT）での探索打ち切りは直前の
+    // `property_control_bounds_many_factory_combinations_before_simulation` に任せ、
+    // ここでは上限3・4候補（遅い高火力3＋速い低火力1）で代表選出と残枠補充を検証する。
+    const FRONTIER_STATE_LIMIT: usize = 3;
+
     let _code_path = crate::ai::code_path::enter(crate::ai::code_path::CodePath::Extended);
     let mut input = input();
     input.production_options.clear();
@@ -1074,7 +1084,7 @@ fn property_frontier_preserves_fast_screen_profile_before_damage_rank() {
     Arc::make_mut(&mut input.damage_chart).insert_damage(UnitType::Mech, UnitType::Infantry, 100);
     Arc::make_mut(&mut input.damage_chart).insert_damage(UnitType::Recon, UnitType::Infantry, 1);
 
-    let slow_option = |unit_type| ProductionPlanOption {
+    let candidate_option = |unit_type| ProductionPlanOption {
         purchase: PlannedPurchase {
             facility: GridPosition { x: 0, y: 0 },
             unit_type,
@@ -1089,8 +1099,10 @@ fn property_frontier_preserves_fast_screen_profile_before_damage_rank() {
         capture_durability: None,
         capture_blocking_enemy_index: None,
     };
-    for _ in 0..MANY_FACTORY_PROPERTY_STATE_LIMIT {
-        input.production_options.push(slow_option(UnitType::Mech));
+    for _ in 0..FRONTIER_STATE_LIMIT {
+        input
+            .production_options
+            .push(candidate_option(UnitType::Mech));
         input
             .production_attack_projections
             .push(vec![Some(ProductionAttackProjection {
@@ -1100,7 +1112,9 @@ fn property_frontier_preserves_fast_screen_profile_before_damage_rank() {
             })]);
     }
     let fast_index = input.production_options.len();
-    input.production_options.push(slow_option(UnitType::Recon));
+    input
+        .production_options
+        .push(candidate_option(UnitType::Recon));
     input
         .production_attack_projections
         .push(vec![Some(ProductionAttackProjection {
@@ -1111,7 +1125,7 @@ fn property_frontier_preserves_fast_screen_profile_before_damage_rank() {
 
     let two_capture_lanes =
         HashSet::from_iter([GridPosition { x: 2, y: 0 }, GridPosition { x: 3, y: 0 }]);
-    let mut states = (0..MANY_FACTORY_PROPERTY_STATE_LIMIT)
+    let mut states = (0..FRONTIER_STATE_LIMIT)
         .map(|index| SearchState {
             ferried_guns: 0,
             option_indices: vec![index],
@@ -1132,14 +1146,19 @@ fn property_frontier_preserves_fast_screen_profile_before_damage_rank() {
         cost: 1_000,
     });
 
-    retain_property_control_frontier(&input, &mut states, MANY_FACTORY_PROPERTY_STATE_LIMIT);
+    retain_property_control_frontier(&input, &mut states, FRONTIER_STATE_LIMIT);
 
-    assert_eq!(states.len(), MANY_FACTORY_PROPERTY_STATE_LIMIT);
+    assert_eq!(states.len(), FRONTIER_STATE_LIMIT);
     assert!(
         states
             .iter()
             .any(|state| state.option_indices == vec![fast_index])
     );
+    let slow_retained = states
+        .iter()
+        .filter(|state| state.option_indices != vec![fast_index])
+        .count();
+    assert_eq!(slow_retained, FRONTIER_STATE_LIMIT - 1);
 }
 
 #[test]

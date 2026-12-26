@@ -1071,8 +1071,10 @@ mod tests {
         world.send_event(NextPhaseCommand);
         schedule.run(&mut world);
 
+        // 実装定数の誤変更を検出するため、仕様値 99,999 を明示的に検証する。
+        const EXPECTED_MAX_FUNDS: u32 = 99_999;
         // 95,000 + 10,000 = 105,000 >= 100,000 なので、上限の99,999に丸められる
-        assert_eq!(world.resource::<Players>().0[1].funds, Player::MAX_FUNDS);
+        assert_eq!(world.resource::<Players>().0[1].funds, EXPECTED_MAX_FUNDS);
     }
 
     #[test]
@@ -1134,10 +1136,11 @@ mod tests {
         world.send_event(NextPhaseCommand);
         schedule.run(&mut world);
 
-        // 99,999 - 3350 = 96,649G
+        // 実装定数の誤変更を検出するため、99,999 - 3,350 = 96,649 を明示的に検証する。
+        const EXPECTED_FUNDS_AFTER_RESUPPLY: u32 = 96_649;
         assert_eq!(
             world.resource::<Players>().0[1].funds,
-            Player::MAX_FUNDS.saturating_sub(3350)
+            EXPECTED_FUNDS_AFTER_RESUPPLY
         );
 
         // ユニットのHP、燃料、弾薬が回復・補給されていること

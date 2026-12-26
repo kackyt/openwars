@@ -1,8 +1,8 @@
-//! 同一seed・同一AI版の対局が、繰り返しても同じ行動列になることを検証する。
+//! 同一seed・同一AI版の対局が、繰り返しても同じ行動列・結果要約になることを検証する。
 //!
-//! 同じプロセス内で同じ対局を2回行い、行動列を比べる。プロセスを跨いだ再現性
-//! （ahashの鍵がプロセスごとに変わり、ECSクエリの列挙順が変わる問題）は1プロセスでは
-//! 検出できないため、`print_decision_fingerprints` の出力を別プロセス間で比べる。
+//! 同一プロセス内での連続実行（状態持ち越し検出）と、独立プロセス2本での並列比較
+//! （ahashの鍵・ASLR・ECSアーキタイプ列挙順による差異検出）の両方を通常テストに含める。
+//! 長時間の30ターン再現性は `#[ignore]` のまま手動確認用として残す。
 
 use bevy_ecs::prelude::*;
 use engine::ai::ai_version::{AiVersion, PlayerAiSettings};
@@ -13,11 +13,10 @@ use engine::resources::*;
 
 /// 1ターン内で許容するAIステップ数の上限（無限ループ検出用）
 const MAX_STEPS_PER_TURN: usize = 400;
-
-/// 指定ターンまでAI同士で対戦し、行動列を返す。
-fn play(map_name: &str, seed: u64, p1: AiVersion, p2: AiVersion, turns: u32) -> Vec<String> {
-    play_with_outcome(map_name, seed, p1, p2, turns).0
-}
+/// 同一プロセス内の状態持ち越し検出で進める手番数
+const SAME_PROCESS_REPLAY_TURNS: u32 = 3;
+/// 独立プロセス間の再現性検証で進める手番数
+const CROSS_PROCESS_REPLAY_TURNS: u32 = 3;
 
 /// 対戦し、行動列と終局状態（勝者・ターン・各playerの物件数とunit価値）を返す。
 fn play_with_outcome(
@@ -89,22 +88,26 @@ fn outcome_summary(world: &mut World) -> String {
     parts.join(" ")
 }
 
-/// 2局の行動列を比べ、最初に分岐した手を示して失敗させる。
+/// 2局の行動列と終局状態要約を比べ、最初に分岐した手または要約差を示して失敗させる。
 fn assert_replays_identically(map_name: &str, seed: u64, p1: AiVersion, p2: AiVersion, turns: u32) {
-    let first = play(map_name, seed, p1, p2, turns);
-    let second = play(map_name, seed, p1, p2, turns);
-    if first != second {
-        let index = first
+    let (first_actions, first_outcome) = play_with_outcome(map_name, seed, p1, p2, turns);
+    let (second_actions, second_outcome) = play_with_outcome(map_name, seed, p1, p2, turns);
+    if first_actions != second_actions {
+        let index = first_actions
             .iter()
-            .zip(&second)
+            .zip(&second_actions)
             .position(|(a, b)| a != b)
-            .unwrap_or(first.len().min(second.len()));
+            .unwrap_or(first_actions.len().min(second_actions.len()));
         panic!(
             "{map_name} seed={seed}: 同一条件の2局目が {index} 手目で分岐\n  1局目: {}\n  2局目: {}",
-            first.get(index).map_or("<end>", String::as_str),
-            second.get(index).map_or("<end>", String::as_str),
+            first_actions.get(index).map_or("<end>", String::as_str),
+            second_actions.get(index).map_or("<end>", String::as_str),
         );
     }
+    assert_eq!(
+        first_outcome, second_outcome,
+        "{map_name} seed={seed}: 行動列は一致したが結果要約が異なる"
+    );
 }
 
 #[test]
@@ -126,8 +129,76 @@ fn standard_map_25_replays_identically() {
 }
 
 #[test]
-fn small_map_replays_identically() {
-    assert_replays_identically("map_1", 1, AiVersion::V4, AiVersion::V200, 8);
+fn small_map_replays_identically_in_same_process() {
+    assert_replays_identically(
+        "map_1",
+        1,
+        AiVersion::V4,
+        AiVersion::V200,
+        SAME_PROCESS_REPLAY_TURNS,
+    );
+}
+
+/// 独立した2プロセスで同一局面を実行し、行動列ハッシュと結果要約が一致することを検証する。
+#[test]
+fn small_map_replays_identically_across_processes() {
+    let exe = std::env::current_exe().expect("現在のテストバイナリパスを取得できること");
+    let spawn_fingerprint = || {
+        let mut command = std::process::Command::new(&exe);
+        command
+            .args([
+                "--exact",
+                "print_decision_fingerprints",
+                "--ignored",
+                "--nocapture",
+            ])
+            .env("OPENWARS_FINGERPRINT", "1")
+            .env("OPENWARS_FINGERPRINT_MAPS", "map_1")
+            .env("OPENWARS_FINGERPRINT_SEEDS", "1")
+            .env("OPENWARS_FINGERPRINT_ORDER", "as-given")
+            .env(
+                "OPENWARS_FINGERPRINT_TURNS",
+                CROSS_PROCESS_REPLAY_TURNS.to_string(),
+            )
+            .env_remove("OPENWARS_FINGERPRINT_AI")
+            .env_remove("OPENWARS_FINGERPRINT_DUMP")
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        command.spawn().expect("指紋比較用の子プロセス起動に失敗")
+    };
+
+    let first_child = spawn_fingerprint();
+    let second_child = spawn_fingerprint();
+    let extract_fingerprint = |label: &str, child: std::process::Child| {
+        let output = child
+            .wait_with_output()
+            .expect("指紋比較用の子プロセス待機に失敗");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            output.status.success(),
+            "{label} 子プロセスが失敗: status={}\nstdout:\n{stdout}\nstderr:\n{stderr}",
+            output.status
+        );
+        let lines: Vec<String> = stdout
+            .lines()
+            .filter(|line| line.starts_with("FINGERPRINT "))
+            .map(str::to_owned)
+            .collect();
+        assert_eq!(
+            lines.len(),
+            1,
+            "{label} 子プロセスからちょうど1件の FINGERPRINT 行が出力されること: stdout=\n{stdout}"
+        );
+        lines.into_iter().next().unwrap()
+    };
+
+    let first = extract_fingerprint("1本目", first_child);
+    let second = extract_fingerprint("2本目", second_child);
+    assert_eq!(
+        first, second,
+        "独立プロセス間で行動列ハッシュまたは結果要約が食い違った"
+    );
 }
 
 /// 対戦スイープと同じ条件の行動列指紋を出力する（`OPENWARS_FINGERPRINT=1` のときだけ実行）。
