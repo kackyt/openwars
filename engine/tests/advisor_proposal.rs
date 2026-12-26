@@ -309,7 +309,6 @@ fn every_proposal_explains_itself() {
         play(&mut game, turns, |game| {
             let reason = propose(game).unwrap().reason;
             assert!(reason.recorded, "{map}: {reason:?}");
-            assert!(!reason.detail_recorded);
             assert!(!reason.summary.is_empty());
             let turn = game.world().resource::<MatchState>().current_turn_number.0;
             if let Some(operation) = &reason.operation {

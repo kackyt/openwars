@@ -4,6 +4,7 @@
 //! 戦術が選んだ手の優先度・点数（[`TacticsChoice`]）が返る。`capture` の外では何も書かない。
 //! 記録は呼び出し元の thread だけに持つ。AI の候補・順位・score は変えない。
 
+use crate::ai::comparison::Comparison;
 use crate::ai::tactics::scoring::ActionPriority;
 use bevy_ecs::prelude::*;
 use serde::Serialize;
@@ -181,6 +182,25 @@ impl DecisionLayer {
     }
 }
 
+impl DecisionLayer {
+    /// 候補を比べて手を決め、比べた値（[`Comparison`]）を残す層か。
+    pub(crate) fn keeps_comparison(self) -> bool {
+        matches!(
+            self,
+            Self::Tactics
+                | Self::Reassigned
+                | Self::SquadAction
+                | Self::IndirectFirst
+                | Self::Softening
+                | Self::SureKill
+                | Self::SureKillFinish
+                | Self::CapturePlan
+                | Self::LineEntry
+                | Self::Production
+        )
+    }
+}
+
 impl ActionPriority {
     /// 利用者に示す説明。通常の位置取りや攻撃（`Normal`）には、層の説明以上の理由がない。
     pub(crate) fn description(self) -> Option<&'static str> {
@@ -210,10 +230,16 @@ pub(crate) struct TacticsChoice {
 }
 
 /// 1 手の判断の記録。
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct DecisionRecord {
     pub layer: Option<DecisionLayer>,
     pub tactics: Option<TacticsChoice>,
+    /// 部隊の手を選ぶときに比べた候補。候補を比べない層の手にはない
+    pub comparison: Option<Comparison>,
+    /// この間に計画した購入の比較。購入は手番の最初にまとめて計画するので、
+    /// この手で出さなかった購入の分も含む
+    #[allow(dead_code)] // #33 PR 2 の Task 6 で使い始めるときに外す
+    pub purchases: Vec<Comparison>,
 }
 
 /// 記録中の内容。どちらも部隊ごとに照合できるように、対象の部隊を持つ。
@@ -222,6 +248,8 @@ struct Pending {
     /// 生産と手番終了は、対象の部隊がない。
     layer: Option<(Option<Entity>, DecisionLayer)>,
     tactics: Option<(Entity, TacticsChoice)>,
+    comparisons: Vec<(Entity, Comparison)>,
+    purchases: Vec<Comparison>,
 }
 
 thread_local! {
@@ -249,7 +277,19 @@ pub(crate) fn capture<T>(run: impl FnOnce() -> T) -> (T, DecisionRecord) {
         .tactics
         .filter(|(chosen, _)| entity == Some(Some(*chosen)))
         .map(|(_, choice)| choice);
-    (value, DecisionRecord { layer, tactics })
+    let comparison = pending
+        .comparisons
+        .into_iter()
+        .rfind(|(chosen, _)| entity == Some(Some(*chosen)))
+        .map(|(_, comparison)| comparison)
+        .filter(|_| layer.is_some_and(DecisionLayer::keeps_comparison));
+    let record = DecisionRecord {
+        layer,
+        tactics,
+        comparison,
+        purchases: pending.purchases,
+    };
+    (value, record)
 }
 
 /// 記録中の内容があれば書き換える。
@@ -285,12 +325,25 @@ pub(crate) fn note_replacement(entity: Entity, layer: DecisionLayer) {
     update(|pending| {
         pending.layer = Some((Some(entity), layer));
         pending.tactics = None;
+        pending.comparisons.retain(|(noted, _)| *noted != entity);
     });
 }
 
 /// 戦術が選んだ手の優先度と点数を記録する。
 pub(crate) fn note_tactics(entity: Entity, priority: ActionPriority, score: i32) {
     update(|pending| pending.tactics = Some((entity, TacticsChoice { priority, score })));
+}
+
+/// `entity` の手を選ぶときに比べた候補を記録する。
+#[allow(dead_code)] // #33 PR 2 の Task 2 で使い始めるときに外す
+pub(crate) fn note_comparison(entity: Entity, comparison: impl FnOnce() -> Comparison) {
+    update(|pending| pending.comparisons.push((entity, comparison())));
+}
+
+/// 購入を計画したときに比べた候補を記録する。
+#[allow(dead_code)] // #33 PR 2 の Task 6 で使い始めるときに外す
+pub(crate) fn note_purchase(comparison: impl FnOnce() -> Option<Comparison>) {
+    update(|pending| pending.purchases.extend(comparison()));
 }
 
 /// 発行せずに保留した手の記録を捨てる。同じ部隊が後で別の層から動く場合に、持ち越さない。
@@ -302,6 +355,7 @@ pub(crate) fn discard(entity: Entity) {
         if matches!(pending.tactics, Some((noted, _)) if noted == entity) {
             pending.tactics = None;
         }
+        pending.comparisons.retain(|(noted, _)| *noted != entity);
     });
 }
 
@@ -330,9 +384,8 @@ pub(crate) fn keeps_runners_up() -> bool {
     KEEPS_RUNNERS_UP.get()
 }
 
-/// 記録中か。
-#[cfg(test)]
-fn recording() -> bool {
+/// 記録中か。重い記録（割り当ての解き直しなど）を、記録中だけ行うために使う。
+pub(crate) fn recording() -> bool {
     PENDING.with_borrow(Option::is_some)
 }
 
@@ -340,6 +393,7 @@ fn recording() -> bool {
 mod tests {
     use super::*;
     use crate::ai::ai_version::{AiVersion, PlayerAiSettings};
+    use crate::ai::comparison::Subject;
     use crate::ai::execute_ai_turn;
     use crate::components::PlayerId;
     use crate::resources::master_data::MasterDataRegistry;
@@ -493,6 +547,50 @@ mod tests {
             discard(first);
         });
         assert_eq!(record.layer, Some(DecisionLayer::CapturePlan));
+    }
+
+    fn compared(entity: Entity) -> Comparison {
+        let target_pos = crate::components::GridPosition { x: 0, y: 0 };
+        let command = crate::ai::command::AiCommand::Wait { target_pos };
+        Comparison::ruled(Subject::Unit(entity, command), "規則")
+    }
+
+    /// 比較を返すのは、手を決めた部隊のもので、候補を比べる層のときだけ。
+    #[test]
+    fn only_comparing_layers_return_a_comparison() {
+        let (first, second) = units();
+        let record_of = |decided: Entity, layer: DecisionLayer| {
+            capture(|| {
+                note_comparison(first, || compared(first));
+                note_layer(decided, layer);
+            })
+            .1
+        };
+        let comparison = record_of(first, DecisionLayer::Tactics).comparison;
+        assert_eq!(comparison, Some(compared(first)));
+        assert_eq!(record_of(first, DecisionLayer::Naval).comparison, None);
+        assert_eq!(record_of(second, DecisionLayer::Tactics).comparison, None);
+        note_comparison(first, || panic!("記録中でないのに比較を作った"));
+        note_purchase(|| panic!("記録中でないのに購入の比較を作った"));
+    }
+
+    #[test]
+    fn a_replaced_move_loses_its_comparison() {
+        let (first, _) = units();
+        let ((), record) = capture(|| {
+            note_comparison(first, || compared(first));
+            note_layer(first, DecisionLayer::Tactics);
+            note_replacement(first, DecisionLayer::LandingInstead);
+            // 差し替えた後に、同じ部隊が候補を比べる層で動いたことにしても戻らない
+            note_layer(first, DecisionLayer::Reassigned);
+        });
+        assert_eq!(record.comparison, None);
+        let ((), record) = capture(|| {
+            note_comparison(first, || compared(first));
+            discard(first);
+            note_layer(first, DecisionLayer::Tactics);
+        });
+        assert_eq!(record.comparison, None);
     }
 
     #[test]
