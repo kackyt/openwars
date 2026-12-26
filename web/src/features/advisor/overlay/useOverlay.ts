@@ -5,14 +5,46 @@
 import { useMemo } from "react";
 import { useGameStore } from "../../../store/gameStore";
 import { useBoardView } from "../hooks";
+import type { NamedMove } from "../llm/tools";
 import { moveKey } from "../moves";
 import { useAdvisorStore } from "../store/advisorStore";
-import { EMPTY_OVERLAY, type OverlayModel } from "./model";
+import { useChatStore } from "../store/chatStore";
+import { EMPTY_OVERLAY, mergeOverlays, type OverlayModel } from "./model";
 import { recommendOverlay } from "./recommend";
+import { refsOverlay } from "./refs";
 import { strategyOverlay } from "./strategy";
 import { threatOverlay } from "./threat";
 
+/** 返答が触れた場所に付ける印。サイドバーを閉じている間は付けない */
+export const useReplyOverlay = (): OverlayModel => {
+  const open = useAdvisorStore((state) => state.open);
+  const replyRefs = useAdvisorStore((state) => state.replyRefs);
+  const touchedRef = useAdvisorStore((state) => state.touchedRef);
+  const revision = useAdvisorStore((state) => state.revision);
+  const turns = useChatStore((state) => state.turns);
+  const board = useBoardView();
+
+  return useMemo(() => {
+    const refs = touchedRef ? [touchedRef] : replyRefs;
+    if (!open || refs.length === 0) return EMPTY_OVERLAY;
+    // 前の盤面の手は、部隊の位置が変わっているので示さない
+    const moves: Record<string, NamedMove> = Object.fromEntries(
+      turns.flatMap((turn) =>
+        Object.entries(turn.moves).filter(([, move]) => move.revision === revision),
+      ),
+    );
+    return refsOverlay(refs, moves, board);
+  }, [open, replyRefs, touchedRef, revision, turns, board]);
+};
+
+/** 今の欄の印に、返答の印を重ねたもの。 */
 export const useOverlay = (): OverlayModel => {
+  const base = useTabOverlay();
+  const reply = useReplyOverlay();
+  return useMemo(() => mergeOverlays(base, reply), [base, reply]);
+};
+
+const useTabOverlay = (): OverlayModel => {
   const open = useAdvisorStore((state) => state.open);
   const tab = useAdvisorStore((state) => state.tab);
   const target = useAdvisorStore((state) => state.hovered ?? state.pinned);

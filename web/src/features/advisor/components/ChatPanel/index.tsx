@@ -1,0 +1,243 @@
+import { ActionIcon, Button, CloseButton, Group, Text, Textarea } from "@mantine/core";
+import { type KeyboardEvent, type PointerEvent, useEffect, useRef, useState } from "react";
+import { useGameStore } from "../../../../store/gameStore";
+import { defaultChoices } from "../../llm/choices";
+import { questionContext } from "../../llm/context";
+import { canAsk, useAdvisorStore } from "../../store/advisorStore";
+import { useChatStore } from "../../store/chatStore";
+import { isConfigured, useLlmSettings } from "../../store/llmSettingsStore";
+import { LlmSettingsModal } from "../LlmSettingsModal";
+import { content, handle, log, panel } from "./index.css";
+import { Reply } from "./Reply";
+
+/** 矢印キー 1 回で変わる高さ (px) */
+const HEIGHT_STEP = 24;
+/** 下端からこの幅 (px) までにいれば、最新の返答を追っているとみなす */
+const FOLLOW_MARGIN = 40;
+
+/** 上の欄との境目。ドラッグか上下の矢印キーで、会話の高さを変えます。 */
+const HeightHandle = () => {
+  const height = useAdvisorStore((state) => state.chatHeight);
+  const setHeight = useAdvisorStore((state) => state.setChatHeight);
+  const drag = useRef<{ y: number; height: number } | null>(null);
+
+  const handlePointerDown = (event: PointerEvent<HTMLDivElement>) => {
+    event.currentTarget.setPointerCapture(event.pointerId);
+    drag.current = { y: event.clientY, height };
+  };
+  const handlePointerMove = (event: PointerEvent<HTMLDivElement>) => {
+    if (drag.current) setHeight(drag.current.height + drag.current.y - event.clientY);
+  };
+  const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
+    event.preventDefault();
+    setHeight(height + (event.key === "ArrowUp" ? HEIGHT_STEP : -HEIGHT_STEP));
+  };
+
+  return (
+    // biome-ignore lint/a11y/useSemanticElements: 動かせる区切りは hr では表せない
+    <div
+      role="separator"
+      aria-label="会話の高さ"
+      aria-orientation="horizontal"
+      aria-valuenow={Math.round(height)}
+      tabIndex={0}
+      title="ドラッグで高さを変える"
+      className={handle}
+      onPointerDown={handlePointerDown}
+      onPointerMove={handlePointerMove}
+      onPointerUp={() => {
+        drag.current = null;
+      }}
+      onKeyDown={handleKeyDown}
+    />
+  );
+};
+
+/** 質問に添える対象。選んでいる対象は外せます。 */
+const QuestionTarget = () => {
+  const pinned = useAdvisorStore((state) => state.pinned);
+  const pin = useAdvisorStore((state) => state.pin);
+  // 説明はストアから作るので、もとになる値が変わったら作り直す
+  useAdvisorStore((state) => state.tab);
+  useAdvisorStore((state) => state.candidates);
+  const { label } = questionContext();
+  return (
+    <Group role="group" aria-label="質問の対象" gap={6} wrap="nowrap">
+      <Text size="xs" c="dimmed" truncate>
+        対象: {label}
+      </Text>
+      {pinned && <CloseButton size="xs" aria-label="対象を外す" onClick={() => pin(null)} />}
+    </Group>
+  );
+};
+
+const QuestionForm = () => {
+  const draft = useChatStore((state) => state.draft);
+  const setDraft = useChatStore((state) => state.setDraft);
+  const send = useChatStore((state) => state.send);
+  const choose = useChatStore((state) => state.choose);
+  const stop = useChatStore((state) => state.stop);
+  const streaming = useChatStore((state) =>
+    state.turns.some(({ status }) => status === "streaming"),
+  );
+  const tab = useAdvisorStore((state) => state.tab);
+  const pinned = useAdvisorStore((state) => state.pinned);
+  const askable = useGameStore(canAsk);
+  const canSend = askable && !streaming;
+
+  const submit = () => {
+    if (!canSend || !draft.trim()) return;
+    setDraft("");
+    void send(draft);
+  };
+
+  return (
+    <>
+      <QuestionTarget />
+      <Group gap={6}>
+        {defaultChoices(tab, pinned).map((choice) => (
+          <Button
+            key={choice.label}
+            size="compact-xs"
+            variant="default"
+            disabled={choice.kind !== "show" && !canSend}
+            onClick={() => void choose(choice)}
+          >
+            {choice.label}
+          </Button>
+        ))}
+      </Group>
+      <Group gap={6} align="flex-end" wrap="nowrap">
+        <Textarea
+          aria-label="質問"
+          placeholder="自由に入力…"
+          flex={1}
+          autosize
+          minRows={1}
+          maxRows={4}
+          value={draft}
+          onChange={(event) => setDraft(event.currentTarget.value)}
+          onKeyDown={(event) => {
+            // 日本語の変換を決める Enter では送らない
+            if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing) return;
+            event.preventDefault();
+            submit();
+          }}
+        />
+        {streaming ? (
+          <Button size="sm" color="red" variant="light" onClick={stop}>
+            止める
+          </Button>
+        ) : (
+          <Button size="sm" disabled={!canSend || !draft.trim()} onClick={submit}>
+            送信
+          </Button>
+        )}
+      </Group>
+    </>
+  );
+};
+
+/** 質問と返答の一覧。下端を見ている間は、届いた返答を追って動きます。 */
+const ChatLog = () => {
+  const turns = useChatStore((state) => state.turns);
+  const ref = useRef<HTMLDivElement>(null);
+  const following = useRef(true);
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: 返答が届くたびに、下端へ動かす
+  useEffect(() => {
+    const element = ref.current;
+    if (element && following.current) element.scrollTop = element.scrollHeight;
+  }, [turns]);
+
+  return (
+    <div
+      ref={ref}
+      role="log"
+      aria-label="会話"
+      className={log}
+      onScroll={({ currentTarget: { scrollTop, scrollHeight, clientHeight } }) => {
+        following.current = scrollHeight - scrollTop - clientHeight < FOLLOW_MARGIN;
+      }}
+    >
+      {turns.length === 0 && (
+        <Text size="xs" c="dimmed" py={6}>
+          見ている内容について質問できます。一覧の行を押すと、その対象について聞けます。
+        </Text>
+      )}
+      {turns.map((turn, i) => (
+        <Reply key={turn.id} turn={turn} isLast={i === turns.length - 1} />
+      ))}
+    </div>
+  );
+};
+
+/**
+ * 会話の欄コンポーネント
+ * どの欄を見ていても使えます。LLM を呼ぶのは、質問を送るか選択肢を押したときだけです。
+ */
+export const ChatPanel = () => {
+  const [settingsOpened, setSettingsOpened] = useState(false);
+  const folded = useAdvisorStore((state) => state.chatFolded);
+  const setFolded = useAdvisorStore((state) => state.setChatFolded);
+  const height = useAdvisorStore((state) => state.chatHeight);
+  const totalTokens = useChatStore((state) => state.totalTokens);
+  const configured = useLlmSettings(isConfigured);
+  const openSettings = () => setSettingsOpened(true);
+
+  return (
+    <section
+      aria-label="LLM との会話"
+      className={panel}
+      // 下に出すサイドバーは低いので、上の欄が隠れないように割合でも抑える
+      style={folded ? undefined : { height: `min(${height}px, 70%)` }}
+    >
+      {!folded && <HeightHandle />}
+      <Group justify="space-between" px={14} py={4} wrap="nowrap">
+        <Text size="xs" c="dimmed">
+          会話
+        </Text>
+        <Group gap={6} wrap="nowrap">
+          {totalTokens > 0 && (
+            <Text size="xs" c="dimmed" title="この対局で使ったトークンの累計">
+              {totalTokens.toLocaleString("ja-JP")} トークン
+            </Text>
+          )}
+          <Button size="compact-xs" variant="subtle" color="gray" onClick={openSettings}>
+            設定
+          </Button>
+          <ActionIcon
+            size="sm"
+            variant="subtle"
+            color="gray"
+            aria-label={folded ? "会話を広げる" : "会話をたたむ"}
+            onClick={() => setFolded(!folded)}
+          >
+            {folded ? "▴" : "▾"}
+          </ActionIcon>
+        </Group>
+      </Group>
+      {!folded && (
+        <div className={content}>
+          {configured ? (
+            <>
+              <ChatLog />
+              <QuestionForm />
+            </>
+          ) : (
+            <>
+              <Text size="sm">
+                LLM を設定すると、手や戦略の理由を質問できます。ほかの欄は、設定しなくても使えます。
+              </Text>
+              <Button size="sm" variant="default" onClick={openSettings}>
+                LLM を設定する
+              </Button>
+            </>
+          )}
+        </div>
+      )}
+      <LlmSettingsModal opened={settingsOpened} onClose={() => setSettingsOpened(false)} />
+    </section>
+  );
+};

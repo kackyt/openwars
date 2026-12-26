@@ -14,6 +14,7 @@ import {
   type ConversationStep,
   type KnownMove,
 } from "../llm/conversation";
+import { parseReply, refsOf } from "../llm/reply";
 import { boardSnapshot, type NamedMove, OFFER_CHOICES, runTool, TOOLS } from "../llm/tools";
 import { canAsk, useAdvisorStore } from "./advisorStore";
 import { isConfigured, useLlmSettings } from "./llmSettingsStore";
@@ -26,6 +27,9 @@ interface ChatState {
   turns: ChatTurn[];
   /** この対局で使ったトークンの累計。接続先が知らせた分だけ */
   totalTokens: number;
+  /** 書きかけの質問 */
+  draft: string;
+  setDraft: (draft: string) => void;
   send: (question: string) => Promise<void>;
   choose: (choice: Choice) => Promise<void>;
   /** 返答を途中で止める。届いた分は残す */
@@ -129,8 +133,17 @@ export const useChatStore = create<ChatState>((set, get) => {
     }
   };
 
+  /** 返答が触れた場所を、見ている欄の表示に重ねます。欄は切り替えません。 */
+  const highlight = (id: number) => {
+    const turn = turnOf(id);
+    if (!turn) return;
+    const { unitData: units, propertyData: properties } = useGameStore.getState();
+    const blocks = parseReply(turn.text, { units, properties, moves: turn.moves }, false);
+    useAdvisorStore.getState().showRefs(refsOf(blocks));
+  };
+
   /** 返答が終わったときの、選択肢と本文の仕上げ */
-  const finish = (id: number) =>
+  const finish = (id: number) => {
     patch(id, (turn) => {
       const { tab, pinned } = useAdvisorStore.getState();
       const offered = turn.steps
@@ -147,6 +160,8 @@ export const useChatStore = create<ChatState>((set, get) => {
         ),
       };
     });
+    highlight(id);
+  };
 
   /** `question` を画面に出し、`body` に見ている画面の説明を添えて LLM へ送ります。 */
   const submit = async (question: string, body: string) => {
@@ -175,6 +190,7 @@ export const useChatStore = create<ChatState>((set, get) => {
       boardChanged: false,
     };
     set(({ turns }) => ({ turns: [...turns, turn] }));
+    useAdvisorStore.getState().showRefs([]);
 
     try {
       const board = settings.toolSupport ? null : await boardSnapshot();
@@ -195,6 +211,9 @@ export const useChatStore = create<ChatState>((set, get) => {
   return {
     turns: [],
     totalTokens: 0,
+    draft: "",
+
+    setDraft: (draft) => set({ draft }),
 
     send: (question) => submit(question, question),
 
@@ -228,7 +247,8 @@ export const useChatStore = create<ChatState>((set, get) => {
     clear: () => {
       request?.abort();
       request = null;
-      set({ turns: [], totalTokens: 0 });
+      set({ turns: [], totalTokens: 0, draft: "" });
+      useAdvisorStore.getState().showRefs([]);
     },
   };
 });

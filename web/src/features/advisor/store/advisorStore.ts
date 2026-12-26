@@ -8,6 +8,7 @@ import { type GameState, useGameStore } from "../../../store/gameStore";
 import { isAiPhase } from "../../../types/player";
 import type { EngineWorker } from "../../../worker/engineWorker";
 import { queryAnalysis, queryCandidates, queryCompare, queryStrategy } from "../api";
+import type { Ref } from "../llm/reply";
 import { moveKey, sameCell, sameMove } from "../moves";
 import { ALL_LAYERS, type StrategyLayers } from "../overlay/strategy";
 import type { ThreatStyle } from "../overlay/threat";
@@ -22,6 +23,10 @@ import type {
 } from "../types";
 
 const OPEN_KEY = "openwars_advisor_open";
+/** 会話の欄の高さ (px) の初期値と下限、窓の高さに対する上限 */
+const CHAT_HEIGHT = 318;
+const MIN_CHAT_HEIGHT = 150;
+const MAX_CHAT_RATIO = 0.7;
 /** 一度に比べられる手の数。エンジンの上限と同じ */
 const MAX_COMPARED = 4;
 
@@ -64,11 +69,20 @@ interface AdvisorState extends BoardBound {
   hovered: AdvisorTarget | null;
   /** 盤面が変わるたびに 1 進む番号。違う番号のときの答えは使わない */
   revision: number;
-  /** 次に印を描くときに、見る範囲を合わせるか。focus は倍率も変え、reveal は見えないときだけ動かす */
-  cameraRequest: "focus" | "reveal" | null;
+  /**
+   * 次に印を描くときに、見る範囲を合わせるか。focus は倍率も変え、reveal は見えないときだけ動かす。
+   * reply は、返答が触れた場所だけを、見えないときに見せる
+   */
+  cameraRequest: "focus" | "reveal" | "reply" | null;
   /** 戦略の欄で、マップに出す種類 */
   strategyLayers: StrategyLayers;
   threatStyle: ThreatStyle;
+  /** 最後の返答が触れた部隊、拠点、手。見ている欄の表示に重ねる */
+  replyRefs: Ref[];
+  /** 触れている札。触れている間は、これだけを重ねる */
+  touchedRef: Ref | null;
+  chatFolded: boolean;
+  chatHeight: number;
 
   setOpen: (open: boolean) => void;
   setTab: (tab: AdvisorTab) => void;
@@ -81,6 +95,10 @@ interface AdvisorState extends BoardBound {
   clearCameraRequest: () => void;
   toggleStrategyLayer: (layer: keyof StrategyLayers) => void;
   setThreatStyle: (style: ThreatStyle) => void;
+  showRefs: (refs: Ref[]) => void;
+  touchRef: (ref: Ref | null) => void;
+  setChatFolded: (folded: boolean) => void;
+  setChatHeight: (height: number) => void;
   /** 見ている欄に要る答えのうち、今の盤面のものがないものを求める */
   refresh: () => Promise<void>;
 }
@@ -93,6 +111,9 @@ const forNewBoard = (): BoardBound => ({
   comparison: idle(),
   moveFacts: {},
 });
+
+/** 返答の強調は、盤面、欄、選んだ対象のどれかが変わったら消す */
+const noRefs = { replyRefs: [], touchedRef: null };
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
@@ -220,6 +241,10 @@ export const useAdvisorStore = create<AdvisorState>((set, get) => {
     cameraRequest: null,
     strategyLayers: ALL_LAYERS,
     threatStyle: "outline",
+    replyRefs: [],
+    touchedRef: null,
+    chatFolded: false,
+    chatHeight: CHAT_HEIGHT,
 
     setOpen: (open) => {
       saveOpen(open);
@@ -228,12 +253,12 @@ export const useAdvisorStore = create<AdvisorState>((set, get) => {
     },
 
     setTab: (tab) => {
-      set({ tab, pinned: null, hovered: null, cameraRequest: "focus" });
+      set({ tab, pinned: null, hovered: null, ...noRefs, cameraRequest: "focus" });
       void get().refresh();
     },
 
     pin: (pinned) => {
-      set({ pinned });
+      set({ pinned, ...noRefs });
       if (pinned?.kind !== "move" || get().moveFacts[moveKey(pinned.move)]) return;
       if (!canAsk(useGameStore.getState())) return;
       // 事実がなくても、手の動きは示せる。断られても画面のほかの部分は変えない
@@ -275,6 +300,22 @@ export const useAdvisorStore = create<AdvisorState>((set, get) => {
 
     setThreatStyle: (threatStyle) => set({ threatStyle }),
 
+    showRefs: (replyRefs) =>
+      set((state) => ({
+        replyRefs,
+        touchedRef: null,
+        cameraRequest: replyRefs.length > 0 ? "reply" : state.cameraRequest,
+      })),
+    touchRef: (touchedRef) => set({ touchedRef }),
+    setChatFolded: (chatFolded) => set({ chatFolded }),
+    setChatHeight: (height) =>
+      set({
+        chatHeight: Math.max(
+          MIN_CHAT_HEIGHT,
+          Math.min(window.innerHeight * MAX_CHAT_RATIO, height),
+        ),
+      }),
+
     toggleStrategyLayer: (layer) =>
       set(({ strategyLayers }) => ({
         strategyLayers: { ...strategyLayers, [layer]: !strategyLayers[layer] },
@@ -311,6 +352,7 @@ export const startAdvisorSync = (): (() => void) => {
         ...forNewBoard(),
         revision: state.revision + 1,
         hovered: null,
+        ...noRefs,
         pinned: state.pinned && stillThere(state.pinned, noAnswers()) ? state.pinned : null,
       }));
     }
