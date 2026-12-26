@@ -358,9 +358,6 @@ pub(super) fn vacate_for_production_if_needed(
     all: &[UnitView],
     occupied: &HashMap<Cell, crate::systems::movement::OccupantInfo>,
 ) -> Option<GridPosition> {
-    if choice.enables_kill {
-        return None;
-    }
     let shooter = all.iter().find(|unit| unit.entity == choice.shooter)?;
     if super::holds_front_battery(world, player, shooter.position, &shooter.stats) {
         return None;
@@ -442,7 +439,14 @@ pub(super) fn vacate_for_production_if_needed(
         return None;
     }
 
-    if choice.value >= u64::from(cost) {
+    // 生産口を 1 つ空けることで今手番に使える 1 枠あたりの資金価値（機会費用）。
+    let slot_value = u64::from((funds / (matching_free as u32 + 1)).max(cost));
+    // 他の空き枠があるときは撃破成立を優先する。全生産口が詰まっている（matching_free == 0）
+    // ときは、撃破価値が生産機会費用を下回るなら退去して生産不能の詰みを防ぐ。
+    if choice.enables_kill && matching_free > 0 {
+        return None;
+    }
+    if choice.value >= slot_value {
         return None;
     }
 
@@ -967,6 +971,81 @@ mod tests {
                 &HashSet::default(),
                 &HashMap::default(),
                 ShotRanking::KillsFirst
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn production_relief_scales_slot_value_with_funds_and_breaks_gridlock() {
+        use crate::components::Property;
+        let mut world = fixture();
+        world.spawn((
+            GridPosition { x: 0, y: 0 },
+            Property::new(Terrain::Capital, Some(PlayerId(1)), 400),
+        ));
+        world.spawn((
+            GridPosition { x: 1, y: 0 },
+            Property::new(Terrain::Factory, Some(PlayerId(1)), 200),
+        ));
+        let gun = unit(&mut world, 1, UnitType::Rockets, (1, 0), 100);
+        let foe = unit(&mut world, 2, UnitType::Infantry, (4, 0), 100);
+        world
+            .resource_mut::<Players>()
+            .0
+            .iter_mut()
+            .find(|p| p.id == PlayerId(1))
+            .unwrap()
+            .funds = 12_000;
+        let all = units(&world, &HashSet::default());
+        let occupied = occupancy(all.iter());
+
+        // 空き枠 1・資金 12,000G -> 機会費用は 6,000G。value 1,800G（>= 1,000G かつ < 6,000G）なら退去する
+        let non_lethal = ShotChoice {
+            shooter: gun,
+            position: GridPosition { x: 1, y: 0 },
+            target: foe,
+            enables_kill: false,
+            value: 1_800,
+        };
+        assert!(
+            vacate_for_production_if_needed(&world, PlayerId(1), &non_lethal, &all, &occupied)
+                .is_some()
+        );
+
+        // 首都 (0,0) も味方歩兵で埋まり全詰まり（matching_free == 0）-> 機会費用 12,000G
+        unit(&mut world, 1, UnitType::Infantry, (0, 0), 100);
+        let all_full = units(&world, &HashSet::default());
+        let occupied_full = occupancy(all_full.iter());
+
+        let low_kill = ShotChoice {
+            enables_kill: true,
+            value: 1_800,
+            ..non_lethal
+        };
+        assert!(
+            vacate_for_production_if_needed(
+                &world,
+                PlayerId(1),
+                &low_kill,
+                &all_full,
+                &occupied_full
+            )
+            .is_some()
+        );
+
+        let high_kill = ShotChoice {
+            enables_kill: true,
+            value: 15_000,
+            ..non_lethal
+        };
+        assert!(
+            vacate_for_production_if_needed(
+                &world,
+                PlayerId(1),
+                &high_kill,
+                &all_full,
+                &occupied_full
             )
             .is_none()
         );

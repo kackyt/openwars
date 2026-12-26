@@ -781,7 +781,19 @@ pub(super) fn allocate_balanced_combat_phase(
             None
         };
         let vehicle_stats = heavy_armor_choice.or_else(|| {
-            if own_ground_direct < min_surplus_ground_direct && foot_producible_now {
+            // 戦線直接部隊が不足している間は原則歩兵補充を優先するが、
+            // 敵に装甲車両がおり自軍歩兵が1体以上いて、購入後も次ターン歩兵緩衝（foot_buf）
+            // 以上が残るほど資金が余剰している場合のみ、資金死蔵を防ぐため機動直接車両を許可する。
+            let line_short = own_ground_direct < min_surplus_ground_direct && foot_producible_now;
+            if line_short && (enemy_armor.is_empty() || own_foot == 0) {
+                return None;
+            }
+            let light_veh_budget = if line_short {
+                veh_budget.saturating_sub(foot_buf)
+            } else {
+                veh_budget
+            };
+            if light_veh_budget == 0 {
                 return None;
             }
             available_types
@@ -791,7 +803,7 @@ pub(super) fn allocate_balanced_combat_phase(
                         && is_mobile_ground_combat(chart, profiles, s)
                         && !is_aa_specialized(chart, ut)
                         && s.cost > 0
-                        && s.cost <= veh_budget
+                        && s.cost <= light_veh_budget
                         && has_free_facility_for(
                             alloc,
                             free_facilities,

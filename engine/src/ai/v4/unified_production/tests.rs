@@ -2341,3 +2341,96 @@ fn balanced_allows_surplus_mobile_vehicles_even_when_enemy_spams_infantry() {
     );
     assert_eq!(types.len(), 4, "{types:?}");
 }
+
+#[test]
+fn balanced_buys_mobile_vehicle_when_line_foot_short_against_enemy_armor() {
+    let (mut scan, avail) = flat_combat_scan(14, 12, 12_500);
+    scan.capital_position = Some(pos(5, 2));
+    let facs = vec![(pos(4, 2), Terrain::Factory), (pos(6, 2), Terrain::Factory)];
+    scan.production_facilities = facs.clone();
+    scan.free_facilities = facs.clone();
+    // 消耗戦で地上直接部隊が 6 未満（歩兵 3 体）かつロケット 2 両を保有
+    for x in 3..=5 {
+        scan.my_units
+            .push(unit_snap(&avail, UnitType::Infantry, x, 5, 100));
+    }
+    scan.my_units
+        .push(unit_snap(&avail, UnitType::Rockets, 4, 3, 100));
+    scan.my_units
+        .push(unit_snap(&avail, UnitType::Rockets, 6, 3, 100));
+    // 敵に装甲車両（装甲車・軽戦車）と歩兵が存在する
+    scan.enemy_units = vec![
+        unit_snap(&avail, UnitType::Recon, 4, 8, 100),
+        unit_snap(&avail, UnitType::Tank, 6, 8, 100),
+        unit_snap(&avail, UnitType::Infantry, 3, 8, 100),
+        unit_snap(&avail, UnitType::Infantry, 5, 8, 100),
+    ];
+    let extras = UnifiedBoardExtras {
+        friendly_properties: facs,
+        needed_line_cells: 4,
+        ..Default::default()
+    };
+
+    let (planned, _) = super::plan_unified_production_with_mode(
+        &scan,
+        &extras,
+        PlayerId(2),
+        8,
+        false,
+        super::CombatAllocationMode::Balanced,
+    );
+    let types: Vec<UnitType> = planned.iter().map(|p| p.command.unit_type).collect();
+    let count = |ut: UnitType| types.iter().filter(|&&t| t == ut).count();
+    assert_eq!(
+        count(UnitType::Infantry),
+        1,
+        "歩兵 1 体で頭数を補いつつ残り工場を機動直接車両に回すべき: {types:?}"
+    );
+    assert_eq!(
+        count(UnitType::Recon),
+        1,
+        "敵装甲車両がいる消耗戦では資金死蔵せず機動直接車両を購入すべき: {types:?}"
+    );
+    assert_eq!(types.len(), 2, "{types:?}");
+}
+
+#[test]
+fn balanced_avoids_early_vehicle_when_line_foot_short_and_funds_tight() {
+    let (mut scan, avail) = flat_combat_scan(14, 12, 5_800);
+    scan.capital_position = Some(pos(5, 2));
+    let facs = vec![(pos(4, 2), Terrain::Factory), (pos(6, 2), Terrain::Factory)];
+    scan.production_facilities = facs.clone();
+    scan.free_facilities = facs.clone();
+    // 序盤 T3 相当: 歩兵 3 体・ロケット 1 両、敵に軽戦車あり
+    for x in 3..=5 {
+        scan.my_units
+            .push(unit_snap(&avail, UnitType::Infantry, x, 5, 100));
+    }
+    scan.my_units
+        .push(unit_snap(&avail, UnitType::Rockets, 4, 3, 100));
+    scan.enemy_units = vec![
+        unit_snap(&avail, UnitType::Tank, 5, 8, 100),
+        unit_snap(&avail, UnitType::Infantry, 4, 8, 100),
+    ];
+    let extras = UnifiedBoardExtras {
+        friendly_properties: facs,
+        needed_line_cells: 4,
+        ..Default::default()
+    };
+
+    let (planned, trace) = super::plan_unified_production_with_mode(
+        &scan,
+        &extras,
+        PlayerId(2),
+        3,
+        false,
+        super::CombatAllocationMode::Balanced,
+    );
+    let types: Vec<UnitType> = planned.iter().map(|p| p.command.unit_type).collect();
+    assert_eq!(
+        types,
+        vec![UnitType::Infantry, UnitType::Infantry],
+        "序盤の低資金時は装甲車を早買いせず歩兵補充と資金温存を行うべき: {types:?}"
+    );
+    assert_eq!(trace.leftover_funds, 3_800);
+}
