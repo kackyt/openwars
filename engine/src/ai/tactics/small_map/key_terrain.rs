@@ -7,6 +7,7 @@
 //! 各ユニットの行動（占領・砲撃・前線戦闘・前線確保・前進）を評価する。
 
 use super::*;
+use crate::ai::comparison::Part;
 use crate::ai::v4::capture_completion::safe_advance;
 use crate::ai::v4::hold_line::planner::InitialHoldSites;
 
@@ -253,6 +254,7 @@ pub(super) fn evaluate_actions(
                 distances,
             );
             let top = best.take_top();
+            let rule = best.rule();
             let (rank, command) = best.into_inner()?;
             Some(EvaluatedAction {
                 entity,
@@ -261,6 +263,7 @@ pub(super) fn evaluate_actions(
                 rank,
                 movement: None,
                 top,
+                rule,
             })
         })
         .collect()
@@ -397,6 +400,14 @@ fn collect_focus_kill_targets(
     focus
 }
 
+/// 点数の内訳。
+fn parts<const N: usize>(items: [(&'static str, i32); N]) -> Vec<Part> {
+    items
+        .into_iter()
+        .map(|(name, value)| Part { name, value })
+        .collect()
+}
+
 /// 1ユニットの全ての合法移動先・行動を評価し、最良の1手を選ぶ。
 #[allow(clippy::too_many_arguments)]
 fn evaluate_unit(
@@ -441,9 +452,13 @@ fn evaluate_unit(
                 )
             })
     {
-        best.offer((ActionPriority::Normal, 0), || AiCommand::Wait {
-            target_pos: airport,
-        });
+        best.replace(
+            (ActionPriority::Normal, 0),
+            AiCommand::Wait {
+                target_pos: airport,
+            },
+            OverrideRule::FuelReturn,
+        );
         return best;
     }
 
@@ -511,9 +526,11 @@ fn evaluate_unit(
             } else {
                 0
             };
-            best.offer((priority, CAPTURE_SCORE + front_bonus), || {
-                AiCommand::Capture { target_pos: pos }
-            });
+            best.offer_with(
+                (priority, CAPTURE_SCORE + front_bonus),
+                || AiCommand::Capture { target_pos: pos },
+                || parts([("占領の加点", CAPTURE_SCORE), ("前線の都市", front_bonus)]),
+            );
         }
 
         // 2. 攻撃評価
@@ -568,10 +585,14 @@ fn evaluate_unit(
             } else {
                 ActionPriority::TacticalMerge
             };
-            best.offer((priority, merge_score), || AiCommand::Merge {
-                target_pos: pos,
-                target_entity: target,
-            });
+            best.offer_with(
+                (priority, merge_score),
+                || AiCommand::Merge {
+                    target_pos: pos,
+                    target_entity: target,
+                },
+                || parts([("合流の価値", merge_score)]),
+            );
         }
 
         if trace_advance && !on_front_line && !context.is_behind_front(&tactical.map, pos) {
@@ -969,6 +990,7 @@ fn air_strike_approach_tile(
                     target_pos: GridPosition { x, y },
                     target_entity: target.id(),
                 },
+                OverrideRule::StrikeFromSafestTile,
             );
             return;
         }
@@ -1030,6 +1052,7 @@ fn air_strike_approach_tile(
             AiCommand::Wait {
                 target_pos: GridPosition { x, y },
             },
+            OverrideRule::SafeApproach,
         );
         return;
     }
@@ -1055,6 +1078,7 @@ fn air_strike_approach_tile(
             AiCommand::Wait {
                 target_pos: GridPosition { x, y },
             },
+            OverrideRule::AirDetour,
         );
     }
 }
@@ -1252,6 +1276,7 @@ fn plug_entry_tile(
             AiCommand::Wait {
                 target_pos: GridPosition { x, y },
             },
+            OverrideRule::PlugEntry,
         );
     }
 }
@@ -1453,7 +1478,11 @@ fn safe_advance(
     candidates.sort_by_key(|&((key, defense), pos)| (key, defense, front(pos), pos.y, pos.x));
     let survives = |tile: GridPosition| safe_advance::survives(world, player, state.entity, tile);
     if let Some((_, tile)) = candidates.into_iter().find(|&(_, tile)| survives(tile)) {
-        best.replace(rank, AiCommand::Wait { target_pos: tile });
+        best.replace(
+            rank,
+            AiCommand::Wait { target_pos: tile },
+            OverrideRule::SafeAdvance,
+        );
         return;
     }
     // 安全な前のマスがない: 前線より先の倒されるマスへは出ない
@@ -1463,7 +1492,7 @@ fn safe_advance(
         && !survives(target_pos)
         && let Some((rear_rank, command)) = rear_wait.into_inner()
     {
-        best.replace(rear_rank, command);
+        best.replace(rear_rank, command, OverrideRule::StayBehindFront);
     }
 }
 
@@ -1875,17 +1904,28 @@ fn evaluate_attack_candidate(
         0
     };
     let loss_penalty = if on_battery { 0 } else { post_attack_loss / 2 };
-    let score = (exchange.damage_value_dealt as i32)
-        - (exchange.counter_value_received as i32)
-        - loss_penalty
-        + focus_bonus
-        + (defense_bonus as i32) * DEFENSE_BONUS_WEIGHT
-        - slot_penalty;
+    let dealt = exchange.damage_value_dealt as i32;
+    let countered = exchange.counter_value_received as i32;
+    let terrain = (defense_bonus as i32) * DEFENSE_BONUS_WEIGHT;
+    let score = dealt - countered - loss_penalty + focus_bonus + terrain - slot_penalty;
 
-    best.offer((priority, score), || AiCommand::Attack {
-        target_pos: pos,
-        target_entity: target,
-    });
+    best.offer_with(
+        (priority, score),
+        || AiCommand::Attack {
+            target_pos: pos,
+            target_entity: target,
+        },
+        || {
+            parts([
+                ("与える損害", dealt),
+                ("受ける反撃", -countered),
+                ("攻撃の後に受ける損害", -loss_penalty),
+                ("味方と一緒に倒せる敵", focus_bonus),
+                ("地形", terrain),
+                ("生産施設をふさぐ減点", -slot_penalty),
+            ])
+        },
+    );
 }
 
 /// 待機・前進・要所保持候補の評価。
@@ -1997,15 +2037,18 @@ fn evaluate_wait_candidate(
         ActionPriority::Normal
     };
 
-    let mut score = if state.stats.min_range > 1 && !holds_battery {
+    let terrain = if state.stats.min_range > 1 && !holds_battery {
         0
     } else {
         (defense_bonus as i32) * DEFENSE_BONUS_WEIGHT
     };
-    if holds_battery && on_battery {
-        // 都市砲座を平地・森の砲列帯より優先して確保する。
-        score += 1_000;
-    }
+    // 都市砲座を平地・森の砲列帯より優先して確保する。
+    let battery = if holds_battery && on_battery {
+        1_000
+    } else {
+        0
+    };
+    let (mut remaining_turns, mut remaining_distance) = (0, 0);
     if let Some(goal) = approach_goal {
         let turns = distances.turns(&state.stats, pos, goal, 0);
         let dist = tactical.map.distance(pos.x, pos.y, goal.x, goal.y);
@@ -2014,8 +2057,8 @@ fn evaluate_wait_candidate(
         } else {
             DISTANCE_APPROACH_WEIGHT
         };
-        score -= (turns.turns as i32) * TURN_APPROACH_WEIGHT;
-        score -= (dist as i32) * dist_weight;
+        remaining_turns = (turns.turns as i32) * TURN_APPROACH_WEIGHT;
+        remaining_distance = (dist as i32) * dist_weight;
     }
     let safe_indirect_behind_wall = state.stats.min_range > 1
         && front_line_solid
@@ -2024,12 +2067,12 @@ fn evaluate_wait_candidate(
         && nearest_enemy_dist >= state.stats.min_range;
 
     // 砲座維持・壁越しの安全砲撃帯以外の間接・航空ユニットは、通常の露出リスクを評価する。
-    if !holds_battery
+    let exposure = if !holds_battery
         && !safe_indirect_behind_wall
         && (state.stats.min_range > 1
             || state.stats.movement_type == crate::resources::MovementType::Air)
     {
-        score -= crate::ai::threat::exposure_penalty(
+        crate::ai::threat::exposure_penalty(
             &tactical.map,
             (pos.x, pos.y),
             state.stats.unit_type,
@@ -2040,13 +2083,13 @@ fn evaluate_wait_candidate(
             &tactical.enemies,
             &tactical.damage_chart,
             &tactical.registry,
-        );
+        )
     } else if state.stats.min_range <= 1
         && !context.is_behind_front(&tactical.map, pos)
         && !on_front_line
     {
         // 露出リスクは半減に留める。
-        score -= crate::ai::threat::exposure_penalty(
+        crate::ai::threat::exposure_penalty(
             &tactical.map,
             (pos.x, pos.y),
             state.stats.unit_type,
@@ -2057,10 +2100,25 @@ fn evaluate_wait_candidate(
             &tactical.enemies,
             &tactical.damage_chart,
             &tactical.registry,
-        ) / 2;
-    }
+        ) / 2
+    } else {
+        0
+    };
+    let score = terrain + battery - remaining_turns - remaining_distance - exposure;
 
-    best.offer((priority, score), || AiCommand::Wait { target_pos: pos });
+    best.offer_with(
+        (priority, score),
+        || AiCommand::Wait { target_pos: pos },
+        || {
+            parts([
+                ("地形", terrain),
+                ("都市から撃てる位置", battery),
+                ("目標までの手番", -remaining_turns),
+                ("目標までの距離", -remaining_distance),
+                ("敵の射程に入る危険", -exposure),
+            ])
+        },
+    );
 }
 
 #[cfg(test)]

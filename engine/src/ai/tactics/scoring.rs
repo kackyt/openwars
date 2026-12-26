@@ -59,9 +59,62 @@ impl ScoredCommand {
     }
 }
 
+/// 採点の後で、選んだ手を別の手に替える規則。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum OverrideRule {
+    SafeAdvance,
+    StayBehindFront,
+    PlugEntry,
+    StrikeFromSafestTile,
+    SafeApproach,
+    AirDetour,
+    FuelReturn,
+    FireInPlace,
+    /// 前衛より先に、間接部隊を動かす
+    FireFirst,
+    /// 順位が 1 位でなくても、先に動ける部隊から動かす
+    ReadyFirst,
+}
+
+impl OverrideRule {
+    #[cfg(test)]
+    pub(crate) const ALL: [Self; 10] = [
+        Self::SafeAdvance,
+        Self::StayBehindFront,
+        Self::PlugEntry,
+        Self::StrikeFromSafestTile,
+        Self::SafeApproach,
+        Self::AirDetour,
+        Self::FuelReturn,
+        Self::FireInPlace,
+        Self::FireFirst,
+        Self::ReadyFirst,
+    ];
+
+    /// 利用者に示す説明。
+    pub(crate) fn description(self) -> &'static str {
+        match self {
+            Self::SafeAdvance => "次の敵の手番に倒されない範囲で、前のマスへ出ます",
+            Self::StayBehindFront => "前に出ると倒されるので、守る線の内側にとどまります",
+            Self::PlugEntry => "敵が自軍の拠点の隣へ入れないように、マスをふさぎます",
+            Self::StrikeFromSafestTile => "受ける損害が最も小さいマスから、目標を攻撃します",
+            Self::SafeApproach => {
+                "次の手番に目標を撃てるマスのうち、受ける損害が最も小さい所で待ちます"
+            }
+            Self::AirDetour => "敵の射程を避けて、回り道で目標に近づきます",
+            Self::FuelReturn => "燃料が切れる前に、空港へ戻ります",
+            Self::FireInPlace => "動くと撃てなくなるので、その場で撃ちます",
+            Self::FireFirst => "前の部隊が動く前に、間接部隊の射撃を済ませます",
+            Self::ReadyFirst => "先に動ける部隊から動かします",
+        }
+    }
+}
+
 /// 評価済み候補の最良。同点は先に評価した候補を残す。
 pub(crate) struct BestAction {
     best: Option<(Rank, AiCommand)>,
+    /// `best` を採点の後で替えた規則
+    rule: Option<OverrideRule>,
     /// 最良を含む上位の手（順位の高い順）。候補一覧を作るときだけ `Some`
     top: Option<Vec<ScoredCommand>>,
 }
@@ -70,6 +123,7 @@ impl Default for BestAction {
     fn default() -> Self {
         Self {
             best: None,
+            rule: None,
             top: crate::ai::decision_record::keeps_runners_up().then(Vec::new),
         }
     }
@@ -113,8 +167,17 @@ impl BestAction {
     }
 
     /// 優先度・scoreを比べずに置き換える（後段の規則で選択を上書きする場合）。
-    pub(crate) fn replace(&mut self, rank: Rank, command: AiCommand) {
+    pub(crate) fn replace(&mut self, rank: Rank, command: AiCommand, rule: OverrideRule) {
+        // 同じ手に置き換わったのなら、手を決めたのは採点のまま
+        if self.command() != Some(&command) {
+            self.rule = Some(rule);
+        }
         self.best = Some((rank, command));
+    }
+
+    /// 採点の後で手を替えた規則。採点のとおりなら None。
+    pub(crate) fn rule(&self) -> Option<OverrideRule> {
+        self.rule
     }
 
     /// 最良候補の (優先度, score)。診断出力用。

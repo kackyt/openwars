@@ -116,3 +116,13 @@ fn standard_tactics_compare_the_same_unit_and_another_unit() {
     assert!(coverage.relations.contains("same_unit"));
     assert!(coverage.relations.contains("other_unit"));
 }
+
+#[test]
+fn small_map_squads_compare_their_moves() {
+    let coverage = check("map_1", 6);
+    coverage.assert_complete("squad_action");
+    assert!(
+        coverage.count("squad_action").rules > 0,
+        "規則で上書きされた手がない"
+    );
+}
