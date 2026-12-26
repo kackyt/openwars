@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { ACTION_MENU_SIZE, PRODUCE_MENU_SIZE } from "../constants/rendering";
 import {
   type Camera,
   clampCamera,
@@ -240,20 +241,29 @@ describe("camera utils", () => {
 
     it("マスの上辺の中央に出る", () => {
       // 倍率 2 では 1 マス 96px。x = 3 * 96 + 48 + 50、y = 2 * 96 + 60
-      expect(menuPosition(3, 2, { x: 50, y: 60, scale: 2 }, "square", viewport)).toEqual({
+      const camera = { x: 50, y: 60, scale: 2 };
+      expect(menuPosition(3, 2, camera, "square", viewport, ACTION_MENU_SIZE)).toEqual({
         screenX: 386,
         screenY: 252,
       });
     });
 
-    it.each([0.5, 1, 2])("倍率 %s でも、画面の端のマスのメニューが画面の中に出る", (scale) => {
+    it.each(
+      [0.5, 1, 2].flatMap((scale) => [
+        { scale, name: "行動", menu: ACTION_MENU_SIZE },
+        { scale, name: "生産", menu: PRODUCE_MENU_SIZE },
+      ]),
+    )("倍率 $scale でも、端のマスの$nameメニューの全体が画面に入る", ({ scale, menu }) => {
       const camera = { x: 0, y: 0, scale };
       const last = globalToGrid({ x: 1199, y: 799 }, camera, "square");
-      const bottomRight = menuPosition(last.gridX, last.gridY, camera, "square", viewport);
-      expect(bottomRight).toEqual({ screenX: 1200 - 220, screenY: 800 - 250 });
-      const topLeft = menuPosition(0, 0, { x: -40, y: -40, scale }, "square", viewport);
-      expect(topLeft.screenX).toBeGreaterThanOrEqual(10);
-      expect(topLeft.screenY).toBe(10);
+      const end = menuPosition(last.gridX, last.gridY, camera, "square", viewport, menu);
+      expect(end.screenX + menu.width).toBeLessThanOrEqual(1200);
+      expect(end.screenY + menu.height).toBeLessThanOrEqual(800);
+
+      const outside = { x: -40, y: -40, scale };
+      const first = menuPosition(0, 0, outside, "square", viewport, menu);
+      expect(first.screenX).toBeGreaterThanOrEqual(10);
+      expect(first.screenY).toBe(10);
     });
   });
 });

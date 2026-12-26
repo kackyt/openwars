@@ -122,9 +122,9 @@ export const ZOOM_BUTTON_FACTOR = 1.25;
 /** ホイール 1px あたりの拡大の速さ */
 export const WHEEL_ZOOM_SPEED = 0.0015;
 
-/** アクションメニュー/生産メニューの概算横幅 (px) */
-export const POPUP_MENU_APPROX_WIDTH = 220;
-/** アクションメニュー/生産メニューの概算縦幅 (px) */
-export const POPUP_MENU_APPROX_HEIGHT = 250;
+/** 行動メニューの大きさの見込み (px)。画面からはみ出さない位置を決めるのに使う */
+export const ACTION_MENU_SIZE = { width: 220, height: 250 };
+/** 生産メニューの大きさの見込み (px)。一覧の高さ 300px に、キャンセルのボタンと余白を足したもの */
+export const PRODUCE_MENU_SIZE = { width: 240, height: 370 };
 /** ポップアップメニューの最小画面マージン (px) */
 export const POPUP_MENU_MIN_MARGIN = 10;

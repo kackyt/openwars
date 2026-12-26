@@ -2,10 +2,15 @@ import { Container, Sprite, Stage } from "@pixi/react";
 import * as PIXI from "pixi.js";
 import { useEffect, useRef, useState } from "react";
 import { PRODUCIBLE_TERRAINS } from "../../../constants/mappings";
-import { STAGE_BACKGROUND_COLOR, TILE_SIZE } from "../../../constants/rendering";
+import {
+  ACTION_MENU_SIZE,
+  PRODUCE_MENU_SIZE,
+  STAGE_BACKGROUND_COLOR,
+  TILE_SIZE,
+} from "../../../constants/rendering";
 import { useCameraStore } from "../../../store/cameraStore";
 import { useGameStore } from "../../../store/gameStore";
-import { globalToGrid, menuPosition, type Point } from "../../../utils/camera";
+import { globalToGrid, menuPosition, type Point, type Size } from "../../../utils/camera";
 import { listenWheel, MapGestures } from "../../../utils/mapGestures";
 import { CursorLayer } from "../CursorLayer";
 import { MapLayer } from "../MapLayer";
@@ -131,7 +136,7 @@ export const GameCanvas = () => {
     if (!cellData) return;
     const { gridX, gridY, unit, cellType } = cellData;
     // メニューは、押したマスの所に、画面からはみ出さないように開く
-    const { screenX, screenY } = menuPosition(gridX, gridY, camera, topology, viewport);
+    const positionOf = (menu: Size) => menuPosition(gridX, gridY, camera, topology, viewport, menu);
 
     // AI思考中は一切のプレイヤー入力を無視
     if (interactionState === "ai_thinking") {
@@ -142,9 +147,11 @@ export const GameCanvas = () => {
     if (interactionState === "idle") {
       if (unit) {
         // ユニットがタップされたら選択状態に
+        const { screenX, screenY } = positionOf(ACTION_MENU_SIZE);
         selectUnit(unit.id, screenX, screenY);
       } else if (PRODUCIBLE_TERRAINS.includes(cellType)) {
         // 生産可能な拠点がタップされたら生産メニューを開く
+        const { screenX, screenY } = positionOf(PRODUCE_MENU_SIZE);
         openProduceMenu(gridX, gridY, screenX, screenY);
       } else {
         cancelInteraction();
@@ -153,6 +160,7 @@ export const GameCanvas = () => {
       const isReachable = reachableCells.some((c) => c.x === gridX && c.y === gridY);
       if (isReachable) {
         // 移動範囲内であれば目的地を選択
+        const { screenX, screenY } = positionOf(ACTION_MENU_SIZE);
         selectMoveTarget(gridX, gridY, screenX, screenY);
       } else {
         cancelInteraction();

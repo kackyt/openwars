@@ -10,8 +10,6 @@ import {
   CAMERA_PADDING_LEFT,
   CAMERA_PADDING_RIGHT,
   CAMERA_PADDING_TOP,
-  POPUP_MENU_APPROX_HEIGHT,
-  POPUP_MENU_APPROX_WIDTH,
   POPUP_MENU_MIN_MARGIN,
   TILE_SIZE,
   WHEEL_ZOOM_SPEED,
@@ -168,23 +166,20 @@ export const pinch = (
 export const wheelFactor = (deltaY: number, deltaMode: number): number =>
   Math.exp(-deltaY * (WHEEL_DELTA_UNITS[deltaMode] ?? 1) * WHEEL_ZOOM_SPEED);
 
-/** セルに対するメニューの表示位置 (px) を、画面からはみ出さないように求めます。 */
+/** セルに対する、大きさ `menu` のメニューの表示位置 (px) を、画面からはみ出さないように求めます。 */
 export const menuPosition = (
   gridX: number,
   gridY: number,
   camera: Camera,
   topology: Topology,
   viewport: Size,
+  menu: Size,
 ): { screenX: number; screenY: number } => {
   const cell = gridToGlobal(gridX, gridY, camera, topology);
-  const inScreen = (value: number, screen: number, menu: number) =>
-    clamp(value, POPUP_MENU_MIN_MARGIN, Math.max(POPUP_MENU_MIN_MARGIN, screen - menu));
+  const inScreen = (value: number, screen: number, size: number) =>
+    clamp(value, POPUP_MENU_MIN_MARGIN, Math.max(POPUP_MENU_MIN_MARGIN, screen - size));
   return {
-    screenX: inScreen(
-      cell.x + (TILE_SIZE * camera.scale) / 2,
-      viewport.width,
-      POPUP_MENU_APPROX_WIDTH,
-    ),
-    screenY: inScreen(cell.y, viewport.height, POPUP_MENU_APPROX_HEIGHT),
+    screenX: inScreen(cell.x + (TILE_SIZE * camera.scale) / 2, viewport.width, menu.width),
+    screenY: inScreen(cell.y, viewport.height, menu.height),
   };
 };
