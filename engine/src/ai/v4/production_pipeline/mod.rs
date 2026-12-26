@@ -65,9 +65,22 @@ fn should_reserve_expansion_captures(
     input: &ProductionInputs<'_>,
     state: &ProductionState,
 ) -> bool {
+    // 占領役の目標数は既存の BoardScan::capture_unit_need()（中立拠点数と下限値）を基準にし、
+    // 終盤に未所有拠点が減っている場面での過剰補充を防ぐため open_properties 数で上限を切る。
+    let target_capturers = input
+        .scan
+        .capture_unit_need()
+        .min(input.scan.open_properties.len());
+    let own_capturers = input
+        .scan
+        .my_units
+        .iter()
+        .filter(|u| u.stats.can_capture)
+        .count();
+    let needs_capturers = input.scan.neutral_property_count > 0 || own_capturers < target_capturers;
     input.policy == ProductionPolicy::Standard
         && input.allow_structural_slots
-        && input.scan.neutral_property_count > 0
+        && needs_capturers
         && state
             .operations
             .iter()
@@ -115,7 +128,7 @@ pub(in crate::ai::v4) fn plan_production_with_registry(
         );
         if input.policy.reserves_unified_capture() {
             let budget = state.allocation.remaining_funds();
-            allocate_unified_captures_within(input, &mut state, budget, kept_for_front);
+            allocate_unified_captures_within(input, &mut state, budget, kept_for_front, true);
         }
         front_force::allocate_front_force(input, &mut state, plan_registry);
         allocate_artillery_carriers(input, &mut state);
@@ -148,7 +161,7 @@ pub(in crate::ai::v4) fn plan_production_with_registry(
         // 占領役を戦闘計画より先に確保して展開の遅れを防ぐ（残額は次ターン以降の主力・航空機へ回す）。
         allocate_capture_slots(input, &mut state, plan_registry, contract_registry, 0);
     } else if should_reserve_expansion_captures(input, &state) {
-        // 中立拠点の拡張期は、戦闘枠に全施設・全資金を吸い取られる前に一定枠だけ占領役を確保する。
+        // 中立拠点の拡張期・中盤の占領役不足時は、戦闘枠に全施設・全資金を吸い取られる前に一定枠だけ占領役を確保する。
         let free_slots = state
             .allocation
             .free_facility_count(input.scan.free_facilities.iter().map(|(pos, _)| pos));
@@ -160,6 +173,11 @@ pub(in crate::ai::v4) fn plan_production_with_registry(
             contract_registry,
             kept_for_combat,
         );
+        if input.policy.reserves_unified_capture() {
+            // OP Capture の capture_units == 0 になる中盤ターンでも、空輸機を混ぜずに占領役のみ補う。
+            let budget = state.allocation.remaining_funds();
+            allocate_unified_captures_within(input, &mut state, budget, kept_for_combat, false);
+        }
     }
     #[cfg(not(target_arch = "wasm32"))]
     let slot_started = std::time::Instant::now();
@@ -497,10 +515,11 @@ fn allocate_unified_captures(
     let budget = state
         .allocation
         .spendable_after(unissued_plan_reserve.saturating_add(contingency_reserve));
-    allocate_unified_captures_within(input, state, budget, 0);
+    allocate_unified_captures_within(input, state, budget, 0, true);
 }
 
-/// 統合生産の占領役・空輸機を、`budget` 以内で、空き施設を `kept_facilities` 個残して確保する。
+/// 統合生産の占領役（および `include_transport` が真なら空輸機）を、`budget` 以内で、
+/// 空き施設を `kept_facilities` 個残して確保する。
 ///
 /// 前線の編成は作戦ごとの部隊計画を使わないので、計画の予約や予備資金を差し引かずに呼ぶ。
 fn allocate_unified_captures_within(
@@ -508,6 +527,7 @@ fn allocate_unified_captures_within(
     state: &mut ProductionState,
     budget: u32,
     kept_facilities: usize,
+    include_transport: bool,
 ) {
     let Some(extras) = input.unified_capture_extras else {
         return;
@@ -543,8 +563,11 @@ fn allocate_unified_captures_within(
         &[],
     );
 
-    // 戦闘枠以外の占領役・空輸機のみを予算内で確保し、施設予約とトレースを記録する
+    // 戦闘枠以外の占領役（および許可時は空輸機）のみを予算内で確保し、施設予約とトレースを記録する
     for purchase in select_unified_capture_purchases(unified, remaining_budget) {
+        if !include_transport && purchase.role != SlotKind::Capture {
+            continue;
+        }
         if claimable_facilities == 0 {
             break;
         }
@@ -842,17 +865,70 @@ mod tests {
             &state
         ));
 
-        // 中立拠点が 0 の場合は発動しない
+        // 中立拠点が 0 でも、自軍占領役 < capture_unit_need().min(open_properties.len()) なら発動する
         let mut scan_no_neutral = scan.clone();
         scan_no_neutral.neutral_property_count = 0;
         let input_no_neutral = ProductionInputs {
             scan: &scan_no_neutral,
             ..input
         };
+        assert!(should_reserve_expansion_captures(&input_no_neutral, &state));
+
+        // 中立拠点 0 かつ未所有拠点も空なら target_capturers == 0 となり発動しない
+        let mut scan_no_open = scan_no_neutral.clone();
+        scan_no_open.open_properties.clear();
+        let input_no_open = ProductionInputs {
+            scan: &scan_no_open,
+            ..input
+        };
+        assert!(!should_reserve_expansion_captures(&input_no_open, &state));
+
+        // 中立拠点 0 で自軍占領役が target_capturers 以上なら発動しない
+        let target_capturers = scan_no_neutral
+            .capture_unit_need()
+            .min(scan_no_neutral.open_properties.len());
+        let mut scan_enough_cap = scan_no_neutral.clone();
+        let inf_stats = world
+            .resource::<UnitRegistry>()
+            .0
+            .get(&UnitType::Infantry)
+            .cloned()
+            .unwrap();
+        scan_enough_cap.my_units = (0..target_capturers)
+            .map(|i| UnitSnapshot {
+                entity: None,
+                pos: GridPosition { x: i % 8, y: 12 },
+                hp: 100,
+                stats: inf_stats.clone(),
+                free_cargo: 0,
+            })
+            .collect();
+        let input_enough_cap = ProductionInputs {
+            scan: &scan_enough_cap,
+            ..input
+        };
         assert!(!should_reserve_expansion_captures(
-            &input_no_neutral,
+            &input_enough_cap,
             &state
         ));
+
+        // 未所有拠点数が capture_unit_need() より少ない終盤は open_properties 数で上限を切る
+        let mut scan_late_game = scan_no_neutral.clone();
+        scan_late_game.open_properties.truncate(3);
+        scan_late_game.my_units = (0..3)
+            .map(|i| UnitSnapshot {
+                entity: None,
+                pos: GridPosition { x: i % 8, y: 12 },
+                hp: 100,
+                stats: inf_stats.clone(),
+                free_cargo: 0,
+            })
+            .collect();
+        let input_late_game = ProductionInputs {
+            scan: &scan_late_game,
+            ..input
+        };
+        assert!(!should_reserve_expansion_captures(&input_late_game, &state));
 
         // 空き施設が 2 以下の場合は発動しない
         let mut scan_few_fac = scan.clone();
