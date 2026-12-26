@@ -48,16 +48,11 @@ fn setup_test_world(map_name: &str) -> (World, Schedule, Entity) {
                 movement_type: MovementType::Infantry,
                 max_fuel: 99,
                 max_ammo1: 10,
-                ammo1_cost: 0,
-                max_ammo2: 0,
-                ammo2_cost: 0,
                 min_range: 1,
                 max_range: 1,
-                daily_fuel_consumption: 0,
                 can_capture: true,
-                can_supply: false,
-                max_cargo: 0,
-                loadable_unit_types: vec![],
+                // UnitStats::mock() は #[cfg(test)] のため統合テストからは Default を使用する。
+                ..UnitStats::default()
             },
             INFANTRY_START_POS,
             Health {

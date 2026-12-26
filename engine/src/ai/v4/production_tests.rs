@@ -2103,14 +2103,23 @@ fn map32_p2_small_map_expansion_opening_and_capture() {
     world.insert_resource(settings);
 
     // 1プレイヤーの手番を終了まで進め、発行されたコマンド文字列を返す。
+    // 無限ループによるハングを防ぐため、他テストに合わせて1ターンのステップ上限を設ける。
+    const MAX_STEPS_PER_TURN: usize = 400;
     let run_player_turn = |world: &mut World, schedule: &mut Schedule, player: PlayerId| {
         let mut commands = Vec::new();
-        while let Some(cmd) = crate::ai::execute_ai_turn(world, player) {
-            commands.push(cmd);
-            schedule.run(world);
+        for _ in 0..MAX_STEPS_PER_TURN {
+            if let Some(cmd) = crate::ai::execute_ai_turn(world, player) {
+                commands.push(cmd);
+                schedule.run(world);
+            } else {
+                schedule.run(world);
+                return commands;
+            }
         }
-        schedule.run(world);
-        commands
+        panic!(
+            "P{} が1ターンのステップ上限（{MAX_STEPS_PER_TURN}ステップ）を超過しました",
+            player.0
+        );
     };
 
     // Turn 1: 兵種の構成は戦略変更で変わり得るため固定せず、初動の行動が出ることだけを確認する。

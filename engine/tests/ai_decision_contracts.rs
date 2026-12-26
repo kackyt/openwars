@@ -332,20 +332,8 @@ fn synthetic_world(unit_cost: u32) -> World {
         UnitStats {
             unit_type: UnitType::Infantry,
             cost: unit_cost,
-            max_movement: 3,
-            movement_type: MovementType::Infantry,
-            max_fuel: 99,
-            max_ammo1: 10,
-            ammo1_cost: 0,
-            max_ammo2: 0,
-            ammo2_cost: 0,
-            min_range: 1,
-            max_range: 1,
-            daily_fuel_consumption: 0,
-            can_capture: true,
-            can_supply: false,
-            max_cargo: 0,
-            loadable_unit_types: Vec::new(),
+            // UnitStats::mock() は #[cfg(test)] のため統合テストからは Default を使用する。
+            ..UnitStats::default()
         },
     );
     world.insert_resource(UnitRegistry(units));
