@@ -95,10 +95,37 @@ fn assert_consistent(proposal: &Proposal, detail: &DetailReason) {
     }
     for other in others {
         assert!(!loses_to(first, other), "{detail:#?}");
-        assert_ne!(other.mv, first.mv, "{detail:#?}");
+        // 2 体の組は、削る手が同じでも仕上げる手が違えば別の案
+        assert_ne!(
+            (&other.mv, &other.follow_up),
+            (&first.mv, &first.follow_up),
+            "{detail:#?}"
+        );
+    }
+    // 決め手の値は、次点と違って読める
+    if let DecidedBy::Key { name, .. } = detail.decided_by {
+        let shown = |option: &ComparedOption| {
+            let key = option.keys.iter().find(|key| key.name == name);
+            key.map(|key| (key.text, key.text.is_none().then_some(key.value)))
+        };
+        assert!(
+            others.iter().any(|other| shown(other) != shown(first)),
+            "{detail:#?}"
+        );
     }
     for option in &detail.options {
         assert!(!option.label.is_empty());
+        // 決め手は値の名前で示すので、同じ名前の値を並べない
+        let names: BTreeSet<_> = option.keys.iter().map(|key| key.name).collect();
+        assert_eq!(names.len(), option.keys.len(), "{option:#?}");
+        // 「届かない」などの印の値を、数のまま見せない
+        assert!(
+            option
+                .keys
+                .iter()
+                .all(|key| key.text.is_some() || key.value.abs() < 1e9),
+            "{option:#?}"
+        );
         // 内訳があれば、比べた値のどれかと合計が一致する
         let total: i64 = option.parts.iter().map(|part| i64::from(part.value)).sum();
         assert!(
@@ -178,7 +205,11 @@ fn small_map_purchases_compare_types_and_sites() {
     assert!(SMALL.relations.contains("other_type"));
     assert!(SMALL.relations.contains("other_site"));
     assert!(SMALL.needs.contains("歩兵"), "{:?}", SMALL.needs);
-    assert!(SMALL.needs.contains("占領"), "{:?}", SMALL.needs);
+    assert!(
+        SMALL.needs.iter().any(|need| need.starts_with("占領")),
+        "{:?}",
+        SMALL.needs
+    );
 }
 
 /// P1 の提案どおりに打ち、`turn` ターン目以降で最初に購入を提案するところまで進める。
@@ -211,10 +242,9 @@ fn the_second_purchase_of_a_turn_keeps_its_reason() {
     }
 }
 
-/// 提案と違う兵種を自分で買うと、残りの購入は計画し直され、その計画の比較が付く。
-#[test]
-fn purchases_after_a_manual_one_explain_the_rebuilt_plan() {
-    let (mut game, refused) = until_purchase("map_1", 3);
+/// `turn` ターン目以降の最初の購入の提案を断り、同じ施設で別の兵種を買う。その手番の残りの提案を集める。
+fn after_refusing_a_purchase(map: &str, turn: u32) -> Coverage {
+    let (mut game, refused) = until_purchase(map, turn);
     let (real, advisor) = game.advisor_mut();
     let own = advisor
         .candidates(real, 10)
@@ -239,6 +269,27 @@ fn purchases_after_a_manual_one_explain_the_rebuilt_plan() {
         follow_proposal(&mut game);
     }
     coverage.assert_complete("production");
+    coverage
+}
+
+/// 提案と違う兵種を自分で買うと、残りの購入は計画し直され、その計画の比較が付く。
+#[test]
+fn purchases_after_a_manual_one_explain_the_rebuilt_plan() {
+    after_refusing_a_purchase("map_1", 3);
+}
+
+/// 1 ターン目に立てた計画の続きを、前の手番の計画とは言わない。
+#[test]
+fn a_plan_of_this_turn_is_not_called_an_earlier_one() {
+    let rules = after_refusing_a_purchase("map_28", 1).rules;
+    assert!(
+        rules.iter().any(|rule| rule.contains("計画の続き")),
+        "{rules:?}"
+    );
+    assert!(
+        !rules.iter().any(|rule| rule.contains("前の手番")),
+        "{rules:?}"
+    );
 }
 
 /// 標準マップの主力の購入は、その購入を含まない編成案の最良と比べる。
@@ -266,6 +317,16 @@ fn every_purchase_has_a_detail_on_every_kind_of_map() {
             let islands = check("map_3", 6);
             islands.assert_complete("production");
             assert!(islands.needs.contains("歩兵の輸送"), "{:?}", islands.needs);
+        });
+        // 空輸
+        scope.spawn(|| {
+            let airlift = check("map_4", 4);
+            airlift.assert_complete("production");
+            assert!(
+                airlift.needs.iter().any(|need| need.contains("空輸")),
+                "{:?}",
+                airlift.needs
+            );
         });
         // 一本橋
         scope.spawn(|| {

@@ -256,7 +256,10 @@ impl Rivals {
             .best(&|choice| choice.subject == chosen && choice.follow_up.as_ref() == follow_up)?;
         let is_own =
             |choice: &Choice| matches!(choice.subject, Subject::Unit(own, _) if own == unit);
-        let same_unit = self.best(&|choice| is_own(choice) && choice.subject != chosen);
+        // 削る手が同じでも、仕上げる手が違えば別の案
+        let is_chosen =
+            |choice: &Choice| choice.subject == chosen && choice.follow_up.as_ref() == follow_up;
+        let same_unit = self.best(&|choice| is_own(choice) && !is_chosen(choice));
         let other_unit = self.best(&|choice| !is_own(choice));
         Some(Comparison {
             first,
@@ -318,10 +321,13 @@ enum TypeReason {
 }
 
 impl TypeChoice {
-    /// `candidates` は、選ぶときに比べた兵種と、比べた順に並べた値。
-    pub(crate) fn compared(candidates: impl Iterator<Item = (UnitType, Vec<Key>)>) -> Self {
+    /// `candidates` は、選ぶときに比べた兵種と、比べた順に並べた値を返す。記録中でなければ呼ばない。
+    pub(crate) fn compared<I>(candidates: impl FnOnce() -> I) -> Self
+    where
+        I: Iterator<Item = (UnitType, Vec<Key>)>,
+    {
         let candidates = if crate::ai::decision_record::recording() {
-            candidates.collect()
+            candidates().collect()
         } else {
             Vec::new()
         };
@@ -512,10 +518,37 @@ mod tests {
         assert_eq!(chosen.need.unwrap().missing, 2);
     }
 
+    /// 削る手が同じでも、仕上げる部隊が違えば別の案として比べる。
+    #[test]
+    fn a_different_finisher_is_a_rival() {
+        let act = |x| AiCommand::Wait {
+            target_pos: GridPosition { x, y: 0 },
+        };
+        let [chip, weak, strong] = [1, 2, 3].map(Entity::from_raw);
+        let (comparison, _) = capture(|| {
+            let mut rivals = Rivals::begin();
+            for (finisher, cost) in [(weak, 1000), (strong, 7000)] {
+                rivals.offer(|| Choice {
+                    follow_up: Some((finisher, act(2))),
+                    ..Choice::new(Subject::Unit(chip, act(1)), vec![Key::lower("費用", cost)])
+                });
+            }
+            rivals.unit_move(chip, &act(1), Some(&(weak, act(2))), "位置の順に選びます")
+        });
+        let comparison = comparison.unwrap();
+        assert_eq!(comparison.verdict(), Verdict::Key { key: 0, other: 0 });
+        let (relation, other) = &comparison.others[0];
+        assert_eq!(*relation, Relation::SameUnit);
+        assert_eq!(other.follow_up, Some((strong, act(2))));
+    }
+
     #[test]
     fn nothing_is_kept_outside_capture() {
         let mut rivals = Rivals::begin();
         rivals.offer(|| panic!("記録中でないのに候補を作った"));
         assert_eq!(rivals.purchase(A, UnitType::Infantry, "", None), None);
+        TypeChoice::compared(|| -> std::iter::Empty<_> {
+            panic!("記録中でないのに候補を作った")
+        });
     }
 }

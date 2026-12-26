@@ -250,14 +250,16 @@ fn prepare_screen(
     let Some(&((late, _, _), (ty, stats))) = candidates.iter().min_by_key(|(rank, _)| *rank) else {
         return false;
     };
-    let why = TypeChoice::compared(candidates.iter().map(|((late, cost, turns), (ty, _))| {
-        let keys = vec![
-            Key::lower("砲台の到着に遅れる手番の数", *late),
-            Key::lower("費用", *cost),
-            Key::lower(ARRIVAL, *turns),
-        ];
-        (*ty, keys)
-    }))
+    let why = TypeChoice::compared(|| {
+        candidates.iter().map(|((late, cost, turns), (ty, _))| {
+            let keys = vec![
+                Key::lower("砲台の到着に遅れる手番の数", *late),
+                Key::lower("費用", *cost),
+                Key::lower(ARRIVAL, *turns),
+            ];
+            (*ty, keys)
+        })
+    })
     .with_need(Some(Need {
         role: "砲台の前に立つ部隊",
         missing: 1,
@@ -317,7 +319,7 @@ fn mean_damage_from(chart: &DamageChart, defender: UnitType, enemies: &[UnitSnap
     total / u32::try_from(attackers.len()).unwrap_or(u32::MAX)
 }
 
-/// 着くまでの手番の名前。
+/// 最も早い施設から着くまでの手番の名前。
 const ARRIVAL: &str = "前線に着くまでの手番";
 
 /// 砲台の候補（今いる敵への打撃の平均、兵種、能力）。
@@ -342,15 +344,17 @@ fn gun_reason(
     chart: &DamageChart,
     enemies: &[UnitSnapshot],
 ) -> TypeChoice {
-    let candidates = gun_candidates(available, chart, enemies);
-    TypeChoice::compared(candidates.into_iter().map(|(damage, unit_type, stats)| {
-        let efficiency = f64::from(damage) * 1000.0 / f64::from(stats.cost);
-        let keys = vec![
-            Key::higher("費用 1000 あたりのダメージ", efficiency),
-            Key::lower("費用", stats.cost),
-        ];
-        (*unit_type, keys)
-    }))
+    TypeChoice::compared(|| {
+        let candidates = gun_candidates(available, chart, enemies);
+        candidates.into_iter().map(|(damage, unit_type, stats)| {
+            let efficiency = f64::from(damage) * 1000.0 / f64::from(stats.cost);
+            let keys = vec![
+                Key::higher("費用 1000 あたりのダメージ", efficiency),
+                Key::lower("費用", stats.cost),
+            ];
+            (*unit_type, keys)
+        })
+    })
     .with_need(Some(Need {
         role: "前線を撃つ砲台",
         missing: 1,
@@ -411,22 +415,24 @@ fn core_reason(
     budget: u32,
     arrival_turns: &HashMap<UnitType, u32>,
 ) -> TypeChoice {
-    let candidates = core_candidates(available, chart, enemies, budget, arrival_turns);
-    TypeChoice::compared(candidates.into_iter().map(|(turns, unit_type, stats)| {
-        let keys = vec![
-            Key::lower(ARRIVAL, turns),
-            Key::lower(
-                "敵から受けるダメージの平均",
-                mean_damage_from(chart, *unit_type, enemies),
-            ),
-            Key::higher(
-                "敵へのダメージの平均",
-                mean_damage_to(chart, *unit_type, enemies),
-            ),
-            Key::lower("費用", stats.cost),
-        ];
-        (*unit_type, keys)
-    }))
+    TypeChoice::compared(|| {
+        let candidates = core_candidates(available, chart, enemies, budget, arrival_turns);
+        candidates.into_iter().map(|(turns, unit_type, stats)| {
+            let keys = vec![
+                Key::lower(ARRIVAL, turns),
+                Key::lower(
+                    "敵から受けるダメージの平均",
+                    mean_damage_from(chart, *unit_type, enemies),
+                ),
+                Key::higher(
+                    "敵へのダメージの平均",
+                    mean_damage_to(chart, *unit_type, enemies),
+                ),
+                Key::lower("費用", stats.cost),
+            ];
+            (*unit_type, keys)
+        })
+    })
 }
 
 /// 前で受け止める中心の部隊。`budget` 以内で買える直接戦闘の地上部隊のうち、主戦場へ最も早く
@@ -486,12 +492,11 @@ fn filler_reason(
     arrival_turns: &HashMap<UnitType, u32>,
     capture: bool,
 ) -> TypeChoice {
-    let candidates = filler_candidates(available, chart, enemies, arrival_turns, capture);
-    TypeChoice::compared(
-        candidates
+    TypeChoice::compared(|| {
+        filler_candidates(available, chart, enemies, arrival_turns, capture)
             .into_iter()
-            .map(|(unit_type, stats)| (*unit_type, vec![Key::lower("費用", stats.cost)])),
-    )
+            .map(|(unit_type, stats)| (*unit_type, vec![Key::lower("費用", stats.cost)]))
+    })
 }
 
 /// 残りの資金で交互に買う 2 兵種: 最も安い占領できる部隊と、主戦場へ着ける最も安い直接戦闘の
@@ -1032,23 +1037,24 @@ pub(super) fn allocate_front_force(
                         Some((picked, why))
                     })
                     .flatten();
-                let capture = filler_stats.can_capture;
-                let (filler_type, filler_stats, why) = match upgraded {
+                let cheapest;
+                let (filler_type, filler_stats, why) = match &upgraded {
                     Some(((unit_type, stats), why)) => (unit_type, stats, why),
-                    None => (
-                        *filler_type,
-                        filler_stats.clone(),
-                        filler_reason(&scan.available_types, chart, &enemies, &arrival, capture),
-                    ),
+                    None => {
+                        let capture = filler_stats.can_capture;
+                        let types = &scan.available_types;
+                        cheapest = filler_reason(types, chart, &enemies, &arrival, capture);
+                        (filler_type, filler_stats, &cheapest)
+                    }
                 };
                 if !buy(
                     input,
                     state,
-                    (filler_type, &filler_stats),
+                    (*filler_type, filler_stats),
                     anchor,
                     operation_kind,
                     mode,
-                    &why,
+                    why,
                 ) {
                     exhausted[index] = true;
                     continue;
@@ -1237,7 +1243,8 @@ fn buy(
     let compared = why.at_site(unit_type, facility, |candidate| {
         if candidate == unit_type {
             let key = |turns: u32| {
-                let key = Key::lower(ARRIVAL, turns);
+                // 兵種を選ぶときに比べた、最も早い施設からの手番とは別の値
+                let key = Key::lower("その施設から前線に着くまでの手番", turns);
                 if turns == u32::MAX {
                     key.with_text("輸送車が要る")
                 } else {

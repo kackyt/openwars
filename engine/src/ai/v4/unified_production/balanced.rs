@@ -184,7 +184,7 @@ impl<'a> Pick<'a> {
         need: Option<Need>,
         keys: impl Fn(UnitType, &UnitStats) -> Vec<Key>,
     ) -> Self {
-        let compared = candidates.iter().map(|&(ut, s)| (ut, keys(ut, s)));
+        let compared = || candidates.iter().map(|&(ut, s)| (ut, keys(ut, s)));
         Self {
             stats,
             why: TypeChoice::compared(compared).with_need(need),
@@ -457,10 +457,13 @@ pub(super) fn allocate_balanced_combat_phase(
         let own_aa_spec = count_my_and_bought(alloc, available_types, |s| {
             is_aa_specialized(chart, s.unit_type) && s.movement_type != MovementType::Air
         });
+        // 足りていれば候補を調べない
+        let wanted = own_aa_spec < target_aa;
         let candidates: Vec<_> = available_types
             .iter()
             .filter(|&&(ut, s)| {
-                !is_immobile_unit(s)
+                wanted
+                    && !is_immobile_unit(s)
                     && is_aa_specialized(chart, ut)
                     && s.movement_type != MovementType::Air
                     && s.cost > 0
@@ -468,10 +471,9 @@ pub(super) fn allocate_balanced_combat_phase(
             })
             .copied()
             .collect();
-        if own_aa_spec < target_aa
-            && let Some(&(_, stats)) = candidates
-                .iter()
-                .max_by_key(|(ut, s)| (s.max_range, std::cmp::Reverse(s.cost), ut.as_str()))
+        if let Some(&(_, stats)) = candidates
+            .iter()
+            .max_by_key(|(ut, s)| (s.max_range, std::cmp::Reverse(s.cost), ut.as_str()))
         {
             let need = shortage("対空", target_aa, own_aa_spec);
             let pick = Pick::new(&candidates, stats, need, |_, s| {
@@ -521,10 +523,13 @@ pub(super) fn allocate_balanced_combat_phase(
     if target_strikers > 0 {
         let own_air_strikers =
             count_my_and_bought(alloc, available_types, |s| is_air_striker(chart, s));
+        // 足りていれば候補を調べない
+        let wanted = own_air_strikers < target_strikers;
         let candidates: Vec<_> = available_types
             .iter()
             .filter(|&&(ut, s)| {
-                is_air_striker(chart, s)
+                wanted
+                    && is_air_striker(chart, s)
                     && s.cost > 0
                     && has_free_facility_for(alloc, free_facilities, &scan.master_data, ut, false)
             })
@@ -536,10 +541,9 @@ pub(super) fn allocate_balanced_combat_phase(
                 .map(|e| max_base_damage(chart, ut, e.stats.unit_type))
                 .sum()
         };
-        if own_air_strikers < target_strikers
-            && let Some(&(_, stats)) = candidates
-                .iter()
-                .max_by_key(|(ut, s)| (gun_damage(*ut), std::cmp::Reverse(s.cost), ut.as_str()))
+        if let Some(&(_, stats)) = candidates
+            .iter()
+            .max_by_key(|(ut, s)| (gun_damage(*ut), std::cmp::Reverse(s.cost), ut.as_str()))
         {
             let need = shortage("敵の砲を倒す航空機", target_strikers, own_air_strikers);
             let pick = Pick::new(&candidates, stats, need, |ut, s| {

@@ -132,8 +132,11 @@ pub(super) fn sentence(comparison: Option<&Comparison>) -> String {
                 let margin = chosen.value - runner_up.value;
                 return format!("次点との{TOTAL_SCORE}の差は {margin} です");
             }
+            let main = main_difference(&comparison.first, &comparison.others[other].1, key)
+                .map(|part| format!("。主な差は「{part}」です"))
+                .unwrap_or_default();
             format!(
-                "{}が決め手です（{}、次点は {}）",
+                "{}が決め手です（{}、次点は {}）{main}",
                 chosen.name,
                 value_text(chosen),
                 value_text(runner_up)
@@ -142,6 +145,25 @@ pub(super) fn sentence(comparison: Option<&Comparison>) -> String {
         Verdict::Tie => format!("次点と同じ評価です。{}", comparison.tie),
         Verdict::Rule(rule) => rule.to_owned(),
     }
+}
+
+/// `key` 番目の値に内訳があるとき、1 位の手が次点に最も差を付けた内訳。
+fn main_difference(first: &Choice, other: &Choice, key: usize) -> Option<&'static str> {
+    let explains = |choice: &Choice| {
+        let total: i64 = choice.parts.iter().map(|part| i64::from(part.value)).sum();
+        !choice.parts.is_empty() && choice.keys[key].value == total as f64
+    };
+    if !explains(first) || !explains(other) {
+        return None;
+    }
+    // 内訳はどの候補でも同じ項目が同じ順に並ぶ
+    first
+        .parts
+        .iter()
+        .zip(&other.parts)
+        .map(|(a, b)| (i64::from(a.value) - i64::from(b.value), a.name))
+        .max_by_key(|(difference, _)| *difference)
+        .map(|(_, name)| name)
 }
 
 /// 差が付いた値の、1 位の手と次点の分。
@@ -225,7 +247,7 @@ fn option(world: &World, relation: &'static str, choice: &Choice) -> ComparedOpt
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ai::comparison::Need;
+    use crate::ai::comparison::{Need, Part};
     use crate::components::GridPosition;
     use crate::resources::UnitType;
     use serde_json::json;
@@ -272,6 +294,27 @@ mod tests {
         assert_eq!(
             of(choice(NORMAL, 10), vec![choice(NORMAL, 10)]),
             "次点と同じ評価です。先に調べた手を選びます"
+        );
+        // 値に内訳があれば、最も差を付けた項目も述べる
+        let shot = |[softened, follow_up]: [i32; 2]| Choice {
+            parts: vec![
+                Part {
+                    name: "削る価値",
+                    value: softened,
+                },
+                Part {
+                    name: "後の直接攻撃の得",
+                    value: follow_up,
+                },
+            ],
+            ..Choice::new(
+                Subject::Purchase(SITE, UnitType::Infantry),
+                vec![Key::higher("1 発の価値", softened + follow_up)],
+            )
+        };
+        assert_eq!(
+            of(shot([50, 40]), vec![shot([60, 10])]),
+            "1 発の価値が決め手です（90、次点は 70）。主な差は「後の直接攻撃の得」です"
         );
         assert_eq!(of(choice(NORMAL, 10), vec![]), "ほかに候補なし");
         assert_eq!(sentence(None), "詳しい理由の記録なし");

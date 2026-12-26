@@ -1319,6 +1319,8 @@ impl V4RollingPlanRegistry {
                 Some(ReplanReason::ProductionSlotDeferred),
             );
             let mut deferred = candidate;
+            // 購入は続けている計画のものに替えるので、この探索の比較は理由にならない
+            deferred.why.clear();
             deferred.production_cost = purchases.iter().map(|purchase| purchase.cost).sum();
             deferred.purchases = purchases;
             return SelectedPlan {
@@ -1865,6 +1867,7 @@ fn remaining_unissued_cost(steps: &[ScheduledPurchase]) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ai::comparison::{Comparison, Subject};
 
     fn metrics(turn: u32, cost: u32, loss: u32) -> PlanMetrics {
         PlanMetrics {
@@ -2046,6 +2049,15 @@ mod tests {
                 .continuation(player, 3, kind, &[anchor], &enemies)
                 .unwrap();
             let facility = created.plan.purchases[0].facility;
+            let mut searched = feasible_plan(0);
+            let bought = searched.purchases[0];
+            searched.why = vec![(
+                bought,
+                Comparison::ruled(
+                    Subject::Purchase(bought.facility, bought.unit_type),
+                    "探した案の比較",
+                ),
+            )];
 
             let selected = registry.select(
                 player,
@@ -2055,11 +2067,13 @@ mod tests {
                 vec![anchor],
                 enemies.clone(),
                 Some((continuation, Err(FixedPackageError::FundingUnavailable))),
-                feasible_plan(0),
+                searched,
                 None,
                 HashSet::from_iter([facility]),
             );
 
+            // 採用しなかった探索の比較を、続ける計画の購入の理由にしない
+            assert!(selected.plan.why.is_empty());
             assert_eq!(selected.plan_id, created.plan_id);
             assert_eq!(selected.disposition, PlanDisposition::Continued);
             assert_eq!(selected.reason, Some(ReplanReason::ProductionSlotDeferred));

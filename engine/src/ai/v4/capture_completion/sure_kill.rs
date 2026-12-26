@@ -162,7 +162,7 @@ fn note_plans(plans: &[Plan], chosen: &Plan) {
         rivals.offer(|| {
             let (strength, value, cost) = plan.key;
             let mut keys = vec![
-                Key::lower("その部隊が単独で倒せる敵の数", strength.0),
+                Key::lower("使う部隊が単独で倒せる敵の数", strength.0),
                 // 価格×HP を、ほかの判断と同じ金額（満タンの HP が 100）にそろえる
                 Key::higher("倒す敵の価値", value as f64 / 100.0),
                 Key::lower("使う部隊の費用", cost.0 as f64),
@@ -721,7 +721,7 @@ pub(super) mod tests {
         };
         assert_eq!(
             comparison.first.keys[key].name,
-            "その部隊が単独で倒せる敵の数"
+            "使う部隊が単独で倒せる敵の数"
         );
     }
 

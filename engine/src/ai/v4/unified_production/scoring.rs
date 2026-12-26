@@ -1185,27 +1185,22 @@ fn allocate_capture_and_airlift_phase(
                     usize::MAX - fac.x,
                 );
                 airlift_rivals.offer(|| {
-                    let unreachable = eff_foot == u32::MAX;
-                    let text = if unreachable {
-                        "届かない"
+                    let unreachable =
+                        Key::higher("歩いては届かない拠点か", u32::from(eff_foot == u32::MAX));
+                    let income = Key::higher("拠点の収入", cp.income);
+                    let arrival = Key::lower("占領を終えるまでの手番", airlift_arr);
+                    let keys = if eff_foot == u32::MAX {
+                        // 歩いて終わる手番がないので、短縮する手番の順は、早く終わる順と同じになる
+                        vec![unreachable.with_text("届かない"), arrival, income]
                     } else {
-                        "届く"
-                    };
-                    let gain = Key::higher("歩くより早く終わる手番の数", gain_rank);
-                    Choice::new(
-                        Subject::Purchase(fac, ut),
                         vec![
-                            Key::higher("歩いては届かない拠点か", i32::from(unreachable))
-                                .with_text(text),
-                            if unreachable {
-                                gain.with_text("歩いては届かない")
-                            } else {
-                                gain
-                            },
-                            Key::higher("拠点の収入", cp.income),
-                            Key::lower("占領を終えるまでの手番", airlift_arr),
-                        ],
-                    )
+                            unreachable.with_text("届く"),
+                            Key::higher("歩くより早く終わる手番の数", gain_rank),
+                            income,
+                            arrival,
+                        ]
+                    };
+                    Choice::new(Subject::Purchase(fac, ut), keys)
                 });
                 if best_airlift.as_ref().is_none_or(|b| score_key > b.score) {
                     best_airlift = Some(AirliftCandidate {
@@ -1222,7 +1217,7 @@ fn allocate_capture_and_airlift_phase(
         && let Some(chosen) = best_airlift
     {
         let need = Need {
-            role: "空輸",
+            role: "空輸で取る拠点のうち、輸送機がない分",
             missing: (airlift_needed_props.len() - alloc.existing_air_transports) as u32,
         };
         let fac = chosen.fac;
@@ -1398,11 +1393,19 @@ fn allocate_capture_and_airlift_phase(
                         ut.as_str(),
                     );
                     rivals.offer(|| {
-                        let near = Key::higher("首都の近くの拠点か", i32::from(cp.is_prod_mouth));
+                        let mouth = Key::higher(
+                            "首都の近くの、地上部隊を作れる拠点か",
+                            i32::from(cp.is_prod_mouth),
+                        );
+                        let text = if cp.is_prod_mouth {
+                            "はい"
+                        } else {
+                            "いいえ"
+                        };
                         Choice::new(
                             Subject::Purchase(fac, ut),
                             vec![
-                                near.with_text(if cp.is_prod_mouth { "近い" } else { "遠い" }),
+                                mouth.with_text(text),
                                 Key::lower("占領を終えるまでの手番", new_arr),
                                 Key::lower("同じ早さで着ける施設の数", min_arr_fac_count as f64),
                                 Key::higher("拠点の収入", cp.income),
@@ -1464,7 +1467,7 @@ fn allocate_capture_and_airlift_phase(
                     stats.unit_type,
                     SITE_ORDER,
                     Some(Need {
-                        role: SlotKind::Capture.description(),
+                        role: "占領役（この手番に作れる残りの数）",
                         missing: (max_capture_slots - issued_caps) as u32,
                     }),
                 ),

@@ -250,8 +250,8 @@ pub(crate) struct ForcePackagePlan {
     pub why: Vec<(PlannedPurchase, Comparison)>,
 }
 
-/// 前の計画から続く購入を示す規則。
-pub(crate) const CONTINUED_PLAN: &str = "前の手番に立てた編成の計画の続きです";
+/// 前の計画から続く購入を示す規則。計画は、この手番に立てたものを続けることもある。
+pub(crate) const CONTINUED_PLAN: &str = "先に立てた編成の計画の続きです";
 /// 探索の後で前倒しした購入を示す規則。
 const PULLED_FORWARD: &str = "後で買う予定の部隊を、資金が足りるので早めます";
 /// 探索の後で足した購入を示す規則。
@@ -2289,7 +2289,7 @@ impl PackageRank {
                 if self.selection == Selection::Hold {
                     "拠点を守りきる"
                 } else {
-                    "敵を倒しきれない"
+                    "作戦を果たす見込みがない"
                 },
                 vec![
                     Key::lower("残る敵の HP", a),

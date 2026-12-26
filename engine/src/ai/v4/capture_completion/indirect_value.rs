@@ -545,11 +545,12 @@ fn note_shots(candidates: &[Shot], worths: &[Worth], chosen: Shot, ranking: Shot
         target_pos: shooter.position,
         target_entity: foe.entity,
     };
+    // 期待値での見込みなので、確実に倒せるとは言わない
     let kills = |name, kills: bool| {
         Key::higher(name, i32::from(kills)).with_text(if kills {
-            "倒しきれる"
+            "なる見込み"
         } else {
-            "倒しきれない"
+            "ならないか、撃たなくても倒せる"
         })
     };
     let compares_kills = ranking == ShotRanking::KillsFirst;
@@ -561,14 +562,14 @@ fn note_shots(candidates: &[Shot], worths: &[Worth], chosen: Shot, ranking: Shot
             let (other_kill, other_value) = opportunity.unwrap_or_default();
             let mut keys = Vec::new();
             if compares_kills {
-                keys.push(kills("撃った後に倒しきれるか", enables_kill));
+                keys.push(kills("撃てば新しく倒せるようになるか", enables_kill));
             }
             keys.push(Key::higher("1 発の価値", value as f64));
             if compares_kills {
                 // ほかでも役に立つ撃ち手を残すので、小さい方がよい
                 keys.push(Key {
                     better: Better::Lower,
-                    ..kills("ほかの敵を撃てば倒しきれるか", other_kill)
+                    ..kills("ほかの敵を撃てば新しく倒せるようになるか", other_kill)
                 });
             }
             keys.push(Key::lower("ほかの敵を撃った場合の価値", other_value as f64));
@@ -798,6 +799,11 @@ mod tests {
         let (target, value) = shoot(&world).expect("撃つ価値がある");
         assert_eq!(target, foe);
         assert!(value > 0);
+        // 撃たなくても倒せる敵なので、「倒せない」と読める言葉では示さない
+        let (_, comparison) = recorded(&world);
+        let kill = comparison.first.keys[0];
+        assert_eq!(kill.value, 0.0);
+        assert_eq!(kill.text, Some("ならないか、撃たなくても倒せる"));
     }
 
     /// 撃った後の仕上げが期待値なら届く高価な敵（乱数が最小だと1足りない）と、1発で確定撃破できる

@@ -356,7 +356,10 @@ pub(super) fn purchase_operation_slot(
     if slot_kind != SlotKind::Combat {
         let operation = &operations[op_index];
         note_need(Need {
-            role: slot_kind.description(),
+            role: match slot_kind {
+                SlotKind::Transport => "輸送（運べる部隊の数）",
+                _ => slot_kind.description(),
+            },
             missing: input
                 .policy
                 .allocation_slots(operation, op_index, ledger)
