@@ -1106,6 +1106,7 @@ fn choose_rolling_plan(
                     &previous.purchases,
                     &conflicted,
                     &candidate_plan.purchases,
+                    plan_revision::is_adoptable_replacement(operation_kind, &candidate_plan),
                     combat_input.current_funds,
                 )
             {
@@ -1156,9 +1157,10 @@ fn deferral_causes_excessive_hoarding(
     previous_purchases: &[PlannedPurchase],
     conflicted: &HashSet<GridPosition>,
     candidate_purchases: &[PlannedPurchase],
+    candidate_adoptable: bool,
     current_funds: u32,
 ) -> bool {
-    if operation_kind == OperationKind::AssaultCapital {
+    if operation_kind == OperationKind::AssaultCapital || !candidate_adoptable {
         return false;
     }
     let deferred_t0_spend = previous_purchases
@@ -1221,6 +1223,16 @@ mod tests {
             &previous,
             &conflicted,
             &candidate,
+            true,
+            20_000,
+        ));
+        // 代替候補が計画選択側で採用不能（実行不能な best-effort 案など）なら繰延べを解除しない
+        assert!(!deferral_causes_excessive_hoarding(
+            OperationKind::Capture,
+            &previous,
+            &conflicted,
+            &candidate,
+            false,
             20_000,
         ));
         // 首都攻略作戦では高額貯金・繰延べ契約を保護する
@@ -1229,6 +1241,7 @@ mod tests {
             &previous,
             &conflicted,
             &candidate,
+            true,
             20_000,
         ));
         // 新計画の当ターン投資額が繰延べ後を上回らない場合は再立案しない
@@ -1238,6 +1251,7 @@ mod tests {
             &previous,
             &conflicted,
             &small_candidate,
+            true,
             20_000,
         ));
     }

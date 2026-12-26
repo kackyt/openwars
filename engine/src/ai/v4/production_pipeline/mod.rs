@@ -65,9 +65,6 @@ fn should_reserve_expansion_captures(
     input: &ProductionInputs<'_>,
     state: &ProductionState,
 ) -> bool {
-    let free_slots = state
-        .allocation
-        .free_facility_count(input.scan.free_facilities.iter().map(|(pos, _)| pos));
     input.policy == ProductionPolicy::Standard
         && input.allow_structural_slots
         && input.scan.neutral_property_count > 0
@@ -75,7 +72,10 @@ fn should_reserve_expansion_captures(
             .operations
             .iter()
             .all(|op| op.kind != OperationKind::Defense && !op.facts.requires_transport)
-        && free_slots >= EXPANSION_CAPTURE_MIN_FREE_FACILITIES
+        && state
+            .allocation
+            .free_facility_count(input.scan.free_facilities.iter().map(|(pos, _)| pos))
+            >= EXPANSION_CAPTURE_MIN_FREE_FACILITIES
 }
 
 pub(in crate::ai::v4) fn plan_production_with_registry(
