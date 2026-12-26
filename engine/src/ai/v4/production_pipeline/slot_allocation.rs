@@ -3,6 +3,7 @@
 use super::*;
 use crate::ai::comparison::{Comparison, Need};
 use crate::ai::decision_record::{note_need, note_purchase};
+use crate::ai::v4::rolling_plan::PlannedPurchase;
 pub(super) fn allocate_operation_slots(
     input: &ProductionInputs<'_>,
     state: &mut ProductionState,
@@ -1119,14 +1120,32 @@ fn choose_rolling_plan(
             if !all_types_still_producible {
                 return HashSet::default();
             }
-            conflicted_facilities_for_plan(
+            // 前ターン未消化のステップが次ターンに流れ込んで t0 に同一施設が重複した場合、
+            // 1 件目を生産するたびに 2 件目が競合して無限に繰延べられるため再立案へ進める。
+            if has_duplicate_due_facility(&previous.purchases) {
+                return HashSet::default();
+            }
+            let conflicted = conflicted_facilities_for_plan(
                 scan,
                 allocation,
                 operation,
                 previous,
                 combat_input.current_funds,
                 input.policy,
-            )
+            );
+            if !conflicted.is_empty()
+                && deferral_causes_excessive_hoarding(
+                    operation_kind,
+                    &previous.purchases,
+                    &conflicted,
+                    &candidate_plan.purchases,
+                    plan_revision::is_adoptable_replacement(operation_kind, &candidate_plan),
+                    combat_input.current_funds,
+                )
+            {
+                return HashSet::default();
+            }
+            conflicted
         })
         .unwrap_or_default();
     let selected = plan_registry.select_for_operation_with_comparison(
@@ -1146,4 +1165,127 @@ fn choose_rolling_plan(
     );
     super::plan_selection_trace::record(selection_trace, &selected, combat_input);
     Some(selected)
+}
+
+/// 非首都攻略作戦で施設競合による繰延べを許容する最大未消化資金比率（分子/分母）。
+/// これ以上（50%以上）の手持ち資金が死蔵され、かつ新計画のほうが当ターンに多く生産できるなら再立案する。
+const MAX_DEFERRED_LEFTOVER_NUM: u32 = 1;
+const MAX_DEFERRED_LEFTOVER_DEN: u32 = 2;
+
+/// 当ターン実行予定（`build_turn == 0`）の購入ステップの中に同一施設が重複しているかを判定する。
+fn has_duplicate_due_facility(purchases: &[PlannedPurchase]) -> bool {
+    let mut seen = HashSet::default();
+    for purchase in purchases.iter().filter(|p| p.build_turn == 0) {
+        if !seen.insert(purchase.facility) {
+            return true;
+        }
+    }
+    false
+}
+
+/// 非首都攻略作戦において、施設競合による繰延べが手持ち資金の過剰な死蔵を招き、
+/// かつ新計画の方が当ターンに多くの予算を投下できるかを判定する。
+fn deferral_causes_excessive_hoarding(
+    operation_kind: OperationKind,
+    previous_purchases: &[PlannedPurchase],
+    conflicted: &HashSet<GridPosition>,
+    candidate_purchases: &[PlannedPurchase],
+    candidate_adoptable: bool,
+    current_funds: u32,
+) -> bool {
+    if operation_kind == OperationKind::AssaultCapital || !candidate_adoptable {
+        return false;
+    }
+    let deferred_t0_spend = previous_purchases
+        .iter()
+        .filter(|p| p.build_turn == 0 && !conflicted.contains(&p.facility))
+        .fold(0_u32, |acc, p| acc.saturating_add(p.cost))
+        .min(current_funds);
+    let candidate_t0_spend = candidate_purchases
+        .iter()
+        .filter(|p| p.build_turn == 0)
+        .fold(0_u32, |acc, p| acc.saturating_add(p.cost))
+        .min(current_funds);
+    let deferred_leftover = current_funds.saturating_sub(deferred_t0_spend);
+    let threshold = current_funds
+        .saturating_mul(MAX_DEFERRED_LEFTOVER_NUM)
+        .div_ceil(MAX_DEFERRED_LEFTOVER_DEN);
+    deferred_leftover >= threshold && candidate_t0_spend > deferred_t0_spend
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn purchase(x: usize, y: usize, build_turn: u32, cost: u32) -> PlannedPurchase {
+        PlannedPurchase {
+            facility: GridPosition { x, y },
+            unit_type: UnitType::Infantry,
+            build_turn,
+            cost,
+        }
+    }
+
+    #[test]
+    fn has_duplicate_due_facility_detects_only_same_turn_collision() {
+        // 同一施設でも別ターンなら重複ではない
+        let cross_turn = vec![purchase(12, 13, 0, 1_000), purchase(12, 13, 1, 1_000)];
+        assert!(!has_duplicate_due_facility(&cross_turn));
+
+        // 異なる施設で当ターンなら重複ではない
+        let distinct_fac = vec![purchase(12, 13, 0, 1_000), purchase(13, 12, 0, 1_000)];
+        assert!(!has_duplicate_due_facility(&distinct_fac));
+
+        // 同一施設で当ターンに 2 件以上ある場合は重複
+        let dup = vec![purchase(12, 13, 0, 1_000), purchase(12, 13, 0, 1_000)];
+        assert!(has_duplicate_due_facility(&dup));
+    }
+
+    #[test]
+    fn deferral_hoarding_check_rebuilds_non_capital_and_protects_capital_assault() {
+        let previous = vec![purchase(12, 13, 0, 1_000), purchase(12, 12, 0, 6_000)];
+        let conflicted = HashSet::from_iter([GridPosition { x: 12, y: 12 }]);
+        let candidate = vec![
+            purchase(12, 13, 0, 1_000),
+            purchase(13, 12, 0, 6_000),
+            purchase(11, 13, 0, 4_200),
+        ];
+        // 資金 20,000 で繰延べ後は 1,000 のみ消化（残 19,000 >= 10,000）、新計画は 11,200 消化
+        assert!(deferral_causes_excessive_hoarding(
+            OperationKind::Capture,
+            &previous,
+            &conflicted,
+            &candidate,
+            true,
+            20_000,
+        ));
+        // 代替候補が計画選択側で採用不能（実行不能な best-effort 案など）なら繰延べを解除しない
+        assert!(!deferral_causes_excessive_hoarding(
+            OperationKind::Capture,
+            &previous,
+            &conflicted,
+            &candidate,
+            false,
+            20_000,
+        ));
+        // 首都攻略作戦では高額貯金・繰延べ契約を保護する
+        assert!(!deferral_causes_excessive_hoarding(
+            OperationKind::AssaultCapital,
+            &previous,
+            &conflicted,
+            &candidate,
+            true,
+            20_000,
+        ));
+        // 新計画の当ターン投資額が繰延べ後を上回らない場合は再立案しない
+        let small_candidate = vec![purchase(12, 13, 0, 1_000)];
+        assert!(!deferral_causes_excessive_hoarding(
+            OperationKind::Capture,
+            &previous,
+            &conflicted,
+            &small_candidate,
+            true,
+            20_000,
+        ));
+    }
 }
