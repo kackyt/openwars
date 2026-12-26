@@ -128,14 +128,15 @@
   impl TrialBoard {
       pub(super) fn copy_of(board: &World) -> Self;
       pub(super) fn world(&self) -> &World;
-      pub(super) fn run(&mut self, commands: &[GameCommand]);
-      pub(super) fn vacate_production_sites(&mut self, player: PlayerId);
-      pub(super) fn buy_until_done(&mut self, player: PlayerId) -> Vec<ProposedMove>;
+      /// この手番にこれから買う部隊。`next` は V4 の今の提案
+      pub(super) fn purchases(&mut self, player: PlayerId, next: &ProposedMove) -> (PurchaseBasis, Vec<ProposedMove>);
   }
   ```
 
 決まり:
 - 部隊と拠点は、同じ `Entity` の番号で作る（V4 の計画は番号で覚えているため）。イベントは写さない。
+- **部品の組（archetype）も、控えの盤面と同じ順に作る。** V4 の生産には部隊を調べる順番で結果が変わる所があり、`bevy_ecs` の順番は組が作られた順で決まる。部品を 1 つずつ付けた最初の実装では、全 56 マップの 560 手番のうち 4 手番で購入がずれた。
+- 部隊が動き終わった後は、生産の段だけでなく V4 の手番をそのまま進める。対局の乱数の種は写さない。
 - 施設を空けるのは、未行動・未移動の自軍部隊だけ。`reachable_tiles_for` のうち、部隊も自軍の生産施設もない、いちばん近いマス（同じなら行・列の順）へ移す。なければ動かさない。
 - `buy_until_done` は、盤面が受け付けて資金が減った購入だけを、買った順に返す。
 - `reset_turn_plan` は、その手番の生産の記録も捨てる（立て直す前の計画の不足や予定を混ぜないため）。
