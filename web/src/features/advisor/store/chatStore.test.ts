@@ -197,6 +197,25 @@ describe("chatStore", () => {
     expect(last().boardChanged).toBe(true);
   });
 
+  it("途中で盤面が変わったら、前の盤面の手を使う選択肢は出さない", async () => {
+    const [first, second] = smallMap.candidates;
+    const choices = [
+      { kind: "compare", label: "2 つを比べる", move_ids: [first.move_id, second.move_id] },
+    ];
+    answerWith({ toolCalls: [call("get_candidates")] }, async (_, onText) => {
+      onText("説明です。");
+      changeBoard();
+      return {
+        text: "説明です。",
+        toolCalls: [call("offer_choices", { choices })],
+        totalTokens: null,
+      };
+    });
+    await chat().send("？");
+    expect(last().text).toBe("説明です。");
+    expect(chat().offered.map(({ label }) => label)).not.toContain("2 つを比べる");
+  });
+
   it("途中でロードすると、通信を止めて会話を消し、前の返答を混ぜない", async () => {
     let signal: AbortSignal | undefined;
     answerWith((request, onText, given) => {

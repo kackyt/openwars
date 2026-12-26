@@ -1,10 +1,8 @@
-import { Button, Loader, Stack, Text } from "@mantine/core";
+import { Loader, Stack, Text } from "@mantine/core";
 import { useGameStore } from "../../../../store/gameStore";
-import type { Choice } from "../../llm/choices";
 import type { ChatTurn } from "../../llm/conversation";
 import { parseReply, type Ref, type ReplyBlock } from "../../llm/reply";
 import { useAdvisorStore } from "../../store/advisorStore";
-import { useChatStore } from "../../store/chatStore";
 import { CompareTable } from "../CompareTable";
 import { DecisionRecord } from "../DecisionRecord";
 import { chips, messages } from "./index.css";
@@ -55,25 +53,16 @@ const progressText = ({ steps }: ChatTurn): string =>
 
 interface ReplyProps {
   turn: ChatTurn;
-  isLast: boolean;
 }
 
 /** 質問 1 つと、その返答のコンポーネント。 */
-export const Reply = ({ turn, isLast }: ReplyProps) => {
+export const Reply = ({ turn }: ReplyProps) => {
   const units = useGameStore((state) => state.unitData);
   const properties = useGameStore((state) => state.propertyData);
-  const revision = useAdvisorStore((state) => state.revision);
-  const choose = useChatStore((state) => state.choose);
 
   const streaming = turn.status === "streaming";
   const blocks = parseReply(turn.text, { units, properties, moves: turn.moves }, streaming);
   const records = Object.entries(turn.moves).filter(([, { reason }]) => reason);
-  // 手の番号は、その盤面でしか使えない
-  const usable = (choice: Choice) => {
-    if (choice.kind === "question") return true;
-    const ids = choice.kind === "compare" ? choice.moveIds : [choice.moveId ?? []].flat();
-    return ids.every((id) => turn.moves[id]?.revision === revision);
-  };
 
   return (
     <article>
@@ -121,21 +110,6 @@ export const Reply = ({ turn, isLast }: ReplyProps) => {
               </div>
             ) : null,
           )}
-          {isLast &&
-            turn.choices.filter(usable).map((choice) => (
-              <Button
-                key={choice.label}
-                variant="default"
-                size="xs"
-                justify="flex-start"
-                h="auto"
-                py={6}
-                styles={{ label: { whiteSpace: "normal", textAlign: "left" } }}
-                onClick={() => void choose(choice)}
-              >
-                {choice.label}
-              </Button>
-            ))}
         </Stack>
       )}
     </article>

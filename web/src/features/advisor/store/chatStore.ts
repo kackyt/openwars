@@ -27,6 +27,8 @@ interface ChatState {
   turns: ChatTurn[];
   /** この対局で使ったトークンの累計。接続先が知らせた分だけ */
   totalTokens: number;
+  /** 最後の返答が出した選択肢。盤面、欄、選んだ対象のどれかが変わると消す */
+  offered: Choice[];
   /** 書きかけの質問 */
   draft: string;
   setDraft: (draft: string) => void;
@@ -155,12 +157,16 @@ export const useChatStore = create<ChatState>((set, get) => {
         text: turn.text.trim() ? turn.text : NO_ANSWER,
         choices: acceptChoices(
           offered ? parseArguments(offered.function.arguments) : null,
-          new Set(Object.keys(turn.moves)),
+          // 手の番号は、その盤面でしか使えない
+          new Set(
+            Object.keys(turn.moves).filter((id) => turn.moves[id].revision === currentRevision()),
+          ),
           defaultChoices(tab, pinned),
         ),
       };
     });
     highlight(id);
+    set({ offered: turnOf(id)?.choices ?? [] });
   };
 
   /** `question` を画面に出し、`body` に見ている画面の説明を添えて LLM へ送ります。 */
@@ -189,7 +195,7 @@ export const useChatStore = create<ChatState>((set, get) => {
       error: null,
       boardChanged: false,
     };
-    set(({ turns }) => ({ turns: [...turns, turn] }));
+    set(({ turns }) => ({ turns: [...turns, turn], offered: [] }));
     useAdvisorStore.getState().showRefs([]);
 
     try {
@@ -211,6 +217,7 @@ export const useChatStore = create<ChatState>((set, get) => {
   return {
     turns: [],
     totalTokens: 0,
+    offered: [],
     draft: "",
 
     setDraft: (draft) => set({ draft }),
@@ -247,7 +254,7 @@ export const useChatStore = create<ChatState>((set, get) => {
     clear: () => {
       request?.abort();
       request = null;
-      set({ turns: [], totalTokens: 0, draft: "" });
+      set({ turns: [], totalTokens: 0, offered: [], draft: "" });
       useAdvisorStore.getState().showRefs([]);
     },
   };
@@ -256,7 +263,11 @@ export const useChatStore = create<ChatState>((set, get) => {
 /** 盤面と対局を見張ります。戻り値は、見張りをやめる関数です。 */
 export const startChatSync = (): (() => void) => {
   // 返答の途中で盤面が変わったら、その返答に印を付ける
-  const stopBoard = useAdvisorStore.subscribe(({ revision }, previous) => {
+  const stopBoard = useAdvisorStore.subscribe(({ revision, tab, pinned }, previous) => {
+    if (revision === previous.revision && tab === previous.tab && pinned === previous.pinned) {
+      return;
+    }
+    if (useChatStore.getState().offered.length > 0) useChatStore.setState({ offered: [] });
     if (revision === previous.revision) return;
     if (!useChatStore.getState().turns.some(({ status }) => status === "streaming")) return;
     useChatStore.setState(({ turns }) => ({
