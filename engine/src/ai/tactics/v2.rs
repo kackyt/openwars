@@ -7,13 +7,13 @@
 use super::approach::{ApproachDistances, nearest_approach_bonus, with_turn_distances};
 use super::board::{SquadRoles, TacticalBoard, movable_units_and_occupancy};
 use super::scoring::{
-    BestAction, BestUnitAction, CAPTURE_SCORE, FOREIGN_PRODUCTION_BLOCK_PENALTY, assess_attack,
-    assess_merge, attack_serves_campaign, blocks_own_air_refuel, blocks_own_production,
-    capture_or_hunt_score, direct_threat_terrain_score, empty_transport_return_score,
-    reference_point_approach_score, reference_reach, repair_site_at, solo_enemy_approach_score,
-    squad_target_approach_score, squad_target_path_approach_score, stranded_infantry_score,
-    unit_terrain_defense_bonus, v3_positioning_score, v3_positioning_score_accepting_exposure,
-    wait_recovery_score,
+    BestAction, BestUnitAction, CAPTURE_SCORE, FOREIGN_PRODUCTION_BLOCK_PENALTY, RankedCommand,
+    assess_attack, assess_merge, attack_serves_campaign, blocks_own_air_refuel,
+    blocks_own_production, capture_or_hunt_score, direct_threat_terrain_score,
+    empty_transport_return_score, reference_point_approach_score, reference_reach, repair_site_at,
+    solo_enemy_approach_score, squad_target_approach_score, squad_target_path_approach_score,
+    stranded_infantry_score, unit_terrain_defense_bonus, v3_positioning_score,
+    v3_positioning_score_accepting_exposure, wait_recovery_score,
 };
 use super::unit::UnitState;
 use crate::ai::command::AiCommand;
@@ -71,6 +71,94 @@ pub(crate) fn decide_action_ranked(
     player_id: PlayerId,
     skip_entities: &HashSet<Entity>,
 ) -> Option<(Entity, AiCommand, ActionPriority)> {
+    let Evaluation {
+        board,
+        best,
+        probe_call,
+    } = evaluate(world, player_id, skip_entities, true)?;
+    if let (Some(call), Some((rank, entity, command))) = (probe_call, best.evaluated_choice()) {
+        call.finish(world, entity, command, rank);
+    }
+    indirect_diag::report(world, best.evaluated_choice());
+    if let Some(((priority, score), entity, _)) = best.evaluated_choice() {
+        // 判断の記録と診断: 選んだ手の優先度・score を控え、診断には任務・分隊の目標も添える
+        crate::ai::runtime::action_log::note_tactics_choice(entity, priority, score, || {
+            (
+                format!("{:?}", board.squads.mission(entity)),
+                board
+                    .squads
+                    .target(entity)
+                    .map(|target| [target.x, target.y]),
+            )
+        });
+    }
+    if std::env::var_os("OPENWARS_PRIORITY_DIAG").is_some()
+        && let Some((rank, entity, command)) = best.evaluated_choice()
+    {
+        // 選ばれた行動の優先度・任務・兵種・命令の種類を記録する診断（既定では無効）。
+        let kind = world
+            .get::<crate::components::UnitStats>(entity)
+            .map_or("?", |stats| stats.unit_type.as_str());
+        let command_text = format!("{command:?}");
+        let command_kind = command_text.split([' ', '{', '(']).next().unwrap_or("?");
+        // 分隊の目標から敵首都までの距離（目標が敵首都方面を向いているかの確認）。
+        let enemy_capital = world
+            .iter_entities()
+            .filter_map(|e| {
+                let property = e.get::<crate::components::Property>()?;
+                (property.terrain == crate::resources::Terrain::Capital
+                    && property.owner_id.is_some_and(|owner| owner != player_id))
+                .then(|| e.get::<GridPosition>().copied())
+                .flatten()
+            })
+            .min_by_key(|position| (position.y, position.x));
+        let target_to_capital = board.squads.target(entity).zip(enemy_capital).map_or(
+            "-".to_owned(),
+            |(target, capital)| {
+                board
+                    .map
+                    .distance(target.x, target.y, capital.x, capital.y)
+                    .to_string()
+            },
+        );
+        eprintln!(
+            "PRIO P{:?} priority={:?} mission={:?} type={} cmd={} tgt_to_cap={}",
+            player_id,
+            rank.0,
+            board.squads.mission(entity),
+            kind,
+            command_kind,
+            target_to_capital
+        );
+    }
+    best.choose_ranked(world, &board)
+}
+
+/// 手を選ばず、行動可能な全unitの上位の手を評価だけする（助言の候補一覧に使う）。
+pub(crate) fn rank_actions(
+    world: &mut World,
+    player_id: PlayerId,
+    skip_entities: &HashSet<Entity>,
+) -> Vec<RankedCommand> {
+    evaluate(world, player_id, skip_entities, false)
+        .map(|evaluation| evaluation.best.into_ranked())
+        .unwrap_or_default()
+}
+
+/// 全unitの手を採点した結果。
+struct Evaluation {
+    board: TacticalBoard,
+    best: BestUnitAction,
+    probe_call: Option<ProbeCall>,
+}
+
+/// 行動可能な全unitの手を採点する。評価の通知はしない。`probes` は待機の診断も記録するか。
+fn evaluate(
+    world: &mut World,
+    player_id: PlayerId,
+    skip_entities: &HashSet<Entity>,
+    probes: bool,
+) -> Option<Evaluation> {
     let (movable_units, occupancy) =
         movable_units_and_occupancy(world, player_id, skip_entities, None);
     if movable_units.is_empty() {
@@ -104,7 +192,7 @@ pub(crate) fn decide_action_ranked(
     // 攻めの局面で、敵の首都へ陸路で攻め込めるのが歩兵と装甲車だけの盤面か（V4）。
     let foot_pass = (sweeping || assault_objective.is_some())
         && crate::ai::v4::maritime::has_foot_pass(world, player_id);
-    let mut probe_call = ProbeCall::start(world, player_id);
+    let mut probe_call = probes.then(|| ProbeCall::start(world, player_id)).flatten();
     let best = with_turn_distances(world, &board, |world, distances| {
         let mut best = BestUnitAction::default();
         // 行動済みも含め、元の占領担当を予約して未担当の歩兵だけを分担する。
@@ -201,64 +289,11 @@ pub(crate) fn decide_action_ranked(
         }
         best
     });
-    if let (Some(call), Some((rank, entity, command))) = (probe_call, best.evaluated_choice()) {
-        call.finish(world, entity, command, rank);
-    }
-    indirect_diag::report(world, best.evaluated_choice());
-    if crate::ai::runtime::action_log::enabled()
-        && let Some(((priority, score), entity, _)) = best.evaluated_choice()
-    {
-        // 診断: 選んだ手の優先度・score・任務・分隊の目標を、発行時の行動ログに添える
-        crate::ai::runtime::action_log::note_tactics_choice(
-            entity,
-            serde_json::json!({
-                "priority": format!("{priority:?}"),
-                "score": score,
-                "mission": format!("{:?}", board.squads.mission(entity)),
-                "squad_target": board.squads.target(entity).map(|target| [target.x, target.y]),
-            }),
-        );
-    }
-    if std::env::var_os("OPENWARS_PRIORITY_DIAG").is_some()
-        && let Some((rank, entity, command)) = best.evaluated_choice()
-    {
-        // 選ばれた行動の優先度・任務・兵種・命令の種類を記録する診断（既定では無効）。
-        let kind = world
-            .get::<crate::components::UnitStats>(entity)
-            .map_or("?", |stats| stats.unit_type.as_str());
-        let command_text = format!("{command:?}");
-        let command_kind = command_text.split([' ', '{', '(']).next().unwrap_or("?");
-        // 分隊の目標から敵首都までの距離（目標が敵首都方面を向いているかの確認）。
-        let enemy_capital = world
-            .iter_entities()
-            .filter_map(|e| {
-                let property = e.get::<crate::components::Property>()?;
-                (property.terrain == crate::resources::Terrain::Capital
-                    && property.owner_id.is_some_and(|owner| owner != player_id))
-                .then(|| e.get::<GridPosition>().copied())
-                .flatten()
-            })
-            .min_by_key(|position| (position.y, position.x));
-        let target_to_capital = board.squads.target(entity).zip(enemy_capital).map_or(
-            "-".to_owned(),
-            |(target, capital)| {
-                board
-                    .map
-                    .distance(target.x, target.y, capital.x, capital.y)
-                    .to_string()
-            },
-        );
-        eprintln!(
-            "PRIO P{:?} priority={:?} mission={:?} type={} cmd={} tgt_to_cap={}",
-            player_id,
-            rank.0,
-            board.squads.mission(entity),
-            kind,
-            command_kind,
-            target_to_capital
-        );
-    }
-    best.choose_ranked(world, &board)
+    Some(Evaluation {
+        board,
+        best,
+        probe_call,
+    })
 }
 
 /// 行動選択で使う1体のunitの事実。

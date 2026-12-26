@@ -1,4 +1,5 @@
 //! 当手番の生産命令キューと施設ごとの生産クールダウン管理、および生産命令の発行。
+use crate::ai::decision_record::{self, DecisionLayer};
 use crate::collections::HashSet;
 use crate::components::PlayerId;
 use bevy_ecs::prelude::*;
@@ -92,11 +93,12 @@ pub(crate) fn issue_production_command(
             command.target_y,
         )])));
     }
-    if audit_only {
-        return Some(command_text);
+    if !audit_only {
+        world
+            .get_resource_mut::<Events<crate::events::ProduceUnitCommand>>()?
+            .send(command);
     }
-    world
-        .get_resource_mut::<Events<crate::events::ProduceUnitCommand>>()?
-        .send(command);
+    // 命令を返すときだけ記録する（監査だけの案も、呼出側には手として返る）
+    decision_record::note_global_layer(DecisionLayer::Production);
     Some(command_text)
 }

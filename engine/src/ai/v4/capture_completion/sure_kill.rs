@@ -23,7 +23,7 @@ type Action = (Entity, AiCommand);
 
 /// 削り役が撃った後に、同じ手番で撃つ仕上げ役。
 #[derive(Resource)]
-struct PendingFinish {
+pub(in crate::ai::v4) struct PendingFinish {
     player: PlayerId,
     turn: TurnNumber,
     finisher: Entity,

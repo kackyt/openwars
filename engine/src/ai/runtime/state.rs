@@ -26,6 +26,20 @@ pub fn clear_ai_cooldowns_system(
     }
 }
 
+/// 手番の計画だけを捨てる（助言どおりに打たれず、今の盤面から考え直すとき）。
+///
+/// 分隊・作戦・進軍路など、手番をまたぐ計画と、敵の観測の記録は残す。
+pub(crate) fn reset_turn_plan(world: &mut World) {
+    world.remove_resource::<AiActionCooldown>();
+    world.remove_resource::<AiProductionCooldown>();
+    world.remove_resource::<AiTurnProgress>();
+    world.remove_resource::<super::production_queue::AiProductionCommandQueue>();
+    world.remove_resource::<crate::ai::planning::decision::AdoptedTurnPortfolio>();
+    world.remove_resource::<crate::ai::production::turn_state::ProductionTurnState>();
+    world.remove_resource::<crate::ai::tactics::distance_cache::ActionDistanceCache>();
+    crate::ai::v4::reset_turn_plan(world);
+}
+
 #[derive(Resource, Default)]
 pub(crate) struct AiTurnProgress {
     player_id: Option<PlayerId>,

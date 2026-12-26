@@ -251,3 +251,36 @@ fn one_airport_accepts_only_one_landing() {
     pos.x = 10;
     assert_eq!(landing(&mut w, second, &wait_at(6)), None);
 }
+
+#[test]
+fn replaced_landing_is_recorded_with_its_own_layer() {
+    use crate::ai::decision_record::{DecisionLayer, capture, note_layer, note_tactics};
+    use crate::ai::runtime::turn::{issue_transport_command, issue_unit_command_from};
+    use crate::ai::tactics::scoring::ActionPriority;
+    use crate::ai::v4::ground_refuel::execution::CommandSource;
+
+    // 通常の戦術が Wait を選んだ記録を付けてから発行する
+    let issue = |fuel: u32, transport: bool| {
+        let (mut w, id) = wait_world(5, fuel);
+        capture(|| {
+            note_tactics(id, ActionPriority::RouteAdvance, 10);
+            note_layer(id, DecisionLayer::CapturePlan);
+            if transport {
+                issue_transport_command(&mut w, id, wait_at(5));
+            } else {
+                issue_unit_command_from(&mut w, id, wait_at(5), CommandSource::Normal);
+            }
+        })
+        .1
+    };
+    for transport in [false, true] {
+        // 待つと帰れなくなる燃料では着陸へ替わり、元の手の理由は残らない
+        let record = issue(6, transport);
+        assert_eq!(record.layer, Some(DecisionLayer::LandingInstead));
+        assert!(record.tactics.is_none());
+        // 差し替えがなければ、先の記録のまま
+        let record = issue(20, transport);
+        assert_eq!(record.layer, Some(DecisionLayer::CapturePlan));
+        assert!(record.tactics.is_some());
+    }
+}

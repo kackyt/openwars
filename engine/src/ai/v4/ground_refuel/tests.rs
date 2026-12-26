@@ -2630,7 +2630,7 @@ fn gate1_mode_a_with_gate1_log_does_not_run_the_plan() {
         "unit",
         CommandSource::Normal,
     );
-    assert!(!super::shadow::plan_exists_for_test());
+    assert!(!world.contains_resource::<super::shadow::TurnRefuelPlan>());
 }
 
 /// 実行後の到着・燃料は、イベント反映後の盤面を次のステップ冒頭で読むため、同じ手番内で確実に得られる。
@@ -2657,9 +2657,21 @@ fn gate1_post_record_reads_the_board_after_execution_in_the_same_turn() {
     assert!(super::shadow::drain_executed(&world).is_empty());
 }
 
-/// 同じ陣営・手番でも別の World（読み込み直した対局など）の計画・記録は再利用しない。
+/// 盤面が持つ手番計画で、給油先を予約している部隊。
+fn reserved_units(world: &World) -> Vec<Entity> {
+    let mut units: Vec<_> = world
+        .resource::<super::shadow::TurnRefuelPlan>()
+        .reservations
+        .keys()
+        .copied()
+        .collect();
+    units.sort_unstable();
+    units
+}
+
+/// 同じ陣営・手番でも、計画・記録は World ごとに分かれる（読み込み直した対局、助言用の控えの盤面）。
 #[test]
-fn turn_plan_is_not_reused_across_worlds_with_the_same_turn() {
+fn turn_plan_is_kept_separately_for_each_world() {
     clear_state_for_test();
     let env = gate_env(ExecMode::B);
     let (mut first, a, _) = waiting_pair();
@@ -2673,7 +2685,8 @@ fn turn_plan_is_not_reused_across_worlds_with_the_same_turn() {
         env,
     );
     assert_eq!(wait_dest(&first_command), Some((0, 1)));
-    assert_eq!(super::shadow::plan_world_for_test(), Some(first.id()));
+    let first_reserved = reserved_units(&first);
+    assert!(!first_reserved.is_empty());
 
     // 同じ陣営・手番・Entity番号を持つ別の盤面では、新しく計画を作り直す。
     let (mut second, second_a, _) = waiting_pair();
@@ -2688,7 +2701,10 @@ fn turn_plan_is_not_reused_across_worlds_with_the_same_turn() {
         env,
     );
     assert_eq!(wait_dest(&second_command), Some((0, 1)));
-    assert_eq!(super::shadow::plan_world_for_test(), Some(second.id()));
+    assert_eq!(reserved_units(&second), first_reserved);
+    // 別の盤面で計画を作っても、元の盤面の計画は残る。
+    second.remove_resource::<super::shadow::TurnRefuelPlan>();
+    assert_eq!(reserved_units(&first), first_reserved);
 
     // 別の World で発行した実行後記録は、新しい盤面の部隊として出力しない。
     clear_state_for_test();
@@ -3014,4 +3030,38 @@ fn gate1_wait_already_on_own_supply_base_is_not_rewritten() {
         ExecMode::B,
     );
     assert_eq!(wait_dest(&out), Some((8, 1)));
+}
+
+#[test]
+fn replaced_refuel_is_recorded_with_its_own_layer() {
+    use crate::ai::command::AiCommand;
+    use crate::ai::decision_record::{DecisionLayer, capture, note_layer, note_tactics};
+    use crate::ai::runtime::turn::issue_unit_command_from;
+    use crate::ai::tactics::scoring::ActionPriority;
+    use crate::ai::v4::ground_refuel::execution::CommandSource;
+    use crate::ai::{AiVersion, PlayerAiSettings};
+
+    // 燃料の少ない部隊にその場での Wait を発行する。通常発行元の Wait だけが給油へ替わる
+    let issue = |source: CommandSource| {
+        let (mut world, unit, _) = waiting_pair();
+        let mut settings = PlayerAiSettings::new();
+        settings.set_version(PlayerId(1), AiVersion::V4);
+        world.insert_resource(settings);
+        let wait = AiCommand::Wait {
+            target_pos: GridPosition { x: 4, y: 1 },
+        };
+        capture(|| {
+            note_tactics(unit, ActionPriority::Normal, 10);
+            note_layer(unit, DecisionLayer::CapturePlan);
+            issue_unit_command_from(&mut world, unit, wait, source)
+        })
+    };
+    let (command, record) = issue(CommandSource::Normal);
+    assert!(!command.contains("x: 4, y: 1"), "{command}");
+    assert_eq!(record.layer, Some(DecisionLayer::GroundRefuel));
+    assert!(record.tactics.is_none());
+    let (command, record) = issue(CommandSource::Protected);
+    assert!(command.contains("x: 4, y: 1"), "{command}");
+    assert_eq!(record.layer, Some(DecisionLayer::CapturePlan));
+    assert!(record.tactics.is_some());
 }

@@ -18,6 +18,7 @@
 use crate::ai::code_path::{self, CodePath};
 use crate::ai::command::AiCommand;
 use crate::ai::context::tactical::transport_has_other_actionable_cargo;
+use crate::ai::decision_record::{self, DecisionLayer};
 use crate::ai::runtime::issue::execute_ai_command;
 use crate::ai::runtime::production_queue::AiProductionCommandQueue;
 use crate::ai::runtime::production_queue::AiProductionCooldown;
@@ -28,6 +29,7 @@ use crate::ai::runtime::state::AiTurnProgress;
 use crate::ai::tactics::relief::{
     decide_early_campaign_site_relief, decide_forming_campaign_site_relief,
 };
+use crate::ai::tactics::scoring::RankedCommand;
 use crate::ai::tactics::small_map::squad_executor::decide_squad_action_v4_ranked;
 use crate::ai::tactics::v2::decide_action as decide_ai_action_v2;
 use crate::ai::tactics::v2::decide_action_ranked as decide_ai_action_v2_ranked;
@@ -133,7 +135,7 @@ pub(crate) fn execute_turn_step(world: &mut World, player_id: PlayerId) -> Optio
     if step.is_v4 {
         match crate::ai::v4::artillery_duel::decide_action(world, player_id, &step.acted) {
             DuelDecision::Act(entity, command) => {
-                super::action_log::note_layer(entity, "artillery_duel");
+                super::action_log::note_layer(entity, DecisionLayer::ArtilleryDuel);
                 return Some(issue_unit_command(world, entity, command));
             }
             DuelDecision::Hold(guns) => step.acted.extend(guns),
@@ -158,7 +160,7 @@ pub(crate) fn execute_turn_step(world: &mut World, player_id: PlayerId) -> Optio
             step.early_relief_includes_active_missions(),
         )
     {
-        super::action_log::note_layer(entity, "early_relief");
+        super::action_log::note_layer(entity, DecisionLayer::EarlyRelief);
         return Some(issue_unit_command(world, entity, command));
     }
     // 戦艦は移動した手番に撃てないため、汎用の戦術評価より先に射撃・位置取りを決める。
@@ -168,7 +170,7 @@ pub(crate) fn execute_turn_step(world: &mut World, player_id: PlayerId) -> Optio
     if step.is_v4 {
         match crate::ai::v4::maritime::decide_naval_first(world, player_id, &step.acted) {
             NavalDecision::Act(entity, command) => {
-                super::action_log::note_layer(entity, "naval");
+                super::action_log::note_layer(entity, DecisionLayer::Naval);
                 return Some(issue_unit_command(world, entity, command));
             }
             NavalDecision::Hold(held) => held_ships = held,
@@ -181,7 +183,7 @@ pub(crate) fn execute_turn_step(world: &mut World, player_id: PlayerId) -> Optio
         && let Some((entity, command)) =
             crate::ai::v4::maritime::decide_port_relief(world, player_id, &step.acted)
     {
-        super::action_log::note_layer(entity, "port_relief");
+        super::action_log::note_layer(entity, DecisionLayer::PortRelief);
         return Some(issue_unit_command(world, entity, command));
     }
     // 乗船待ちの占領役は通常行動から外れるため、足元の未所有拠点はここで占領させる（V4）。
@@ -189,7 +191,7 @@ pub(crate) fn execute_turn_step(world: &mut World, player_id: PlayerId) -> Optio
         && let Some((entity, command)) =
             crate::ai::v4::forming_capture::decide_forming_capture(world, player_id, &step.acted)
     {
-        super::action_log::note_layer(entity, "forming_capture");
+        super::action_log::note_layer(entity, DecisionLayer::FormingCapture);
         return Some(issue_unit_command(world, entity, command));
     }
     // 間接部隊（砲台・重自走砲・ロケット砲）がその場から撃つ1発を、運搬や直接攻撃より先に決める
@@ -201,7 +203,7 @@ pub(crate) fn execute_turn_step(world: &mut World, player_id: PlayerId) -> Optio
         && let Some((entity, command)) = decide_indirect_first(world, &step)
     {
         crate::ai::v4::gun_turn_diag::record(world, entity, "indirect_first", &command);
-        super::action_log::note_layer(entity, "indirect_first");
+        super::action_log::note_layer(entity, DecisionLayer::IndirectFirst);
         return Some(issue_unit_command(world, entity, command));
     }
     // 補給輸送車が砲台を撃てる位置へ運び、撃つ敵が居なくなれば積み直して前へ運ぶ（V4）。
@@ -211,7 +213,7 @@ pub(crate) fn execute_turn_step(world: &mut World, player_id: PlayerId) -> Optio
             crate::ai::v4::artillery_ferry::decide_artillery_ferry(world, player_id, &step.acted)
     {
         trace_loaded_carrier_command(world, entity, "ferry", &format!("{command:?}"));
-        super::action_log::note_layer(entity, "ferry");
+        super::action_log::note_layer(entity, DecisionLayer::Ferry);
         crate::ai::v4::field_resupply::trace::command(world, "ferry", entity, &command);
         return Some(issue_transport_command(world, entity, command));
     }
@@ -236,7 +238,7 @@ pub(crate) fn execute_turn_step(world: &mut World, player_id: PlayerId) -> Optio
                 if crate::ai::v4::artillery_ferry::drop_diagnostics_enabled() {
                     eprintln!("FERRY-VACATE e={} cmd={command:?}", entity.to_bits());
                 }
-                super::action_log::note_layer(entity, "gun_site_blocker");
+                super::action_log::note_layer(entity, DecisionLayer::GunSiteBlocker);
                 return Some(issue_unit_command(world, entity, command));
             }
         }
@@ -248,7 +250,7 @@ pub(crate) fn execute_turn_step(world: &mut World, player_id: PlayerId) -> Optio
         if let Some((entity, command)) =
             crate::ai::v4::gun_guard::decide_gun_guard(world, player_id, &skip)
         {
-            super::action_log::note_layer(entity, "gun_guard");
+            super::action_log::note_layer(entity, DecisionLayer::GunGuard);
             return Some(issue_unit_command(world, entity, command));
         }
     }
@@ -261,7 +263,7 @@ pub(crate) fn execute_turn_step(world: &mut World, player_id: PlayerId) -> Optio
             &decision_skip_entities(world, &step),
         )
     {
-        super::action_log::note_layer(entity, "gun_screen");
+        super::action_log::note_layer(entity, DecisionLayer::GunScreen);
         return Some(issue_unit_command(world, entity, command));
     }
     // 砲台運搬の担当外の補給輸送車を、消耗した味方へ派遣する（V4）。
@@ -271,7 +273,7 @@ pub(crate) fn execute_turn_step(world: &mut World, player_id: PlayerId) -> Optio
             crate::ai::v4::field_resupply::decide_field_resupply(world, player_id, &step.acted)
     {
         crate::ai::v4::field_resupply::trace::command(world, "field", entity, &command);
-        super::action_log::note_layer(entity, "field_resupply");
+        super::action_log::note_layer(entity, DecisionLayer::FieldResupply);
         return Some(issue_transport_command(world, entity, command));
     }
     // 砲台の運搬にも野戦補給にも就いていない補給輸送車は、通常の戦術（攻撃・占領の部隊）に渡さず、
@@ -281,7 +283,7 @@ pub(crate) fn execute_turn_step(world: &mut World, player_id: PlayerId) -> Optio
         && let Some((entity, command)) =
             crate::ai::v4::field_resupply::decide_supply_standby(world, player_id, &step.acted)
     {
-        super::action_log::note_layer(entity, "supply_standby");
+        super::action_log::note_layer(entity, DecisionLayer::SupplyStandby);
         return Some(issue_unit_command(world, entity, command));
     }
     // 揚陸した装甲車は、載せてきた歩兵を拠点の近くへ運んで降ろす（V4）。
@@ -292,7 +294,7 @@ pub(crate) fn execute_turn_step(world: &mut World, player_id: PlayerId) -> Optio
         if let Some((entity, command)) =
             crate::ai::v4::maritime::decide_carrier_drop(world, player_id, &skip)
         {
-            super::action_log::note_layer(entity, "carrier_drop");
+            super::action_log::note_layer(entity, DecisionLayer::CarrierDrop);
             return Some(issue_transport_command(world, entity, command));
         }
     }
@@ -303,38 +305,33 @@ pub(crate) fn execute_turn_step(world: &mut World, player_id: PlayerId) -> Optio
         && let Some((entity, command)) =
             crate::ai::v4::maritime::decide_sealift_action(world, player_id, &step.acted)
     {
-        match keep_return::review(world, player_id, step.turn, entity, command) {
-            Review::Issue(command) => {
-                super::action_log::note_layer(entity, "sealift");
-                return Some(issue_transport_command(world, entity, command));
-            }
-            Review::Hold => {
-                step.acted.insert(entity);
-            }
-        }
+        let Some((command, replaced)) = review_return(world, &step, entity, command) else {
+            step.acted.insert(entity);
+            continue;
+        };
+        note_reviewed_layer(entity, DecisionLayer::Sealift, replaced);
+        return Some(issue_transport_command(world, entity, command));
     }
     crate::ai::wait_probe::stage(world, "transport");
     if let Some((entity, command)) = select_transport_step(world, &step) {
-        super::action_log::note_layer(entity, "transport_step");
+        super::action_log::note_layer(entity, DecisionLayer::TransportStep);
         return Some(issue_transport_command(world, entity, command));
     }
     let mut decision_skip = decision_skip_entities(world, &step);
     crate::ai::wait_probe::stage(world, "normal_tactics");
     while let Some((entity, command, source)) = decide_normal_action(world, &step, &decision_skip) {
         // 帰る余裕が無くなる移動を受けた航空機は、早めに帰すか、手番の最後まで保留する（V4）。
-        let command = if step.is_v4 {
-            match keep_return::review(world, player_id, step.turn, entity, command) {
-                Review::Issue(command) => command,
-                Review::Hold => {
-                    step.acted.insert(entity);
-                    decision_skip.insert(entity);
-                    continue;
-                }
-            }
+        let (command, replaced) = if step.is_v4 {
+            let Some(reviewed) = review_return(world, &step, entity, command) else {
+                step.acted.insert(entity);
+                decision_skip.insert(entity);
+                continue;
+            };
+            reviewed
         } else {
-            command
+            (command, false)
         };
-        super::action_log::note_layer(entity, "normal");
+        note_reviewed_layer(entity, DecisionLayer::Tactics, replaced);
         return Some(issue_unit_command_from(world, entity, command, source));
     }
     if step.is_v4 {
@@ -344,14 +341,11 @@ pub(crate) fn execute_turn_step(world: &mut World, player_id: PlayerId) -> Optio
         crate::ai::squad::reconcile_v4_end_turn_reserves(world, player_id);
         crate::ai::wait_probe::stage(world, "reassigned_tactics");
         while let Some((entity, command, source)) = decide_reassigned_action(world, &step) {
-            let command = match keep_return::review(world, player_id, step.turn, entity, command) {
-                Review::Issue(command) => command,
-                Review::Hold => {
-                    step.acted.insert(entity);
-                    continue;
-                }
+            let Some((command, replaced)) = review_return(world, &step, entity, command) else {
+                step.acted.insert(entity);
+                continue;
             };
-            super::action_log::note_layer(entity, "reassigned");
+            note_reviewed_layer(entity, DecisionLayer::Reassigned, replaced);
             return Some(issue_unit_command_from(world, entity, command, source));
         }
         // 通常の作戦行動で進めなかった任務所属unitも、生産施設だけは塞ぎ続けない。
@@ -360,7 +354,7 @@ pub(crate) fn execute_turn_step(world: &mut World, player_id: PlayerId) -> Optio
         if let Some((entity, command)) =
             decide_forming_campaign_site_relief(world, player_id, &relief_skip, true)
         {
-            super::action_log::note_layer(entity, "late_relief");
+            super::action_log::note_layer(entity, DecisionLayer::LateRelief);
             return Some(issue_unit_command(world, entity, command));
         }
     }
@@ -372,7 +366,7 @@ pub(crate) fn execute_turn_step(world: &mut World, player_id: PlayerId) -> Optio
     {
         trace_loaded_carrier_command(world, entity, "ferry", &format!("{command:?}"));
         crate::ai::v4::field_resupply::trace::command(world, "ferry", entity, &command);
-        super::action_log::note_layer(entity, "final_ferry");
+        super::action_log::note_layer(entity, DecisionLayer::FinalFerry);
         return Some(issue_transport_command(world, entity, command));
     }
     // 命令の無いまま帰る余裕が無くなる航空機も、手番の最後に帰す（V4）。
@@ -383,7 +377,7 @@ pub(crate) fn execute_turn_step(world: &mut World, player_id: PlayerId) -> Optio
     if step.is_v4
         && let Some((entity, command)) = keep_return::release(world, player_id, step.turn)
     {
-        super::action_log::note_layer(entity, "keep_return");
+        super::action_log::note_layer(entity, DecisionLayer::KeepReturn);
         return Some(issue_transport_command(world, entity, command));
     }
     // 動かなかった部隊に任せたままの戦艦は、手番を終える前に撃つ（V4）。
@@ -392,11 +386,115 @@ pub(crate) fn execute_turn_step(world: &mut World, player_id: PlayerId) -> Optio
         if let Some((entity, command)) =
             crate::ai::v4::maritime::decide_naval_action(world, player_id, &step.acted)
         {
-            super::action_log::note_layer(entity, "naval_after");
+            super::action_log::note_layer(entity, DecisionLayer::NavalAfter);
             return Some(issue_unit_command(world, entity, command));
         }
     }
     issue_production_or_end_turn(world, &step)
+}
+
+/// 手番の途中の盤面から、V4 の計画を立て直す（助言用の控えの盤面で使う）。
+///
+/// 人間が先に部隊を動かしていると、行動済みの部隊を外すだけでは分隊が編成されない（編成は
+/// 誰も動いていない手番の初めだけに行う）。そのため、ここで編成してから外す。誰も動いて
+/// いなければ、最初の 1 手がいつもどおり編成する。
+pub(crate) fn replan_from_current_board(world: &mut World, player_id: PlayerId) {
+    super::state::reset_turn_plan(world);
+    let used = units_already_used(world, player_id);
+    if used.is_empty() {
+        return;
+    }
+    let path = code_path::for_player(world, player_id);
+    let _code_path = code_path::enter(path);
+    crate::ai::dead_end_passage::refresh(world, player_id);
+    crate::ai::squad::plan_squads(world, player_id);
+    crate::ai::beam_search::run_squad_beam_search(world, player_id);
+    mark_acted(world, used);
+}
+
+/// 手を選ばず、今の盤面で未行動の部隊の上位の手を、実行経路に合う戦術で評価する
+/// （助言の候補一覧に使う）。専任の規則で決まる手と、輸送の分隊の手は含まない。
+pub(crate) fn tactics_candidates(world: &mut World, player_id: PlayerId) -> Vec<RankedCommand> {
+    let path = code_path::for_player(world, player_id);
+    let _code_path = code_path::enter(path);
+    let mut step = TurnStep::begin(world, player_id, path);
+    // 提案した部隊も、V4 の計画の上では行動済みになっている。別の手を出すために、
+    // 盤面で実際に動いた部隊だけを外す
+    step.acted = HashSet::from_iter(units_already_used(world, player_id));
+    let skip = decision_skip_entities(world, &step);
+    decision_record::with_runners_up(|| match step.tactics {
+        TurnTactics::Standard => crate::ai::tactics::v2::rank_actions(world, player_id, &skip),
+        TurnTactics::SmallMapSquads => {
+            crate::ai::tactics::small_map::rank_actions(world, player_id, &skip)
+        }
+    })
+}
+
+/// この手番にまだ出していない生産の予定。
+pub(crate) fn planned_production(
+    world: &World,
+    player_id: PlayerId,
+) -> Vec<crate::events::ProduceUnitCommand> {
+    let turn = world
+        .get_resource::<crate::resources::MatchState>()
+        .map_or(0, |state| state.current_turn_number.0);
+    world
+        .get_resource::<AiProductionCommandQueue>()
+        .filter(|queue| queue.player_id == Some(player_id) && queue.turn == turn)
+        .map(|queue| queue.commands.iter().cloned().collect())
+        .unwrap_or_default()
+}
+
+/// この手番に行動したか、動かした自軍部隊。まだ降ろせる部隊を積む輸送役は、その場で
+/// 降ろす手が残っているので含めない。
+fn units_already_used(world: &World, player_id: PlayerId) -> Vec<Entity> {
+    world
+        .iter_entities()
+        .filter(|unit| {
+            unit.get::<crate::components::Faction>()
+                .is_some_and(|faction| faction.0 == player_id)
+        })
+        .filter(|unit| {
+            let done = unit
+                .get::<crate::components::ActionCompleted>()
+                .is_some_and(|done| done.0);
+            let moved = unit
+                .get::<crate::components::HasMoved>()
+                .is_some_and(|moved| moved.0);
+            done || moved && !transport_has_other_actionable_cargo(world, unit.id(), unit.id())
+        })
+        .map(|unit| unit.id())
+        .collect()
+}
+
+/// 航空機の帰投の見直し（[`keep_return::review`]）を通す。出す命令と、差し替わったかを返す。
+/// 手番の最後まで保留するなら None。
+fn review_return(
+    world: &mut World,
+    step: &TurnStep,
+    entity: Entity,
+    command: AiCommand,
+) -> Option<(AiCommand, bool)> {
+    let before = wait_target(&command);
+    match keep_return::review(world, step.player_id, step.turn, entity, command) {
+        Review::Issue(command) => {
+            // 差し替えた命令は必ず待機で、元の命令とは停止先が違う
+            let replaced = wait_target(&command) != before;
+            Some((command, replaced))
+        }
+        Review::Hold => {
+            decision_record::discard(entity);
+            None
+        }
+    }
+}
+
+/// 命令を決めた層を記録する。帰投の見直しで差し替わった命令は、その理由を記録する。
+fn note_reviewed_layer(entity: Entity, layer: DecisionLayer, replaced: bool) {
+    super::action_log::note_layer(entity, layer);
+    if replaced {
+        decision_record::note_replacement(entity, DecisionLayer::KeepReturn);
+    }
 }
 
 /// 通常経路のV4で、その場から撃てる間接部隊の1発を選ぶ。運搬が撃たせない砲台と、この手番に
@@ -599,7 +697,7 @@ fn decide_normal_action(
             if let Some(action) =
                 crate::ai::v4::single_bridge::decide_action(world, step.player_id, skip)
             {
-                return traced(world, "single_bridge", action).map(protected);
+                return traced(world, DecisionLayer::SingleBridge, action).map(protected);
             }
             // 確定撃破の2体の組で、削り役の後に仕上げ役を撃つ
             if let Some(action) = crate::ai::v4::capture_completion::sure_kill::continue_finish(
@@ -607,7 +705,7 @@ fn decide_normal_action(
                 step.player_id,
                 skip,
             ) {
-                return traced(world, "sure_kill_finish", action).map(protected);
+                return traced(world, DecisionLayer::SureKillFinish, action).map(protected);
             }
             // 陣地線のマスを守る必要があるかを、この 1 手の盤面で 1 回だけ求めて保存する
             crate::ai::v4::capture_completion::line_need::refresh(world, step.player_id);
@@ -618,13 +716,13 @@ fn decide_normal_action(
                 step.player_id,
                 skip,
             ) {
-                return traced(world, "clear_blockers", action).map(protected);
+                return traced(world, DecisionLayer::ClearBlockers, action).map(protected);
             }
             // 占領役の割当はこの 1 手で 1 回だけ解き、行動・保持役・入線役をそこから使う
             let mut line_plan =
                 crate::ai::v4::capture_completion::plan(world, step.player_id, skip);
             if let Some(action) = line_plan.action.take() {
-                return traced(world, "capture_plan", action).map(protected);
+                return traced(world, DecisionLayer::CapturePlan, action).map(protected);
             }
             // 航空部隊の進路上の ZOC ブロッカーを陸・間接部隊で先に排除する
             if let Some(action) = crate::ai::v4::capture_completion::air_corridor::decide(
@@ -634,7 +732,7 @@ fn decide_normal_action(
                 &line_plan.holders,
                 &line_plan.entrants,
             ) {
-                return traced(world, "air_corridor", action).map(protected);
+                return traced(world, DecisionLayer::AirCorridor, action).map(protected);
             }
             // 保持役がとどめを刺せるように、間接部隊が先に削る
             if let Some(action) = crate::ai::v4::capture_completion::decide_softening_shot(
@@ -643,7 +741,7 @@ fn decide_normal_action(
                 skip,
                 &line_plan,
             ) {
-                return traced(world, "softening", action).map(protected);
+                return traced(world, DecisionLayer::Softening, action).map(protected);
             }
             // 陣地線の保持役は、ほかの部隊（間接部隊など）が動き終えるまで他の層に渡さない
             let holders = std::mem::take(&mut line_plan.holders);
@@ -656,19 +754,19 @@ fn decide_normal_action(
                 &holders,
                 &entrants,
             ) {
-                return traced(world, "sure_kill", action).map(protected);
+                return traced(world, DecisionLayer::SureKill, action).map(protected);
             }
             // 後回しにした陣地線への入線（入線先から確定撃破できれば攻撃）
             if let Some(action) = line_plan.entry.take() {
-                return traced(world, "line_entry", action).map(protected);
+                return traced(world, DecisionLayer::LineEntry, action).map(protected);
             }
             let others = skip.union(&holders).copied().collect::<HashSet<_>>();
             let defense =
                 crate::ai::v4::home_defense::decide_action(world, step.player_id, &others);
             let source = if defense.is_some() {
-                "home_defense"
+                DecisionLayer::HomeDefense
             } else {
-                "squad_v4"
+                DecisionLayer::SquadAction
             };
             // 本拠防衛は保護。Squad通常行動は、選ばれた手の優先度が通常のときだけ通常発行元にする
             // （敵生産口封鎖・専任占領・生産口退避・DAG前進などの優先行動は保護）。
@@ -679,27 +777,32 @@ fn decide_normal_action(
                         .map(|(e, c, p)| (e, c, CommandSource::from_priority(p)))
                 });
             if let Some((entity, command, origin)) = action {
-                trace_indirect_source(world, Some(&(entity, command.clone())), source);
+                trace_indirect_source(world, Some(&(entity, command.clone())), source.log_name());
                 return traced(world, source, (entity, command))
                     .map(|(entity, command)| (entity, command, origin));
             }
             crate::ai::v4::capture_completion::decide_holder_action(world, step.player_id, &holders)
-                .and_then(|action| traced(world, "holder", action))
+                .and_then(|action| traced(world, DecisionLayer::LineHolder, action))
                 .map(protected)
         }
     }
 }
 
-/// 診断: `OPENWARS_TRACE_ACTION_SOURCE=1` のとき、小規模マップの各手をどの層が決めたかを stderr に出す
-/// （既定オフ。行動は変えない）。
-fn traced(world: &World, source: &str, action: (Entity, AiCommand)) -> Option<(Entity, AiCommand)> {
+/// 小規模マップの各手をどの層が決めたかを判断の記録に残す。
+/// 診断: `OPENWARS_TRACE_ACTION_SOURCE=1` のときは stderr にも出す（既定オフ。行動は変えない）。
+fn traced(
+    world: &World,
+    layer: DecisionLayer,
+    action: (Entity, AiCommand),
+) -> Option<(Entity, AiCommand)> {
+    decision_record::note_layer(action.0, layer);
     if std::env::var("OPENWARS_TRACE_ACTION_SOURCE").is_ok_and(|v| v == "1") {
         let pos = world.get::<GridPosition>(action.0).copied();
         eprintln!(
             "TRACE_ACTION_SOURCE {}",
             serde_json::json!({
                 "pos": pos.map(|p| [p.x, p.y]),
-                "source": source,
+                "source": layer.log_name(),
                 "command": format!("{:?}", action.1),
             })
         );
@@ -767,6 +870,30 @@ fn mark_acted(world: &mut World, entities: impl IntoIterator<Item = Entity>) {
     }
 }
 
+/// 待機の命令の停止先。
+fn wait_target(command: &AiCommand) -> Option<GridPosition> {
+    match command {
+        AiCommand::Wait { target_pos } => Some(*target_pos),
+        _ => None,
+    }
+}
+
+/// 発行直前の差し替え（着陸・給油）を通し、命令が実際に変わったときは、その理由を判断の記録に残す。
+/// どちらの差し替えも `Wait` の停止先を変えるだけなので、停止先を比べる（命令の複製や文字列化はしない）。
+fn record_replacement(
+    entity: Entity,
+    layer: DecisionLayer,
+    command: AiCommand,
+    replace: impl FnOnce(AiCommand) -> AiCommand,
+) -> AiCommand {
+    let before = wait_target(&command);
+    let command = replace(command);
+    if wait_target(&command) != before {
+        decision_record::note_replacement(entity, layer);
+    }
+    command
+}
+
 /// unit命令を適用して行動済みにし、ログ用の命令文字列を返す。
 fn issue_unit_command(world: &mut World, entity: Entity, command: AiCommand) -> String {
     issue_unit_command_from(world, entity, command, CommandSource::Protected)
@@ -774,17 +901,20 @@ fn issue_unit_command(world: &mut World, entity: Entity, command: AiCommand) -> 
 
 /// 発行元を指定してunit命令を適用する。通常行動（[`CommandSource::Normal`]）のWaitだけは、
 /// #117 の実行モードB/Cで給油行動へ差し替わり、差し替え後の命令が履歴・実行へ渡る。
-fn issue_unit_command_from(
+pub(crate) fn issue_unit_command_from(
     world: &mut World,
     entity: Entity,
     command: AiCommand,
     source: CommandSource,
 ) -> String {
-    let command =
-        crate::ai::v4::air_return::execution::land_instead_of_waiting(world, entity, command);
-    let command = crate::ai::v4::ground_refuel::shadow::observe_decision(
-        world, entity, command, "unit", source,
-    );
+    let command = record_replacement(entity, DecisionLayer::LandingInstead, command, |command| {
+        crate::ai::v4::air_return::execution::land_instead_of_waiting(world, entity, command)
+    });
+    let command = record_replacement(entity, DecisionLayer::GroundRefuel, command, |command| {
+        crate::ai::v4::ground_refuel::shadow::observe_decision(
+            world, entity, command, "unit", source,
+        )
+    });
     let command_text = format!("{:?}", command);
     trace_loaded_carrier_command(world, entity, "unit", &command_text);
     crate::ai::v4::gun_turn_diag::record(world, entity, "unit", &command);
@@ -799,19 +929,26 @@ fn issue_unit_command_from(
 /// 輸送Squadの命令を適用する。Dropは輸送役だけでなく降車したcargoの行動も消費するので
 /// 両方を記録し、行動済みのcargoを遊兵として数えない。ただしUnload systemは未行動cargoが
 /// 残る間は輸送役を行動完了にしないため、最後のcargoを降ろすまで輸送役は行動済みにしない。
-fn issue_transport_command(world: &mut World, entity: Entity, command: AiCommand) -> String {
-    let command =
-        crate::ai::v4::air_return::execution::land_instead_of_waiting(world, entity, command);
+pub(crate) fn issue_transport_command(
+    world: &mut World,
+    entity: Entity,
+    command: AiCommand,
+) -> String {
+    let command = record_replacement(entity, DecisionLayer::LandingInstead, command, |command| {
+        crate::ai::v4::air_return::execution::land_instead_of_waiting(world, entity, command)
+    });
     trace_loaded_carrier_command(world, entity, "transport", &format!("{:?}", command));
     crate::ai::v4::gun_turn_diag::record(world, entity, "transport", &command);
     super::action_log::record(world, entity, "transport", &command);
-    let command = crate::ai::v4::ground_refuel::shadow::observe_decision(
-        world,
-        entity,
-        command,
-        "transport",
-        CommandSource::Protected,
-    );
+    let command = record_replacement(entity, DecisionLayer::GroundRefuel, command, |command| {
+        crate::ai::v4::ground_refuel::shadow::observe_decision(
+            world,
+            entity,
+            command,
+            "transport",
+            CommandSource::Protected,
+        )
+    });
     crate::ai::v4::air_return::shadow::trace_command(world, entity, &command);
     let (dropped_cargo, transport_keeps_dropping) = match &command {
         AiCommand::Drop { cargo_entity, .. } => (
@@ -939,6 +1076,7 @@ fn issue_production_or_end_turn(world: &mut World, step: &TurnStep) -> Option<St
 /// 手番を終える。終了直前は「この手番に結局何が動かなかったか」が確定する唯一の点で、
 /// 行動済みcooldownは手番境界で破棄されるため、ここで遊兵を計上する。
 fn end_turn(world: &mut World, player_id: PlayerId) {
+    decision_record::note_global_layer(DecisionLayer::EndTurn);
     // 診断（`OPENWARS_GUN_TURN_DIAG`、既定では無効）: 砲台ごとの手番の記録を出す
     crate::ai::v4::gun_turn_diag::finish(world, player_id);
     let acted_entities = world

@@ -299,6 +299,73 @@ pub fn calculate_reachable_tiles(
     .collect()
 }
 
+/// 盤面上の部隊が今の手番で移動先にできるマスを返します。移動済みなら現在地だけです。
+///
+/// 部隊に位置や能力値がない場合は空を返します。
+pub fn reachable_tiles_for(world: &mut World, unit: Entity) -> BTreeSet<(usize, usize)> {
+    let Some(start) = world.get::<GridPosition>(unit).map(|p| (p.x, p.y)) else {
+        return BTreeSet::new();
+    };
+    if world.get::<HasMoved>(unit).is_some_and(|h| h.0) {
+        return BTreeSet::from([start]);
+    }
+    let Some((movement_type, max_movement, unit_type)) = world
+        .get::<UnitStats>(unit)
+        .map(|s| (s.movement_type, s.max_movement, s.unit_type))
+    else {
+        return BTreeSet::new();
+    };
+    let fuel = world.get::<Fuel>(unit).map_or(0, |f| f.current);
+    let player_id = world.get::<Faction>(unit).map_or(PlayerId(1), |f| f.0);
+
+    // 自分と搭載中の部隊を除いた、盤上の占有状況
+    let mut unit_positions = HashMap::default();
+    let mut query = world.query::<(
+        Entity,
+        &GridPosition,
+        &Faction,
+        &UnitStats,
+        Option<&CargoCapacity>,
+        Option<&Transporting>,
+    )>();
+    for (entity, pos, faction, stats, cargo, transporting) in query.iter(world) {
+        if entity == unit || transporting.is_some() {
+            continue;
+        }
+        let free_slots = cargo
+            .map(|c| c.max.saturating_sub(c.loaded.len() as u32))
+            .unwrap_or(0);
+        unit_positions.insert(
+            (pos.x, pos.y),
+            OccupantInfo {
+                player_id: faction.0,
+                is_transport: stats.max_cargo > 0,
+                unit_type: stats.unit_type,
+                loadable_types: stats.loadable_unit_types.clone(),
+                free_slots,
+            },
+        );
+    }
+
+    let (Some(map), Some(master_data)) = (
+        world.get_resource::<Map>(),
+        world.get_resource::<crate::resources::master_data::MasterDataRegistry>(),
+    ) else {
+        return BTreeSet::new();
+    };
+    calculate_reachable_tiles(
+        map,
+        &unit_positions,
+        start,
+        movement_type,
+        max_movement,
+        fuel,
+        player_id,
+        unit_type,
+        master_data,
+    )
+}
+
 /// A*アルゴリズムを用いて、目的地までの最短経路を探索し、(経路, 消費コスト, 消費燃料) を返します。
 #[allow(clippy::too_many_arguments)]
 #[allow(clippy::type_complexity)]

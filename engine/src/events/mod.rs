@@ -1,31 +1,31 @@
 use crate::components::PlayerId;
 use bevy_ecs::prelude::*;
 
-#[derive(Event, Debug, Clone)]
+#[derive(Event, Debug, Clone, PartialEq, Eq)]
 pub struct MoveUnitCommand {
     pub unit_entity: Entity,
     pub target_x: usize,
     pub target_y: usize,
 }
 
-#[derive(Event, Debug, Clone)]
+#[derive(Event, Debug, Clone, PartialEq, Eq)]
 pub struct AttackUnitCommand {
     pub attacker_entity: Entity,
     pub defender_entity: Entity,
 }
 
-#[derive(Event, Debug, Clone)]
+#[derive(Event, Debug, Clone, PartialEq, Eq)]
 pub struct CapturePropertyCommand {
     pub unit_entity: Entity,
 }
 
-#[derive(Event, Debug, Clone)]
+#[derive(Event, Debug, Clone, PartialEq, Eq)]
 pub struct MergeUnitCommand {
     pub source_entity: Entity,
     pub target_entity: Entity,
 }
 
-#[derive(Event, Debug, Clone)]
+#[derive(Event, Debug, Clone, PartialEq, Eq)]
 pub struct ProduceUnitCommand {
     pub player_id: PlayerId,
     pub target_x: usize,
@@ -33,30 +33,30 @@ pub struct ProduceUnitCommand {
     pub unit_type: crate::resources::UnitType,
 }
 
-#[derive(Event, Debug, Clone)]
+#[derive(Event, Debug, Clone, PartialEq, Eq)]
 pub struct WaitUnitCommand {
     pub unit_entity: Entity,
 }
 
-#[derive(Event, Debug, Clone)]
+#[derive(Event, Debug, Clone, PartialEq, Eq)]
 pub struct NextPhaseCommand;
 
-#[derive(Event, Debug, Clone)]
+#[derive(Event, Debug, Clone, PartialEq, Eq)]
 pub struct UndoMoveCommand;
 
-#[derive(Event, Debug, Clone)]
+#[derive(Event, Debug, Clone, PartialEq, Eq)]
 pub struct SupplyUnitCommand {
     pub supplier_entity: Entity,
     pub target_entity: Entity,
 }
 
-#[derive(Event, Debug, Clone)]
+#[derive(Event, Debug, Clone, PartialEq, Eq)]
 pub struct LoadUnitCommand {
     pub transport_entity: Entity,
     pub unit_entity: Entity,
 }
 
-#[derive(Event, Debug, Clone)]
+#[derive(Event, Debug, Clone, PartialEq, Eq)]
 pub struct UnloadUnitCommand {
     pub transport_entity: Entity,
     pub cargo_entity: Entity,

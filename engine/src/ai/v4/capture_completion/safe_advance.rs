@@ -9,10 +9,11 @@
 //! そのマスに立つことで変わる分も含めて求め直す）から攻撃できる自軍に、倒すのに必要な敵の数が
 //! 少ない自軍から順に、射点の取り合いを考えて割り当てる。敵は自軍全体から倒せる相手を選ぶので、
 //! 攻撃しうる敵が多いマスでも、ほかに倒しやすい自軍がいれば倒されない。ダメージは乱数の上乗せなし。
-//! 診断スクリプトの `line_vulnerability.py` の予測と同じ規則（人間戦の森の損失で検証済み）。
+//! 割当は `threat_forecast` と共用する。診断スクリプトの `line_vulnerability.py` の予測と同じ規則（人間戦の森の損失で検証済み）。
 //! 座標・手番・調整定数は使わない。
 
 use super::{UnitView, occupancy, reachable, units};
+use crate::ai::v4::threat_forecast::predicted_losses;
 use crate::collections::{HashMap, HashSet};
 use crate::components::{GridPosition, PlayerId};
 use crate::resources::master_data::MasterDataRegistry;
@@ -147,6 +148,8 @@ pub(crate) fn survives_with(
             chart,
             &all,
             player,
+            // V4 の判断では残弾を見ない
+            |_| (u32::MAX, u32::MAX),
             |enemy, occupied| match base.and_then(|reaches| reaches.get(&enemy.entity)) {
                 Some(reach) if !moved(enemy) => reach.clone(),
                 _ => reachable(map, registry, occupied, enemy),
@@ -187,161 +190,8 @@ fn fingerprint(map: &Map, all: &[UnitView]) -> u64 {
     hasher.finish()
 }
 
-/// 次の敵手番に倒されると予測される自軍。
-fn predicted_losses(
-    map: &Map,
-    registry: &MasterDataRegistry,
-    chart: &DamageChart,
-    all: &[UnitView],
-    player: PlayerId,
-    reach_of: impl Fn(
-        &UnitView,
-        &HashMap<Cell, crate::systems::movement::OccupantInfo>,
-    ) -> std::collections::BTreeSet<Cell>,
-) -> HashSet<Entity> {
-    let occupied = occupancy(all.iter());
-    let own = all.iter().filter(|u| u.owner == player).collect::<Vec<_>>();
-    let enemies = all.iter().filter(|u| u.owner != player).collect::<Vec<_>>();
-    let defense = |cell: GridPosition| {
-        map.get_terrain(cell.x, cell.y)
-            .map_or(0, |terrain| registry.get_terrain_defense_bonus(terrain))
-    };
-    let damage = |enemy: &UnitView, target: &UnitView, distance: u32| {
-        crate::systems::combat::get_expected_damage(
-            &enemy.stats,
-            enemy.hp,
-            (u32::MAX, u32::MAX),
-            &target.stats,
-            defense(target.position),
-            distance,
-            registry,
-            chart,
-            false,
-        )
-    };
-    // 自軍ごとの攻撃候補: (ダメージ, 敵の添字, 射点)
-    let mut options: Vec<Vec<(u32, usize, Vec<Cell>)>> = vec![Vec::new(); own.len()];
-    for (e, enemy) in enemies.iter().enumerate() {
-        let from = (enemy.position.x, enemy.position.y);
-        if enemy.stats.min_range > 1 {
-            for (t, target) in own.iter().enumerate() {
-                let d = map.distance(from.0, from.1, target.position.x, target.position.y);
-                if (enemy.stats.min_range..=enemy.stats.max_range).contains(&d) {
-                    let dmg = damage(enemy, target, d);
-                    if dmg > 0 {
-                        options[t].push((dmg, e, vec![from]));
-                    }
-                }
-            }
-            continue;
-        }
-        // 直接攻撃: 届く範囲にいる自軍がいるときだけ到達を求める
-        let near = own.iter().any(|target| {
-            map.distance(from.0, from.1, target.position.x, target.position.y)
-                <= enemy.stats.max_movement + 1
-        });
-        if !near {
-            continue;
-        }
-        let reach = reach_of(enemy, &occupied);
-        for (t, target) in own.iter().enumerate() {
-            let tiles = map
-                .get_adjacent(target.position.x, target.position.y)
-                .into_iter()
-                .filter(|cell| {
-                    *cell == from || (reach.contains(cell) && !occupied.contains_key(cell))
-                })
-                .collect::<Vec<_>>();
-            if tiles.is_empty() {
-                continue;
-            }
-            let dmg = damage(enemy, target, 1);
-            if dmg > 0 {
-                options[t].push((dmg, e, tiles));
-            }
-        }
-    }
-    // 倒せる自軍を、必要な敵の数が少ない順に（同数なら先に見つけた自軍）。各敵は1回だけ使う。
-    let mut used = vec![false; enemies.len()];
-    let mut dead = vec![false; own.len()];
-    let mut chosen: HashMap<usize, Vec<Cell>> = HashMap::default();
-    loop {
-        let mut best: Option<(usize, Vec<usize>)> = None;
-        for (t, target) in own.iter().enumerate() {
-            if dead[t] {
-                continue;
-            }
-            let mut avail = options[t]
-                .iter()
-                .filter(|(_, e, _)| !used[*e])
-                .collect::<Vec<_>>();
-            avail.sort_by_key(|(dmg, e, _)| std::cmp::Reverse((*dmg, *e)));
-            let mut total = 0;
-            let mut need = Vec::new();
-            let mut trial = chosen.clone();
-            for (dmg, e, tiles) in avail {
-                trial.insert(*e, tiles.clone());
-                if !assignable(&trial) {
-                    trial.remove(e);
-                    continue;
-                }
-                need.push(*e);
-                total += dmg;
-                if total >= target.hp {
-                    break;
-                }
-            }
-            if total >= target.hp && best.as_ref().is_none_or(|(_, b)| need.len() < b.len()) {
-                best = Some((t, need));
-            }
-        }
-        let Some((t, need)) = best else {
-            break;
-        };
-        dead[t] = true;
-        for e in need {
-            used[e] = true;
-            if let Some((_, _, tiles)) = options[t].iter().find(|(_, x, _)| *x == e) {
-                chosen.insert(e, tiles.clone());
-            }
-        }
-    }
-    own.iter()
-        .zip(dead)
-        .filter(|(_, d)| *d)
-        .map(|(u, _)| u.entity)
-        .collect()
-}
-
-/// 選んだ敵それぞれに、別々の射点を割り当てられるか（二部マッチング）。
-fn assignable(attacks: &HashMap<usize, Vec<Cell>>) -> bool {
-    fn assign(
-        enemy: usize,
-        attacks: &HashMap<usize, Vec<Cell>>,
-        owner: &mut HashMap<Cell, usize>,
-        seen: &mut HashSet<Cell>,
-    ) -> bool {
-        for &tile in &attacks[&enemy] {
-            if !seen.insert(tile) {
-                continue;
-            }
-            let previous = owner.get(&tile).copied();
-            if previous.is_none_or(|p| assign(p, attacks, owner, seen)) {
-                owner.insert(tile, enemy);
-                return true;
-            }
-        }
-        false
-    }
-    let mut owner = HashMap::default();
-    let mut keys = attacks.keys().copied().collect::<Vec<_>>();
-    keys.sort_unstable();
-    keys.into_iter()
-        .all(|enemy| assign(enemy, attacks, &mut owner, &mut HashSet::default()))
-}
-
 #[cfg(test)]
-mod tests {
+pub(in crate::ai::v4) mod tests {
     use super::*;
     use crate::components::{
         ActionCompleted, Ammo, Faction, Fuel, HasMoved, Health, UnitId, UnitStats,
@@ -350,7 +200,7 @@ mod tests {
     use crate::resources::{GridTopology, Terrain, UnitType};
 
     /// 平地だけの 12x12 の盤面（部隊なし）。
-    fn fixture() -> World {
+    pub(in crate::ai::v4) fn fixture() -> World {
         let master = MasterDataRegistry::load().unwrap();
         let (mut world, _) =
             crate::setup::initialize_world_from_master_data(&master, "map_1").unwrap();
@@ -367,11 +217,11 @@ mod tests {
         world
     }
 
-    fn unit(world: &mut World, player: u32, cell: Cell, hp: u32) -> Entity {
+    pub(in crate::ai::v4) fn unit(world: &mut World, player: u32, cell: Cell, hp: u32) -> Entity {
         unit_of(world, player, cell, hp, UnitType::Infantry)
     }
 
-    fn unit_of(
+    pub(in crate::ai::v4) fn unit_of(
         world: &mut World,
         player: u32,
         (x, y): Cell,

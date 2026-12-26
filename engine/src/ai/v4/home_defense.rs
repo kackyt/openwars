@@ -34,7 +34,7 @@ struct DefensePlan {
 }
 
 #[derive(Resource, Default)]
-struct HomeDefenseRegistry {
+pub(in crate::ai::v4) struct HomeDefenseRegistry {
     plans: HashMap<PlayerId, DefensePlan>,
 }
 

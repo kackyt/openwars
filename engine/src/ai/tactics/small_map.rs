@@ -13,8 +13,8 @@
 use super::approach::{ApproachDistances, nearest_approach_bonus, with_turn_distances};
 use super::board::{SquadRoles, TacticalBoard, movable_units_and_occupancy};
 use super::scoring::{
-    BestAction, CAPTURE_SCORE, Rank, SUPPLY_BATTERY_HOLD_BONUS, assess_attack, assess_merge,
-    attack_serves_campaign, capture_or_hunt_score, empty_transport_return_score,
+    BestAction, CAPTURE_SCORE, Rank, RankedCommand, SUPPLY_BATTERY_HOLD_BONUS, assess_attack,
+    assess_merge, attack_serves_campaign, capture_or_hunt_score, empty_transport_return_score,
     frontline_threat_terrain_score, is_active_supply_battery_at, repair_site_at,
     solo_enemy_approach_score, squad_target_approach_score, stranded_infantry_score,
     terrain_defense_bonus, unit_terrain_defense_bonus, v3_positioning_score, wait_recovery_score,
@@ -70,6 +70,8 @@ struct EvaluatedAction {
     pub command: AiCommand,
     pub rank: Rank,
     pub movement: Option<execution_order::MovementIntent>,
+    /// 上位の手。候補一覧を作るときだけ入る
+    pub top: Vec<(Rank, AiCommand)>,
 }
 
 /// 同じ盤面を使って一度だけ評価した候補群。通知は最終選択時にだけ発行する。
@@ -92,6 +94,7 @@ impl EvaluatedActions {
         index: usize,
     ) -> (Entity, AiCommand, ActionPriority) {
         let action = self.actions.swap_remove(index);
+        crate::ai::decision_record::note_tactics(action.entity, action.rank.0, action.rank.1);
         super::scoring::report_evaluated_action(
             world,
             &self.board,
@@ -101,6 +104,29 @@ impl EvaluatedActions {
         );
         (action.entity, action.command, action.rank.0)
     }
+}
+
+/// 手を選ばず、行動可能な全部隊の上位の手を評価だけする（助言の候補一覧に使う）。
+pub(crate) fn rank_actions(
+    world: &mut World,
+    player_id: PlayerId,
+    skip_entities: &HashSet<Entity>,
+) -> Vec<RankedCommand> {
+    evaluate_actions(world, player_id, skip_entities, None)
+        .actions
+        .into_iter()
+        .flat_map(|action| {
+            let entity = action.entity;
+            // 後段の規則で選ばれた手は、上位の手に入っていないことがある
+            std::iter::once((action.rank, action.command))
+                .chain(action.top)
+                .map(move |(rank, command)| RankedCommand {
+                    entity,
+                    rank,
+                    command,
+                })
+        })
+        .collect()
 }
 
 /// 既存の兵種別候補・採点・所属を変えずに、各部隊の最良手を集める。
@@ -133,7 +159,7 @@ fn evaluate_actions(
                     enabled: small_map_trace_enabled(world, player_id),
                     lines: Vec::new(),
                 };
-                let best = best_action_for_unit_logged(world, &board, &unit, distances, &mut log);
+                let mut best = best_action_for_unit_logged(world, &board, &unit, distances, &mut log);
                 if log.enabled {
                     eprintln!(
                         "SMALL_MAP_TRACE unit={entity:?} type={:?} at=({},{}) hp={} fuel={} tiles={:?} chosen={:?} attacks={:?}",
@@ -147,6 +173,7 @@ fn evaluate_actions(
                         log.lines
                     );
                 }
+                let top = best.take_top();
                 let (rank, command) = best.into_inner()?;
                 let movement = execution_order::MovementIntent::observe(
                     world, &board, &unit, &command, distances,
@@ -157,6 +184,7 @@ fn evaluate_actions(
                     command,
                     rank,
                     movement,
+                    top,
                 })
             })
             .collect()
