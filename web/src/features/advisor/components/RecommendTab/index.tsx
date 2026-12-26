@@ -74,12 +74,11 @@ const SelectedMove = ({ candidates, board }: { candidates: Candidate[]; board: B
       {reason ? (
         <>
           <Text size="sm">{reason.summary}</Text>
-          <Text size="sm">{reason.detail_summary}</Text>
           <DecisionRecord reason={reason} />
         </>
       ) : (
         <Text size="xs" c="dimmed">
-          V4 が選んだ手ではないので、判断の理由はありません。
+          理由の説明があるのは、おすすめの手だけです。
         </Text>
       )}
     </Stack>
@@ -149,7 +148,7 @@ const Comparison = () => {
 
 /**
  * おすすめの欄コンポーネント
- * V4 の手と理由、ほかの候補、手の比較を出します。LLM は使いません。
+ * おすすめの手と理由、ほかの候補、手の比較を出します。LLM は使いません。
  */
 export const RecommendTab = () => {
   const answer = useAdvisorStore((state) => state.candidates);

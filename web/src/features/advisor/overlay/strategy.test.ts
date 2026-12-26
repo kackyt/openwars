@@ -127,25 +127,23 @@ describe("strategyOverlay", () => {
     expect(draw(null, { ...ALL_LAYERS, advance: false }).bands).toEqual([]);
   });
 
-  it("V4 の計画にない拠点は、触れたときだけ、別の色の枠で示す", () => {
-    const others = [...smallMap.strategy.other_captures, ...smallMap.strategy.other_threats];
-    expect(others.length).toBeGreaterThan(0);
+  it("敵に取られそうな拠点は、守りたい拠点と同じ盾で示す", () => {
     const [other] = smallMap.strategy.other_threats;
-    const small = boardOf(smallMap);
-    const idle = strategyOverlay(smallMap.strategy, null, ALL_LAYERS, small);
-    expect(idle.boxes.some(({ tone }) => tone === "muted")).toBe(false);
+    const overlay = strategyOverlay(smallMap.strategy, null, ALL_LAYERS, boardOf(smallMap));
+    expect(overlay.badges).toContainEqual(
+      expect.objectContaining({ cell: other.at, shape: "shield" }),
+    );
+  });
 
-    const touched = strategyOverlay(
-      smallMap.strategy,
-      { kind: "defense", at: other.at },
-      ALL_LAYERS,
-      small,
-    );
+  it("ほかに取れる拠点は、触れたときだけ、別の色の枠で示す", () => {
+    const [first] = captures;
+    const extra = { ...first, at: { x: 0, y: 0 } };
+    const plan: Strategy = { ...strategy, other_captures: [extra] };
+    expect(draw(null, ALL_LAYERS, plan).boxes.some(({ tone }) => tone === "muted")).toBe(false);
+    const touched = draw({ kind: "capture", at: extra.at }, ALL_LAYERS, plan);
     expect(touched.boxes).toContainEqual(
-      expect.objectContaining({ cell: other.at, tone: "muted" }),
+      expect.objectContaining({ cell: extra.at, tone: "muted" }),
     );
-    // V4 の守る拠点と同じ盾は付けない
-    expect(touched.badges.filter(({ cell }) => cell === other.at)).toEqual([]);
   });
 
   it("計画がなくても描ける", () => {

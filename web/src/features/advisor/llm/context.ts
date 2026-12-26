@@ -34,18 +34,22 @@ const moveContext = (move: ProposedMove, candidates: Candidate[]): QuestionConte
   };
 };
 
-/** 拠点が V4 の計画に入っているか。戦略を求めていなければ、何も言わない */
+/** 画面のどの一覧の拠点か。戦略を求めていなければ、何も言わない */
 const planNote = (
   strategy: Strategy | null,
   target: Extract<AdvisorTarget, { at: Cell }>,
 ): string => {
   if (!strategy) return "";
-  const isCapture = target.kind === "capture";
-  const planned = isCapture ? strategy.captures : strategy.defenses;
-  const listed: { at: Cell }[] = planned.status === "planned" ? planned.value : [];
-  const index = listed.findIndex(({ at }) => sameCell(at, target.at));
-  if (index < 0) return "V4 の計画にはない拠点 ";
-  return isCapture ? `V4 が取る拠点 ${index + 1} ` : "V4 が守る拠点 ";
+  const isTarget = ({ at }: { at: Cell }) => sameCell(at, target.at);
+  if (target.kind === "defense") {
+    const planned = strategy.defenses.status === "planned" ? strategy.defenses.value : [];
+    if (planned.some(isTarget)) return "守りたい拠点 ";
+    return strategy.other_threats.some(isTarget) ? "敵に取られそうな拠点 " : "";
+  }
+  const planned = strategy.captures.status === "planned" ? strategy.captures.value : [];
+  const index = planned.findIndex(isTarget);
+  if (index >= 0) return `取りたい拠点 ${index + 1} `;
+  return strategy.other_captures.some(isTarget) ? "ほかに取れる拠点 " : "";
 };
 
 const targetContext = (target: AdvisorTarget): QuestionContext | null => {

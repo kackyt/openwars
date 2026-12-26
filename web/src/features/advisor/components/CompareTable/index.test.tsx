@@ -20,12 +20,12 @@ describe("CompareTable", () => {
       .getAllByRole("cell")
       .map((cell) => cell.textContent);
 
-  it("手を列に並べ、V4 の順位を出す。一覧にない手は候補外とする", async () => {
+  it("手を列に並べ、おすすめ順を出す。一覧にない手は候補外とする", async () => {
     await show(<CompareTable moves={[first, { ...second, candidate_rank: null }]} />);
     for (const { label } of [first, second]) {
       expect(screen.getByRole("columnheader", { name: label })).toBeInTheDocument();
     }
-    expect(cellsOf("V4 の順位")).toEqual(["1 位", "候補外"]);
+    expect(cellsOf("おすすめ順")).toEqual(["1 位", "候補外"]);
   });
 
   it("どの手にも関係のない項目の行は出さない", async () => {
@@ -42,7 +42,7 @@ describe("CompareTable", () => {
   it("合法でない手は、理由だけを出す", async () => {
     await show(<CompareTable moves={[first, illegal]} />);
     expect(screen.getByText("移動範囲の外です")).toBeInTheDocument();
-    expect(cellsOf("V4 の順位")).toEqual(["1 位"]);
+    expect(cellsOf("おすすめ順")).toEqual(["1 位"]);
   });
 
   it("すべて合法でなくても表示できる", async () => {

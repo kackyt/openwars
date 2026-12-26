@@ -48,7 +48,7 @@ export const TOOLS: ToolDefinition[] = [
   ),
   define(
     "get_candidates",
-    "勧める手の候補を返す。1 番目が V4 の選んだ手で、V4 の判断の理由が付く。各手に move_id と、ルールから計算した事実が付く。",
+    "勧める手の候補を返す。1 番目がおすすめの手で、判断の理由が付く。各手に move_id と、ルールから計算した事実が付く。",
   ),
   define(
     "compare_moves",
@@ -87,8 +87,8 @@ export const TOOLS: ToolDefinition[] = [
   ),
   define(
     "get_strategy",
-    "V4 の数手番先までの方針を返す。勝ち筋、取る拠点、守る拠点、生産の計画、前の手番からの変化。" +
-      "other_captures と other_threats は、V4 の計画にはない拠点。",
+    "おすすめの、数手番先までの方針を返す。勝ち筋、取る拠点、守る拠点、生産の計画、前の手番からの変化。" +
+      "other_captures と other_threats は、おすすめの一覧にはない拠点。",
   ),
   define(
     OFFER_CHOICES,

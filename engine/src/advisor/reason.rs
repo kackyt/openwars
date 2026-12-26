@@ -118,14 +118,11 @@ fn summarize(
         return "記録なし".to_owned();
     };
     let mut text = format!("{}。", priority.unwrap_or(layer.description()));
-    if let Some((mission, target)) = mission.and_then(|m| m.target.map(|target| (m, target))) {
-        text += &format!(
-            "任務は{}、目標は ({},{}) です。",
-            mission.kind, target.x, target.y
-        );
+    if let Some(target) = mission.and_then(|m| m.target) {
+        text += &format!("({},{}) へ向かう動きです。", target.x, target.y);
     }
     if let Some(production) = production {
-        text += &format!("{}のための{}です。", production.operation, production.slot);
+        text += &format!("{}に使う部隊です。", production.operation);
     }
     text
 }
@@ -238,7 +235,7 @@ mod tests {
         let layer = Some(DecisionLayer::Tactics);
         assert_eq!(
             summarize(layer, Some("担当の拠点へ近づきます"), Some(&mission), None),
-            "担当の拠点へ近づきます。任務は占領、目標は (3,4) です。"
+            "担当の拠点へ近づきます。(3,4) へ向かう動きです。"
         );
         let production = ProductionReason {
             operation: "防衛",
@@ -252,7 +249,7 @@ mod tests {
                 None,
                 Some(&production)
             ),
-            "生産の計画に沿った購入です。防衛のための迎撃です。"
+            "生産の計画に沿った購入です。防衛に使う部隊です。"
         );
     }
 }

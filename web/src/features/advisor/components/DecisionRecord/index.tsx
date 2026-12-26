@@ -75,7 +75,7 @@ export const DecisionRecord = ({ reason }: DecisionRecordProps) => {
     mission &&
       `任務: ${mission.kind}（${mission.phase}）${mission.target ? `、目標 ${formatCell(mission.target)}` : ""}`,
     operation &&
-      `作戦: ${operation.purpose} ${formatCell(operation.anchor)}（${operation.continued ? "前の手番からの続き" : "この手番に立てた計画"}）`,
+      `作戦: ${operation.purpose} ${formatCell(operation.anchor)}（${operation.continued ? "前の手番からの続き" : "この手番から"}）`,
     production &&
       `生産の目的: ${production.operation} ${formatCell(production.anchor)} の${production.slot}`,
     reason.score !== null && `戦術の点数: ${reason.score}（勝率ではありません）`,

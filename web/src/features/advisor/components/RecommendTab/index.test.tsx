@@ -26,7 +26,13 @@ describe("RecommendTab", () => {
   it("V4 の手と、エンジンが組み立てた理由を出す", () => {
     expect(screen.getByRole("heading", { name: `おすすめ: ${first.label}` })).toBeInTheDocument();
     expect(screen.getByText(first.reason?.summary ?? "")).toBeInTheDocument();
-    expect(screen.getByText(first.reason?.detail_summary ?? "")).toBeInTheDocument();
+  });
+
+  it("AI の名前や、点数の比べ方を画面に出さない", () => {
+    // 点数の比べ方は「判断の記録」を開いたときだけ見せるので、その中と CSS を除いて調べる
+    const shown = document.body.cloneNode(true) as HTMLElement;
+    for (const hidden of shown.querySelectorAll('style, [role="region"]')) hidden.remove();
+    expect(shown.textContent).not.toMatch(/V4|次点|総合点|記録なし/);
   });
 
   it("候補をすべて並べる", () => {
@@ -53,9 +59,7 @@ describe("RecommendTab", () => {
   it("V4 が選んでいない手に、V4 の理由があるように見せない", async () => {
     fireEvent.click(row(second.label));
     await act(settle);
-    expect(
-      screen.getByText("V4 が選んだ手ではないので、判断の理由はありません。"),
-    ).toBeInTheDocument();
+    expect(screen.getByText("理由の説明があるのは、おすすめの手だけです。")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "判断の記録" })).toBeNull();
   });
 

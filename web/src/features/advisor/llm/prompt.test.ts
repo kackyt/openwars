@@ -11,7 +11,7 @@ describe("systemPrompt", () => {
       /\[\[base:x,y\]\]/,
       /\[\[move:ID\]\]/,
       /HP の変化/,
-      /手を選ぶのは V4/,
+      /「V4」.*出さない/,
       /記録なし/,
       /数値から言える補足/,
       /僅差/,
@@ -24,7 +24,7 @@ describe("systemPrompt", () => {
       /基礎ダメージ ＋ 0〜10/,
       // 見立て
       /<opinion>/,
-      /V4 の計画にはない拠点/,
+      /おすすめの一覧にはない拠点/,
     ]) {
       expect(prompt).toMatch(text);
     }

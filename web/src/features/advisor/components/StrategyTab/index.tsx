@@ -1,5 +1,6 @@
-import { Accordion, Button, Group, Stack, Table, Text } from "@mantine/core";
-import type { ReactNode } from "react";
+import { Button, Group, Stack, Table, Text } from "@mantine/core";
+import { type ReactNode, useState } from "react";
+import { defensesOf } from "../../defenses";
 import { useBoardView } from "../../hooks";
 import { formatCell, formatG, propertyAt, unitName } from "../../labels";
 import { sameCell } from "../../moves";
@@ -11,17 +12,11 @@ import type {
   CaptureTarget,
   Cell,
   DefenseTarget,
-  OperationRef,
-  OperationView,
-  PlanChanges,
   ProductionPlan,
-  Shortfall,
   VictoryPlan,
 } from "../../types";
 import { AnswerView } from "../AnswerView";
-import { Assumptions } from "../Assumptions";
 import { PropertyIcon, UnitIcon } from "../icons";
-import { PlannedView } from "../PlannedView";
 import { list, mark } from "../parts.css";
 import { Section } from "../Section";
 import { TargetRow } from "../TargetRow";
@@ -59,12 +54,43 @@ const Standing = ({ analysis }: { analysis: BoardAnalysis }) => {
 };
 
 const Victory = ({ victory }: { victory: VictoryPlan }) => (
-  <>
-    <Text size="sm">{victory.route}</Text>
-    {victory.stage && <Text size="xs">今の段階: {victory.stage}</Text>}
-    {victory.blocked && <Text size="xs">進めない理由: {victory.blocked}</Text>}
-  </>
+  <Text size="sm">{victory.route}を目指しましょう。</Text>
 );
+
+/** 一覧に最初から出す、取りたい拠点の数 */
+const TOP_CAPTURES = 5;
+
+/** 取りたい拠点の一覧。順番の付いた拠点を先に、まず上位だけを出します。 */
+const Captures = ({ targets, numbered, board }: CapturesProps) => {
+  const [expanded, setExpanded] = useState(false);
+  const rest = targets.length - TOP_CAPTURES;
+  return (
+    <>
+      <ul className={list} aria-label="取りたい拠点">
+        {(expanded ? targets : targets.slice(0, TOP_CAPTURES)).map((target, i) => (
+          <CaptureRow
+            key={formatCell(target.at)}
+            target={target}
+            number={i < numbered ? i + 1 : undefined}
+            board={board}
+          />
+        ))}
+      </ul>
+      {rest > 0 && (
+        <Button size="compact-xs" variant="subtle" onClick={() => setExpanded(!expanded)}>
+          {expanded ? "上位だけにする" : `ほか ${rest} か所も見る`}
+        </Button>
+      )}
+    </>
+  );
+};
+
+interface CapturesProps {
+  targets: CaptureTarget[];
+  /** 先頭の何件に順番を付けるか */
+  numbered: number;
+  board: BoardView;
+}
 
 const LAYERS: { key: keyof StrategyLayers; label: string }[] = [
   { key: "take", label: "取る" },
@@ -131,6 +157,13 @@ const BaseRow = ({ kind, at, terrain, board, badge, result, details }: BaseRowPr
 
 const turnsText = (turns: number | undefined) => (turns === undefined ? "—" : `約 ${turns} 手番`);
 
+interface CaptureRowProps {
+  target: CaptureTarget;
+  /** 取りに行く順。順番を付けない拠点には渡さない */
+  number?: number;
+  board: BoardView;
+}
+
 const CaptureRow = ({ target, number, board }: CaptureRowProps) => (
   <BaseRow
     kind="capture"
@@ -138,7 +171,10 @@ const CaptureRow = ({ target, number, board }: CaptureRowProps) => (
     terrain={target.terrain}
     board={board}
     badge={number && <span className={mark.gold}>{number}</span>}
-    details={[...target.reasons, `担当 ${target.units.length} 部隊`].join("・")}
+    details={[
+      ...target.reasons,
+      ...(target.units.length > 0 ? [`向かわせる部隊 ${target.units.length}`] : []),
+    ].join("・")}
     result={
       <>
         自軍 {turnsText(target.own?.turns)}
@@ -152,155 +188,106 @@ const CaptureRow = ({ target, number, board }: CaptureRowProps) => (
   />
 );
 
-interface CaptureRowProps {
-  target: CaptureTarget;
-  /** V4 の優先順。計画にない拠点には付けない */
-  number?: number;
-  board: BoardView;
-}
-
-const DefenseRow = ({ target, planned, board }: DefenseRowProps) => (
+const DefenseRow = ({ target, board }: { target: DefenseTarget; board: BoardView }) => (
   <BaseRow
     kind="defense"
     at={target.at}
     terrain={target.terrain}
     board={board}
-    badge={planned && <span className={mark.shield}>{target.enemy?.turns ?? "−"}</span>}
+    badge={<span className={mark.shield}>{target.enemy?.turns ?? "−"}</span>}
     details={[
       `失うと収入が ${formatG(target.income)} 減る`,
       ...(target.production_site ? ["部隊を作れる施設が減る"] : []),
-      ...(planned ? [`守り ${target.units.length} 部隊`] : []),
+      ...(target.units.length > 0 ? [`近くの守り ${target.units.length}`] : []),
     ].join("・")}
     result={target.enemy ? <>敵 {turnsText(target.enemy.turns)}</> : "当面は取られない"}
   />
 );
 
-interface DefenseRowProps {
-  target: DefenseTarget;
-  planned: boolean;
-  board: BoardView;
+/** 同じ兵種の購入をまとめたもの */
+interface Order {
+  unitType: string;
+  count: number;
+  cost: number;
+  sites: string[];
+  purposes: string[];
 }
 
-const Production = ({ production, board }: { production: ProductionPlan; board: BoardView }) => (
-  <Stack gap={4}>
-    {production.now.length === 0 && (
-      <Text size="sm" c="dimmed">
-        この手番は何も作りません
-      </Text>
-    )}
-    {production.now.map(({ move, label, cost, purpose }) => (
-      <Group key={label} gap="xs" wrap="nowrap">
-        {move.kind === "produce" && <UnitIcon type={move.unit_type} faction={board.faction} />}
-        <div>
-          <Text size="sm">
-            {label}（{formatG(cost)}）
-          </Text>
-          <Text size="xs" c="dimmed">
-            {purpose
-              ? `${purpose.operation} ${formatCell(purpose.anchor)} の${purpose.slot}`
-              : "目的の記録なし"}
-          </Text>
-        </div>
-      </Group>
-    ))}
-    <Text size="xs">残る資金 {formatG(production.funds_left)}</Text>
-    {production.saving && (
-      <Text size="xs">
-        後の購入のために {formatG(production.saving.amount)} を取り置き
-        {production.saving.unit_types.length > 0 &&
-          `（${production.saving.unit_types.map(unitName).join("、")}）`}
-      </Text>
-    )}
-    <Text size="xs" c="dimmed">
-      次の手番以降
-    </Text>
-    <PlannedView planned={production.later}>
-      {(later) =>
-        later.map((purchase) => (
-          <Text size="xs" key={`${purchase.turns_ahead}-${purchase.label}`}>
-            {purchase.turns_ahead} 手番後: {purchase.label}（{formatG(purchase.cost)}、
-            {purchase.operation} {formatCell(purchase.anchor)}）
-          </Text>
-        ))
-      }
-    </PlannedView>
-    {production.unfilled.map((need) => (
-      <Text size="xs" key={`${need.operation}-${need.slot}-${formatCell(need.anchor)}`}>
-        不足: {need.operation} {formatCell(need.anchor)} の{need.slot} {need.amount}（{need.reason}
-        ）
-      </Text>
-    ))}
-  </Stack>
-);
-
-const shortfallText = (shortfall: Shortfall): string | null => {
-  const parts = [
-    shortfall.transport_slots > 0 &&
-      `輸送 ${shortfall.transport_slots} 枠${shortfall.transport ? `（${unitName(shortfall.transport)}）` : ""}`,
-    shortfall.capturers > 0 && `占領役 ${shortfall.capturers}`,
-    shortfall.ground_combat > 0 && `運ぶ戦闘部隊 ${shortfall.ground_combat}`,
-    shortfall.combat > 0 && `戦闘部隊 ${shortfall.combat}`,
-  ].filter(Boolean);
-  if (parts.length === 0) return null;
-  const budget = shortfall.budget > 0 ? `（約 ${formatG(shortfall.budget)}）` : "";
-  return `足りない戦力: ${parts.join("、")}${budget}`;
+const ordersOf = ({ now }: ProductionPlan): Order[] => {
+  const orders = new Map<string, Order>();
+  for (const { move, cost, purpose } of now) {
+    if (move.kind !== "produce") continue;
+    const order = orders.get(move.unit_type) ?? {
+      unitType: move.unit_type,
+      count: 0,
+      cost: 0,
+      sites: [],
+      purposes: [],
+    };
+    order.count += 1;
+    order.cost += cost;
+    order.sites.push(formatCell(move.site));
+    if (purpose && !order.purposes.includes(purpose.operation)) {
+      order.purposes.push(purpose.operation);
+    }
+    orders.set(move.unit_type, order);
+  }
+  return [...orders.values()];
 };
 
-const Operations = ({ operations }: { operations: OperationView[] }) => (
-  <Accordion variant="contained">
-    {operations.map((operation) => {
-      const { assigned } = operation;
-      const lines = [
-        operation.stage,
-        operation.decision && `判断: ${operation.decision}`,
-        operation.reason && `理由: ${operation.reason}`,
-        operation.blocked && `進めない理由: ${operation.blocked}`,
-        `割り当て: 占領役 ${assigned.capturers}、戦闘 ${assigned.combat}、輸送 ${assigned.transports}`,
-        operation.shortfall && shortfallText(operation.shortfall),
-        operation.turns_to_complete !== null &&
-          `目標をすべて取るまで: 約 ${operation.turns_to_complete} 手番（今の見込み）`,
-      ].filter((line): line is string => Boolean(line));
-      return (
-        <Accordion.Item key={operation.id} value={String(operation.id)}>
-          <Accordion.Control>
-            <Text size="sm">
-              {operation.purpose} {formatCell(operation.anchor)}
-            </Text>
-          </Accordion.Control>
-          <Accordion.Panel>
-            {lines.map((line) => (
-              <Text size="xs" key={line}>
-                {line}
-              </Text>
-            ))}
-          </Accordion.Panel>
-        </Accordion.Item>
-      );
-    })}
-  </Accordion>
-);
-
-const Changes = ({ changes }: { changes: PlanChanges }) => {
-  const names = (operations: OperationRef[]) =>
-    operations.map(({ purpose, anchor }) => `${purpose} ${formatCell(anchor)}`).join("、");
-  const lines = [
-    changes.added.length > 0 && `加わった作戦: ${names(changes.added)}`,
-    changes.finished.length > 0 && `終わった作戦: ${names(changes.finished)}`,
-    changes.dropped.length > 0 && `やめた作戦: ${names(changes.dropped)}`,
-    ...changes.retargeted.map(
-      ({ purpose, from, to }) => `${purpose}の地点: ${formatCell(from)} → ${formatCell(to)}`,
-    ),
-  ].filter((line): line is string => Boolean(line));
-  return (lines.length > 0 ? lines : ["変化はありません"]).map((line) => (
-    <Text size="xs" key={line}>
-      {line}
-    </Text>
-  ));
+const Production = ({ production, board }: { production: ProductionPlan; board: BoardView }) => {
+  const orders = ordersOf(production);
+  const { saving, later, funds_left: left } = production;
+  return (
+    <Stack gap={4}>
+      {orders.length === 0 ? (
+        <Text size="sm" c="dimmed">
+          この手番は、作らずに資金をためるのがおすすめです。
+        </Text>
+      ) : (
+        <ul className={list} aria-label="作るとよい部隊">
+          {orders.map((order) => (
+            <li key={order.unitType}>
+              <Group gap="xs" wrap="nowrap">
+                <UnitIcon type={order.unitType} faction={board.faction} />
+                <div>
+                  <Text size="sm">
+                    {unitName(order.unitType)} ×{order.count}（{formatG(order.cost)}）
+                  </Text>
+                  <Text size="xs" c="dimmed">
+                    {[
+                      `施設 ${order.sites.join("、")}`,
+                      ...order.purposes.map((purpose) => `${purpose}のため`),
+                    ].join("・")}
+                  </Text>
+                </div>
+              </Group>
+            </li>
+          ))}
+        </ul>
+      )}
+      <Text size="xs">残る資金 {formatG(left)}</Text>
+      {saving && (
+        <Text size="xs">
+          うち {formatG(saving.amount)} は、次の手番に残しておくのがおすすめです
+          {saving.unit_types.length > 0 &&
+            `（${saving.unit_types.map(unitName).join("、")}を買うため）`}
+        </Text>
+      )}
+      {later.status === "planned" &&
+        later.value.map((purchase) => (
+          <Text size="xs" key={`${purchase.turns_ahead}-${purchase.label}`}>
+            {purchase.turns_ahead} 手番後の目安: {unitName(purchase.unit_type)}（
+            {formatG(purchase.cost)}）
+          </Text>
+        ))}
+    </Stack>
+  );
 };
 
 /**
  * 戦略の欄コンポーネント
- * V4 の数手番先までの方針を出します。V4 の計画にない拠点は、見出しを分けて区別します。
+ * プレイヤーが次に何をするとよいかを出します。AI の内部の記録（作戦や不足など）は出しません。
  */
 export const StrategyTab = () => {
   const answer = useAdvisorStore((state) => state.strategy);
@@ -310,89 +297,61 @@ export const StrategyTab = () => {
   return (
     <AnswerView answer={answer}>
       {(strategy) => {
-        const { production, hold_line: holdLine } = strategy;
-        const others = strategy.other_captures.length + strategy.other_threats.length;
+        const { victory, production, hold_line: holdLine } = strategy;
+        const captures = strategy.captures.status === "planned" ? strategy.captures.value : [];
+        const defenses = defensesOf(strategy);
         const estimated = production.status === "planned" && production.value.basis === "estimate";
         return (
           <Stack gap="md">
             {analysis && <Standing analysis={analysis} />}
-            <Section title="勝ち筋">
-              <PlannedView planned={strategy.victory}>
-                {(victory) => <Victory victory={victory} />}
-              </PlannedView>
-            </Section>
+            {victory.status === "planned" && (
+              <Section title="勝ち方">
+                <Victory victory={victory.value} />
+              </Section>
+            )}
             <LayerToggles />
-            <Section title="V4 が取る拠点">
-              <PlannedView planned={strategy.captures}>
-                {(captures) => (
-                  <ul className={list} aria-label="V4 が取る拠点">
-                    {captures.map((target, i) => (
-                      <CaptureRow
-                        key={formatCell(target.at)}
-                        target={target}
-                        number={i + 1}
-                        board={board}
-                      />
-                    ))}
-                  </ul>
-                )}
-              </PlannedView>
+            <Section title="取りたい拠点">
+              {captures.length + strategy.other_captures.length === 0 ? (
+                <Text size="sm" c="dimmed">
+                  今は、すぐに取りに行ける拠点はありません。
+                </Text>
+              ) : (
+                <Captures
+                  targets={[...captures, ...strategy.other_captures]}
+                  numbered={captures.length}
+                  board={board}
+                />
+              )}
             </Section>
-            <Section title="V4 が守る拠点">
-              <PlannedView planned={strategy.defenses}>
-                {(defenses) => (
-                  <ul className={list} aria-label="V4 が守る拠点">
-                    {defenses.map((target) => (
-                      <DefenseRow
-                        key={formatCell(target.at)}
-                        target={target}
-                        planned
-                        board={board}
-                      />
-                    ))}
-                  </ul>
-                )}
-              </PlannedView>
-              {holdLine.status === "planned" && (
+            <Section title="守りたい拠点">
+              {defenses.length === 0 ? (
+                <Text size="sm" c="dimmed">
+                  今のところ、敵に取られそうな拠点はありません。
+                </Text>
+              ) : (
+                <ul className={list} aria-label="守りたい拠点">
+                  {defenses.map((target) => (
+                    <DefenseRow key={formatCell(target.at)} target={target} board={board} />
+                  ))}
+                </ul>
+              )}
+              {holdLine.status === "planned" && holdLine.value.needed.length > 0 && (
                 <Text size="xs">
-                  陣地線: {holdLine.value.cells.length} マス（うち {holdLine.value.needed.length}{" "}
-                  マスは、空けると次の敵手番に敵が入れます）
+                  {holdLine.value.needed.map(formatCell).join("、")}{" "}
+                  を空けると、次の敵の手番に敵が入ってきます。
                 </Text>
               )}
             </Section>
-            {others > 0 && (
-              <Section title="V4 の計画にはない拠点（取れそうな所と、危ない所）">
-                <ul className={list} aria-label="V4 の計画にはない拠点">
-                  {strategy.other_captures.map((target) => (
-                    <CaptureRow key={formatCell(target.at)} target={target} board={board} />
-                  ))}
-                  {strategy.other_threats.map((target) => (
-                    <DefenseRow
-                      key={formatCell(target.at)}
-                      target={target}
-                      planned={false}
-                      board={board}
-                    />
-                  ))}
-                </ul>
+            {production.status === "planned" && (
+              <Section
+                title={`この手番に作るとよい部隊${estimated ? "（部隊を動かすと変わります）" : ""}`}
+              >
+                <Production production={production.value} board={board} />
               </Section>
             )}
-            <Section title={`今回作る部隊${estimated ? "（見込み）" : ""}`}>
-              <PlannedView planned={production}>
-                {(plan) => <Production production={plan} board={board} />}
-              </PlannedView>
-            </Section>
-            <Section title="前の手番からの変化">
-              <PlannedView planned={strategy.changes}>
-                {(changes) => <Changes changes={changes} />}
-              </PlannedView>
-            </Section>
-            <Section title="作戦">
-              <PlannedView planned={strategy.operations}>
-                {(operations) => <Operations operations={operations} />}
-              </PlannedView>
-            </Section>
-            <Assumptions lines={strategy.assumptions} />
+            <Text size="xs" c="dimmed">
+              手番の数は、今の盤面から見た見込みです。
+            </Text>
           </Stack>
         );
       }}

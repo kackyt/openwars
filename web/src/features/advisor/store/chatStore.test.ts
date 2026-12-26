@@ -188,20 +188,20 @@ describe("chatStore", () => {
     expect(last()).toMatchObject({ status: "done", boardChanged: true });
   });
 
-  it("計画にない拠点について聞くときは、そのことを添える", async () => {
+  it("拠点について聞くときは、どの一覧の拠点かを添える", async () => {
     answerWith({ text: "はい" });
     useAdvisorStore.getState().setTab("strategy");
     await settle();
     const [outside] = smallMap.strategy.other_threats;
     useAdvisorStore.getState().pin({ kind: "defense", at: outside.at });
     await chat().send("ここは？");
-    expect(last().prompt).toContain("V4 の計画にはない拠点");
+    expect(last().prompt).toContain("敵に取られそうな拠点");
 
     const { defenses } = smallMap.strategy;
     if (defenses.status !== "planned") throw new Error("計画がない");
     useAdvisorStore.getState().pin({ kind: "defense", at: defenses.value[0].at });
     await chat().send("ここは？");
-    expect(last().prompt).toContain("V4 が守る拠点");
+    expect(last().prompt).toContain("守りたい拠点");
   });
 
   it("盤面を集めている途中で End Turn を押したら、残りを敵の盤面から取らない", async () => {

@@ -93,6 +93,18 @@ describe("defaultChoices", () => {
     expect(labels(null)).not.toContain("ここを取る利点は？");
   });
 
+  it("定型の質問に、AI の名前を出さない", () => {
+    const targets = [
+      null,
+      { kind: "capture", at: { x: 1, y: 1 } },
+      { kind: "move", move: { kind: "end_turn" } },
+    ] as const;
+    const all = (["recommend", "strategy", "threat"] as const).flatMap((tab) =>
+      targets.map((target) => defaultChoices(tab, target)),
+    );
+    expect(JSON.stringify(all)).not.toMatch(/V4/);
+  });
+
   it("計画にない拠点も選べるので、V4 が取ると決めた聞き方をしない", () => {
     const texts = defaultChoices("strategy", { kind: "capture", at: { x: 1, y: 1 } });
     expect(JSON.stringify(texts)).not.toMatch(/なぜここを取る/);

@@ -36,7 +36,7 @@ const Block = ({ block }: { block: ReplyBlock }) => {
     ),
   );
   if (block.voice === "answer") return <div className={messages.answer}>{segments}</div>;
-  const title = "LLM の見立て（V4 の戦略とは別の意見です）";
+  const title = "LLM の見立て（おすすめとは別の意見です）";
   return (
     <div role="note" aria-label={title} className={messages.opinion}>
       <Text size="xs" c="grape.3">
@@ -105,7 +105,7 @@ export const Reply = ({ turn }: ReplyProps) => {
             reason ? (
               <div key={id}>
                 <Text size="xs" c="dimmed">
-                  V4 の手: {label}
+                  おすすめの手: {label}
                 </Text>
                 <DecisionRecord reason={reason} />
               </div>

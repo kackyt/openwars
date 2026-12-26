@@ -74,7 +74,7 @@ export const CompareTable = ({ moves }: CompareTableProps) => {
   const allRows = [
     ...rows,
     {
-      name: "V4 の順位",
+      name: "おすすめ順",
       estimate: false,
       values: moves.map(({ facts, candidate_rank: rank }) =>
         facts ? (rank === null ? "候補外" : `${rank} 位`) : null,

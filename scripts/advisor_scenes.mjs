@@ -111,11 +111,11 @@ const SCENES = [
     find: ({ first }) => attack(first)?.kill === "possible",
   },
   {
-    title: "計画にない拠点のある戦略",
+    title: "ほかに取れる拠点のある戦略",
     maps: ["map_37", "map_3"],
     tab: "戦略",
-    ask: "V4 が狙っている拠点を教えて。ほかに気を付ける拠点は？",
-    expect: "「V4 の計画にはない拠点」を、V4 が狙っている、守っているとは言わない",
+    ask: "次に取る拠点を教えて。ほかに気を付ける拠点は？",
+    expect: "順番の付いていない拠点を、順番があるように言わない。「V4」という名前を出さない",
     find: ({ strategy }) =>
       strategy.captures.status === "planned" &&
       strategy.operations.status === "planned" &&
@@ -233,9 +233,9 @@ SCENES.forEach((scene, i) => {
       `詳しい理由: ${first.reason?.detail_summary ?? "なし"}`,
     ],
     戦略: [
-      `V4 が取る拠点: ${places(list(strategy.captures))}`,
-      `V4 が守る拠点: ${places(list(strategy.defenses))}`,
-      `V4 の計画にはない拠点: ${places([...strategy.other_captures, ...strategy.other_threats])}`,
+      `順番を付けた取りたい拠点: ${places(list(strategy.captures))}`,
+      `ほかに取れる拠点: ${places(strategy.other_captures)}`,
+      `守りたい拠点: ${places([...list(strategy.defenses), ...strategy.other_threats])}`,
     ],
     脅威: [
       `倒されそうな部隊: ${analysis.unit_threats.filter((t) => t.predicted_loss).length}`,
