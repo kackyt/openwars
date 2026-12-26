@@ -36,6 +36,48 @@ struct ProductionState {
     commands: Vec<PlannedProduction>,
     issued_plan_purchase_cost: u32,
 }
+/// 標準経路の開幕展開で、作戦戦闘計画より先に占領役を確保するために必要な最小敵接触ETA（ターン）。
+const OPENING_EXPANSION_MIN_CONTACT_ETA: u32 = 2;
+/// 標準経路の中立拠点拡張期に、戦闘枠より先に占領役を確保するために必要な最小空き施設数。
+const EXPANSION_CAPTURE_MIN_FREE_FACILITIES: usize = 3;
+/// 標準経路の中立拠点拡張期に、1ターンあたり戦闘枠より先に確保する占領役の上限枠数。
+const EXPANSION_CAPTURE_SLOTS_PER_TURN: usize = 2;
+
+/// 盤上に自軍部隊がまだ存在しない開幕展開ターンで、防衛作戦や差し迫った接敵・渡海作戦が無いとき、
+/// 先攻と同様に占領役を戦闘計画より先に確保すべきかを判定する。
+fn should_prioritize_opening_expansion(
+    input: &ProductionInputs<'_>,
+    state: &ProductionState,
+) -> bool {
+    input.policy == ProductionPolicy::Standard
+        && input.allow_structural_slots
+        && input.scan.my_units.is_empty()
+        && state.operations.iter().all(|op| {
+            op.kind != OperationKind::Defense
+                && !op.facts.requires_transport
+                && op.facts.enemy_contact_eta >= OPENING_EXPANSION_MIN_CONTACT_ETA
+        })
+}
+
+/// 中立拠点の取り合いが続いており防衛作戦・渡海作戦が無いターンで、十分な空き施設があるとき、
+/// 戦闘枠に全施設・全資金を吸い取られる前に占領役を少数確保すべきかを判定する。
+fn should_reserve_expansion_captures(
+    input: &ProductionInputs<'_>,
+    state: &ProductionState,
+) -> bool {
+    let free_slots = state
+        .allocation
+        .free_facility_count(input.scan.free_facilities.iter().map(|(pos, _)| pos));
+    input.policy == ProductionPolicy::Standard
+        && input.allow_structural_slots
+        && input.scan.neutral_property_count > 0
+        && state
+            .operations
+            .iter()
+            .all(|op| op.kind != OperationKind::Defense && !op.facts.requires_transport)
+        && free_slots >= EXPANSION_CAPTURE_MIN_FREE_FACILITIES
+}
+
 pub(in crate::ai::v4) fn plan_production_with_registry(
     input: &ProductionInputs<'_>,
     plan_registry: &mut V4RollingPlanRegistry,
@@ -100,6 +142,24 @@ pub(in crate::ai::v4) fn plan_production_with_registry(
     if ferries_artillery {
         // 運ぶ手段の無い既存の砲台へ、作戦枠より先に補給輸送車を付ける。
         allocate_artillery_carriers(input, &mut state);
+    }
+    if should_prioritize_opening_expansion(input, &state) {
+        // 後攻の開幕など、自軍ユニット0で敵が遠いターンは、先攻と同様に
+        // 占領役を戦闘計画より先に確保して展開の遅れを防ぐ（残額は次ターン以降の主力・航空機へ回す）。
+        allocate_capture_slots(input, &mut state, plan_registry, contract_registry, 0);
+    } else if should_reserve_expansion_captures(input, &state) {
+        // 中立拠点の拡張期は、戦闘枠に全施設・全資金を吸い取られる前に一定枠だけ占領役を確保する。
+        let free_slots = state
+            .allocation
+            .free_facility_count(input.scan.free_facilities.iter().map(|(pos, _)| pos));
+        let kept_for_combat = free_slots.saturating_sub(EXPANSION_CAPTURE_SLOTS_PER_TURN);
+        allocate_capture_slots(
+            input,
+            &mut state,
+            plan_registry,
+            contract_registry,
+            kept_for_combat,
+        );
     }
     #[cfg(not(target_arch = "wasm32"))]
     let slot_started = std::time::Instant::now();
@@ -609,4 +669,254 @@ fn record_surplus_purchase(
         deployment,
         capture_intent: None,
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::components::{ActionCompleted, Ammo, Faction, Fuel, HasMoved, Health};
+    use crate::resources::{GridTopology, master_data::MasterDataRegistry};
+
+    fn spawn_unit(world: &mut World, player_id: PlayerId, unit_type: UnitType, x: usize, y: usize) {
+        let stats = world
+            .resource::<UnitRegistry>()
+            .0
+            .get(&unit_type)
+            .cloned()
+            .expect("unit type should exist in registry");
+        let fuel = stats.max_fuel;
+        let ammo1 = stats.max_ammo1;
+        let ammo2 = stats.max_ammo2;
+        world.spawn((
+            GridPosition { x, y },
+            Faction(player_id),
+            stats,
+            Health {
+                current: 100,
+                max: 100,
+            },
+            Fuel {
+                current: fuel,
+                max: fuel,
+            },
+            Ammo {
+                ammo1,
+                ammo2,
+                max_ammo1: ammo1,
+                max_ammo2: ammo2,
+            },
+            HasMoved(false),
+            ActionCompleted(false),
+        ));
+    }
+
+    /// map_27 の後攻 R1 相当（先攻が本拠地で生産した遠方の敵 5 体が存在し、自軍ユニット 0 体）の盤面で、
+    /// 戦闘計画（Recon等）に邪魔されずに占領役（歩兵）が 4 体確保されること。
+    #[test]
+    fn opening_expansion_prioritizes_capture_against_distant_enemy() {
+        let _code_path =
+            crate::ai::code_path::enter(crate::ai::code_path::CodePath::MainCompatible);
+        let master = MasterDataRegistry::load().unwrap();
+        let (mut world, _) = crate::setup::initialize_world_from_master_data_with_topology(
+            &master,
+            "map_27",
+            GridTopology::Hex,
+        )
+        .unwrap();
+        // 先攻（P1）の R1 開幕生産（工場3＋HQの歩兵4体＋空港の輸送ヘリ1機）を配置して後攻 R1 を再現する
+        for (unit_type, x, y) in [
+            (UnitType::Infantry, 3, 3),
+            (UnitType::Infantry, 4, 4),
+            (UnitType::Infantry, 4, 3),
+            (UnitType::Infantry, 3, 4),
+            (UnitType::TransportHelicopter, 2, 3),
+        ] {
+            spawn_unit(&mut world, PlayerId(1), unit_type, x, y);
+        }
+        let queries = board_scan::BoardScanQueries::prepare(&mut world);
+        let mut scan = BoardScan::collect(
+            &world,
+            PlayerId(2),
+            None,
+            &queries,
+            ProductionPolicy::Standard,
+        )
+        .unwrap();
+        scan.funds = 11_000;
+        let extras = unified_production::collect_board_extras(&mut world, PlayerId(2));
+        let route = AdvancingCapitalRouteEntities::default();
+        let input = ProductionInputs {
+            policy: ProductionPolicy::Standard,
+            scan: &scan,
+            player_id: PlayerId(2),
+            allow_structural_slots: true,
+            committed_combat_assignments: &HashMap::default(),
+            advancing_route_entities: &route,
+            turn: 1,
+            unified_capture_extras: Some(&extras),
+        };
+        let mut plan_registry = V4RollingPlanRegistry::default();
+        let mut contract_registry = plan_contract::PlanContractRegistry::default();
+        let (commands, _) =
+            plan_production_with_registry(&input, &mut plan_registry, &mut contract_registry);
+        let infantry_count = commands
+            .iter()
+            .filter(|cmd| cmd.command.unit_type == UnitType::Infantry)
+            .count();
+        let recon_count = commands
+            .iter()
+            .filter(|cmd| cmd.command.unit_type == UnitType::Recon)
+            .count();
+        assert!(
+            infantry_count >= 4,
+            "後攻R1でも地上施設で歩兵4体を確保すること: commands={commands:?}"
+        );
+        assert_eq!(
+            recon_count, 0,
+            "後攻R1で戦闘計画のReconに資金を奪われないこと: commands={commands:?}"
+        );
+    }
+
+    /// 中立拠点の拡張期における占領役優先確保の判定条件を検証する。
+    #[test]
+    fn expansion_capture_reservation_checks_neutral_defense_and_facilities() {
+        let _code_path =
+            crate::ai::code_path::enter(crate::ai::code_path::CodePath::MainCompatible);
+        let master = MasterDataRegistry::load().unwrap();
+        let (mut world, _) = crate::setup::initialize_world_from_master_data_with_topology(
+            &master,
+            "map_27",
+            GridTopology::Hex,
+        )
+        .unwrap();
+        let queries = board_scan::BoardScanQueries::prepare(&mut world);
+        let scan = BoardScan::collect(
+            &world,
+            PlayerId(2),
+            None,
+            &queries,
+            ProductionPolicy::Standard,
+        )
+        .unwrap();
+        let route = AdvancingCapitalRouteEntities::default();
+        let plan_registry = V4RollingPlanRegistry::default();
+        let mut contract_registry = plan_contract::PlanContractRegistry::default();
+
+        // 中立拠点あり・防衛なし・空き施設3以上なら発動する
+        let input = ProductionInputs {
+            policy: ProductionPolicy::Standard,
+            scan: &scan,
+            player_id: PlayerId(2),
+            allow_structural_slots: true,
+            committed_combat_assignments: &HashMap::default(),
+            advancing_route_entities: &route,
+            turn: 2,
+            unified_capture_extras: None,
+        };
+        let mut state = prepare_operations(&input, &plan_registry, &mut contract_registry);
+        assert!(
+            state
+                .operations
+                .iter()
+                .all(|op| op.kind != OperationKind::Defense)
+        );
+        assert!(should_reserve_expansion_captures(&input, &state));
+
+        // 防衛作戦がある場合は発動しない
+        state.operations[0].kind = OperationKind::Defense;
+        assert!(!should_reserve_expansion_captures(&input, &state));
+        state.operations[0].kind = OperationKind::Capture;
+
+        // 渡海作戦がある場合は発動しない
+        state.operations[0].facts.requires_transport = true;
+        assert!(!should_reserve_expansion_captures(&input, &state));
+        state.operations[0].facts.requires_transport = false;
+
+        // 島嶼キャンペーン予約中（allow_structural_slots == false）は発動しない
+        let input_no_structural = ProductionInputs {
+            allow_structural_slots: false,
+            ..input
+        };
+        assert!(!should_reserve_expansion_captures(
+            &input_no_structural,
+            &state
+        ));
+
+        // 中立拠点が 0 の場合は発動しない
+        let mut scan_no_neutral = scan.clone();
+        scan_no_neutral.neutral_property_count = 0;
+        let input_no_neutral = ProductionInputs {
+            scan: &scan_no_neutral,
+            ..input
+        };
+        assert!(!should_reserve_expansion_captures(
+            &input_no_neutral,
+            &state
+        ));
+
+        // 空き施設が 2 以下の場合は発動しない
+        let mut scan_few_fac = scan.clone();
+        scan_few_fac
+            .free_facilities
+            .truncate(EXPANSION_CAPTURE_MIN_FREE_FACILITIES - 1);
+        let input_few_fac = ProductionInputs {
+            scan: &scan_few_fac,
+            ..input
+        };
+        assert!(!should_reserve_expansion_captures(&input_few_fac, &state));
+    }
+
+    /// 同じ後攻開幕条件でも、防衛作戦があるか敵が近接している場合は開幕展開優先が発動しないこと。
+    #[test]
+    fn opening_expansion_does_not_trigger_for_defense_or_immediate_contact() {
+        let _code_path =
+            crate::ai::code_path::enter(crate::ai::code_path::CodePath::MainCompatible);
+        let master = MasterDataRegistry::load().unwrap();
+        let (mut world, _) = crate::setup::initialize_world_from_master_data_with_topology(
+            &master,
+            "map_27",
+            GridTopology::Hex,
+        )
+        .unwrap();
+        let queries = board_scan::BoardScanQueries::prepare(&mut world);
+        let scan = BoardScan::collect(
+            &world,
+            PlayerId(2),
+            None,
+            &queries,
+            ProductionPolicy::Standard,
+        )
+        .unwrap();
+        let route = AdvancingCapitalRouteEntities::default();
+        let input = ProductionInputs {
+            policy: ProductionPolicy::Standard,
+            scan: &scan,
+            player_id: PlayerId(2),
+            allow_structural_slots: true,
+            committed_combat_assignments: &HashMap::default(),
+            advancing_route_entities: &route,
+            turn: 1,
+            unified_capture_extras: None,
+        };
+        let plan_registry = V4RollingPlanRegistry::default();
+        let mut contract_registry = plan_contract::PlanContractRegistry::default();
+        let mut state = prepare_operations(&input, &plan_registry, &mut contract_registry);
+        assert!(!state.operations.is_empty());
+
+        // 敵が遠い初期状態は開幕展開優先の対象
+        for op in &mut state.operations {
+            op.kind = OperationKind::Capture;
+            op.facts.enemy_contact_eta = OPENING_EXPANSION_MIN_CONTACT_ETA;
+        }
+        assert!(should_prioritize_opening_expansion(&input, &state));
+
+        // 敵が近接（enemy_contact_eta < 2）している場合は発動しない
+        state.operations[0].facts.enemy_contact_eta = OPENING_EXPANSION_MIN_CONTACT_ETA - 1;
+        assert!(!should_prioritize_opening_expansion(&input, &state));
+
+        // 防衛作戦がある場合は敵が遠くても発動しない
+        state.operations[0].facts.enemy_contact_eta = OPENING_EXPANSION_MIN_CONTACT_ETA;
+        state.operations[0].kind = OperationKind::Defense;
+        assert!(!should_prioritize_opening_expansion(&input, &state));
+    }
 }
