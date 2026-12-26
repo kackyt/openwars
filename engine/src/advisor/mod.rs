@@ -6,6 +6,7 @@
 mod analysis;
 mod candidates;
 mod compare;
+mod detail;
 mod facts;
 mod json;
 mod mirror;
@@ -33,6 +34,7 @@ pub use analysis::{
 };
 pub use candidates::{Candidate, DEFAULT_CANDIDATES, MAX_CANDIDATES};
 pub use compare::{ComparedMove, MoveId, MoveInput};
+pub use detail::{ComparedKey, ComparedOption, DecidedBy, DetailReason, NeedReason, ScorePart};
 pub use facts::{
     CaptureFacts, CombatFacts, CounterStatus, Exposure, HpChange, HpValue, KillChance, MoveFacts,
     ProductionFacts,

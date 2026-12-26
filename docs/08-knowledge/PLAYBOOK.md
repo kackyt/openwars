@@ -1,11 +1,11 @@
 ---
 title: "PLAYBOOK"
-version: "1.31.0"
+version: "1.32.0"
 status: "approved"
 created: "2026-06-06"
 updated: "2026-12-26"
 owner: "@t_kak"
-ace_entry_count: 72
+ace_entry_count: 74
 tags: [ace, playbook, knowledge-management]
 references:
   - docs/ACE_FRAMEWORK.md
@@ -164,10 +164,10 @@ Playbook が 800 行を超えた場合、以下のように分割する：
 
 | カテゴリ | サブファイル | エントリ数 | 主な内容 |
 | -------- | ------------ | ---------- | -------- |
-| `architecture` | [Architecture](./playbook/architecture.md) | 37 件 | 設計判断、構造上の決定事項、状態管理 |
+| `architecture` | [Architecture](./playbook/architecture.md) | 38 件 | 設計判断、構造上の決定事項、状態管理 |
 | `performance` | [Performance](./playbook/performance.md) | 11 件 | パフォーマンス最適化、キャッシュ、計算量削減 |
 | `coding` | [Coding](./playbook/coding.md) | 7 件 | コーディングパターン、言語固有・型安全のベストプラクティス |
-| `testing` | [Testing](./playbook/testing.md) | 8 件 | テスト戦略、テストパターン、モック・シミュレーション設計 |
+| `testing` | [Testing](./playbook/testing.md) | 9 件 | テスト戦略、テストパターン、モック・シミュレーション設計 |
 | `tooling` | [Tooling](./playbook/tooling.md) | 4 件 | ツール設定、ログ出力・可視化、開発環境・スキル |
 | `security` | [Security](./playbook/security.md) | 0 件 | セキュリティ対策、脆弱性防止、入力検証 |
 | `devops` | [Devops](./playbook/devops.md) | 0 件 | CI/CD、デプロイ、ビルドパイプライン |
@@ -251,10 +251,19 @@ Playbook が 800 行を超えた場合、以下のように分割する：
 | [ACE-146-2](./playbook/architecture.md#ace-146-2) | 主力の購入時期を遅らせない範囲で歩兵を補充する | `architecture` | PR #146 / Issue #134 | `active` | [詳細](./playbook/architecture.md#ace-146-2) |
 | [ACE-147-1](./playbook/architecture.md#ace-147-1) | 対局中の AI に提案させるときは、同じ命令を受け取る控えの World で考えさせ、対局側は &World でしか渡さない | `architecture` | PR #147 / Issue #33 | `active` | [詳細](./playbook/architecture.md#ace-147-1) |
 | [ACE-147-2](./playbook/architecture.md#ace-147-2) | AI の判断理由は実行経路で記録し、後段で命令を差し替える層も理由を上書きする | `architecture` | PR #147 / Issue #33 | `active` | [詳細](./playbook/architecture.md#ace-147-2) |
+| [ACE-151-1](./playbook/architecture.md#ace-151-1) | AI の選択理由は V4 が実際に比べた値を残し、選定と記録で比較順の定義を共有する | `architecture` | PR #151 / Issue #33 | `active` | [詳細](./playbook/architecture.md#ace-151-1) |
+| [ACE-151-2](./playbook/testing.md#ace-151-2) | 後から推定した理由ラベルは原因を取り違えるので、判断の分岐ごとに検証する | `testing` | PR #151 / Issue #33 | `active` | [詳細](./playbook/testing.md#ace-151-2) |
 
 ---
 
 ## Changelog
+
+### [1.32.0] - 2026-12-26
+
+#### 追加
+
+- PR #151 より知見抽出: ACE-151-1 (architecture), ACE-151-2 (testing)
+- カウンター更新: ACE-147-2 (architecture) helpful+1
 
 ### [1.31.0] - 2026-12-26
 

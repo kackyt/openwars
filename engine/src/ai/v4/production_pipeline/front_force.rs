@@ -31,6 +31,8 @@
 //! - 砲台の手番にも中心の部隊を買うと、補充の数が減って悪くなった（0.88 → 2.88）。
 
 use super::*;
+use crate::ai::comparison::{Key, Need, TypeChoice};
+use crate::ai::decision_record::note_purchase;
 use crate::ai::v4::artillery_ferry::{is_artillery_carrier, is_ferried_gun};
 use crate::ai::v4::rolling_plan::is_non_combat_transport;
 
@@ -232,7 +234,7 @@ fn prepare_screen(
     }) {
         return true;
     }
-    let choice = scan
+    let candidates: Vec<_> = scan
         .available_types
         .iter()
         .filter(|(_, s)| is_direct_ground_combat(s) && s.cost <= state.allocation.remaining_funds())
@@ -244,10 +246,24 @@ fn prepare_screen(
                 .min()?;
             Some(((turns.saturating_sub(deadline), s.cost, turns), (*ty, s)))
         })
-        .min_by_key(|(rank, _)| *rank);
-    let Some(((late, _, _), (ty, stats))) = choice else {
+        .collect();
+    let Some(&((late, _, _), (ty, stats))) = candidates.iter().min_by_key(|(rank, _)| *rank) else {
         return false;
     };
+    let why = TypeChoice::compared(|| {
+        candidates.iter().map(|((late, cost, turns), (ty, _))| {
+            let keys = vec![
+                Key::lower("砲台の到着に遅れる手番の数", *late),
+                Key::lower("費用", *cost),
+                Key::lower(ARRIVAL, *turns),
+            ];
+            (*ty, keys)
+        })
+    })
+    .with_need(Some(Need {
+        role: "砲台の前に立つ部隊",
+        missing: 1,
+    }));
     if !buy(
         input,
         state,
@@ -255,6 +271,7 @@ fn prepare_screen(
         site,
         kind,
         FrontForceMode::Standard,
+        &why,
     ) {
         return false;
     }
@@ -302,12 +319,15 @@ fn mean_damage_from(chart: &DamageChart, defender: UnitType, enemies: &[UnitSnap
     total / u32::try_from(attackers.len()).unwrap_or(u32::MAX)
 }
 
-/// 買う砲台の兵種。今いる敵への打撃の平均が費用あたりで最も大きい、輸送車で運ぶ砲。
-pub(super) fn pick_gun(
-    available: &[(UnitType, UnitStats)],
+/// 最も早い施設から着くまでの手番の名前。
+const ARRIVAL: &str = "前線に着くまでの手番";
+
+/// 砲台の候補（今いる敵への打撃の平均、兵種、能力）。
+fn gun_candidates<'a>(
+    available: &'a [(UnitType, UnitStats)],
     chart: &DamageChart,
     enemies: &[UnitSnapshot],
-) -> Option<(UnitType, UnitStats)> {
+) -> Vec<(u32, &'a UnitType, &'a UnitStats)> {
     available
         .iter()
         .filter(|(_, stats)| is_ferried_gun(stats) && stats.cost > 0)
@@ -315,6 +335,40 @@ pub(super) fn pick_gun(
             let damage = mean_damage_to(chart, *unit_type, enemies);
             (damage > 0).then_some((damage, unit_type, stats))
         })
+        .collect()
+}
+
+/// [`pick_gun`] が比べた値。
+fn gun_reason(
+    available: &[(UnitType, UnitStats)],
+    chart: &DamageChart,
+    enemies: &[UnitSnapshot],
+) -> TypeChoice {
+    TypeChoice::compared(|| {
+        let candidates = gun_candidates(available, chart, enemies);
+        candidates.into_iter().map(|(damage, unit_type, stats)| {
+            let efficiency = f64::from(damage) * 1000.0 / f64::from(stats.cost);
+            let keys = vec![
+                Key::higher("費用 1000 あたりのダメージ", efficiency),
+                Key::lower("費用", stats.cost),
+            ];
+            (*unit_type, keys)
+        })
+    })
+    .with_need(Some(Need {
+        role: "前線を撃つ砲台",
+        missing: 1,
+    }))
+}
+
+/// 買う砲台の兵種。今いる敵への打撃の平均が費用あたりで最も大きい、輸送車で運ぶ砲。
+pub(super) fn pick_gun(
+    available: &[(UnitType, UnitStats)],
+    chart: &DamageChart,
+    enemies: &[UnitSnapshot],
+) -> Option<(UnitType, UnitStats)> {
+    gun_candidates(available, chart, enemies)
+        .into_iter()
         // 打撃÷費用の比較は、割り算を避けて掛け算で比べる。
         .max_by(
             |(left_damage, left_type, left), (right_damage, right_type, right)| {
@@ -327,18 +381,15 @@ pub(super) fn pick_gun(
         .map(|(_, unit_type, stats)| (*unit_type, stats.clone()))
 }
 
-/// 前で受け止める中心の部隊。`budget` 以内で買える直接戦闘の地上部隊のうち、主戦場へ最も早く
-/// 着く兵種に絞り、今いる敵から受ける打撃の平均が最も小さいもの（同じなら与える打撃が大きいもの、
-/// 次に安いもの）。`arrival_turns` は兵種ごとの、空き施設から主戦場へ着くまでの最も少ない手番で、
-/// どの空き施設からも主戦場へ着けない兵種は含まない（候補にしない）。
-pub(super) fn pick_core_direct(
-    available: &[(UnitType, UnitStats)],
+/// 中心の部隊の候補（主戦場へ着くまでの手番、兵種、能力）。
+fn core_candidates<'a>(
+    available: &'a [(UnitType, UnitStats)],
     chart: &DamageChart,
     enemies: &[UnitSnapshot],
     budget: u32,
     arrival_turns: &HashMap<UnitType, u32>,
-) -> Option<(UnitType, UnitStats)> {
-    let candidates = available
+) -> Vec<(u32, &'a UnitType, &'a UnitStats)> {
+    available
         .iter()
         .filter(|(unit_type, stats)| {
             is_direct_ground_combat(stats)
@@ -353,7 +404,49 @@ pub(super) fn pick_core_direct(
                 .get(unit_type)
                 .map(|turns| (*turns, unit_type, stats))
         })
-        .collect::<Vec<_>>();
+        .collect()
+}
+
+/// [`pick_core_direct`] が比べた値。
+fn core_reason(
+    available: &[(UnitType, UnitStats)],
+    chart: &DamageChart,
+    enemies: &[UnitSnapshot],
+    budget: u32,
+    arrival_turns: &HashMap<UnitType, u32>,
+) -> TypeChoice {
+    TypeChoice::compared(|| {
+        let candidates = core_candidates(available, chart, enemies, budget, arrival_turns);
+        candidates.into_iter().map(|(turns, unit_type, stats)| {
+            let keys = vec![
+                Key::lower(ARRIVAL, turns),
+                Key::lower(
+                    "敵から受けるダメージの平均",
+                    mean_damage_from(chart, *unit_type, enemies),
+                ),
+                Key::higher(
+                    "敵へのダメージの平均",
+                    mean_damage_to(chart, *unit_type, enemies),
+                ),
+                Key::lower("費用", stats.cost),
+            ];
+            (*unit_type, keys)
+        })
+    })
+}
+
+/// 前で受け止める中心の部隊。`budget` 以内で買える直接戦闘の地上部隊のうち、主戦場へ最も早く
+/// 着く兵種に絞り、今いる敵から受ける打撃の平均が最も小さいもの（同じなら与える打撃が大きいもの、
+/// 次に安いもの）。`arrival_turns` は兵種ごとの、空き施設から主戦場へ着くまでの最も少ない手番で、
+/// どの空き施設からも主戦場へ着けない兵種は含まない（候補にしない）。
+pub(super) fn pick_core_direct(
+    available: &[(UnitType, UnitStats)],
+    chart: &DamageChart,
+    enemies: &[UnitSnapshot],
+    budget: u32,
+    arrival_turns: &HashMap<UnitType, u32>,
+) -> Option<(UnitType, UnitStats)> {
+    let candidates = core_candidates(available, chart, enemies, budget, arrival_turns);
     // 主戦場へ最も早く着く兵種だけに絞る（遅れて着く部隊は前で受け止められない）。
     let earliest = candidates.iter().map(|(turns, _, _)| *turns).min()?;
     candidates
@@ -371,6 +464,41 @@ pub(super) fn pick_core_direct(
         .map(|(unit_type, stats)| (unit_type, stats.clone()))
 }
 
+/// 補充の候補。`capture` は、占領できる部隊か車両か。
+fn filler_candidates<'a>(
+    available: &'a [(UnitType, UnitStats)],
+    chart: &DamageChart,
+    enemies: &[UnitSnapshot],
+    arrival_turns: &HashMap<UnitType, u32>,
+    capture: bool,
+) -> Vec<&'a (UnitType, UnitStats)> {
+    available
+        .iter()
+        .filter(|(unit_type, stats)| {
+            is_direct_ground_combat(stats)
+                && stats.can_capture == capture
+                && stats.cost > 0
+                && mean_damage_to(chart, *unit_type, enemies) > 0
+                && (capture || arrival_turns.contains_key(unit_type))
+        })
+        .collect()
+}
+
+/// [`pick_fillers`] が比べた値。
+fn filler_reason(
+    available: &[(UnitType, UnitStats)],
+    chart: &DamageChart,
+    enemies: &[UnitSnapshot],
+    arrival_turns: &HashMap<UnitType, u32>,
+    capture: bool,
+) -> TypeChoice {
+    TypeChoice::compared(|| {
+        filler_candidates(available, chart, enemies, arrival_turns, capture)
+            .into_iter()
+            .map(|(unit_type, stats)| (*unit_type, vec![Key::lower("費用", stats.cost)]))
+    })
+}
+
 /// 残りの資金で交互に買う 2 兵種: 最も安い占領できる部隊と、主戦場へ着ける最も安い直接戦闘の
 /// 車両。`arrival_turns` は `pick_core_direct` と同じ、主戦場へ着ける車両の兵種ごとの手番。
 /// 占領部隊は途中の拠点も取るので、主戦場へ着けるかでは絞らない。
@@ -381,15 +509,8 @@ pub(super) fn pick_fillers(
     arrival_turns: &HashMap<UnitType, u32>,
 ) -> Vec<(UnitType, UnitStats)> {
     let cheapest = |capture: bool| {
-        available
-            .iter()
-            .filter(|(unit_type, stats)| {
-                is_direct_ground_combat(stats)
-                    && stats.can_capture == capture
-                    && stats.cost > 0
-                    && mean_damage_to(chart, *unit_type, enemies) > 0
-                    && (capture || arrival_turns.contains_key(unit_type))
-            })
+        filler_candidates(available, chart, enemies, arrival_turns, capture)
+            .into_iter()
             .min_by_key(|(unit_type, stats)| (stats.cost, unit_type.as_str()))
             .map(|(unit_type, stats)| (*unit_type, stats.clone()))
     };
@@ -613,7 +734,15 @@ fn allocate_mobile_force(
         let before = state.commands.len();
         for (kind, stats) in candidates[..count].iter().flatten().copied() {
             if state.allocation.remaining_funds() >= stats.cost {
-                buy(input, state, (*kind, stats), anchor, operation_kind, mode);
+                buy(
+                    input,
+                    state,
+                    (*kind, stats),
+                    anchor,
+                    operation_kind,
+                    mode,
+                    &TypeChoice::ruled("間接部隊・歩兵・装甲車を、決まった順に買います"),
+                );
             }
         }
         if state.commands.len() == before {
@@ -837,6 +966,7 @@ pub(super) fn allocate_front_force(
                     anchor,
                     operation_kind,
                     mode,
+                    &filler_reason(&scan.available_types, chart, &enemies, &arrival, false),
                 )
             {
                 bought_fillers.push(vehicle.as_str());
@@ -851,6 +981,7 @@ pub(super) fn allocate_front_force(
                 anchor,
                 operation_kind,
                 mode,
+                &gun_reason(&scan.available_types, chart, &enemies),
             )
         {
             reserved = carrier_reserve;
@@ -859,21 +990,20 @@ pub(super) fn allocate_front_force(
             // 砲台を買わない手番は、主戦場へ最も早く着く兵種のうち、毎手番の収入と手元の資金で
             // 買える最も打たれ強い直接戦闘部隊を 1 両買う。
             let arrival = core_arrival_turns(input, state, anchor);
-            let spendable = state.allocation.remaining_funds();
-            if let Some((core_type, core_stats)) = pick_core_direct(
-                &scan.available_types,
-                chart,
-                &enemies,
-                income.min(spendable),
-                &arrival,
-            ) && buy(
-                input,
-                state,
-                (core_type, &core_stats),
-                anchor,
-                operation_kind,
-                mode,
-            ) {
+            let budget = income.min(state.allocation.remaining_funds());
+            let types = &scan.available_types;
+            if let Some((core_type, core_stats)) =
+                pick_core_direct(types, chart, &enemies, budget, &arrival)
+                && buy(
+                    input,
+                    state,
+                    (core_type, &core_stats),
+                    anchor,
+                    operation_kind,
+                    mode,
+                    &core_reason(types, chart, &enemies, budget, &arrival),
+                )
+            {
                 core_choice = core_type.as_str();
             }
         }
@@ -901,12 +1031,21 @@ pub(super) fn allocate_front_force(
                     .then(|| {
                         let share = spendable / fill_facility_count(input, state, reserved);
                         let arrival = core_arrival_turns(input, state, anchor);
-                        pick_core_direct(&scan.available_types, chart, &enemies, share, &arrival)
+                        let types = &scan.available_types;
+                        let picked = pick_core_direct(types, chart, &enemies, share, &arrival)?;
+                        let why = core_reason(types, chart, &enemies, share, &arrival);
+                        Some((picked, why))
                     })
                     .flatten();
-                let (filler_type, filler_stats) = match &upgraded {
-                    Some((unit_type, stats)) => (unit_type, stats),
-                    None => (filler_type, filler_stats),
+                let cheapest;
+                let (filler_type, filler_stats, why) = match &upgraded {
+                    Some(((unit_type, stats), why)) => (unit_type, stats, why),
+                    None => {
+                        let capture = filler_stats.can_capture;
+                        let types = &scan.available_types;
+                        cheapest = filler_reason(types, chart, &enemies, &arrival, capture);
+                        (filler_type, filler_stats, &cheapest)
+                    }
                 };
                 if !buy(
                     input,
@@ -915,6 +1054,7 @@ pub(super) fn allocate_front_force(
                     anchor,
                     operation_kind,
                     mode,
+                    why,
                 ) {
                     exhausted[index] = true;
                     continue;
@@ -1039,11 +1179,12 @@ fn buy(
     anchor: GridPosition,
     operation_kind: OperationKind,
     mode: FrontForceMode,
+    why: &TypeChoice,
 ) -> bool {
     let scan = input.scan;
     let allocation = &state.allocation;
     let action_turns = &mut state.ctx.action_turns;
-    let facility = scan
+    let candidates: Vec<_> = scan
         .free_facilities
         .iter()
         .filter(|(position, terrain)| {
@@ -1089,13 +1230,45 @@ fn buy(
                 None if is_ferried_gun(stats) => u32::MAX,
                 None => return None,
             };
-            Some(((turns, position.y, position.x), *position))
+            Some((turns, *position))
         })
-        .min_by_key(|(key, _)| *key)
-        .map(|(_, position)| position);
+        .collect();
+    let facility = candidates
+        .iter()
+        .min_by_key(|(turns, position)| (*turns, position.y, position.x))
+        .map(|(_, position)| *position);
     let Some(facility) = facility else {
         return false;
     };
+    let compared = why.at_site(unit_type, facility, |candidate| {
+        if candidate == unit_type {
+            let key = |turns: u32| {
+                // 兵種を選ぶときに比べた、最も早い施設からの手番とは別の値
+                let key = Key::lower("その施設から前線に着くまでの手番", turns);
+                if turns == u32::MAX {
+                    key.with_text("輸送車が要る")
+                } else {
+                    key
+                }
+            };
+            return candidates
+                .iter()
+                .map(|(turns, at)| (*at, Some(key(*turns))))
+                .collect();
+        }
+        // ほかの兵種の施設は選んでいない。同じ施設を優先して、作れる所を 1 つ示す
+        let free = scan
+            .free_facilities
+            .iter()
+            .filter(|(at, terrain)| {
+                !allocation.is_facility_used(at) && scan.can_produce(*terrain, candidate)
+            })
+            .map(|(at, _)| *at);
+        free.min_by_key(|at| (*at != facility, at.y, at.x))
+            .map(|at| (at, None))
+            .into_iter()
+            .collect()
+    });
     let remaining_funds_before = state.allocation.remaining_funds();
     if state.allocation.try_claim(facility, stats.cost, 0).is_err() {
         return false;
@@ -1105,6 +1278,7 @@ fn buy(
     } else {
         SlotKind::Combat
     };
+    note_purchase(|| compared);
     // 購入と trace は 1 対 1 で積む（砲台の施設の付け替えが trace の地点を読む）。
     state.plan_trace.steps.push(ProductionStepTrace {
         operation_kind,

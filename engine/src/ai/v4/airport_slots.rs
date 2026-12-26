@@ -11,7 +11,9 @@
 //!
 //! 小規模マップの戦術が、枠の足りない手番に自軍の生産施設を修理先から外すのと同じ考え方である。
 
+use crate::ai::comparison::{Choice, Key, Rivals, Subject};
 use crate::ai::context::board::PlayerBoard;
+use crate::ai::decision_record::note_purchase;
 use crate::ai::v4::maritime::theater::MaritimeTheater;
 use crate::ai::v4::*;
 
@@ -258,7 +260,8 @@ impl<'a> RemainingTargets<'a> {
                 .map(|shot| (shot.value, shot.power))
         };
         let planned = strength(purchase.command.unit_type);
-        self.scan
+        let candidates: Vec<_> = self
+            .scan
             .available_types
             .iter()
             .filter(|(unit_type, stats)| {
@@ -268,9 +271,29 @@ impl<'a> RemainingTargets<'a> {
                     && self.scan.can_produce(Terrain::Airport, *unit_type)
             })
             .map(|(unit_type, stats)| (strength(*unit_type), stats.cost, *unit_type))
+            .collect();
+        let &(_, cost, unit_type) = candidates
+            .iter()
             .filter(|(strength, ..)| *strength > planned)
-            .max_by_key(|(strength, cost, _)| (*strength, std::cmp::Reverse(*cost)))
-            .map(|(_, cost, unit_type)| (unit_type, cost))
+            .max_by_key(|(strength, cost, _)| (*strength, std::cmp::Reverse(*cost)))?;
+        note_purchase(|| {
+            let site = facility_of(purchase);
+            let mut rivals = Rivals::begin();
+            for &(strength, cost, candidate) in &candidates {
+                // 損害価値は、与ダメージ（%）×生産費なので、金額にそろえる
+                let (value, power) = strength.unwrap_or_default();
+                rivals.offer(|| {
+                    let keys = vec![
+                        Key::higher("1 発で与える損害", value as f64 / 100.0),
+                        Key::higher("敵の残り HP を考えない損害", power as f64 / 100.0),
+                        Key::lower("費用", cost),
+                    ];
+                    Choice::new(Subject::Purchase(site, candidate), keys)
+                });
+            }
+            rivals.purchase(site, unit_type, "兵種の一覧の順に選びます", None)
+        });
+        Some((unit_type, cost))
     }
 
     /// 買う機体の最も価値の大きい1発分を、標的の残りHPから差し引く。
@@ -424,6 +447,35 @@ mod tests {
                 (UnitType::Missiles, FACTORY),
             ]
         );
+    }
+
+    /// 空港の枠が足りずに替えた機種は、替えたときに比べた機種を示す。
+    #[test]
+    fn a_strengthened_purchase_compares_the_aircraft() {
+        use crate::ai::comparison::{Subject, Verdict};
+        let (bought, record) = crate::ai::decision_record::capture(|| {
+            strengthened(
+                60_000,
+                &HashSet::from_iter(HOME),
+                &TANK_AND_BOMBER,
+                Aim::OnBoard,
+            )
+        });
+        let subjects: Vec<_> = record
+            .purchases
+            .iter()
+            .map(|comparison| comparison.first.subject.clone())
+            .collect();
+        // 替えなかった工場の購入は、この段では記録しない
+        let replaced: Vec<_> = bought[..2]
+            .iter()
+            .map(|&(unit_type, site)| Subject::Purchase(site, unit_type))
+            .collect();
+        assert_eq!(subjects, replaced);
+        for comparison in &record.purchases {
+            assert!(!comparison.others.is_empty());
+            assert!(matches!(comparison.verdict(), Verdict::Key { .. }));
+        }
     }
 
     #[test]

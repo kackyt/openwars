@@ -72,6 +72,18 @@ pub enum SlotKind {
     Combat,
 }
 
+impl SlotKind {
+    /// 利用者に示す役割の名前。
+    pub fn description(self) -> &'static str {
+        match self {
+            Self::Intercept => "迎撃",
+            Self::Transport => "輸送",
+            Self::Capture => "占領",
+            Self::Combat => "戦闘",
+        }
+    }
+}
+
 /// 同点時の購入優先順位（前にあるものほど先）。
 pub const SLOT_PRIORITY: [SlotKind; 4] = [
     SlotKind::Intercept,
@@ -225,11 +237,20 @@ impl OperationSlots {
                 required.saturating_sub(done) as f32 / required as f32
             }
         };
+        ratio(self.of(kind), filled.of(kind))
+    }
+
+    /// 充足済み量 `filled` に対して、まだ足りない量。
+    pub fn missing(&self, kind: SlotKind, filled: &OperationSlots) -> u32 {
+        self.of(kind).saturating_sub(filled.of(kind))
+    }
+
+    fn of(&self, kind: SlotKind) -> u32 {
         match kind {
-            SlotKind::Intercept => ratio(self.intercept_units, filled.intercept_units),
-            SlotKind::Transport => ratio(self.transport_slots, filled.transport_slots),
-            SlotKind::Capture => ratio(self.capture_units, filled.capture_units),
-            SlotKind::Combat => ratio(self.combat_plan_required, filled.combat_plan_required),
+            SlotKind::Intercept => self.intercept_units,
+            SlotKind::Transport => self.transport_slots,
+            SlotKind::Capture => self.capture_units,
+            SlotKind::Combat => self.combat_plan_required,
         }
     }
 }

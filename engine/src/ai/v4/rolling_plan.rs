@@ -4,6 +4,8 @@
 //! 既存戦力と複数ターンの生産候補を混ぜ、悲観側ダメージで残敵を排除できる
 //! パッケージだけを費用・完了ターン・損耗で比較する。
 
+use crate::ai::comparison::{Choice, Comparison, Key, Relation, Subject};
+use crate::ai::decision_record::recording;
 use crate::ai::v4::artillery_ferry::is_ferried_gun;
 use crate::collections::{HashMap, HashSet};
 use crate::components::{GridPosition, UnitStats};
@@ -244,7 +246,16 @@ pub(crate) struct ForcePackagePlan {
     /// 同一生産slot内で相性・価格ともに支配された候補を探索前に除外した数。
     pub candidates_pruned: usize,
     pub search_truncated: bool,
+    /// この手番の購入ごとの、その購入を含まない最良の案との比較（判断の記録中に探した案だけ）
+    pub why: Vec<(PlannedPurchase, Comparison)>,
 }
+
+/// 前の計画から続く購入を示す規則。計画は、この手番に立てたものを続けることもある。
+pub(crate) const CONTINUED_PLAN: &str = "先に立てた編成の計画の続きです";
+/// 探索の後で前倒しした購入を示す規則。
+const PULLED_FORWARD: &str = "後で買う予定の部隊を、資金が足りるので早めます";
+/// 探索の後で足した購入を示す規則。
+const FILLS_IDLE_SITE: &str = "空いている施設で、前線の部隊を足します";
 
 /// 永続化した生産列を現在盤面へ載せ直せない理由。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1408,6 +1419,8 @@ fn plan_force_package_with_catalog(
     let mut best_effort: Option<(PlanScore, SearchState)> = None;
     let mut best_hold: Option<(PlanScore, SearchState)> = None;
     let holds_objective = input.hold_window.is_some();
+    // 判断の記録: 購入ごとの、それを買わない最良の案
+    let mut runner_ups = recording().then(|| RunnerUps::new(input));
     let mut considered = 0_usize;
     let mut truncated = false;
 
@@ -1544,6 +1557,9 @@ fn plan_force_package_with_catalog(
                 }
             }
             update_best_effort_score_lazy(&mut best_effort, score, || materialize(cand));
+            if let Some(runner_ups) = &mut runner_ups {
+                runner_ups.offer(input, score, || materialize(cand));
+            }
         }
 
         let beam_width = input.search_beam_width.clamp(1, SEARCH_BEAM_WIDTH);
@@ -1599,7 +1615,7 @@ fn plan_force_package_with_catalog(
         }
     }
 
-    let (_, winner_state) = best_within_deadline
+    let (winner_score, winner_state) = best_within_deadline
         .or(best_hold)
         .or(best_feasible)
         .or(best_effort)?;
@@ -1641,6 +1657,10 @@ fn plan_force_package_with_catalog(
     }
     selected.candidates_considered = considered;
     selected.search_truncated = truncated;
+    if let Some(runner_ups) = runner_ups {
+        let winner = (winner_score, &winner_state);
+        selected.why = runner_ups.explain(input, winner, &selected.purchases);
+    }
     Some(selected)
 }
 
@@ -2169,24 +2189,310 @@ impl<'c> CombatRun<'c> {
     }
 }
 
+/// 編成案の選び方。先のものほど優先して選ぶ。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Selection {
+    WithinDeadline,
+    Hold,
+    /// 戦力節約の守り
+    CheapestHold,
+    Feasible,
+    BestEffort,
+}
+
+impl Selection {
+    /// `score` の案が入る選び方のうち、最も優先するもの。
+    fn of(input: &RollingPlanInput, score: PlanScore) -> Self {
+        let in_time = || {
+            input
+                .hard_deadline
+                .is_some_and(|deadline| score.elimination_turn.is_some_and(|turn| turn <= deadline))
+        };
+        match (score.feasible, input.hold_window.is_some()) {
+            (false, _) => Self::BestEffort,
+            (true, true) if input.economy_of_force => Self::CheapestHold,
+            (true, true) => Self::Hold,
+            (true, false) if in_time() => Self::WithinDeadline,
+            (true, false) => Self::Feasible,
+        }
+    }
+
+    /// 案を比べる値。小さい方がよく、先頭から順に比べる。使わない桁は 0。
+    #[inline]
+    fn key(self, score: PlanScore, delay_cost_per_turn: u32) -> [u64; 4] {
+        let cost = u64::from(score.production_cost);
+        let loss = u64::from(score.expected_loss);
+        let remaining = u64::from(score.remaining_hp);
+        match self {
+            Self::WithinDeadline | Self::Feasible => [
+                score.utility_cost(delay_cost_per_turn),
+                u64::from(score.completion_for_ordering()),
+                cost,
+                0,
+            ],
+            Self::Hold | Self::BestEffort => [
+                remaining,
+                loss,
+                u64::from(score.first_attack_turn.unwrap_or(u32::MAX)),
+                cost,
+            ],
+            Self::CheapestHold => [
+                u64::from(score.production_cost.saturating_add(score.expected_loss)),
+                cost,
+                remaining,
+                0,
+            ],
+        }
+    }
+}
+
+/// 選び方の違う案も含めた、編成案の順位。小さい方がよい。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct PackageRank {
+    selection: Selection,
+    key: [u64; 4],
+}
+
+fn package_rank(input: &RollingPlanInput, score: PlanScore) -> PackageRank {
+    let selection = Selection::of(input, score);
+    PackageRank {
+        selection,
+        key: selection.key(score, input.delay_cost_per_turn),
+    }
+}
+
+impl PackageRank {
+    /// 判断の記録に使う、比べた順に並べた値。
+    fn keys(&self) -> Vec<Key> {
+        let [a, b, c, d] = self.key.map(|value| value as f64);
+        let or_text = |key: Key, text| {
+            if key.value == f64::from(u32::MAX) {
+                key.with_text(text)
+            } else {
+                key
+            }
+        };
+        let (outlook, rest) = match self.selection {
+            Selection::WithinDeadline | Selection::Feasible => (
+                if self.selection == Selection::Feasible {
+                    "敵を倒しきる"
+                } else {
+                    "期限までに敵を倒しきる"
+                },
+                vec![
+                    Key::lower("費用・損害・遅れの合計", a),
+                    or_text(Key::lower("終わるまでの手番", b), "終わらない"),
+                    Key::lower("編成の費用", c),
+                ],
+            ),
+            Selection::Hold | Selection::BestEffort => (
+                if self.selection == Selection::Hold {
+                    "拠点を守りきる"
+                } else {
+                    "作戦を果たす見込みがない"
+                },
+                vec![
+                    Key::lower("残る敵の HP", a),
+                    Key::lower("受ける損害の見込み", b),
+                    or_text(Key::lower("最初の攻撃までの手番", c), "攻撃できない"),
+                    Key::lower("編成の費用", d),
+                ],
+            ),
+            Selection::CheapestHold => (
+                "拠点を守りきる",
+                vec![
+                    Key::lower("費用と損害の合計", a),
+                    Key::lower("編成の費用", b),
+                    Key::lower("残る敵の HP", c),
+                ],
+            ),
+        };
+        // 選び方は、先のものほど優先する
+        let order = Selection::BestEffort as i32 - self.selection as i32;
+        std::iter::once(Key::higher("編成案の見込み", order).with_text(outlook))
+            .chain(rest)
+            .collect()
+    }
+}
+
+/// この手番に買える (施設, 兵種) ごとの、それを買わない最良の案。判断の記録中だけ作る。
+struct RunnerUps(Vec<RunnerUp>);
+
+struct RunnerUp {
+    /// 買わない (施設, 兵種)
+    without: (GridPosition, UnitType),
+    best: Option<(PackageRank, SearchState)>,
+}
+
+impl RunnerUp {
+    fn improves(&self, rank: PackageRank) -> bool {
+        self.best.as_ref().is_none_or(|(best, _)| rank < *best)
+    }
+}
+
+impl RunnerUps {
+    fn new(input: &RollingPlanInput) -> Self {
+        let mut items: Vec<_> = input
+            .production_options
+            .iter()
+            .map(|option| option.purchase)
+            .filter(|purchase| purchase.build_turn == 0)
+            .map(|purchase| (purchase.facility, purchase.unit_type))
+            .collect();
+        let mut seen = HashSet::default();
+        items.retain(|item| seen.insert(*item));
+        Self(
+            items
+                .into_iter()
+                .map(|without| RunnerUp {
+                    without,
+                    best: None,
+                })
+                .collect(),
+        )
+    }
+
+    /// 案を 1 つ比べる。同点は先の案を残す（最良の案の選び方と同じ）。
+    fn offer(
+        &mut self,
+        input: &RollingPlanInput,
+        score: PlanScore,
+        materialize: impl FnOnce() -> SearchState,
+    ) {
+        let rank = package_rank(input, score);
+        // どの控えよりもよくなければ、案を組み立てない
+        if !self.0.iter().any(|kept| kept.improves(rank)) {
+            return;
+        }
+        let state = materialize();
+        let bought = current_items(input, &state);
+        for kept in &mut self.0 {
+            if kept.improves(rank) && !bought.contains(&kept.without) {
+                kept.best = Some((rank, state.clone()));
+            }
+        }
+    }
+
+    /// 最終の購入列 `purchases` のうち、この手番の購入ごとの比較。`winner` は探索で選んだ案。
+    fn explain(
+        &self,
+        input: &RollingPlanInput,
+        winner: (PlanScore, &SearchState),
+        purchases: &[PlannedPurchase],
+    ) -> Vec<(PlannedPurchase, Comparison)> {
+        let rank = package_rank(input, winner.0);
+        let searched = current_items(input, winner.1);
+        let current: Vec<_> = purchases.iter().filter(|p| p.build_turn == 0).collect();
+        let is_kept = |(facility, unit_type): &(GridPosition, UnitType)| {
+            current
+                .iter()
+                .any(|p| p.facility == *facility && p.unit_type == *unit_type)
+        };
+        let compared = |item: (GridPosition, UnitType)| {
+            let runner_up = self
+                .0
+                .iter()
+                .find(|kept| kept.without == item)
+                .and_then(|kept| kept.best.as_ref());
+            // 含まない案がないのは、前の計画で約束した購入だけ
+            let Some((other_rank, other)) = runner_up else {
+                return Comparison::ruled(Subject::Purchase(item.0, item.1), CONTINUED_PLAN);
+            };
+            let instead = instead_of(input, item, &searched, other);
+            Comparison {
+                first: Choice::new(Subject::Purchase(item.0, item.1), rank.keys()),
+                others: vec![(Relation::WithoutIt, Choice::new(instead, other_rank.keys()))],
+                tie: "先に調べた編成案を選びます",
+                rule: None,
+                need: None,
+            }
+        };
+        let later: Vec<_> = winner
+            .1
+            .option_indices
+            .iter()
+            .map(|&index| input.production_options[index].purchase)
+            .filter(|purchase| purchase.build_turn > 0)
+            .collect();
+        current
+            .iter()
+            .map(|&&purchase| {
+                let item = (purchase.facility, purchase.unit_type);
+                // 同じ兵種の購入が、探索の後で別の施設へ移った場合
+                let moved_from = searched
+                    .iter()
+                    .find(|other| other.1 == item.1 && !is_kept(other));
+                let comparison = if searched.contains(&item) {
+                    compared(item)
+                } else if let Some(origin) = moved_from {
+                    compared(*origin)
+                } else {
+                    let planned = later.iter().any(|other| other.unit_type == item.1);
+                    let rule = if planned {
+                        PULLED_FORWARD
+                    } else {
+                        FILLS_IDLE_SITE
+                    };
+                    Comparison::ruled(Subject::Purchase(item.0, item.1), rule)
+                };
+                (purchase, comparison)
+            })
+            .collect()
+    }
+}
+
+/// 案 `other` が、購入 `item` の代わりにすること。`chosen` は、選んだ案がこの手番に買うもの。
+fn instead_of(
+    input: &RollingPlanInput,
+    item: (GridPosition, UnitType),
+    chosen: &[(GridPosition, UnitType)],
+    other: &SearchState,
+) -> Subject {
+    let (site, unit_type) = item;
+    let bought = current_items(input, other);
+    let same_site = bought.iter().find(|(at, _)| *at == site);
+    // 選んだ案にない、別の施設での同じ兵種の購入
+    let other_site = || {
+        bought
+            .iter()
+            .find(|other| other.1 == unit_type && !chosen.contains(other))
+    };
+    if let Some(&(at, kind)) = same_site.or_else(other_site) {
+        return Subject::Purchase(at, kind);
+    }
+    let later = other
+        .option_indices
+        .iter()
+        .map(|&index| input.production_options[index].purchase)
+        .find(|purchase| purchase.build_turn > 0 && purchase.unit_type == unit_type);
+    match later {
+        Some(purchase) => Subject::Postponed(purchase.facility, unit_type),
+        None => Subject::NoPurchase(site),
+    }
+}
+
+/// 案 `state` が、この手番に買う (施設, 兵種)。
+fn current_items(input: &RollingPlanInput, state: &SearchState) -> Vec<(GridPosition, UnitType)> {
+    state
+        .option_indices
+        .iter()
+        .map(|&index| input.production_options[index].purchase)
+        .filter(|purchase| purchase.build_turn == 0)
+        .map(|purchase| (purchase.facility, purchase.unit_type))
+        .collect()
+}
+
 fn update_best_feasible_score_lazy(
     best: &mut Option<(PlanScore, SearchState)>,
     score: PlanScore,
     delay_cost_per_turn: u32,
     materialize: impl FnOnce() -> SearchState,
 ) {
-    let key = (
-        score.utility_cost(delay_cost_per_turn),
-        score.completion_for_ordering(),
-        score.production_cost,
-    );
-    if best.as_ref().is_none_or(|(current, _)| {
-        key < (
-            current.utility_cost(delay_cost_per_turn),
-            current.completion_for_ordering(),
-            current.production_cost,
-        )
-    }) {
+    let key = |score| Selection::Feasible.key(score, delay_cost_per_turn);
+    if best
+        .as_ref()
+        .is_none_or(|(current, _)| key(score) < key(*current))
+    {
         *best = Some((score, materialize()));
     }
 }
@@ -2196,20 +2502,11 @@ fn update_best_hold_score_lazy(
     score: PlanScore,
     materialize: impl FnOnce() -> SearchState,
 ) {
-    let key = (
-        score.remaining_hp,
-        score.expected_loss,
-        score.first_attack_turn.unwrap_or(u32::MAX),
-        score.production_cost,
-    );
-    if best.as_ref().is_none_or(|(current, _)| {
-        key < (
-            current.remaining_hp,
-            current.expected_loss,
-            current.first_attack_turn.unwrap_or(u32::MAX),
-            current.production_cost,
-        )
-    }) {
+    let key = |score| Selection::Hold.key(score, 0);
+    if best
+        .as_ref()
+        .is_none_or(|(current, _)| key(score) < key(*current))
+    {
         *best = Some((score, materialize()));
     }
 }
@@ -2219,20 +2516,11 @@ fn update_cheapest_score_lazy(
     score: PlanScore,
     materialize: impl FnOnce() -> SearchState,
 ) {
-    let key = (
-        score.production_cost.saturating_add(score.expected_loss),
-        score.production_cost,
-        score.remaining_hp,
-    );
-    if best.as_ref().is_none_or(|(current, _)| {
-        key < (
-            current
-                .production_cost
-                .saturating_add(current.expected_loss),
-            current.production_cost,
-            current.remaining_hp,
-        )
-    }) {
+    let key = |score| Selection::CheapestHold.key(score, 0);
+    if best
+        .as_ref()
+        .is_none_or(|(current, _)| key(score) < key(*current))
+    {
         *best = Some((score, materialize()));
     }
 }
@@ -2242,20 +2530,11 @@ fn update_best_effort_score_lazy(
     score: PlanScore,
     materialize: impl FnOnce() -> SearchState,
 ) {
-    let key = (
-        score.remaining_hp,
-        score.expected_loss,
-        score.first_attack_turn.unwrap_or(u32::MAX),
-        score.production_cost,
-    );
-    if best.as_ref().is_none_or(|(current, _)| {
-        key < (
-            current.remaining_hp,
-            current.expected_loss,
-            current.first_attack_turn.unwrap_or(u32::MAX),
-            current.production_cost,
-        )
-    }) {
+    let key = |score| Selection::BestEffort.key(score, 0);
+    if best
+        .as_ref()
+        .is_none_or(|(current, _)| key(score) < key(*current))
+    {
         *best = Some((score, materialize()));
     }
 }
@@ -2903,6 +3182,7 @@ impl<'c> CombatRun<'c> {
             required_capture_survivor_count: input.required_capture_survivors,
             candidates_considered: 0,
             search_truncated: false,
+            why: Vec::new(),
         }
     }
 }
@@ -4802,6 +5082,128 @@ mod tests {
         assert_eq!(plan.purchases.len(), 1);
         assert_eq!(plan.purchases[0].unit_type, UnitType::Bomber);
         assert_eq!(plan.elimination_turn, Some(2));
+    }
+
+    /// 記録しながら編成案を探す。
+    fn recorded(input: &RollingPlanInput) -> ForcePackagePlan {
+        crate::ai::decision_record::capture(|| plan_force_package(input).unwrap()).0
+    }
+
+    /// 施設 3 つで、戦闘ヘリ・爆撃機・戦闘ヘリを買える盤面。
+    fn three_options() -> RollingPlanInput {
+        let mut input = input();
+        let mut third = input.production_options[0].clone();
+        third.purchase.facility = GridPosition { x: 2, y: 0 };
+        input.production_options.push(third);
+        input.current_funds = 40_000;
+        input
+    }
+
+    /// この手番の購入ごとに、それを含まないすべての案のうち最良のものと比べる。
+    #[test]
+    fn each_current_purchase_is_compared_with_the_best_plan_without_it() {
+        let input = three_options();
+        let plan = recorded(&input);
+        let bought: Vec<_> = plan.current_purchases().collect();
+        assert!(!bought.is_empty());
+        assert_eq!(plan.why.len(), bought.len());
+        // 3 つの購入の部分集合をすべて評価する
+        let score = |chosen: &[PlannedPurchase]| {
+            let plan = evaluate_fixed_package(&input, chosen).unwrap();
+            PlanScore {
+                feasible: plan.feasible,
+                remaining_hp: plan.remaining_hp(),
+                expected_loss: plan.expected_loss,
+                first_attack_turn: plan.first_attack_turn,
+                elimination_turn: plan.elimination_turn,
+                occupation_turn: plan.occupation_turn,
+                production_cost: plan.production_cost,
+            }
+        };
+        let options: Vec<_> = input
+            .production_options
+            .iter()
+            .map(|o| o.purchase)
+            .collect();
+        for (purchase, comparison) in &plan.why {
+            let best = (0..8_u32)
+                .map(|bits| {
+                    let taken = |i: &usize| bits & (1 << i) != 0;
+                    (0..3).filter(taken).map(|i| options[i]).collect::<Vec<_>>()
+                })
+                .filter(|chosen| !chosen.contains(purchase))
+                .map(|chosen| package_rank(&input, score(&chosen)))
+                .min()
+                .unwrap();
+            let [(Relation::WithoutIt, other)] = comparison.others.as_slice() else {
+                panic!("買わない案がない: {comparison:?}");
+            };
+            assert_eq!(other.keys, best.keys());
+            assert_eq!(
+                comparison.first.subject,
+                Subject::Purchase(purchase.facility, purchase.unit_type)
+            );
+        }
+    }
+
+    /// 次点の案が代わりにすることを示す: 同じ施設の別の兵種、別の施設の同じ兵種、後の手番、
+    /// どれでもなければ買わない。
+    #[test]
+    fn the_runner_up_says_what_it_does_instead() {
+        let mut input = three_options();
+        let mut later = input.production_options[1].clone();
+        later.purchase.build_turn = 1;
+        input.production_options.push(later);
+        // 0: 戦闘ヘリ@0、1: 爆撃機@1、2: 戦闘ヘリ@2、3: 爆撃機@1（次の手番）
+        let at = |x| GridPosition { x, y: 0 };
+        let bomber = (at(1), UnitType::Bomber);
+        let heli = (at(0), UnitType::Bcopters);
+        let state = |option_indices: &[usize]| SearchState {
+            option_indices: option_indices.to_vec(),
+            ..SearchState::default()
+        };
+        let chosen = [bomber, heli];
+        let instead = |item, indices: &[usize]| instead_of(&input, item, &chosen, &state(indices));
+        assert_eq!(
+            instead(heli, &[1, 2]),
+            Subject::Purchase(at(2), UnitType::Bcopters)
+        );
+        assert_eq!(
+            instead(bomber, &[0, 3]),
+            Subject::Postponed(at(1), UnitType::Bomber)
+        );
+        assert_eq!(instead(bomber, &[0]), Subject::NoPurchase(at(1)));
+        let mut other_type = input.production_options[0].clone();
+        other_type.purchase.facility = at(1);
+        input.production_options.push(other_type);
+        assert_eq!(
+            instead_of(&input, bomber, &chosen, &state(&[0, 4])),
+            Subject::Purchase(at(1), UnitType::Bcopters)
+        );
+    }
+
+    #[test]
+    fn recording_does_not_change_the_plan() {
+        let input = three_options();
+        let plan = plan_force_package(&input).unwrap();
+        assert!(plan.why.is_empty());
+        let recorded = recorded(&input);
+        assert_eq!(recorded.purchases, plan.purchases);
+        assert_eq!(recorded.candidates_considered, plan.candidates_considered);
+    }
+
+    /// どの案にも入る約束済みの購入は、前の計画の続きとして示す。
+    #[test]
+    fn a_committed_purchase_is_reported_as_a_continuation() {
+        let mut input = three_options();
+        input.committed_purchases = vec![input.production_options[0].purchase];
+        let plan = recorded(&input);
+        let (_, comparison) = plan
+            .why
+            .iter()
+            .find(|(purchase, _)| *purchase == input.committed_purchases[0])
+            .expect("約束した購入が計画にない");
+        assert_eq!(comparison.rule, Some(CONTINUED_PLAN));
     }
 
     #[test]

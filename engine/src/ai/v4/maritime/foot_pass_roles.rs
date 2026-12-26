@@ -24,7 +24,9 @@ use super::front::NarrowFront;
 use super::landmass::{AdvanceRoutes, is_ground};
 use super::sealift::{assault_tuning, is_transport_ship, landing_site_strength as strength};
 use super::theater::{is_passable, sea_distances};
+use crate::ai::comparison::Comparison;
 use crate::ai::context::board::{BoardUnit, PlayerBoard};
+use crate::ai::decision_record::note_purchase;
 use crate::ai::v4::artillery_ferry::{is_artillery_carrier, is_ferried_gun};
 use crate::collections::{HashMap, HashSet};
 use crate::components::{GridPosition, PlayerId, UnitStats};
@@ -655,6 +657,10 @@ pub(crate) fn next_purchase(
         return Some(Purchase::Finished);
     };
     let site = site_for(unit_type)?;
+    note_purchase(|| {
+        let rule = "歩兵と装甲車しか渡れない道を攻めるため、足りない役割の部隊を買います";
+        Comparison::ruled_purchase(site, unit_type, rule)
+    });
     Some(Purchase::Buy(ProduceUnitCommand {
         player_id,
         target_x: site.x,

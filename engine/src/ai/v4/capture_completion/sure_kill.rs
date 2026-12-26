@@ -10,6 +10,8 @@
 
 use super::{UnitView, occupancy, reachable, units};
 use crate::ai::command::AiCommand;
+use crate::ai::comparison::{Choice, Comparison, Key, Rivals, Subject};
+use crate::ai::decision_record::{note_comparison, recording};
 use crate::ai::tactics::candidates::{air_move_preserves_return_fuel, airport_facts};
 use crate::collections::{HashMap, HashSet};
 use crate::components::{GridPosition, PlayerId};
@@ -109,7 +111,17 @@ pub(crate) fn continue_finish(
         serde_json::json!({"finisher": [finisher.position.x, finisher.position.y], "tile": tile,
             "target": [target.position.x, target.position.y], "hp": target.hp, "base": damage, "usable": usable}),
     );
-    (usable && damage >= target.hp).then(|| attack(finisher.entity, pending.tile, target.entity))
+    if !usable || damage < target.hp {
+        return None;
+    }
+    let (finisher, command) = attack(finisher.entity, pending.tile, target.entity);
+    note_comparison(finisher, || {
+        Comparison::ruled(
+            Subject::Unit(finisher, command.clone()),
+            "組にした部隊が削った敵を、続けて倒しきります",
+        )
+    });
+    Some((finisher, command))
 }
 
 /// 1つの撃破案（単独なら `chip` が None）。
@@ -140,6 +152,46 @@ impl Plan {
                     .uses()
                     .any(|(other_unit, other_tile)| unit == other_unit || tile == other_tile)
             })
+    }
+}
+
+/// 選んだ撃破案 `chosen` と、比べたほかの案を記録する。値の並びは [`least_conflicting`] と同じ。
+fn note_plans(plans: &[Plan], chosen: &Plan) {
+    let mut rivals = Rivals::begin();
+    for plan in plans {
+        rivals.offer(|| {
+            let (strength, value, cost) = plan.key;
+            let mut keys = vec![
+                Key::lower("使う部隊が単独で倒せる敵の数", strength.0),
+                // 価格×HP を、ほかの判断と同じ金額（満タンの HP が 100）にそろえる
+                Key::higher("倒す敵の価値", value as f64 / 100.0),
+                Key::lower("使う部隊の費用", cost.0 as f64),
+            ];
+            // ここから後は、上の 3 つが並んだ案の決着にだけ使う
+            if plan.key == chosen.key {
+                let conflicts = plans.iter().filter(|other| plan.conflicts(other)).count();
+                keys.extend([
+                    Key::higher("敵の生産拠点の上に立つ部隊の数", plan.sites),
+                    Key::lower("ほかの撃破と取り合う数", conflicts as f64),
+                    Key::higher("攻撃するマスの防御", plan.tie.0),
+                ]);
+            }
+            let act = |(unit, tile): (Entity, GridPosition)| attack(unit, tile, plan.target);
+            let (unit, command) = act(plan.first);
+            Choice {
+                follow_up: plan.finish.map(act),
+                ..Choice::new(Subject::Unit(unit, command), keys)
+            }
+        });
+    }
+    let (unit, command) = attack(chosen.first.0, chosen.first.1, chosen.target);
+    let finish = chosen
+        .finish
+        .map(|(unit, tile)| attack(unit, tile, chosen.target));
+    if let Some(comparison) =
+        rivals.unit_move(unit, &command, finish.as_ref(), "位置の順に選びます")
+    {
+        note_comparison(unit, || comparison);
     }
 }
 
@@ -425,7 +477,11 @@ pub(crate) fn decide(
             }
         }
     }
+    let compared = recording().then(|| plans.clone());
     let plan = least_conflicting(plans)?;
+    if let Some(plans) = compared {
+        note_plans(&plans, &plan);
+    }
     let at = |entity: Entity| {
         all.iter()
             .find(|u| u.entity == entity)
@@ -455,6 +511,8 @@ pub(crate) fn decide(
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
+    use crate::ai::comparison::{Relation, Verdict};
+    use crate::ai::decision_record::{DecisionLayer, capture, note_layer};
     use crate::components::{ActionCompleted, Ammo, Faction, Fuel, HasMoved, Health, UnitId};
     use crate::resources::master_data::UnitName;
     use crate::resources::{GridTopology, Terrain, UnitType};
@@ -619,6 +677,67 @@ pub(super) mod tests {
         .expect("確定撃破がある");
         assert_eq!(action.0, infantry);
         assert_eq!(target_of(&action), weak);
+    }
+
+    /// `decide` の手と、その比較の記録。
+    fn recorded(world: &mut World) -> (Action, Comparison) {
+        let (action, record) = capture(|| {
+            let action = decide(
+                world,
+                PlayerId(1),
+                &HashSet::default(),
+                &HashSet::default(),
+                &HashMap::default(),
+            )
+            .unwrap();
+            note_layer(action.0, DecisionLayer::SureKill);
+            action
+        });
+        (action, record.comparison.expect("比較の記録がない"))
+    }
+
+    /// 弱った敵を倒せる 2 部隊のうち、ほかの敵も倒せる装甲車を残したことが分かる。
+    #[test]
+    fn the_kill_compares_the_units_that_could_do_it() {
+        let mut world = fixture();
+        let infantry = unit(&mut world, 1, UnitType::Infantry, (1, 3), 100);
+        let car = unit(&mut world, 1, UnitType::Recon, (4, 0), 100);
+        unit(&mut world, 2, UnitType::Infantry, (3, 3), 1);
+        let tough = unit(&mut world, 2, UnitType::Infantry, (6, 3), 100);
+        world.get_mut::<Health>(tough).unwrap().current = base_of(&mut world, car, tough);
+
+        let (action, comparison) = recorded(&mut world);
+        assert_eq!(action.0, infantry);
+        assert_eq!(
+            comparison.first.subject,
+            Subject::Unit(action.0, action.1.clone())
+        );
+        assert!(comparison.others.iter().any(|(relation, other)| {
+            *relation == Relation::OtherUnit
+                && matches!(other.subject, Subject::Unit(unit, _) if unit == car)
+        }));
+        let Verdict::Key { key, .. } = comparison.verdict() else {
+            panic!("{comparison:?}");
+        };
+        assert_eq!(
+            comparison.first.keys[key].name,
+            "使う部隊が単独で倒せる敵の数"
+        );
+    }
+
+    #[test]
+    fn a_pair_names_the_finisher() {
+        let mut world = fixture();
+        let strong = unit(&mut world, 1, UnitType::Infantry, (2, 3), 100);
+        let weak = unit(&mut world, 1, UnitType::Infantry, (4, 1), 50);
+        let foe = unit(&mut world, 2, UnitType::Infantry, (4, 3), 100);
+        let total = base_of(&mut world, strong, foe) + base_of(&mut world, weak, foe);
+        world.get_mut::<Health>(foe).unwrap().current = total;
+        let (action, comparison) = recorded(&mut world);
+        assert_eq!(action.0, weak);
+        let (finisher, command) = comparison.first.follow_up.unwrap();
+        assert_eq!(finisher, strong);
+        assert!(matches!(command, AiCommand::Attack { target_entity, .. } if target_entity == foe));
     }
 
     /// どちらも単独では倒せないが、最小ダメージの合計で倒せる2体は、弱い方が先に削り、強い方を仕上げに予約する。

@@ -13,14 +13,16 @@
 use super::approach::{ApproachDistances, nearest_approach_bonus, with_turn_distances};
 use super::board::{SquadRoles, TacticalBoard, movable_units_and_occupancy};
 use super::scoring::{
-    BestAction, CAPTURE_SCORE, Rank, RankedCommand, SUPPLY_BATTERY_HOLD_BONUS, assess_attack,
-    assess_merge, attack_serves_campaign, capture_or_hunt_score, empty_transport_return_score,
-    frontline_threat_terrain_score, is_active_supply_battery_at, repair_site_at,
-    solo_enemy_approach_score, squad_target_approach_score, stranded_infantry_score,
-    terrain_defense_bonus, unit_terrain_defense_bonus, v3_positioning_score, wait_recovery_score,
+    BestAction, CAPTURE_SCORE, OverrideRule, Rank, RankedCommand, SUPPLY_BATTERY_HOLD_BONUS,
+    ScoredCommand, assess_attack, assess_merge, attack_serves_campaign, capture_or_hunt_score,
+    empty_transport_return_score, frontline_threat_terrain_score, is_active_supply_battery_at,
+    rank_keys, repair_site_at, solo_enemy_approach_score, squad_target_approach_score,
+    stranded_infantry_score, terrain_defense_bonus, unit_terrain_defense_bonus,
+    v3_positioning_score, wait_recovery_score,
 };
 use super::unit::UnitState;
 use crate::ai::command::AiCommand;
+use crate::ai::comparison::{Choice, Comparison, Relation, Subject};
 use crate::ai::context::tactical::has_capturable_property_at;
 use crate::ai::tactics::blockade::{BlockadeTile, EnemyProductionBlockade};
 use crate::ai::tactics::campaign::CampaignActionContext;
@@ -70,8 +72,23 @@ struct EvaluatedAction {
     pub command: AiCommand,
     pub rank: Rank,
     pub movement: Option<execution_order::MovementIntent>,
-    /// 上位の手。候補一覧を作るときだけ入る
-    pub top: Vec<(Rank, AiCommand)>,
+    /// 採点の上位の手。候補一覧を作るときと、判断の記録中だけ入る
+    pub top: Vec<ScoredCommand>,
+    /// `command` を採点の後で替えた規則
+    pub rule: Option<OverrideRule>,
+}
+
+impl EvaluatedAction {
+    /// 実際に出す手。内訳は、採点のとおりの手にだけある。
+    fn choice(&self) -> Choice {
+        match self.top.first() {
+            Some(first) if self.rule.is_none() => first.choice(self.entity),
+            _ => Choice::new(
+                Subject::Unit(self.entity, self.command.clone()),
+                rank_keys(self.rank),
+            ),
+        }
+    }
 }
 
 /// 同じ盤面を使って一度だけ評価した候補群。通知は最終選択時にだけ発行する。
@@ -81,6 +98,45 @@ struct EvaluatedActions {
 }
 
 impl EvaluatedActions {
+    /// 動かす部隊を選んだときの比較。`order` は順位の高い順、`selected` は動かす部隊。
+    ///
+    /// 1 位は、規則で替える前の、順位が最も高い手。順位と違う部隊を動かしたときの規則は `rule`。
+    fn comparison(
+        &self,
+        order: &[usize],
+        selected: usize,
+        rule: Option<OverrideRule>,
+    ) -> Option<Comparison> {
+        let leader = &self.actions[*order.first()?];
+        let first = match leader.top.first() {
+            Some(first) => first.choice(leader.entity),
+            None => leader.choice(),
+        };
+        let same_unit = leader.top.get(1).map(|other| other.choice(leader.entity));
+        // 順位と違う部隊を動かしたときは、その部隊の手を次点に示す
+        let other_unit = if rule.is_some() {
+            Some(selected)
+        } else {
+            order.get(1).copied()
+        };
+        Some(Comparison {
+            first,
+            others: [
+                (Relation::SameUnit, same_unit),
+                (
+                    Relation::OtherUnit,
+                    other_unit.map(|index| self.actions[index].choice()),
+                ),
+            ]
+            .into_iter()
+            .filter_map(|(relation, choice)| Some((relation, choice?)))
+            .collect(),
+            tie: "同じ部隊なら先に調べた手、別の部隊なら敵の首都に近い方を選びます",
+            rule: rule.or(leader.rule).map(OverrideRule::description),
+            need: None,
+        })
+    }
+
     #[cfg(test)]
     pub fn choose(self, world: &mut World, index: usize) -> (Entity, AiCommand) {
         let (entity, command, _) = self.choose_ranked(world, index);
@@ -118,13 +174,13 @@ pub(crate) fn rank_actions(
         .flat_map(|action| {
             let entity = action.entity;
             // 後段の規則で選ばれた手は、上位の手に入っていないことがある
-            std::iter::once((action.rank, action.command))
-                .chain(action.top)
-                .map(move |(rank, command)| RankedCommand {
-                    entity,
-                    rank,
-                    command,
-                })
+            std::iter::once(ScoredCommand {
+                rank: action.rank,
+                command: action.command,
+                parts: Vec::new(),
+            })
+            .chain(action.top)
+            .map(move |scored| RankedCommand { entity, scored })
         })
         .collect()
 }
@@ -174,6 +230,7 @@ fn evaluate_actions(
                     );
                 }
                 let top = best.take_top();
+                let rule = best.rule();
                 let (rank, command) = best.into_inner()?;
                 let movement = execution_order::MovementIntent::observe(
                     world, &board, &unit, &command, distances,
@@ -185,6 +242,7 @@ fn evaluate_actions(
                     rank,
                     movement,
                     top,
+                    rule,
                 })
             })
             .collect()
@@ -1695,6 +1753,7 @@ fn prefer_fire_in_place(
                 target_pos: state.position,
                 target_entity: target,
             },
+            OverrideRule::FireInPlace,
         );
     }
 }

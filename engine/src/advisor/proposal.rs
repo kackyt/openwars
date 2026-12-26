@@ -5,11 +5,12 @@ use bevy_ecs::prelude::*;
 use super::AdvisorError;
 use super::moves::{ProposedMove, validate};
 use super::reason::{DecisionReason, Situation, explain};
+use crate::ai::comparison::{Comparison, Subject};
 use crate::ai::decision_record;
 use crate::ai::runtime::turn::replan_from_current_board;
 use crate::collections::HashMap;
-use crate::components::PlayerId;
-use crate::resources::MatchState;
+use crate::components::{GridPosition, PlayerId};
+use crate::resources::{MatchState, UnitType};
 use crate::session::active_player;
 use crate::session::command::{GameCommand, discard_pending_commands, pending_commands};
 
@@ -30,6 +31,8 @@ pub(super) struct Planner {
     current: Option<(PlayerId, Result<Proposal, AdvisorError>)>,
     /// 控えの盤面の計画が、今の盤面に続いているか
     on_track: bool,
+    /// 今の計画が比べた購入。購入は手番の最初にまとめて計画されるので、出し終えるまで持つ
+    purchases: Vec<Comparison>,
     /// 軍ごとの、計画を立てた手番
     planned: HashMap<PlayerId, PlannedTurns>,
 }
@@ -68,6 +71,7 @@ impl Planner {
     fn think(&mut self, world: &mut World, player: PlayerId) -> Result<Proposal, AdvisorError> {
         if !self.on_track {
             replan_from_current_board(world, player);
+            self.purchases.clear();
             self.on_track = true;
         }
         let turn = world.resource::<MatchState>().current_turn_number.0;
@@ -77,8 +81,9 @@ impl Planner {
             planned_last_turn: self.note_planned_turn(player, turn),
         };
         for _ in 0..MAX_ATTEMPTS {
-            let (_, record) =
+            let (_, mut record) =
                 decision_record::capture(|| crate::ai::execute_ai_turn(world, player));
+            self.purchases.append(&mut record.purchases);
             let commands = pending_commands(world);
             discard_pending_commands(world);
             // 買えなかった生産案は命令を出さない。対局側が受け付けない命令が出ることもある
@@ -88,11 +93,32 @@ impl Planner {
                 continue;
             };
             if validate(world, &mv).is_ok() {
+                if let ProposedMove::Produce { site, unit_type } = &mv {
+                    record.comparison = self.purchase_comparison(site.position(), unit_type.0);
+                }
                 let reason = explain(world, &situation, &mv, record);
                 return Ok(Proposal { mv, reason });
             }
         }
         Err(AdvisorError::NoProposal)
+    }
+
+    /// 今の計画で、施設 `site` の `unit_type` の購入を選んだときの比較。
+    fn purchase_comparison(&self, site: GridPosition, unit_type: UnitType) -> Option<Comparison> {
+        let planned = |wanted: &dyn Fn(GridPosition) -> bool| {
+            self.purchases.iter().rfind(|comparison| {
+                matches!(comparison.first.subject,
+                    Subject::Purchase(at, kind) if kind == unit_type && wanted(at))
+            })
+        };
+        planned(&|at| at == site).cloned().or_else(|| {
+            // 計画の最後に、同じ手番の購入どうしで施設を入れ替えることがある
+            let mut moved = planned(&|_| true)?.clone();
+            moved.rule = moved
+                .rule
+                .or(Some("早く着くように、作る施設を入れ替えました"));
+            Some(moved)
+        })
     }
 
     /// この手番に計画を立てたことを控え、直前の自分の手番にも立てていたかを返す。
@@ -108,5 +134,68 @@ impl Planner {
             };
         }
         turns.before.is_some_and(|before| before + 1 == turn)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ai::ai_version::{AiVersion, PlayerAiSettings};
+    use crate::ai::comparison::{Choice, Key};
+    use crate::resources::master_data::MasterDataRegistry;
+
+    const A: GridPosition = GridPosition { x: 1, y: 1 };
+    const B: GridPosition = GridPosition { x: 2, y: 2 };
+
+    fn bought(site: GridPosition, unit_type: UnitType, cost: u32) -> Comparison {
+        Comparison {
+            first: Choice::new(
+                Subject::Purchase(site, unit_type),
+                vec![Key::lower("費用", cost)],
+            ),
+            others: Vec::new(),
+            tie: "",
+            rule: None,
+            need: None,
+        }
+    }
+
+    /// 施設と兵種の一致を優先し、同じ購入を計画し直していれば新しい方を使う。
+    #[test]
+    fn a_purchase_is_matched_by_site_then_by_type() {
+        let planner = Planner {
+            purchases: vec![
+                bought(A, UnitType::Tank, 1),
+                bought(A, UnitType::Tank, 2),
+                bought(B, UnitType::Recon, 3),
+            ],
+            ..Planner::default()
+        };
+        let found = planner.purchase_comparison(A, UnitType::Tank).unwrap();
+        assert_eq!(found, bought(A, UnitType::Tank, 2));
+        // 計画の後で施設が入れ替わった購入は、そのことを規則として添える
+        let moved = planner.purchase_comparison(B, UnitType::Tank).unwrap();
+        assert_eq!(moved.first, bought(A, UnitType::Tank, 2).first);
+        assert!(moved.rule.is_some());
+        assert_eq!(planner.purchase_comparison(A, UnitType::Bomber), None);
+    }
+
+    /// 計画を立て直したら、前の計画の購入は残さない。
+    #[test]
+    fn a_rebuilt_plan_forgets_old_purchases() {
+        let master = MasterDataRegistry::load().unwrap();
+        let (mut world, _) =
+            crate::setup::initialize_world_from_master_data(&master, "map_1").unwrap();
+        let mut settings = PlayerAiSettings::default();
+        settings.set_version(PlayerId(1), AiVersion::V4);
+        world.insert_resource(settings);
+        let stale = bought(A, UnitType::Bomber, 1);
+        let mut planner = Planner {
+            purchases: vec![stale.clone()],
+            ..Planner::default()
+        };
+        planner.propose(&mut world).unwrap();
+        assert!(!planner.purchases.contains(&stale));
+        assert!(!planner.purchases.is_empty());
     }
 }

@@ -6,6 +6,8 @@
 //! 既存の砲台へ残額で輸送車を付ける。
 
 use super::*;
+use crate::ai::comparison::{Comparison, Need};
+use crate::ai::decision_record::note_purchase;
 use crate::ai::v4::artillery_ferry::{is_artillery_carrier, is_ferried_gun};
 
 /// 計画が砲台の購入額に上乗せして確保した、補給輸送車の分の資金。
@@ -103,7 +105,7 @@ pub(super) fn allocate_artillery_carriers(
     else {
         return;
     };
-    for _ in 0..wanted {
+    for wanted_left in (1..=wanted).rev() {
         let allocation = &state.allocation;
         // 新しい砲台の隣、なければ既存の砲台に近い空き施設。
         let facility = scan
@@ -154,6 +156,17 @@ pub(super) fn allocate_artillery_carriers(
         {
             return;
         }
+        note_purchase(|| {
+            let need = Need {
+                role: "砲台を運ぶ補給輸送車",
+                missing: wanted_left as u32,
+            };
+            let rule = "砲台を運ぶ補給輸送車が足りないので買います";
+            Comparison::ruled_purchase(facility, carrier_type, rule).map(|ruled| Comparison {
+                need: Some(need),
+                ..ruled
+            })
+        });
         // 生産traceは購入案と1対1で記録する。補給輸送車はどの作戦の枠でもないので、
         // 最優先の作戦の地点へ記録する。
         state.plan_trace.steps.push(ProductionStepTrace {
