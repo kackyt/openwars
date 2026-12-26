@@ -1,10 +1,10 @@
 ---
 title: "PLAYBOOK - Coding"
 category: "coding"
-version: "1.1.0"
+version: "1.2.0"
 status: "approved"
 created: "2026-08-15"
-updated: "2026-12-25"
+updated: "2026-12-26"
 owner: "@t_kak"
 ace_entry_count: 7
 tags: [ace, playbook, coding]
@@ -52,7 +52,7 @@ references:
 | Category   | coding |
 | Origin     | PR #71 |
 | Date       | 2026-07-25 |
-| Helpful    | 0 |
+| Helpful    | 1 |
 | Harmful    | 0 |
 | Status     | active |
 
@@ -148,7 +148,7 @@ references:
 | Category   | coding |
 | Origin     | PR #139 / Issue #135 |
 | Date       | 2026-12-25 |
-| Helpful    | 0 |
+| Helpful    | 1 |
 | Harmful    | 0 |
 | Status     | active |
 

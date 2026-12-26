@@ -1,11 +1,11 @@
 ---
 title: "PLAYBOOK"
-version: "1.30.0"
+version: "1.31.0"
 status: "approved"
 created: "2026-06-06"
-updated: "2026-12-25"
+updated: "2026-12-26"
 owner: "@t_kak"
-ace_entry_count: 70
+ace_entry_count: 72
 tags: [ace, playbook, knowledge-management]
 references:
   - docs/ACE_FRAMEWORK.md
@@ -164,7 +164,7 @@ Playbook が 800 行を超えた場合、以下のように分割する：
 
 | カテゴリ | サブファイル | エントリ数 | 主な内容 |
 | -------- | ------------ | ---------- | -------- |
-| `architecture` | [Architecture](./playbook/architecture.md) | 35 件 | 設計判断、構造上の決定事項、状態管理 |
+| `architecture` | [Architecture](./playbook/architecture.md) | 37 件 | 設計判断、構造上の決定事項、状態管理 |
 | `performance` | [Performance](./playbook/performance.md) | 11 件 | パフォーマンス最適化、キャッシュ、計算量削減 |
 | `coding` | [Coding](./playbook/coding.md) | 7 件 | コーディングパターン、言語固有・型安全のベストプラクティス |
 | `testing` | [Testing](./playbook/testing.md) | 8 件 | テスト戦略、テストパターン、モック・シミュレーション設計 |
@@ -249,10 +249,19 @@ Playbook が 800 行を超えた場合、以下のように分割する：
 | [ACE-141-1](./playbook/architecture.md#ace-141-1) | 資金より生産施設の枠が足りない局面では待機・修理と購入の機会費用を考える | `architecture` | PR #141 / Issue #137 | `active` | [詳細](./playbook/architecture.md#ace-141-1) |
 | [ACE-146-1](./playbook/architecture.md#ace-146-1) | 狭い自陣の生産上限は初手の生産を塞がない | `architecture` | PR #146 / Issue #134 | `active` | [詳細](./playbook/architecture.md#ace-146-1) |
 | [ACE-146-2](./playbook/architecture.md#ace-146-2) | 主力の購入時期を遅らせない範囲で歩兵を補充する | `architecture` | PR #146 / Issue #134 | `active` | [詳細](./playbook/architecture.md#ace-146-2) |
+| [ACE-147-1](./playbook/architecture.md#ace-147-1) | 対局中の AI に提案させるときは、同じ命令を受け取る控えの World で考えさせ、対局側は &World でしか渡さない | `architecture` | PR #147 / Issue #33 | `active` | [詳細](./playbook/architecture.md#ace-147-1) |
+| [ACE-147-2](./playbook/architecture.md#ace-147-2) | AI の判断理由は実行経路で記録し、後段で命令を差し替える層も理由を上書きする | `architecture` | PR #147 / Issue #33 | `active` | [詳細](./playbook/architecture.md#ace-147-2) |
 
 ---
 
 ## Changelog
+
+### [1.31.0] - 2026-12-26
+
+#### 追加
+
+- PR #147 より知見抽出: ACE-147-1、ACE-147-2（architecture）
+- カウンター更新: ACE-71-3（coding）Helpful +1、ACE-139-2（coding）Helpful +1
 
 ### [1.30.0] - 2026-12-25
 
