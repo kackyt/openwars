@@ -1,4 +1,4 @@
-import { fireEvent, screen, within } from "@testing-library/react";
+import { act, fireEvent, screen, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it } from "vitest";
 import { useAdvisorStore } from "../../store/advisorStore";
 import { smallMap } from "../../testing/fixtures";
@@ -6,6 +6,7 @@ import { type FakeEngine, resetAdvisor, settle, showScene } from "../../testing/
 import { show } from "../../testing/render";
 import type { ProductionPlan, Strategy } from "../../types";
 import { StrategyTab } from ".";
+import { sidesOf } from "./RatioBar";
 
 const none = { status: "none", note: "計画なし" } as const;
 const { strategy: real } = smallMap;
@@ -65,16 +66,78 @@ describe("StrategyTab", () => {
       ],
     });
     const row = screen.getByRole("button", { name: /\(3,7\) 周辺/ });
-    expect(row).toHaveTextContent("68 : 32");
+    expect(within(row).getByRole("img", { name: "自軍 68 : 敵軍 32" })).toBeInTheDocument();
     fireEvent.click(row);
     expect(advisor().pinned).toEqual({ kind: "region", at });
     fireEvent.click(screen.getByRole("button", { name: /全地域/ }));
     expect(screen.getByRole("button", { name: /\(8,9\) 周辺/ })).toHaveTextContent("部隊なし");
   });
 
+  /** バーの、片方の軍の塗り */
+  const fill = (scope: HTMLElement, side: "own" | "enemy") => {
+    const found = scope.querySelector<HTMLElement>(`[data-side="${side}"]`);
+    if (!found) throw new Error(`${side} の塗りがない`);
+    return found;
+  };
+  const showScore = (total_score: number) =>
+    act(() =>
+      useAdvisorStore.setState({
+        analysis: {
+          ...advisor().analysis,
+          value: {
+            ...smallMap.analysis,
+            v4_score: { ...smallMap.analysis.v4_score, total_score },
+          },
+        },
+      }),
+    );
+
+  it("総合評価は、優勢な側の段だけを点灯し、点数は出さない", async () => {
+    await open();
+    for (const [score, verdict] of [
+      [90814, "自軍優勢"],
+      [-104367, "敵軍優勢"],
+      [0, "互角"],
+    ] as const) {
+      showScore(score);
+      const scale = screen.getByRole("img", { name: `総合評価: ${verdict}` });
+      expect(scale.querySelector('[data-active="true"]')).toHaveTextContent(verdict);
+      expect(scale.querySelectorAll('[data-active="true"]')).toHaveLength(1);
+    }
+    expect(text()).not.toMatch(/90,814|104,367/);
+  });
+
+  it("戦力は、両軍の塗りの長さと合計 100 の値で比べる", async () => {
+    await open();
+    const own = { ...smallMap.analysis.own, army_value: 45000 };
+    const enemy = { ...smallMap.analysis.enemy, army_value: 55000 };
+    act(() =>
+      useAdvisorStore.setState({
+        analysis: { ...advisor().analysis, value: { ...smallMap.analysis, own, enemy } },
+      }),
+    );
+    const table = screen.getByRole("table", { name: "形勢" });
+    const power = within(table).getByRole("row", { name: /戦力比/ });
+    expect(power).toHaveTextContent("45,000G");
+    expect(power).toHaveTextContent("55,000G");
+    expect(within(power).getByRole("img", { name: "自軍 45 : 敵軍 55" })).toBeInTheDocument();
+    expect(fill(power, "own").style.width).toBe("45%");
+    expect(fill(power, "enemy").style.width).toBe("55%");
+  });
+
+  it("塗りの色は、盤面の陣営の色に合わせる", async () => {
+    await open();
+    const table = screen.getByRole("table", { name: "形勢" });
+    const power = within(table).getByRole("row", { name: /戦力比/ });
+    const [own, enemy] = [fill(power, "own"), fill(power, "enemy")];
+    expect(own.dataset.faction).toBe("green");
+    expect(enemy.dataset.faction).toBe("blue");
+    // 青軍でプレイするときは入れ替わる
+    expect(sidesOf("blue")).toEqual({ own: "blue", enemy: "green" });
+  });
+
   it("両軍の収入、拠点、戦力を並べる", async () => {
     await open();
-    expect(screen.getByText(/全体評価/)).toBeInTheDocument();
     const table = screen.getByRole("table", { name: "形勢" });
     const { own, enemy } = smallMap.analysis;
     const income = within(table).getByRole("row", { name: /収入/ });
