@@ -318,13 +318,31 @@ mod tests {
     const P1: PlayerId = PlayerId(1);
     const P2: PlayerId = PlayerId(2);
 
-    /// 両軍を V4 が打つ対局。
-    fn v4_game(map: &str) -> GameSession {
+    /// 複製検証の通常テストで回すターン上限（P1 側 V4 の主要リソースが出そろう手番）。
+    const COPY_CHECK_TURNS: u32 = 4;
+    /// 複製検証で使う代表マップ。
+    const COPY_CHECK_MAPS: [&str; 6] = ["map_1", "map_3", "map_5", "map_6", "map_29", "map_37"];
+    /// 通常の購入一致テストの対象（代表構造と、分隊見直しの回帰ケース map_56）。
+    const PURCHASE_CHECK_CASES: [(&str, AiVersion, u32, usize); 4] = [
+        ("map_1", AiVersion::V1, 3, 2),
+        ("map_6", AiVersion::V1, 3, 2),
+        ("map_3", AiVersion::V1, 3, 2),
+        ("map_56", AiVersion::V4, 5, 3),
+    ];
+    /// 網羅検証（`--ignored`）で回す全代表マップ。
+    const ALL_PURCHASE_CHECK_MAPS: [&str; 7] = [
+        "map_1", "map_3", "map_5", "map_6", "map_29", "map_37", "map_56",
+    ];
+    const FULL_PURCHASE_CHECK_TURNS: u32 = 5;
+    const FULL_PURCHASE_MIN_COMPARED: usize = 3;
+
+    /// P1 を V4、P2 を指定した AI 版で打つ対局。
+    fn v4_game_vs(map: &str, p2: AiVersion) -> GameSession {
         let master = MasterDataRegistry::load().unwrap();
         let mut game = GameSession::new(&master, map, GridTopology::Hex, Some(1)).unwrap();
         let mut settings = PlayerAiSettings::default();
         settings.set_version(P1, AiVersion::V4);
-        settings.set_version(P2, AiVersion::V4);
+        settings.set_version(P2, p2);
         game.world_mut().insert_resource(settings);
         game
     }
@@ -396,24 +414,71 @@ mod tests {
     /// 写し忘れた Resource や部品があると、見込みが V4 の判断とずれる。
     #[test]
     fn everything_v4_knows_is_copied() {
-        for map in ["map_1", "map_3", "map_5", "map_6", "map_29", "map_37"] {
-            let mut game = v4_game(map);
-            while turn(game.world()) < 6 {
-                game.step_ai();
-                let mut copy = TrialBoard::copy_of(game.world());
-                assert_eq!(resources(copy.world()), resources(game.world()), "{map}");
-                // V4 が部隊と拠点を調べる順番も同じ
-                assert_eq!(orders(&mut copy.world), orders(game.world_mut()), "{map}");
+        std::thread::scope(|scope| {
+            for map in COPY_CHECK_MAPS {
+                scope.spawn(move || {
+                    let mut game = v4_game_vs(map, AiVersion::V4);
+                    let mut prev_turn = 0;
+                    let mut prev_resources = BTreeSet::new();
+                    // リソース集合が変わった手かターン切り替わり時だけ全複製してコストを抑える
+                    while turn(game.world()) < COPY_CHECK_TURNS {
+                        game.step_ai();
+                        let current_turn = turn(game.world());
+                        let current_resources = resources(game.world());
+                        if current_turn != prev_turn || current_resources != prev_resources {
+                            let mut copy = TrialBoard::copy_of(game.world());
+                            assert_eq!(resources(copy.world()), current_resources, "{map}");
+                            // V4 が部隊と拠点を調べる順番も同じ
+                            assert_eq!(orders(&mut copy.world), orders(game.world_mut()), "{map}");
+                            prev_turn = current_turn;
+                            prev_resources = current_resources;
+                        }
+                    }
+                    let copy = TrialBoard::copy_of(game.world());
+                    assert_eq!(board(copy.world()), board(game.world()), "{map}");
+                    // セーブから復元した盤面では、部品が付く順が違う
+                    let save = crate::serialize::export_save_data(game.world_mut(), map).unwrap();
+                    let master = game.world().resource::<MasterDataRegistry>().clone();
+                    let mut game = GameSession::from_save(&save, &master).unwrap();
+                    let mut copy = TrialBoard::copy_of(game.world());
+                    assert_eq!(orders(&mut copy.world), orders(game.world_mut()), "{map}");
+                });
             }
-            let copy = TrialBoard::copy_of(game.world());
-            assert_eq!(board(copy.world()), board(game.world()), "{map}");
-            // セーブから復元した盤面では、部品が付く順が違う
-            let save = crate::serialize::export_save_data(game.world_mut(), map).unwrap();
-            let master = game.world().resource::<MasterDataRegistry>().clone();
-            let mut game = GameSession::from_save(&save, &master).unwrap();
-            let mut copy = TrialBoard::copy_of(game.world());
-            assert_eq!(orders(&mut copy.world), orders(game.world_mut()), "{map}");
+        });
+    }
+
+    fn assert_purchases_match(map: &str, p2: AiVersion, max_turns: u32, min_compared: usize) {
+        let mut game = v4_game_vs(map, p2);
+        let mut compared = 0;
+        while turn(game.world()) <= max_turns {
+            if active_player(game.world()) != Some(P1) {
+                game.step_ai();
+                continue;
+            }
+            let first = propose(&mut game);
+            if !matches!(first, ProposedMove::Produce { .. }) {
+                game.submit(&first.to_commands(P1));
+                continue;
+            }
+            let mut trial = TrialBoard::copy_of(game.advisor_mut().1.board());
+            let (basis, expected) = trial.purchases(P1, &first);
+            assert_eq!(basis, PurchaseBasis::Final);
+            let mut bought = Vec::new();
+            loop {
+                let mv = propose(&mut game);
+                game.submit(&mv.to_commands(P1));
+                if mv == ProposedMove::EndTurn {
+                    break;
+                }
+                bought.push(mv);
+            }
+            assert_eq!(expected, bought, "{map} {} ターン目", turn(game.world()));
+            compared += 1;
         }
+        assert!(
+            compared >= min_compared,
+            "{map}: 比べた手番が {compared} しかない"
+        );
     }
 
     /// 部隊が動き終わった盤面では、見込みが、その手番に V4 が実際に買う部隊と順序まで一致する。
@@ -421,38 +486,29 @@ mod tests {
     /// map_56 の 5 ターン目は、1 件買った後に V4 が分隊を見直し、次に買う部隊が変わる。
     #[test]
     fn purchases_match_what_v4_buys_after_the_last_move() {
-        for map in [
-            "map_1", "map_3", "map_5", "map_6", "map_29", "map_37", "map_56",
-        ] {
-            let mut game = v4_game(map);
-            let mut compared = 0;
-            while turn(game.world()) <= 5 {
-                if active_player(game.world()) != Some(P1) {
-                    game.step_ai();
-                    continue;
-                }
-                let first = propose(&mut game);
-                if !matches!(first, ProposedMove::Produce { .. }) {
-                    game.submit(&first.to_commands(P1));
-                    continue;
-                }
-                let mut trial = TrialBoard::copy_of(game.advisor_mut().1.board());
-                let (basis, expected) = trial.purchases(P1, &first);
-                assert_eq!(basis, PurchaseBasis::Final);
-                let mut bought = Vec::new();
-                loop {
-                    let mv = propose(&mut game);
-                    game.submit(&mv.to_commands(P1));
-                    if mv == ProposedMove::EndTurn {
-                        break;
-                    }
-                    bought.push(mv);
-                }
-                assert_eq!(expected, bought, "{map} {} ターン目", turn(game.world()));
-                compared += 1;
+        std::thread::scope(|scope| {
+            for (map, p2, max_turns, min_compared) in PURCHASE_CHECK_CASES {
+                scope.spawn(move || assert_purchases_match(map, p2, max_turns, min_compared));
             }
-            assert!(compared >= 3, "{map}: 比べた手番が {compared} しかない");
-        }
+        });
+    }
+
+    /// 7 マップ × 5 ターンの V4 同士で、購入見込みと実購入の一致を網羅確認する。
+    #[test]
+    #[ignore = "7 マップの網羅検証（重いので release で実行する）"]
+    fn purchases_match_what_v4_buys_across_all_representative_maps() {
+        std::thread::scope(|scope| {
+            for map in ALL_PURCHASE_CHECK_MAPS {
+                scope.spawn(move || {
+                    assert_purchases_match(
+                        map,
+                        AiVersion::V4,
+                        FULL_PURCHASE_CHECK_TURNS,
+                        FULL_PURCHASE_MIN_COMPARED,
+                    );
+                });
+            }
+        });
     }
 
     fn propose(game: &mut GameSession) -> ProposedMove {

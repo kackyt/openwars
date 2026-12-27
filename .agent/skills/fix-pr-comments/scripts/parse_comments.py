@@ -50,12 +50,14 @@ def fetch_threads(owner, repo, number):
               endCursor
             }
             nodes {
+              id
               isResolved
               isOutdated
               isCollapsed
               comments(first: 50) {
                 nodes {
                   id
+                  databaseId
                   body
                   path
                   line
@@ -120,8 +122,9 @@ def is_unresolved(thread):
     return True
 
 
-def generate_markdown(threads):
+def generate_markdown(threads, owner, repo, number):
     output_lines = ["# PR Review Comments - Unresolved Threads\n"]
+    output_lines.append(f"PR: {owner}/{repo}#{number}\n")
     output_lines.append(f"Generated at: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n\n")
 
     active_threads = []
@@ -137,9 +140,10 @@ def generate_markdown(threads):
         first_comment = comments[0]
         path = first_comment.get('path', 'Unknown file')
         line = first_comment.get('line') or first_comment.get('originalLine') or 'N/A'
-        diff_hunk = first_comment.get('diffHunk', '')
 
         active_threads.append({
+            'id': thread.get('id', 'N/A'),
+            'root_comment_id': first_comment.get('databaseId'),
             'path': path,
             'line': line,
             'comments': comments,
@@ -160,7 +164,15 @@ def generate_markdown(threads):
         active_threads.sort(key=sort_key)
 
         for thread in active_threads:
+            root_id = thread['root_comment_id']
             output_lines.append(f"### `{thread['path']}` (Line: {thread['line']})\n")
+            output_lines.append(f"- Thread ID: `{thread['id']}`\n")
+            output_lines.append(f"- Root Comment ID: `{root_id if root_id is not None else 'N/A'}`\n")
+            if root_id is not None:
+                output_lines.append(
+                    f"- Reply command: `gh api repos/{owner}/{repo}/pulls/{number}/comments/{root_id}/replies -f body=\"...\"`\n"
+                )
+            output_lines.append("\n")
 
             for comment in thread['comments']:
                 author = comment.get('author', {}).get('login', 'unknown') if comment.get('author') else 'unknown'
@@ -190,4 +202,4 @@ if __name__ == "__main__":
     print(f"Total threads: {total}, Resolved/Outdated/Collapsed: {resolved}, Active: {total - resolved}")
 
     print("Generating suggestions.md...")
-    generate_markdown(threads)
+    generate_markdown(threads, owner, repo, number)

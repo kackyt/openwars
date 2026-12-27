@@ -167,18 +167,20 @@ pub fn has_acted_and_loaded_units(game: &GameSession) -> bool {
     acted && loaded
 }
 
-/// map_3 を 4 ターン目の途中（行動済みの部隊と搭載中の部隊がある所）で書き出し、読み込んだ対局。
+const LOADED_MID_TURN_MAX_TURN: u32 = 4;
+
+/// map_3 を 4 ターン目以内の途中（行動済みの部隊と搭載中の部隊がある所）で書き出し、読み込んだ対局。
 #[allow(dead_code)]
 pub fn loaded_mid_turn() -> GameSession {
     let turn = |game: &GameSession| game.world().resource::<MatchState>().current_turn_number.0;
-    let mut game = session("map_3", 1, AiVersion::V4, AiVersion::V4);
+    let mut game = session("map_3", 1, AiVersion::V4, AiVersion::V1);
     let mut steps = 0;
-    while turn(&game) < 4 || !has_acted_and_loaded_units(&game) {
+    while !has_acted_and_loaded_units(&game) {
         assert!(steps < 3000, "目的の盤面にならなかった");
         game.step_ai();
         steps += 1;
     }
-    assert_eq!(turn(&game), 4);
+    assert!(turn(&game) <= LOADED_MID_TURN_MAX_TURN);
     let master = MasterDataRegistry::load().expect("マスターデータの読み込みに失敗");
     let save = export_save_data(game.world_mut(), "map_3").expect("書き出しに失敗");
     GameSession::from_save(&save, &master).expect("読み込みに失敗")

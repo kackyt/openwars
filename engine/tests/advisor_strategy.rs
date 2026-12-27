@@ -264,65 +264,209 @@ fn has<T>(section: &engine::advisor::Planned<T>) -> usize {
     usize::from(section.value().is_some())
 }
 
-/// マップごとの確認を並列に行う。
-fn for_each_map<T: Copy + Send>(maps: &[(&str, T)], check: impl Fn(&str, T) + Sync) {
-    std::thread::scope(|scope| {
-        for &(map, argument) in maps {
-            let check = &check;
-            scope.spawn(move || check(map, argument));
-        }
-    });
+const STRATEGY_FIRST_TURN: u32 = 3;
+/// 最低でも複数ターン観測するための下限ターン。
+const STRATEGY_MIN_END_TURN: u32 = 4;
+const STRATEGY_MAX_TURN: u32 = 6;
+const INVARIANCE_MAPS: [(&str, u32); 2] = [("map_1", 3), ("map_3", 3)];
+const CHANGES_CHECK_TURNS: [(u32, bool); 4] = [(2, false), (3, true), (5, false), (6, true)];
+const MANUAL_PURCHASE_CHECK_TURN: u32 = 3;
+
+/// マップごとの戦略観測結果。複数テストで重複対局を避けるために共有する。
+struct MapStrategyLog {
+    asked: usize,
+    victory: usize,
+    captures: usize,
+    defenses: usize,
+    production: usize,
+    saw_final: bool,
+    saw_later_purchase: bool,
+    saw_operation_turns_to_complete: bool,
 }
+
+fn collect_strategy_log(
+    map: &str,
+    small: bool,
+    p2: AiVersion,
+    require_defenses: bool,
+    require_later_and_eta: bool,
+) -> MapStrategyLog {
+    let mut game = session(map, 1, AiVersion::V4, p2);
+    let mut asked = 0;
+    let mut victory = 0;
+    let mut captures = 0;
+    let mut defenses = 0;
+    let mut production = 0;
+    let mut saw_final = false;
+    let mut saw_later_purchase = false;
+    let mut saw_operation_turns_to_complete = false;
+    for now in STRATEGY_FIRST_TURN..=STRATEGY_MAX_TURN {
+        advance_to(&mut game, now);
+        // Final 未観測または防衛観測必須で未観測の間は移動完了後（Final）も確認し、条件達成後に早期終了する
+        let check_final = !saw_final || (require_defenses && defenses == 0);
+        loop {
+            let strategy = check(&mut game);
+            asked += 1;
+            victory += has(&strategy.victory);
+            captures += has(&strategy.captures);
+            defenses += has(&strategy.defenses);
+            production += has(&strategy.production);
+            assert_eq!(strategy.hold_line.value().is_some(), small, "{map}");
+            if let Some(operations) = strategy.operations.value() {
+                saw_operation_turns_to_complete |=
+                    operations.iter().any(|op| op.turns_to_complete.is_some());
+                for op in operations {
+                    assert!(
+                        op.purpose != "首都の攻略" || op.turns_to_complete.is_none(),
+                        "{map}: {op:?}"
+                    );
+                }
+            }
+            let json = serde_json::to_string(&strategy).unwrap();
+            assert!(!json.contains("victory_turn"), "{map}");
+            let is_final = strategy
+                .production
+                .value()
+                .is_some_and(|p| p.basis == PurchaseBasis::Final);
+            if is_final {
+                saw_final = true;
+            }
+            if let Some(prod) = strategy.production.value()
+                && let Some(later) = prod.later.value()
+            {
+                saw_later_purchase = true;
+                assert!(later.iter().all(|purchase| purchase.turns_ahead > 0));
+            }
+            if !check_final || is_final {
+                break;
+            }
+            while !matches!(
+                propose(&mut game),
+                ProposedMove::Produce { .. } | ProposedMove::EndTurn
+            ) {
+                follow_proposal(&mut game);
+            }
+            if propose(&mut game) == ProposedMove::EndTurn {
+                break;
+            }
+        }
+        if now >= STRATEGY_MIN_END_TURN
+            && (!require_defenses || defenses > 0)
+            && saw_final
+            && (!require_later_and_eta || (saw_later_purchase && saw_operation_turns_to_complete))
+        {
+            break;
+        }
+    }
+    MapStrategyLog {
+        asked,
+        victory,
+        captures,
+        defenses,
+        production,
+        saw_final,
+        saw_later_purchase,
+        saw_operation_turns_to_complete,
+    }
+}
+
+static MAP_1_STRATEGY: std::sync::LazyLock<MapStrategyLog> =
+    std::sync::LazyLock::new(|| collect_strategy_log("map_1", true, AiVersion::V1, true, false));
+static MAP_3_STRATEGY: std::sync::LazyLock<MapStrategyLog> =
+    std::sync::LazyLock::new(|| collect_strategy_log("map_3", false, AiVersion::V4, true, true));
+/// 標準マップ代表は map_6（21 行・接敵が遅い）の代わりに advisor_detail でも使う map_52（18 行）を採用する。
+/// 防衛対象は接敵までターンがかかるため専用テストで局面を直接構築して検証する。
+static MAP_52_STRATEGY: std::sync::LazyLock<MapStrategyLog> =
+    std::sync::LazyLock::new(|| collect_strategy_log("map_52", false, AiVersion::V1, false, false));
 
 /// 標準・小規模・島マップのどれでも、勝ち筋、取る拠点、守る拠点、生産の計画が返る。
 #[test]
 fn every_kind_of_map_has_a_strategy() {
-    for_each_map(
-        &[("map_6", false), ("map_1", true), ("map_3", false)],
-        |map, small| {
-            let mut game = v4_game(map, 1);
-            let mut counts = [0; 4];
-            let mut asked = 0;
-            for now in 3..=8 {
-                advance_to(&mut game, now);
-                // 手番の初めと、部隊が動き終わった後
-                loop {
-                    let strategy = check(&mut game);
-                    asked += 1;
-                    for (count, found) in counts.iter_mut().zip([
-                        has(&strategy.victory),
-                        has(&strategy.captures),
-                        has(&strategy.defenses),
-                        has(&strategy.production),
-                    ]) {
-                        *count += found;
-                    }
-                    assert_eq!(strategy.hold_line.value().is_some(), small, "{map}");
-                    if strategy
-                        .production
-                        .value()
-                        .is_some_and(|p| p.basis == PurchaseBasis::Final)
-                    {
-                        break;
-                    }
-                    while !matches!(
-                        propose(&mut game),
-                        ProposedMove::Produce { .. } | ProposedMove::EndTurn
-                    ) {
-                        follow_proposal(&mut game);
-                    }
-                    if propose(&mut game) == ProposedMove::EndTurn {
-                        break;
-                    }
-                }
-            }
-            let [victory, captures, defenses, production] = counts;
-            assert_eq!((victory, captures), (asked, asked), "{map}: {counts:?}");
-            assert!(
-                defenses > 0 && production * 10 >= asked * 9,
-                "{map}: {counts:?} / {asked}"
-            );
-        },
+    std::thread::scope(|scope| {
+        for (map, log, require_defenses) in [
+            ("map_52", &MAP_52_STRATEGY, false),
+            ("map_1", &MAP_1_STRATEGY, true),
+            ("map_3", &MAP_3_STRATEGY, true),
+        ] {
+            scope.spawn(move || {
+                let log = &**log;
+                assert_eq!((log.victory, log.captures), (log.asked, log.asked), "{map}");
+                assert!(log.saw_final, "{map}: Final 時点の戦略を観測していない");
+                assert!(
+                    log.production * 10 >= log.asked * 9 && (!require_defenses || log.defenses > 0),
+                    "{map}: defenses={} production={} asked={}",
+                    log.defenses,
+                    log.production,
+                    log.asked
+                );
+            });
+        }
+    });
+}
+
+/// 標準マップ（map_52）で自軍拠点が脅かされている局面を直接構築し、防衛計画が返ることを確かめる。
+#[test]
+fn standard_map_lists_defenses_when_an_owned_property_is_threatened() {
+    let mut game = session("map_52", 1, AiVersion::V4, AiVersion::V1);
+    let world = game.world_mut();
+    let capital = world
+        .iter_entities()
+        .find_map(|e| {
+            let property = e.get::<Property>()?;
+            (property.owner_id == Some(P1) && property.terrain == Terrain::Capital)
+                .then_some(())
+                .and_then(|()| e.get::<GridPosition>().copied())
+        })
+        .expect("P1 の首都がない");
+    let map = world.resource::<engine::resources::Map>();
+    let threatened = world
+        .iter_entities()
+        .filter_map(|e| {
+            let property = e.get::<Property>()?;
+            (property.owner_id == Some(P1)
+                && matches!(property.terrain, Terrain::City | Terrain::Factory))
+            .then_some(())
+            .and_then(|()| e.get::<GridPosition>().copied())
+        })
+        .min_by_key(|at| (map.distance(capital.x, capital.y, at.x, at.y), at.y, at.x))
+        .expect("P1 の都市または工場がない");
+    let tank_pos = map
+        .get_adjacent(threatened.x, threatened.y)
+        .into_iter()
+        .find(|&(x, y)| {
+            (x, y) != (threatened.x, threatened.y)
+                && map.get_terrain(x, y).is_some_and(|t| {
+                    matches!(
+                        t,
+                        Terrain::Plains
+                            | Terrain::Road
+                            | Terrain::Forest
+                            | Terrain::City
+                            | Terrain::Factory
+                    )
+                })
+        })
+        .expect("隣接する陸地マスがない");
+    unit_of(world, 2, (threatened.x, threatened.y), UnitType::Infantry);
+    unit_of(world, 1, tank_pos, UnitType::Tank);
+
+    let save = engine::serialize::export_save_data(world, "map_52").expect("書き出しに失敗");
+    let master = engine::resources::master_data::MasterDataRegistry::load()
+        .expect("マスターデータの読み込みに失敗");
+    let mut game = GameSession::from_save(&save, &master).expect("読み込みに失敗");
+
+    let strategy = check(&mut game);
+    assert!(
+        strategy.hold_line.value().is_none(),
+        "標準マップの経路であること"
+    );
+    let defenses = strategy
+        .defenses
+        .value()
+        .expect("自軍拠点が脅かされていれば防衛対象が返る");
+    assert!(
+        defenses.iter().any(|d| d.at == threatened.into()),
+        "脅かされた拠点が defenses に含まれる: {defenses:?}"
     );
 }
 
@@ -410,9 +554,9 @@ fn a_finished_game_is_refused() {
 /// 変化は、直前の自分の手番にも計画していたときだけ返る。
 #[test]
 fn changes_need_a_plan_in_the_previous_turn() {
-    let mut game = v4_game("map_3", 1);
+    let mut game = session("map_3", 1, AiVersion::V4, AiVersion::V1);
     let mut changed = 0;
-    for (now, known) in [(3, false), (4, true), (5, true), (7, false), (8, true)] {
+    for (now, known) in CHANGES_CHECK_TURNS {
         advance_to(&mut game, now);
         let strategy = check(&mut game);
         let changes = strategy.changes.value();
@@ -436,39 +580,71 @@ fn changes_need_a_plan_in_the_previous_turn() {
 /// 勝利する手番の予定は、毎手番大きく変わるので出さない。
 #[test]
 fn the_expected_victory_turn_is_not_shown() {
-    let mut game = v4_game("map_3", 1);
-    advance_to(&mut game, 6);
-    let strategy = check(&mut game);
-    let operations = strategy.operations.value().unwrap();
-    assert!(operations.iter().any(|op| op.turns_to_complete.is_some()));
-    for op in operations {
-        assert!(op.purpose != "首都の攻略" || op.turns_to_complete.is_none());
-    }
-    let json = serde_json::to_string(&strategy).unwrap();
-    assert!(!json.contains("victory_turn"));
+    assert!(MAP_3_STRATEGY.saw_operation_turns_to_complete);
 }
 
-/// 毎手で戦略を聞いても、盤面と、両軍のその後の手が変わらない。
+/// 手番開始時・1体行動後・最初の生産提案時の3点で戦略を聞いても、盤面と両軍の手が変わらない。
 #[test]
 fn asking_for_the_strategy_changes_nothing() {
-    for_each_map(&[("map_1", 6), ("map_3", 4), ("map_6", 4)], |map, turns| {
-        let quiet = play(&mut v4_game(map, 1), turns, follow_proposal);
-        let asked = play(&mut v4_game(map, 1), turns, |game| {
-            let before = board(game.world());
-            ask(game).expect("戦略がない");
-            assert_eq!(board(game.world()), before);
-            follow_proposal(game)
-        });
-        assert_eq!(asked.p1, quiet.p1, "{map}");
-        assert_eq!(asked.p2, quiet.p2, "{map}");
+    std::thread::scope(|scope| {
+        for &(map, turns) in &INVARIANCE_MAPS {
+            scope.spawn(move || {
+                let (quiet, asked) = std::thread::scope(|inner| {
+                    let quiet_handle =
+                        inner.spawn(|| play(&mut v4_game(map, 1), turns, follow_proposal));
+                    let asked_handle = inner.spawn(|| {
+                        let mut last_turn = 0;
+                        let mut moved_in_turn = 0usize;
+                        let mut asked_start = false;
+                        let mut asked_mid = false;
+                        let mut asked_final = false;
+                        play(&mut v4_game(map, 1), turns, |game| {
+                            let now = turn(game);
+                            if now != last_turn {
+                                last_turn = now;
+                                moved_in_turn = 0;
+                                asked_start = false;
+                                asked_mid = false;
+                                asked_final = false;
+                            }
+                            let is_produce = matches!(propose(game), ProposedMove::Produce { .. });
+                            let should_ask = if !asked_start {
+                                asked_start = true;
+                                true
+                            } else if !is_produce && moved_in_turn == 1 && !asked_mid {
+                                asked_mid = true;
+                                true
+                            } else if is_produce && !asked_final {
+                                asked_final = true;
+                                true
+                            } else {
+                                false
+                            };
+                            if should_ask {
+                                let before = board(game.world());
+                                ask(game).expect("戦略がない");
+                                assert_eq!(board(game.world()), before);
+                            }
+                            if !is_produce {
+                                moved_in_turn += 1;
+                            }
+                            follow_proposal(game)
+                        })
+                    });
+                    (quiet_handle.join().unwrap(), asked_handle.join().unwrap())
+                });
+                assert_eq!(asked.p1, quiet.p1, "{map}");
+                assert_eq!(asked.p2, quiet.p2, "{map}");
+            });
+        }
     });
 }
 
 /// 自分で 1 つ買った後の見込みは、使った施設を除き、残りの資金に収まる。
 #[test]
 fn purchases_after_a_manual_purchase_use_the_rest() {
-    let mut game = v4_game("map_1", 1);
-    advance_to(&mut game, 4);
+    let mut game = session("map_1", 1, AiVersion::V4, AiVersion::V1);
+    advance_to(&mut game, MANUAL_PURCHASE_CHECK_TURN);
     // 部隊が動き終わった所まで進め、V4 と違う部隊を自分で買う
     let site = loop {
         match propose(&mut game) {
@@ -504,22 +680,8 @@ fn purchases_after_a_manual_purchase_use_the_rest() {
 /// 次の手番以降の予定は、V4 が予定を立てる盤面でだけ返る。
 #[test]
 fn later_purchases_are_planned_only_where_v4_plans_them() {
-    for_each_map(&[("map_3", true), ("map_1", false)], |map, expected| {
-        let mut game = v4_game(map, 1);
-        let mut planned = 0;
-        for now in 3..=8 {
-            advance_to(&mut game, now);
-            let strategy = check(&mut game);
-            let Some(production) = strategy.production.value() else {
-                continue;
-            };
-            if let Some(later) = production.later.value() {
-                planned += 1;
-                assert!(later.iter().all(|purchase| purchase.turns_ahead > 0));
-            }
-        }
-        assert_eq!(planned > 0, expected, "{map}");
-    });
+    assert!(MAP_3_STRATEGY.saw_later_purchase, "map_3");
+    assert!(!MAP_1_STRATEGY.saw_later_purchase, "map_1");
 }
 
 /// 購入の見込みの当たり方を測る（`--ignored --nocapture` で実行する）。

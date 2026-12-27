@@ -66,6 +66,9 @@ impl Ranked {
     }
 }
 
+/// `pick()` が参照しうる上位候補の上限（1 番目は提案で固定）。
+const TOP_ALTERNATIVES_LIMIT: usize = MAX_CANDIDATES - 1;
+
 /// 提案のほかに勧められる、合法で重複のない手。勧める順に並ぶ。
 pub(super) struct Alternatives(Vec<(ProposedMove, Option<i32>)>);
 
@@ -80,18 +83,48 @@ impl Alternatives {
                 .collect(),
             _ => tactics_moves(world),
         };
-        let mut kept: Vec<(ProposedMove, Option<i32>)> = Vec::new();
-        for (mv, score) in moves {
-            if mv != proposal.mv
-                && !kept.iter().any(|(other, _)| *other == mv)
-                && validate(world, &mv).is_ok()
-            {
-                kept.push((mv, score));
+        Self(collect_needed(moves, &proposal.mv, |mv| {
+            validate(world, mv).is_ok()
+        }))
+    }
+}
+
+/// `pick()` が返しうる範囲（上位 `TOP_ALTERNATIVES_LIMIT` 件と、同じ部隊・別の部隊それぞれの
+/// 最初の合法手）だけを検証して残す。不要な候補の `is_valid`（移動範囲探索）を省く。
+fn collect_needed(
+    moves: Vec<(ProposedMove, Option<i32>)>,
+    proposal_mv: &ProposedMove,
+    mut is_valid: impl FnMut(&ProposedMove) -> bool,
+) -> Vec<(ProposedMove, Option<i32>)> {
+    let actor = proposal_mv.actor();
+    let mut kept: Vec<(ProposedMove, Option<i32>)> = Vec::new();
+    let mut has_same_unit = false;
+    let mut has_other_unit = false;
+    for (mv, score) in moves {
+        let same = actor.is_some_and(|unit| mv.actor() == Some(unit));
+        if kept.len() >= TOP_ALTERNATIVES_LIMIT {
+            let Some(_) = actor else {
+                break;
+            };
+            if has_same_unit && has_other_unit {
+                break;
+            }
+            if (same && has_same_unit) || (!same && has_other_unit) {
+                continue;
             }
         }
-        Self(kept)
+        if mv != *proposal_mv && !kept.iter().any(|(other, _)| *other == mv) && is_valid(&mv) {
+            if actor.is_some() {
+                has_same_unit |= same;
+                has_other_unit |= !same;
+            }
+            kept.push((mv, score));
+        }
     }
+    kept
+}
 
+impl Alternatives {
     /// 提案を 1 番目にした、`limit` 件までの一覧。
     pub(super) fn candidates(&self, proposal: &Proposal, limit: usize) -> Vec<Ranked> {
         let rest = limit.clamp(1, MAX_CANDIDATES) - 1;
@@ -195,4 +228,133 @@ fn production_moves(world: &World, site: Cell) -> Vec<ProposedMove> {
             unit_type: UnitTypeKey(unit_type),
         });
     planned.chain(others).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::advisor::reason::DecisionReason;
+
+    fn wait_move(entity_raw: u32, x: usize, y: usize) -> ProposedMove {
+        ProposedMove::Wait {
+            unit: crate::advisor::moves::UnitKey(Entity::from_raw(entity_raw)),
+            to: Cell { x, y },
+        }
+    }
+
+    fn dummy_proposal(mv: ProposedMove) -> Proposal {
+        Proposal {
+            mv,
+            reason: DecisionReason {
+                recorded: false,
+                detail_recorded: false,
+                layer: None,
+                priority: None,
+                score: None,
+                mission: None,
+                operation: None,
+                production: None,
+                summary: String::new(),
+                detail: None,
+                detail_summary: String::new(),
+            },
+        }
+    }
+
+    /// 全件検証版との比較用リファレンス。
+    fn collect_all_reference(
+        moves: Vec<(ProposedMove, Option<i32>)>,
+        proposal_mv: &ProposedMove,
+        mut is_valid: impl FnMut(&ProposedMove) -> bool,
+    ) -> Vec<(ProposedMove, Option<i32>)> {
+        let mut kept: Vec<(ProposedMove, Option<i32>)> = Vec::new();
+        for (mv, score) in moves {
+            if mv != *proposal_mv && !kept.iter().any(|(other, _)| *other == mv) && is_valid(&mv) {
+                kept.push((mv, score));
+            }
+        }
+        kept
+    }
+
+    fn assert_matches_reference(
+        proposal_mv: ProposedMove,
+        moves: Vec<(ProposedMove, Option<i32>)>,
+        invalid_x: usize,
+    ) {
+        let proposal = dummy_proposal(proposal_mv.clone());
+        let expected_all = Alternatives(collect_all_reference(moves.clone(), &proposal_mv, |mv| {
+            mv.destination().is_none_or(|d| d.x != invalid_x)
+        }));
+        let actual = Alternatives(collect_needed(moves, &proposal_mv, |mv| {
+            mv.destination().is_none_or(|d| d.x != invalid_x)
+        }));
+        for limit in [1, 2, 3, 5, 10] {
+            let lhs: Vec<_> = actual
+                .candidates(&proposal, limit)
+                .into_iter()
+                .map(|r| (r.mv, r.rank, r.score))
+                .collect();
+            let rhs: Vec<_> = expected_all
+                .candidates(&proposal, limit)
+                .into_iter()
+                .map(|r| (r.mv, r.rank, r.score))
+                .collect();
+            assert_eq!(lhs, rhs, "limit={limit}");
+        }
+    }
+
+    #[test]
+    fn collect_needed_matches_full_validation_for_same_and_other_units() {
+        let proposal_mv = wait_move(1, 0, 0);
+        // 上位 9 件以上が同一部隊で、10 件目以降に初めて別部隊が来るケース（無効手・重複含む）
+        let mut same_first = vec![
+            (wait_move(1, 99, 0), Some(200)),
+            (proposal_mv.clone(), Some(199)),
+        ];
+        for y in 1..=10 {
+            same_first.push((wait_move(1, 0, y), Some(150 - y as i32)));
+        }
+        same_first.push((wait_move(1, 0, 1), Some(140)));
+        same_first.push((wait_move(2, 99, 1), Some(100)));
+        same_first.push((wait_move(2, 1, 1), Some(90)));
+        same_first.push((wait_move(3, 2, 2), Some(80)));
+        assert_matches_reference(proposal_mv.clone(), same_first, 99);
+
+        // 上位 9 件以上が別部隊で、10 件目以降に初めて同一部隊が来るケース
+        let mut other_first = Vec::new();
+        for y in 1..=11 {
+            other_first.push((wait_move(2, 1, y), Some(150 - y as i32)));
+        }
+        other_first.push((wait_move(1, 0, 5), Some(50)));
+        other_first.push((wait_move(1, 0, 6), Some(40)));
+        assert_matches_reference(proposal_mv, other_first, 99);
+
+        // actor が無い生産提案は上位 9 件で打ち切る
+        let produce_mv = ProposedMove::Produce {
+            site: Cell { x: 0, y: 0 },
+            unit_type: UnitTypeKey(crate::resources::UnitType::Infantry),
+        };
+        let produce_list: Vec<_> = (1..=15).map(|y| (wait_move(2, 0, y), None)).collect();
+        assert_matches_reference(produce_mv, produce_list, 99);
+    }
+
+    #[test]
+    fn collect_needed_stops_calling_validator_once_needed_candidates_are_found() {
+        let proposal_mv = wait_move(1, 0, 0);
+        let mut moves = Vec::new();
+        for y in 1..=12 {
+            moves.push((wait_move(1, 0, y), Some(100 - y as i32)));
+        }
+        moves.push((wait_move(2, 1, 1), Some(50)));
+        for y in 2..=10 {
+            moves.push((wait_move(3, 2, y), Some(40 - y as i32)));
+        }
+        let mut calls = 0usize;
+        let kept = collect_needed(moves, &proposal_mv, |_| {
+            calls += 1;
+            true
+        });
+        assert_eq!(kept.len(), TOP_ALTERNATIVES_LIMIT + 1);
+        assert_eq!(calls, TOP_ALTERNATIVES_LIMIT + 1);
+    }
 }
