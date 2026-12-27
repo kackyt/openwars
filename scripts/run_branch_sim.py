@@ -1,7 +1,7 @@
 """対局ログの途中の盤面から、両軍のAIで数ラウンドだけ対局を進める分岐シミュレーションを並列に回す。
 
 60ターンの対局スイープを回す前に、問題の起きている局面（例: 10ラウンド目の西側の停滞）だけで
-修正の効果を確かめるための道具。中身は `engine/tests/branch_sim.rs`（ignoredテスト）で、
+修正の効果を確かめるための道具。中身は `engine/examples/branch_sim.rs` で、
 本スクリプトはそれをビルドし、ログディレクトリ内の `seed*.json` ごとに1プロセスずつ起動する。
 
 使用例（スイープのログ12局を、10ラウンド目から8ラウンド分、変更前後で比べる）:
@@ -15,7 +15,7 @@
         actual=.tmp/sweep-YYYYMMDD/games/current/map_20_V200-V4_r0 \\
         before=.tmp/branch/before after=.tmp/branch/after
 
-変更前（before）は、変更前のコミットの作業ツリーで同じコマンドを回す。テストバイナリは
+変更前（before）は、変更前のコミットの作業ツリーで同じコマンドを回す。実行ファイルは
 `--bin` で固定したものも渡せる（実行中に別のビルドで上書きされるのを避けたいとき）。
 
 出力（`--out-dir` 配下）:
@@ -23,7 +23,7 @@
 - `seed<N>.json` … `{"results": [{"strategic_history": [...], "from": F, "turns": T}]}`。
   `strategic_history` は対局ログと同じ形式（各ラウンドの終わりの盤面）なので、
   `compare_branch_sim.py` で対局ログと同じように読める。
-- `seed<N>.log` … テストバイナリの標準出力・標準エラー。
+- `seed<N>.log` … 実行ファイルの標準出力・標準エラー。
 """
 
 from __future__ import annotations
@@ -39,23 +39,24 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
 
-def build_test_binary() -> Path:
-    """branch_sim テストを release でビルドし、実行ファイルのパスを返す。"""
+def build_binary() -> Path:
+    """branch_sim を release でビルドし、実行ファイルのパスを返す。"""
     command = [
         "cargo",
-        "test",
+        "build",
         "--release",
         "-p",
         "engine",
-        "--test",
+        "--features",
+        "ai-probes",
+        "--example",
         "branch_sim",
-        "--no-run",
         "--message-format=json",
     ]
     completed = subprocess.run(
         command, cwd=REPO_ROOT, stdout=subprocess.PIPE, check=True, text=True
     )
-    # cargo の JSON メッセージから、テストのプロファイルでビルドされた branch_sim の実行ファイルを探す
+    # cargo の JSON メッセージから、example としてビルドされた branch_sim の実行ファイルを探す
     for line in completed.stdout.splitlines():
         try:
             message = json.loads(line)
@@ -64,11 +65,11 @@ def build_test_binary() -> Path:
         if (
             message.get("reason") == "compiler-artifact"
             and message.get("target", {}).get("name") == "branch_sim"
-            and message.get("profile", {}).get("test")
+            and "example" in message.get("target", {}).get("kind", [])
             and message.get("executable")
         ):
             return Path(message["executable"])
-    raise RuntimeError("branch_sim のテストバイナリが見つからない")
+    raise RuntimeError("branch_sim の実行ファイルが見つからない")
 
 
 def parse_env(pairs: list[str]) -> dict[str, str]:
@@ -92,7 +93,7 @@ def run_one(
     env["BRANCH_OUT"] = str(out_json.resolve())
     with open(out_dir / f"{log.stem}.log", "w", encoding="utf-8") as stream:
         completed = subprocess.run(
-            [str(binary), "--ignored", "--nocapture"],
+            [str(binary)],
             cwd=REPO_ROOT / "engine",
             env=env,
             stdout=stream,
@@ -134,7 +135,7 @@ def main() -> int:
     )
     parser.add_argument("--jobs", type=int, default=4, help="並列数")
     parser.add_argument(
-        "--bin", help="ビルド済みのテストバイナリ（省略時はここでビルドする）"
+        "--bin", help="ビルド済みの実行ファイル（省略時はここでビルドする）"
     )
     args = parser.parse_args()
 
@@ -146,7 +147,7 @@ def main() -> int:
     out_dir.mkdir(parents=True, exist_ok=True)
 
     # 実行時の作業ディレクトリは engine/ なので、相対パスはここで絶対パスにする
-    binary = Path(args.bin).resolve() if args.bin else build_test_binary()
+    binary = Path(args.bin).resolve() if args.bin else build_binary()
     base_env = dict(os.environ)
     base_env.update(
         {

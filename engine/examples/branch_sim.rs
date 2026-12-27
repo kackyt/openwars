@@ -1,4 +1,4 @@
-//! 調査用（ignored）: 対局ログの途中の盤面から、両軍のAIで数手番だけ対局を進める分岐シミュレーション。
+//! 調査用: 対局ログの途中の盤面から、両軍のAIで数手番だけ対局を進める分岐シミュレーション。
 //!
 //! 修正の効果を、60手番の対局を回す前に、問題の起きている局面だけで確かめるための道具。
 //! 1. ログの `BRANCH_FROM - BRANCH_WARMUP` から `BRANCH_FROM - 1` までの各ラウンドの盤面で、
@@ -20,7 +20,7 @@
 //!
 //! 使い方:
 //! BRANCH_LOG=.../seed1.json BRANCH_FROM=10 BRANCH_TURNS=8 BRANCH_OUT=/tmp/x.json \
-//! OPENWARS_CONCENTRATE=1 ... cargo test --release -p engine --test branch_sim -- --ignored --nocapture
+//! OPENWARS_CONCENTRATE=1 cargo run --release -p engine --features ai-probes --example branch_sim
 #[path = "support/branch_fixture.rs"]
 mod branch_fixture;
 
@@ -115,9 +115,7 @@ fn forced_production() -> Option<ForcedProduction> {
     Some(ForcedProduction { players, purchases })
 }
 
-#[test]
-#[ignore]
-fn branch_sim() {
+fn main() {
     let path = std::env::var("BRANCH_LOG").expect("BRANCH_LOG");
     let from = env_u32("BRANCH_FROM", 10);
     let turns = env_u32("BRANCH_TURNS", 8);

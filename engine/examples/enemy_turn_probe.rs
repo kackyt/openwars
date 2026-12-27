@@ -1,4 +1,4 @@
-//! 調査用（ignored）: 人間戦の P2 手番開始の盤面から、P2 の1手番（V4 または人間の命令の再生）と、
+//! 調査用: 人間戦の P2 手番開始の盤面から、P2 の1手番（V4 または人間の命令の再生）と、
 //! 続く敵（V200）の1手番を指させる。1手番比較では測れない「次の敵手番での損耗・入り込み」を比べる。
 //!
 //! V200 は手番をまたいで部隊ごとの目標座標・行動順・生産戦略を持ち越し、温めないと入り込みを少なく
@@ -18,7 +18,8 @@
 //! "after_p1": [...], "properties_after_p1": [[x, y, 所有者]...], "p1_commands": [...],
 //! "p1_trace": [{"command", "changed": [HP か位置が変わった部隊]}...],
 //! "rounds": [{"after_p2": [...], "after_p1": [...]}...]}`（`rounds` は `extra_rounds` の各回の盤面）。
-use crate::branch_fixture;
+#[path = "support/branch_fixture.rs"]
+mod branch_fixture;
 
 use bevy_ecs::prelude::*;
 use engine::ai::ai_version::{AiVersion, PlayerAiSettings};
@@ -419,9 +420,7 @@ fn run_job(
     result
 }
 
-#[test]
-#[ignore]
-fn enemy_turn_probe() {
+fn main() {
     let read = |name: &str| -> serde_json::Value {
         serde_json::from_str(&std::fs::read_to_string(std::env::var(name).expect(name)).unwrap())
             .unwrap()

@@ -6,7 +6,7 @@ use engine::resources::*;
 use std::collections::{HashMap, HashSet};
 
 /// 盤面の部隊の並びを `order` から決まる順に並べ替えた盤面（Fisher–Yates、乱数は xorshift）。
-#[allow(dead_code)] // 一部の調査用テストだけが使う
+#[allow(dead_code)] // 一部の調査ツールだけが使う
 pub(crate) fn shuffled_units(snapshot: &serde_json::Value, order: u64) -> serde_json::Value {
     let mut snapshot = snapshot.clone();
     let mut state = order.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
@@ -167,6 +167,7 @@ pub(crate) fn place_snapshot(
 }
 
 /// ラウンドの終わりの資金（`metrics` の `pN_funds`）を置く。
+#[allow(dead_code)] // 資金を復元しない調査もある
 pub(crate) fn place_funds(world: &mut World, metrics: &[serde_json::Value], round: u32) {
     let Some(metric) = metrics
         .iter()

@@ -1,4 +1,4 @@
-//! 調査用（ignored）: 人間戦の「P2 手番開始時の盤面」をそのまま置き、V4 の 1 手番だけを指させる。
+//! 調査用: 人間戦の「P2 手番開始時の盤面」をそのまま置き、V4 の 1 手番だけを指させる。
 //!
 //! 分岐シミュレーション（branch_sim）は前の手番の終わりから始めるため、V4 が指す前に敵の手番が入り、
 //! 盤面が人間戦とずれる。この診断は、人間が見たのと同じ盤面で V4 が何をするかを比べるためのもの。
@@ -10,10 +10,12 @@
 //! 座標は再現データの識別にだけ使う。
 //! 生産だけを比べる: `PROBE_EXHAUST=1` で P2 の部隊をすべて行動済みにする（`human_p2end.py` の盤面と組み合わせる）。
 //! 出力: 標準出力に `PROBE {"turn":..,"seed":..,"enemies_before":..,"enemies_after":..,"actions":[..]}`
-use crate::branch_fixture;
-#[path = "../support/v4_dependency_probe.rs"]
+#[path = "support/branch_fixture.rs"]
+mod branch_fixture;
+#[cfg(test)]
+#[path = "support/v4_dependency_probe.rs"]
 mod dependency_probe;
-#[path = "../support/human_turn_replay.rs"]
+#[path = "support/human_turn_replay.rs"]
 mod human_turn_replay;
 
 use bevy_ecs::prelude::*;
@@ -241,9 +243,11 @@ fn units_after(world: &mut World) -> Vec<serde_json::Value> {
         .collect()
 }
 
-#[test]
-#[ignore]
-fn v4_turn_probe() {
+fn main() {
+    // 同じ盤面で人間の命令を再生する場合だけ、専用の処理へ切り替える。
+    if std::env::args().nth(1).as_deref() == Some("human_turn_replay") {
+        return human_turn_replay::run();
+    }
     let path = std::env::var("PROBE_LOG").expect("PROBE_LOG");
     let turn = env_u32("PROBE_TURN", 14);
     let seed = env_u32("PROBE_SEED", 1);

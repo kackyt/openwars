@@ -1,5 +1,5 @@
 //! 実対局の途中盤面を同条件で復元し、局地攻略の候補を実エンジンで比較する診断。
-//! 通常テストでは実行せず、scripts/run_assault_probe.py から局面を明示して起動する。
+//! scripts/run_assault_probe.py から局面を明示して起動する。
 #[path = "support/branch_fixture.rs"]
 mod branch_fixture;
 
@@ -9,9 +9,7 @@ use engine::resources::master_data::MasterDataRegistry;
 use engine::resources::*;
 use std::collections::HashMap;
 
-#[test]
-#[ignore]
-fn inspect_assault_scenario() -> anyhow::Result<()> {
+fn main() -> anyhow::Result<()> {
     let input = std::env::var("ASSAULT_LOG")?;
     let map_name = std::env::var("ASSAULT_MAP")?;
     let turn: u32 = std::env::var("ASSAULT_FROM")?.parse()?;
