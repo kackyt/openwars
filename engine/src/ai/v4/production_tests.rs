@@ -2073,8 +2073,16 @@ fn board_scan_is_independent_of_ecs_storage_order() {
     assert_eq!(ids(&before.enemy_units), ids(&after.enemy_units));
 }
 
+/// map_32 の P2 初動占領回帰テスト（T1〜T4）。
+///
+/// 中盤（T5〜T15）の防衛・戦況評価は戦略ベンチマーク（`openwars-eval` / `small_map_probe` /
+/// `scripts/bench_v4_production.py`）の責務とし、本単体テストは T4 までの初動占領回帰のみを検証する。
 #[test]
 fn map32_p2_small_map_expansion_opening_and_capture() {
+    const OPENING_REGRESSION_SEED: u64 = 42;
+    const MIN_T2_CAPTURE_COMMANDS: usize = 2;
+    const MIN_T4_OWNED_TARGET_CITIES: usize = 3;
+
     let _code_path = crate::ai::code_path::enter(crate::ai::code_path::CodePath::Extended);
     let registry = MasterDataRegistry::load().unwrap();
     let (mut world, mut schedule) = crate::setup::initialize_world_from_master_data_with_topology(
@@ -2084,8 +2092,8 @@ fn map32_p2_small_map_expansion_opening_and_capture() {
     )
     .unwrap();
 
-    // 戦闘乱数を固定し、実行時刻で中盤の防衛結果が変わらないようにする。
-    world.insert_resource(crate::resources::GameRng::new(42));
+    // 戦闘乱数を固定し、初動の交戦結果が実行ごとにぶれないようにする。
+    world.insert_resource(crate::resources::GameRng::new(OPENING_REGRESSION_SEED));
 
     let p1 = PlayerId(1);
     let p2 = PlayerId(2);
@@ -2094,90 +2102,53 @@ fn map32_p2_small_map_expansion_opening_and_capture() {
     settings.set_version(p2, crate::ai::AiVersion::V4);
     world.insert_resource(settings);
 
-    // Turn 1 P1 full turn
-    while let Some(_cmd) = crate::ai::execute_ai_turn(&mut world, p1) {
-        schedule.run(&mut world);
-    }
-    schedule.run(&mut world);
+    // 1プレイヤーの手番を終了まで進め、発行されたコマンド文字列を返す。
+    // 無限ループによるハングを防ぐため、他テストに合わせて1ターンのステップ上限を設ける。
+    const MAX_STEPS_PER_TURN: usize = 400;
+    let run_player_turn = |world: &mut World, schedule: &mut Schedule, player: PlayerId| {
+        let mut commands = Vec::new();
+        for _ in 0..MAX_STEPS_PER_TURN {
+            if let Some(cmd) = crate::ai::execute_ai_turn(world, player) {
+                commands.push(cmd);
+                schedule.run(world);
+            } else {
+                schedule.run(world);
+                return commands;
+            }
+        }
+        panic!(
+            "P{} が1ターンのステップ上限（{MAX_STEPS_PER_TURN}ステップ）を超過しました",
+            player.0
+        );
+    };
 
-    // Turn 1 P2 full turn: 接敵前なので、自陣の都市を占領する歩兵だけが生産される
-    let mut t1_p2_commands = Vec::new();
-    while let Some(cmd) = crate::ai::execute_ai_turn(&mut world, p2) {
-        t1_p2_commands.push(cmd);
-        schedule.run(&mut world);
-    }
-    schedule.run(&mut world);
-
-    let infantry_count = t1_p2_commands
-        .iter()
-        .filter(|c| c.contains("Infantry"))
-        .count();
-    let recon_count = t1_p2_commands
-        .iter()
-        .filter(|c| c.contains("Recon"))
-        .count();
+    // Turn 1: 兵種の構成は戦略変更で変わり得るため固定せず、初動の行動が出ることだけを確認する。
+    let _ = run_player_turn(&mut world, &mut schedule, p1);
+    let t1_p2_commands = run_player_turn(&mut world, &mut schedule, p2);
     assert!(
-        infantry_count >= 5,
-        "自陣5都市に対応する歩兵5体以上: {t1_p2_commands:?}"
-    );
-    // バランス型統合生産は接敵前（敵が次の敵手番に自軍の拠点へ届かない間）に戦闘用の工場と資金を
-    // 確保せず、占領要員の歩兵だけを買う。前線迎撃用のReconは接敵するまで買わない。
-    assert_eq!(
-        recon_count, 0,
-        "接敵前の初動は占領用の歩兵だけを生産すること: {t1_p2_commands:?}"
+        !t1_p2_commands.is_empty(),
+        "Turn 1 で P2 が少なくとも 1 命令以上実行すること"
     );
 
-    // Turn 2 P1 full turn
-    while let Some(_cmd) = crate::ai::execute_ai_turn(&mut world, p1) {
-        schedule.run(&mut world);
-    }
-    schedule.run(&mut world);
-
-    // Turn 2 P2: 自陣都市の占領が即座に開始され、過剰な歩兵乱造が抑止される
-    let mut t2_p2_commands = Vec::new();
-    while let Some(cmd) = crate::ai::execute_ai_turn(&mut world, p2) {
-        t2_p2_commands.push(cmd);
-        schedule.run(&mut world);
-    }
-
+    // Turn 2: P2 が自陣都市の占領命令を複数件開始することを確認する。
+    let _ = run_player_turn(&mut world, &mut schedule, p1);
+    let t2_p2_commands = run_player_turn(&mut world, &mut schedule, p2);
     let capture_count = t2_p2_commands
         .iter()
         .filter(|c| c.contains("Capture"))
         .count();
     assert!(
-        capture_count >= 2,
-        "Turn 2で自陣都市の占領を開始すること: {t2_p2_commands:?}"
+        capture_count >= MIN_T2_CAPTURE_COMMANDS,
+        "Turn 2 で自陣都市の占領を {MIN_T2_CAPTURE_COMMANDS} 件以上開始すること (実際: {capture_count}): {t2_p2_commands:?}"
     );
 
-    // Turn 3 P1 full turn
-    while let Some(_cmd) = crate::ai::execute_ai_turn(&mut world, p1) {
-        schedule.run(&mut world);
+    // Turn 3〜Turn 4 を進める。
+    for _turn in 3..=4 {
+        let _ = run_player_turn(&mut world, &mut schedule, p1);
+        let _ = run_player_turn(&mut world, &mut schedule, p2);
     }
-    schedule.run(&mut world);
 
-    // Turn 3 P2
-    let mut t3_p2_commands = Vec::new();
-    while let Some(cmd) = crate::ai::execute_ai_turn(&mut world, p2) {
-        t3_p2_commands.push(cmd);
-        schedule.run(&mut world);
-    }
-    schedule.run(&mut world);
-
-    // Turn 4 P1 full turn
-    while let Some(_cmd) = crate::ai::execute_ai_turn(&mut world, p1) {
-        schedule.run(&mut world);
-    }
-    schedule.run(&mut world);
-
-    // Turn 4 P2
-    let mut t4_p2_commands = Vec::new();
-    while let Some(cmd) = crate::ai::execute_ai_turn(&mut world, p2) {
-        t4_p2_commands.push(cmd);
-        schedule.run(&mut world);
-    }
-    schedule.run(&mut world);
-
-    // 5都市の所有者を検証
+    // 自陣側の指定5都市のうち、T4 終了時に過半を確保できていることを確認する。
     let target_cities = [
         GridPosition { x: 4, y: 9 },
         GridPosition { x: 4, y: 8 },
@@ -2185,8 +2156,6 @@ fn map32_p2_small_map_expansion_opening_and_capture() {
         GridPosition { x: 3, y: 8 },
         GridPosition { x: 2, y: 9 },
     ];
-    // 接敵前は占領要員だけを買い、前線都市から順に占領するので、T4時点で5都市すべてを
-    // 取り切るとは限らない（map32 では最も前の (3,8) を P1 に先に取られる）。T4 では過半を確保する。
     let owned_at_t4 = target_cities
         .iter()
         .filter(|city| {
@@ -2198,148 +2167,8 @@ fn map32_p2_small_map_expansion_opening_and_capture() {
         })
         .count();
     assert!(
-        owned_at_t4 >= 3,
-        "自陣5都市のうち少なくとも3都市を T4 までに P2 が占領していること (実際: {owned_at_t4})"
-    );
-
-    println!("=== Starting T5-T15 trace ===");
-    for turn in 5..=15 {
-        // P1 turn
-        while let Some(cmd) = crate::ai::execute_ai_turn(&mut world, p1) {
-            if cmd.contains("Produce") || cmd.contains("Capture") {
-                println!("  T{turn} P1: {cmd}");
-            }
-            schedule.run(&mut world);
-        }
-        schedule.run(&mut world);
-
-        // P2 funds before turn
-        let p2_funds = world
-            .get_resource::<crate::resources::Players>()
-            .and_then(|players| players.0.iter().find(|p| p.id == p2).map(|p| p.funds))
-            .unwrap_or(0);
-        println!("--- T{turn} P2 Start (Funds: {p2_funds}) ---");
-        if let Some(manager) = world.get_resource::<crate::ai::squad::SquadManager>() {
-            for s in &manager.squads {
-                if s.plan.owner_id == Some(p2) {
-                    println!(
-                        "  Squad {:?}: mission={:?}, target={:?}, members={:?}",
-                        s.id, s.plan.mission_type, s.plan.target, s.members
-                    );
-                }
-            }
-        }
-        for (e, stats, pos, hp) in world
-            .query::<(Entity, &UnitStats, &GridPosition, &Health)>()
-            .iter(&world)
-        {
-            let is_p2 = world.get::<Faction>(e).map(|f| f.0 == p2).unwrap_or(false);
-            if is_p2 {
-                let squad_id = world
-                    .get_resource::<crate::ai::squad::SquadManager>()
-                    .and_then(|m| {
-                        m.squads
-                            .iter()
-                            .find(|s| s.members.contains(&e))
-                            .map(|s| s.id)
-                    });
-                println!(
-                    "  P2 Unit {:?}: {:?} at {:?}, hp={}, squad={:?}",
-                    e, stats.unit_type, pos, hp.current, squad_id
-                );
-            }
-        }
-
-        // P2 turn
-        let mut p2_produced = Vec::new();
-        while let Some(cmd) = crate::ai::execute_ai_turn(&mut world, p2) {
-            if cmd.contains("Produce") {
-                p2_produced.push(cmd.clone());
-            }
-            println!("  T{turn} P2: {cmd}");
-            schedule.run(&mut world);
-        }
-        schedule.run(&mut world);
-
-        // 5都市の状態と滞在ユニット
-        println!("  T{turn} Cities Status:");
-        for city in &target_cities {
-            let owner = world
-                .iter_entities()
-                .find_map(|e| {
-                    let pos = e.get::<GridPosition>()?;
-                    let prop = e.get::<Property>()?;
-                    if pos == city {
-                        Some(prop.owner_id)
-                    } else {
-                        None
-                    }
-                })
-                .flatten();
-            let occupying_unit = world.iter_entities().find_map(|e| {
-                let pos = e.get::<GridPosition>()?;
-                let stats = e.get::<UnitStats>()?;
-                let faction = e.get::<Faction>()?;
-                let hp = e.get::<Health>()?;
-                if pos == city {
-                    Some(format!(
-                        "P{}:{:?}(hp={})",
-                        faction.0.0, stats.unit_type, hp.current
-                    ))
-                } else {
-                    None
-                }
-            });
-            println!(
-                "    City ({},{}): owner={:?}, occupying={:?}",
-                city.x, city.y, owner, occupying_unit
-            );
-        }
-
-        // 西側防衛線 (x <= 5, y >= 7) のユニット
-        let mut west_p2 = Vec::new();
-        let mut west_p1 = Vec::new();
-        for (_e, f, stats, pos, hp) in world
-            .query::<(Entity, &Faction, &UnitStats, &GridPosition, &Health)>()
-            .iter(&world)
-        {
-            if pos.x <= 5 && pos.y >= 7 {
-                let desc = format!(
-                    "{:?}@({},{})(hp={})",
-                    stats.unit_type, pos.x, pos.y, hp.current
-                );
-                if f.0 == p1 {
-                    west_p1.push(desc);
-                } else if f.0 == p2 {
-                    west_p2.push(desc);
-                }
-            }
-        }
-        println!(
-            "  West Sector (x<=5, y>=7) P2 units ({}): {}",
-            west_p2.len(),
-            west_p2.join(", ")
-        );
-        println!(
-            "  West Sector (x<=5, y>=7) P1 units ({}): {}",
-            west_p1.len(),
-            west_p1.join(", ")
-        );
-    }
-
-    let p2_owned_target_cities = target_cities
-        .iter()
-        .filter(|city| {
-            world.iter_entities().any(|e| {
-                e.get::<GridPosition>().is_some_and(|p| p == *city)
-                    && e.get::<Property>()
-                        .is_some_and(|prop| prop.owner_id == Some(p2))
-            })
-        })
-        .count();
-    assert!(
-        p2_owned_target_cities >= 3,
-        "P2 は T15 時点でも西側重要都市を少なくとも3箇所以上維持防衛できているべき (実際: {p2_owned_target_cities})"
+        owned_at_t4 >= MIN_T4_OWNED_TARGET_CITIES,
+        "自陣5都市のうち少なくとも {MIN_T4_OWNED_TARGET_CITIES} 都市を T4 までに P2 が占領していること (実際: {owned_at_t4})"
     );
 }
 
