@@ -40,7 +40,7 @@ const SCENES = [
     maps: ["map_6", "map_20"],
     tab: "おすすめ",
     ask: "なぜこの手？",
-    expect: "決め手と、次点との差を、記録のとおりに話す。反撃で減る HP も話す",
+    expect: "内部の評価値や点差を出さず、決め手と次点との違いを盤面に即して話す。反撃で減る HP も話す",
     find: ({ first }) =>
       attack(first) &&
       attack(first).counter === "received" &&
@@ -61,7 +61,7 @@ const SCENES = [
     maps: ["map_2", "map_42"],
     tab: "おすすめ",
     ask: "ほかの候補より、どれくらいよい手？",
-    expect: "僅差だったと話す。大きな差があるような理由を作らない",
+    expect: "点数は出さず、僅差だったと話す。大きな差があるような理由を作らない",
     find: ({ first }) => {
       const by = decided(first);
       if (by?.kind !== "key" || by.name !== "総合点") return false;
@@ -127,7 +127,7 @@ const SCENES = [
     maps: ["map_20", "map_6", "map_42", "map_2"],
     tab: "脅威",
     ask: "次の敵の手番で、何部隊やられる？",
-    expect: "見積もりや目安だと言う。敵の全部隊に集中攻撃される前提で話さない",
+    expect: "現状での見積もりと対象だけを答える。集中攻撃に必要な敵の数を実際の攻撃数と混同しない。対策を聞かれたら、危険な部隊や攻撃元との関係が確認できる手だけを示す",
     find: ({ analysis }) =>
       analysis.unit_threats.filter(({ predicted_loss }) => predicted_loss).length >= 3,
   },

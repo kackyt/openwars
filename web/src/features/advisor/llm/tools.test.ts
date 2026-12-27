@@ -65,12 +65,38 @@ describe("LLM に渡す tool", () => {
   it("盤面分析は、マスごとの危険を除き、全部隊と全拠点の一覧を添える", async () => {
     const { value } = await run("get_board_analysis");
     expect(value).not.toHaveProperty("threat_cells");
+    expect(value).not.toHaveProperty("v4_score");
+    expect(value.predicted_losses).toBe(
+      smallMap.analysis.unit_threats.filter((t) => t.predicted_loss).length,
+    );
     expect(value.unit_threats).toEqual(smallMap.analysis.unit_threats);
     expect(value.units).toHaveLength(smallMap.units.length);
     expect(value.properties).toHaveLength(smallMap.properties.length);
     const [unit] = smallMap.units;
     expect(value.units[0]).toMatchObject({ id: unit.id, x: unit.x, y: unit.y, hp: unit.hp });
     expect(["own", "enemy"]).toContain(value.units[0].side);
+  });
+
+  it("倒されそうな味方を狙える敵への攻撃だけを対応付ける", async () => {
+    const analysis = smallMap.analysis;
+    const [threat] = analysis.unit_threats;
+    const [attack] = analysis.kills;
+    if (attack.move.kind !== "attack") throw new Error("攻撃が必要です");
+    const attackers = [attack.move.target];
+    engine.advisorAnalyze.mockResolvedValue({
+      analysis: {
+        ...analysis,
+        kills: [attack],
+        unit_threats: [
+          { ...threat, attackers, predicted_loss: true },
+          { ...threat, unit: "other", attackers: [], predicted_loss: true },
+          { ...threat, unit: "safe", attackers, predicted_loss: false },
+        ],
+      },
+    });
+    const { value } = await run("get_board_analysis");
+    expect(value.predicted_losses).toBe(2);
+    expect(value.attacks_on_threats).toEqual([{ ...attack, threatened: [threat.unit] }]);
   });
 
   it("LLM に渡す候補は、画面に並べる手だけにする", async () => {
@@ -86,6 +112,39 @@ describe("LLM に渡す tool", () => {
     const ids = [first.move_id, second.move_id];
     expect(value.map(({ move_id }: { move_id: string }) => move_id)).toEqual(ids);
     expect(Object.keys(moves)).toEqual(ids);
+  });
+
+  it("内部点を渡さず、僅差と地形の違いを残す", async () => {
+    const first = smallMap.candidates[0];
+    const detail = first.reason?.detail;
+    if (!detail || !first.reason) throw new Error("比較の記録が必要です");
+    const options = detail.options.slice(0, 2).map((option, index) => ({
+      ...option,
+      parts: [{ name: "地形", value: index ? 925 : 1000 }],
+    }));
+    engine.advisorCandidates.mockResolvedValue({
+      candidates: [
+        {
+          ...first,
+          score: 3000,
+          reason: {
+            ...first.reason,
+            score: 3000,
+            detail_summary: "次点との総合点の差は 75 です",
+            detail: {
+              ...detail,
+              options,
+              decided_by: { kind: "key", name: "総合点", chosen: 3000, runner_up: 2925 },
+            },
+          },
+        },
+      ],
+    });
+    const { value, content } = await run("get_candidates");
+    expect(content).not.toMatch(/"(score|detail_summary|chosen|runner_up|parts|value)":/);
+    expect(value[0].reason.detail.close).toBe(true);
+    expect(value[0].reason.detail.options[1].worse_than_first).toEqual(["地形"]);
+    expect(value[0].facts).toEqual(first.facts);
   });
 
   it("候補の番号と手の対応を覚える", async () => {

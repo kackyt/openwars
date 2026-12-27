@@ -31,7 +31,8 @@ describe("systemPrompt", () => {
     expect(prompt).toMatch(/最初の文.*\[\[move:ID\]\].*move_id/);
     // 先頭の手と比較した次点が、画面の 2 番目の手とは限らない。
     expect(prompt).toMatch(/次点.*detail\.options/);
-    expect(prompt).toMatch(/総合点.*parts/);
+    expect(prompt).toMatch(/評価値や点差は数字で示さず/);
+    expect(prompt).toMatch(/detail\.close.*僅差/);
     expect(prompt).toContain("detail がない場合");
     expect(prompt).toMatch(/reason\.production.*operation.*slot.*detail\.need/);
     expect(prompt).toMatch(/need\.capture.*targets.*captures.*mission_target/);
@@ -39,6 +40,14 @@ describe("systemPrompt", () => {
     expect(prompt).toMatch(/captures.*units.*own.*最短の占領完了見込み/);
     expect(prompt).toMatch(/kill.*certain.*possible/);
     expect(prompt).toMatch(/counter.*received.*反撃.*exposure/);
+  });
+
+  it.each([true, false])("被害数の質問と防御の相談を区別する (tool=%s)", (tools) => {
+    const prompt = systemPrompt(tools);
+    expect(prompt).toMatch(/被害数だけ.*predicted_losses.*目安.*手は提案しません/);
+    expect(prompt).toMatch(/防ぎ方.*exposure\.predicted_loss.*attackers.*無関係な占領/);
+    expect(prompt).toContain("全軍の被害数を再計算したことにはなりません");
+    if (tools) expect(prompt).toContain("被害数だけなら get_board_analysis だけ");
   });
 
   it.each([true, false])("tool 対応が %s でも生産の判断材料と次の行動を伝える", (tools) => {

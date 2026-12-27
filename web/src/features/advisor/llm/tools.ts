@@ -24,7 +24,7 @@ import type { BoardView } from "../overlay/model";
 import { canQueryEngine, useAdvisorStore } from "../store/advisorStore";
 import type { ComparedMove, MoveInput, ProposedMove } from "../types";
 import type { ToolDefinition } from "./client";
-import { analysisForLlm, type Situation, strategyForLlm, toJson } from "./view";
+import { analysisForLlm, candidateForLlm, type Situation, strategyForLlm, toJson } from "./view";
 
 export const OFFER_CHOICES = "offer_choices";
 
@@ -54,7 +54,7 @@ export const TOOLS: ToolDefinition[] = [
   ),
   define(
     "get_candidates",
-    "勧める手の候補を返す。1 番目がおすすめの手で、判断の理由が付く。各手に move_id と、ルールから計算した事実が付く。",
+    "勧める手の候補を返す。1 番目は手番全体のおすすめで、防御効果の順ではない。判断の理由が付く。各手に move_id と、ルールから計算した事実が付く。",
   ),
   define(
     "compare_moves",
@@ -191,7 +191,7 @@ const toMoveInput = (raw: unknown): MoveInput | null => {
 
 const candidatesTool = async (worker: Remote<EngineWorker>) => {
   const candidates = await queryCandidates(worker);
-  return outcome(candidates, {
+  return outcome(candidates.map(candidateForLlm), {
     moves: Object.fromEntries(
       candidates.map(({ move_id, move, label }) => [move_id, { move, label }]),
     ),
