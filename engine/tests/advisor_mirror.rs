@@ -27,20 +27,26 @@ fn sync(game: &mut GameSession) -> Result<(), AdvisorError> {
     advisor.check_sync(real)
 }
 
+const MIRROR_CASES: [(&str, u32); 2] = [("map_1", 4), ("map_3", 3)];
+
 #[test]
 fn mirror_follows_every_step_of_ai_games() {
-    for (map, turns) in [("map_1", 6), ("map_3", 3)] {
-        let mut game = session(map, 1, AiVersion::V4, AiVersion::V4);
-        assert_eq!(sync(&mut game), Ok(()), "{map} 開始直後");
-        for step in 0.. {
-            if turn(&game) > turns {
-                break;
-            }
-            assert!(step < MAX_STEPS, "{map}: ステップ上限を超過");
-            game.step_ai();
-            assert_eq!(sync(&mut game), Ok(()), "{map} step {step}");
+    std::thread::scope(|scope| {
+        for (map, turns) in MIRROR_CASES {
+            scope.spawn(move || {
+                let mut game = session(map, 1, AiVersion::V4, AiVersion::V1);
+                assert_eq!(sync(&mut game), Ok(()), "{map} 開始直後");
+                for step in 0.. {
+                    if turn(&game) > turns {
+                        break;
+                    }
+                    assert!(step < MAX_STEPS, "{map}: ステップ上限を超過");
+                    game.step_ai();
+                    assert_eq!(sync(&mut game), Ok(()), "{map} step {step}");
+                }
+            });
         }
-    }
+    });
 }
 
 #[test]

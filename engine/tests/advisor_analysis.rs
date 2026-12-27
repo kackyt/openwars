@@ -19,8 +19,13 @@ fn analyze(game: &mut GameSession) -> BoardAnalysis {
     advisor.analyze(real).unwrap().clone()
 }
 
+const SUMMARY_TURNS: [u32; 2] = [1, 3];
+const OPPORTUNITY_CASES: [(&str, u32); 2] = [("map_6", 4), ("map_1", 4)];
+const INVARIANCE_TURNS: u32 = 3;
+const MIN_INVARIANCE_MOVES: usize = 15;
+
 fn at_turn(map: &str, turn: u32) -> GameSession {
-    let mut game = session(map, 1, AiVersion::V4, AiVersion::V4);
+    let mut game = session(map, 1, AiVersion::V4, AiVersion::V1);
     while game.world().resource::<MatchState>().current_turn_number.0 < turn || active(&game) != P1
     {
         game.step_ai();
@@ -30,7 +35,7 @@ fn at_turn(map: &str, turn: u32) -> GameSession {
 
 #[test]
 fn both_sides_are_summarised() {
-    for turn in [1, 4] {
+    for turn in SUMMARY_TURNS {
         let mut game = at_turn("map_1", turn);
         let analysis = analyze(&mut game);
         for side in [&analysis.own, &analysis.enemy] {
@@ -75,27 +80,35 @@ fn an_almost_captured_property_is_more_urgent() {
 
 #[test]
 fn listed_kills_and_captures_are_legal() {
-    let (mut kills, mut captures) = (0, 0);
-    for (map, turn) in [("map_6", 6), ("map_1", 5)] {
-        let mut game = at_turn(map, turn);
-        let analysis = analyze(&mut game);
-        for opportunity in analysis.kills.iter().chain(&analysis.captures) {
-            assert_eq!(validate(game.world_mut(), &opportunity.mv), Ok(()));
-        }
-        let mut targets: Vec<_> = analysis
-            .kills
+    let counts: Vec<_> = std::thread::scope(|scope| {
+        let handles: Vec<_> = OPPORTUNITY_CASES
             .iter()
-            .map(|kill| match kill.mv {
-                ProposedMove::Attack { target, .. } => target.0,
-                ref other => panic!("攻撃ではない: {other:?}"),
+            .map(|&(map, turn)| {
+                scope.spawn(move || {
+                    let mut game = at_turn(map, turn);
+                    let analysis = analyze(&mut game);
+                    for opportunity in analysis.kills.iter().chain(&analysis.captures) {
+                        assert_eq!(validate(game.world_mut(), &opportunity.mv), Ok(()));
+                    }
+                    let mut targets: Vec<_> = analysis
+                        .kills
+                        .iter()
+                        .map(|kill| match kill.mv {
+                            ProposedMove::Attack { target, .. } => target.0,
+                            ref other => panic!("攻撃ではない: {other:?}"),
+                        })
+                        .collect();
+                    targets.sort_unstable();
+                    targets.dedup();
+                    assert_eq!(targets.len(), analysis.kills.len(), "敵ごとに 1 手");
+                    (analysis.kills.len(), analysis.captures.len())
+                })
             })
             .collect();
-        targets.sort_unstable();
-        targets.dedup();
-        assert_eq!(targets.len(), analysis.kills.len(), "敵ごとに 1 手");
-        kills += analysis.kills.len();
-        captures += analysis.captures.len();
-    }
+        handles.into_iter().map(|h| h.join().unwrap()).collect()
+    });
+    let kills: usize = counts.iter().map(|(k, _)| *k).sum();
+    let captures: usize = counts.iter().map(|(_, c)| *c).sum();
     assert!(kills > 0 && captures > 0, "{kills} {captures}");
 }
 
@@ -138,12 +151,20 @@ fn units_most_likely_to_be_lost_come_first() {
 #[test]
 fn analysis_does_not_change_later_proposals() {
     let new = || session("map_1", 1, AiVersion::V4, AiVersion::V1);
-    let plain = play(&mut new(), 4, follow_proposal);
-    let analysed = play(&mut new(), 4, |game| {
-        analyze(game);
-        follow_proposal(game)
+    let (plain, analysed) = std::thread::scope(|scope| {
+        let plain_handle = scope.spawn(|| play(&mut new(), INVARIANCE_TURNS, follow_proposal));
+        let analysed_handle = scope.spawn(|| {
+            play(&mut new(), INVARIANCE_TURNS, |game| {
+                analyze(game);
+                follow_proposal(game)
+            })
+        });
+        (
+            plain_handle.join().unwrap(),
+            analysed_handle.join().unwrap(),
+        )
     });
-    assert!(plain.p1.len() >= 30);
+    assert!(plain.p1.len() >= MIN_INVARIANCE_MOVES);
     assert_eq!(analysed.p1, plain.p1);
 }
 

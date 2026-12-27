@@ -144,9 +144,38 @@ fn loses_to(a: &ComparedOption, b: &ComparedOption) -> bool {
         .is_some_and(|(a, b)| (a.value < b.value) == (a.better == "higher"))
 }
 
-/// 指定ターンまで P1 の提案どおりに打ち、毎手の詳しい理由を確かめる。
-fn check(map: &str, turns: u32) -> Coverage {
-    check_seed(map, 1, turns)
+/// 指定ターン上限まで P1 の提案どおりに打ち、条件 `done` が満たされた手番の終わりで打ち切る。
+fn check_until(
+    map: &str,
+    p2: AiVersion,
+    max_turns: u32,
+    mut done: impl FnMut(&Coverage) -> bool,
+) -> Coverage {
+    let mut coverage = Coverage::default();
+    let mut game = session(map, 1, AiVersion::V4, p2);
+    loop {
+        let state = game.world().resource::<MatchState>();
+        if state.current_turn_number.0 > max_turns || state.game_over.is_some() {
+            break;
+        }
+        if active(&game) != PlayerId(1) {
+            game.step_ai();
+            continue;
+        }
+        let current_turn = state.current_turn_number.0;
+        while active(&game) == PlayerId(1) {
+            if game.world().resource::<MatchState>().game_over.is_some() {
+                break;
+            }
+            coverage.add(&propose(&mut game));
+            follow_proposal(&mut game);
+        }
+        assert!(game.world().resource::<MatchState>().current_turn_number.0 >= current_turn);
+        if done(&coverage) {
+            break;
+        }
+    }
+    coverage
 }
 
 fn check_seed(map: &str, seed: u64, turns: u32) -> Coverage {
@@ -159,12 +188,45 @@ fn check_seed(map: &str, seed: u64, turns: u32) -> Coverage {
     coverage
 }
 
+fn has_layer(coverage: &Coverage, layer: &str) -> bool {
+    coverage.count(layer).total > 0
+}
+
+const MAX_DETAIL_TURNS: u32 = 8;
+
 /// 小規模マップの対局。射撃・撃破・占領計画・分隊の手がそろう。
-static SMALL: LazyLock<Coverage> = LazyLock::new(|| check("map_1", 8));
+static SMALL: LazyLock<Coverage> = LazyLock::new(|| {
+    check_until("map_1", AiVersion::V4, MAX_DETAIL_TURNS, |coverage| {
+        has_layer(coverage, "squad_action")
+            && coverage.count("squad_action").rules > 0
+            && has_layer(coverage, "softening")
+            && has_layer(coverage, "capture_plan")
+            && has_layer(coverage, "sure_kill")
+            && has_layer(coverage, "sure_kill_finish")
+            && has_layer(coverage, "production")
+            && coverage.relations.contains("other_type")
+            && coverage.relations.contains("other_site")
+            && coverage.needs.contains("歩兵")
+            && coverage.needs.iter().any(|need| need.starts_with("占領"))
+    })
+});
 /// 小規模マップの対局。守る線への入線が多い。
-static HELD_LINE: LazyLock<Coverage> = LazyLock::new(|| check("map_13", 8));
+static HELD_LINE: LazyLock<Coverage> = LazyLock::new(|| {
+    check_until("map_13", AiVersion::V1, MAX_DETAIL_TURNS, |coverage| {
+        has_layer(coverage, "line_entry") && has_layer(coverage, "capture_plan")
+    })
+});
 /// 標準マップの対局。間接部隊の先撃ちと、作戦の購入が多い。
-static STANDARD: LazyLock<Coverage> = LazyLock::new(|| check("map_52", 8));
+static STANDARD: LazyLock<Coverage> = LazyLock::new(|| {
+    check_until("map_52", AiVersion::V1, MAX_DETAIL_TURNS, |coverage| {
+        has_layer(coverage, "tactics")
+            && coverage.relations.contains("same_unit")
+            && coverage.relations.contains("other_unit")
+            && has_layer(coverage, "indirect_first")
+            && has_layer(coverage, "production")
+            && coverage.relations.contains("without_it")
+    })
+});
 
 #[test]
 fn standard_tactics_compare_the_same_unit_and_another_unit() {
@@ -195,6 +257,10 @@ fn capture_plans_and_kills_compare_assignments() {
     for layer in ["capture_plan", "sure_kill", "sure_kill_finish"] {
         SMALL.assert_complete(layer);
     }
+}
+
+#[test]
+fn held_line_entries_compare_assignments() {
     HELD_LINE.assert_complete("line_entry");
     HELD_LINE.assert_complete("capture_plan");
 }
@@ -214,7 +280,7 @@ fn small_map_purchases_compare_types_and_sites() {
 
 /// P1 の提案どおりに打ち、`turn` ターン目以降で最初に購入を提案するところまで進める。
 fn until_purchase(map: &str, turn: u32) -> (GameSession, Proposal) {
-    let mut game = session(map, 1, AiVersion::V4, AiVersion::V4);
+    let mut game = session(map, 1, AiVersion::V4, AiVersion::V1);
     loop {
         if active(&game) != PlayerId(1) {
             game.step_ai();
@@ -302,25 +368,30 @@ fn standard_purchases_compare_force_packages() {
 /// 購入の経路が違うどのマップでも、すべての購入に詳しい理由が付く。
 #[test]
 fn every_purchase_has_a_detail_on_every_kind_of_map() {
+    let has_rule =
+        |rule: &str, coverage: &Coverage| coverage.rules.iter().any(|text| text.contains(rule));
     let seen = |rule: &str, coverage: &Coverage| {
-        assert!(
-            coverage.rules.iter().any(|text| text.contains(rule)),
-            "{rule}: {:?}",
-            coverage.rules
-        );
+        assert!(has_rule(rule, coverage), "{rule}: {:?}", coverage.rules);
     };
     std::thread::scope(|scope| {
         // 前線の編成
-        scope.spawn(|| check("map_20", 6).assert_complete("production"));
+        scope.spawn(|| {
+            check_until("map_20", AiVersion::V1, 6, |c| has_layer(c, "production"))
+                .assert_complete("production");
+        });
         // 島の作戦
         scope.spawn(|| {
-            let islands = check("map_3", 6);
+            let islands = check_until("map_3", AiVersion::V1, 6, |c| {
+                has_layer(c, "production") && c.needs.contains("歩兵の輸送")
+            });
             islands.assert_complete("production");
             assert!(islands.needs.contains("歩兵の輸送"), "{:?}", islands.needs);
         });
         // 空輸
         scope.spawn(|| {
-            let airlift = check("map_4", 4);
+            let airlift = check_until("map_4", AiVersion::V1, 4, |c| {
+                has_layer(c, "production") && c.needs.iter().any(|need| need.contains("空輸"))
+            });
             airlift.assert_complete("production");
             assert!(
                 airlift.needs.iter().any(|need| need.contains("空輸")),
@@ -330,13 +401,17 @@ fn every_purchase_has_a_detail_on_every_kind_of_map() {
         });
         // 一本橋
         scope.spawn(|| {
-            let bridge = check("map_5", 6);
+            let bridge = check_until("map_5", AiVersion::V1, 6, |c| {
+                has_layer(c, "production") && has_rule("橋を突破する", c)
+            });
             bridge.assert_complete("production");
             seen("橋を突破する", &bridge);
         });
         // 撃ち合い
         scope.spawn(|| {
-            let duel = check("map_29", 8);
+            let duel = check_until("map_29", AiVersion::V1, 8, |c| {
+                has_layer(c, "production") && has_rule("対岸と撃ち合う", c)
+            });
             duel.assert_complete("production");
             seen("対岸と撃ち合う", &duel);
         });

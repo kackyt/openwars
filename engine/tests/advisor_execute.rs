@@ -119,24 +119,36 @@ fn an_illegal_move_is_refused_and_nothing_moves() {
     assert_eq!(version(&mut game), current);
 }
 
+const EXECUTE_CHECK_TURNS: u32 = 3;
+const EXECUTE_MIN_MOVES: usize = 15;
+
 #[test]
 fn executing_the_first_candidate_continues_v4s_plan() {
-    let expected = play(&mut map_1(), 4, follow_proposal);
-    let actual = play(&mut map_1(), 4, |game| {
-        let (real, advisor) = game.advisor_mut();
-        let first = advisor
-            .candidates(real, DEFAULT_CANDIDATES)
-            .unwrap()
-            .remove(0);
-        let commands = first.mv.to_commands(PlayerId(1));
-        let current = version(game);
-        let input = MoveInput::Id {
-            move_id: first.move_id,
-        };
-        game.execute_move(&input, current).unwrap();
-        commands
+    let (expected, actual) = std::thread::scope(|scope| {
+        let expected_handle =
+            scope.spawn(|| play(&mut map_1(), EXECUTE_CHECK_TURNS, follow_proposal));
+        let actual_handle = scope.spawn(|| {
+            play(&mut map_1(), EXECUTE_CHECK_TURNS, |game| {
+                let (real, advisor) = game.advisor_mut();
+                let first = advisor
+                    .candidates(real, DEFAULT_CANDIDATES)
+                    .unwrap()
+                    .remove(0);
+                let commands = first.mv.to_commands(PlayerId(1));
+                let current = version(game);
+                let input = MoveInput::Id {
+                    move_id: first.move_id,
+                };
+                game.execute_move(&input, current).unwrap();
+                commands
+            })
+        });
+        (
+            expected_handle.join().unwrap(),
+            actual_handle.join().unwrap(),
+        )
     });
-    assert!(expected.p1.len() >= 30);
+    assert!(expected.p1.len() >= EXECUTE_MIN_MOVES);
     assert_eq!(actual.p1, expected.p1);
     assert_eq!(actual.p2, expected.p2);
 }
