@@ -1,4 +1,4 @@
-import { Table, Text, Title, Tooltip } from "@mantine/core";
+import { Table, Text, Tooltip } from "@mantine/core";
 import { useSelectedMove } from "../../hooks";
 import { sameMove } from "../../moves";
 import { type BoardView, hpText } from "../../overlay/model";
@@ -6,6 +6,7 @@ import { scoreShares } from "../../shares";
 import { useAdvisorStore } from "../../store/advisorStore";
 import type { Candidate, MoveFacts } from "../../types";
 import { mark } from "../parts.css";
+import { Section } from "../Section";
 import * as css from "./index.css";
 import { CompareBox, MoveIcon, PlanFlag } from "./parts";
 
@@ -57,10 +58,7 @@ export const CandidateTable = ({ candidates, board }: CandidateTableProps) => {
   const hasResult = candidates.some(({ facts }) => resultOf(facts));
 
   return (
-    <section>
-      <Title order={4} size="xs" c="dimmed" mb={4}>
-        候補
-      </Title>
+    <Section title="候補">
       <Table aria-label="候補" verticalSpacing={7} horizontalSpacing={5} className={css.table}>
         <Table.Thead>
           <Table.Tr>
@@ -144,6 +142,6 @@ export const CandidateTable = ({ candidates, board }: CandidateTableProps) => {
           どうしの差を合計 100 に分けた値です。
         </Text>
       )}
-    </section>
+    </Section>
   );
 };

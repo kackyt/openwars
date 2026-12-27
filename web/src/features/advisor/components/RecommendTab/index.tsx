@@ -9,6 +9,7 @@ import { AnswerView } from "../AnswerView";
 import { CompareTable } from "../CompareTable";
 import { MoveDetail } from "../MoveDetail";
 import { list } from "../parts.css";
+import { Section } from "../Section";
 import { TargetRow } from "../TargetRow";
 import { CandidateTable } from "./CandidateTable";
 import * as css from "./index.css";
@@ -62,10 +63,7 @@ const Opportunities = ({ analysis, candidates, board }: OpportunitiesProps) => {
   );
   if (others.length === 0) return null;
   return (
-    <section>
-      <Title order={4} size="xs" c="dimmed" mb={4}>
-        ほかにできる攻撃と占領
-      </Title>
+    <Section title="ほかにできる攻撃と占領">
       <ul className={list} aria-label="ほかにできる攻撃と占領">
         {others.map(({ move, label, kill }) => (
           <TargetRow
@@ -86,7 +84,7 @@ const Opportunities = ({ analysis, candidates, board }: OpportunitiesProps) => {
           </TargetRow>
         ))}
       </ul>
-    </section>
+    </Section>
   );
 };
 
