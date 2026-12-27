@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { islandMap, type Scene, smallMap } from "../testing/fixtures";
-import type { Candidate, CombatFacts, HpChange, MoveFacts } from "../types";
+import type { Candidate, CombatFacts, HpChange } from "../types";
 import { type BoardView, EMPTY_OVERLAY, hpText, mergeOverlays, overlayCells } from "./model";
 import { moveOverlay, recommendOverlay } from "./recommend";
 
@@ -145,32 +145,22 @@ describe("moveOverlay", () => {
 });
 
 describe("recommendOverlay", () => {
-  const facts = (c: Candidate): MoveFacts => c.facts;
-  const recommend = (shown = smallMap.candidates[0]) =>
-    recommendOverlay(smallMap.candidates, { move: shown.move, facts: facts(shown) }, board);
-
-  it("選んだ手を実線で、ほかの候補を点線と番号で示し、関係のない部隊を暗くする", () => {
-    const [first, ...others] = smallMap.candidates;
-    const overlay = recommend(first);
-    const actors = smallMap.candidates.flatMap(({ move }) => ("unit" in move ? [move.unit] : []));
+  it("選んだ攻撃だけを描き、ほかの候補の矢印や番号は出さない", () => {
+    const { move } = shot;
+    const overlay = recommendOverlay(smallMap.candidates, shot, board);
+    expect(overlay.arrows).toEqual([
+      { from: unitAt(move.unit), to: unitAt(move.target), tone: "danger", head: true },
+    ]);
+    expect(overlay.badges).toEqual([]);
+    expect(overlay.litUnits).toEqual([move.unit, move.target]);
     expect(overlay.dim).toBeGreaterThan(0);
-    for (const id of actors) expect(overlay.litUnits).toContain(id);
-    expect(overlay.litUnits?.length).toBeLessThan(smallMap.units.length);
-
-    const moving = others.filter(({ move }) => {
-      if (!("unit" in move)) return false;
-      const from = unitAt(move.unit);
-      return from.x !== move.to.x || from.y !== move.to.y;
-    });
-    expect(overlay.arrows.filter(({ dotted }) => dotted)).toHaveLength(moving.length);
   });
 
-  it("同じ部隊の候補の番号は、1 つの印にまとめる", () => {
-    const { badges } = recommend();
-    const cells = badges.map(({ cell }) => `${cell.x},${cell.y}`);
-    expect(new Set(cells).size).toBe(cells.length);
-    const numbers = badges.flatMap(({ text }) => text.split("・")).sort();
-    expect(numbers).toEqual(["1", "2", "3", "4", "5"]);
+  it("手を選んでいないときは、先頭のおすすめだけを描く", () => {
+    expect(recommendOverlay([charge, shot], null, board)).toEqual(
+      recommendOverlay([charge, shot], charge, board),
+    );
+    expect(recommendOverlay([charge, shot], null, board).arrows).toHaveLength(2);
   });
 
   it("候補がなければ、何も出さない", () => {

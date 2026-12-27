@@ -1,8 +1,8 @@
 /**
  * @file recommend.ts
- * @description おすすめの手と、ほかの候補をマップに示す印。
+ * @description 表示中のおすすめの手をマップに示す印。
  */
-import { sameCell, sameMove } from "../moves";
+import { sameCell } from "../moves";
 import type { Candidate, Cell, MoveFacts, ProposedMove } from "../types";
 import {
   type BoardView,
@@ -142,16 +142,7 @@ export const moveOverlay = (
   return mergeOverlays(movement, actionOverlay(move, facts, board));
 };
 
-/** 手の番号を出すマス。部隊の手は今いるマス、生産は施設 */
-const origin = (move: ProposedMove, board: BoardView): Cell | null => {
-  if (move.kind === "end_turn") return null;
-  return move.kind === "produce" ? move.site : unitCell(board, move.unit);
-};
-
-/**
- * 選んだ手 `shown` を大きく、ほかの候補を点線と番号で示します。
- * `shown` を省くと、1 番目の候補を選んだものとします。
- */
+/** 選んだ手だけを描きます。未選択なら先頭のおすすめを描きます。 */
 export const recommendOverlay = (
   candidates: Candidate[],
   shown: { move: ProposedMove; facts: MoveFacts | null } | null,
@@ -160,39 +151,5 @@ export const recommendOverlay = (
   const main = shown ?? candidates[0];
   if (!main) return EMPTY_OVERLAY;
 
-  const numbers: { cell: Cell; ranks: number[]; main: boolean }[] = [];
-  let overlay = moveOverlay(main.move, main.facts, board);
-  for (const { move, rank } of candidates) {
-    const from = origin(move, board);
-    if (!from) continue;
-    const isMain = sameMove(move, main.move);
-    const same = numbers.find(({ cell }) => sameCell(cell, from));
-    if (same) {
-      same.ranks.push(rank);
-      same.main ||= isMain;
-    } else {
-      numbers.push({ cell: from, ranks: [rank], main: isMain });
-    }
-    if (isMain) continue;
-    const moves = "unit" in move && !sameCell(from, move.to);
-    overlay = mergeOverlays(overlay, {
-      ...EMPTY_OVERLAY,
-      litUnits: "unit" in move ? [move.unit] : [],
-      arrows: moves ? [{ from, to: move.to, tone: "muted", dotted: true }] : [],
-    });
-  }
-
-  return {
-    ...overlay,
-    dim: DIM,
-    badges: [
-      ...overlay.badges,
-      ...numbers.map(({ cell, ranks, main: isMain }) => ({
-        cell,
-        text: ranks.join("・"),
-        shape: "circle" as const,
-        tone: isMain ? ("plain" as const) : ("muted" as const),
-      })),
-    ],
-  };
+  return { ...moveOverlay(main.move, main.facts, board), dim: DIM };
 };
