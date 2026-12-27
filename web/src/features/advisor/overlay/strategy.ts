@@ -134,6 +134,21 @@ export const strategyOverlay = (
   layers: StrategyLayers,
   board: BoardView,
 ): OverlayModel => {
+  // 他の印を一時的に隠し、半径を推測せず実際の集計範囲だけを強調する。
+  if (shown?.kind === "region") {
+    const region = strategy.regions?.find(({ at }) => sameCell(at, shown.at));
+    if (region)
+      return {
+        ...EMPTY_OVERLAY,
+        dim: DIM,
+        boxes: region.cells.map((cell) => ({
+          cell,
+          tone: "gold",
+          fill: BASE_FILL,
+          strong: sameCell(cell, region.at),
+        })),
+      };
+  }
   const touched = (kind: "capture" | "defense") => (shown?.kind === kind ? shown.at : null);
   return [
     layers.advance ? advanceOverlay(strategy, board) : EMPTY_OVERLAY,

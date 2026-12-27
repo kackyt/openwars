@@ -10,7 +10,7 @@ use advisor_game::{
 };
 use bevy_ecs::prelude::*;
 use engine::advisor::moves::{Cell, ProposedMove};
-use engine::advisor::{AdvisorError, PurchaseBasis, Strategy};
+use engine::advisor::{AdvisorError, PurchaseBasis, Region, Strategy};
 use engine::ai::ai_version::AiVersion;
 use engine::components::{
     ActionCompleted, Faction, GridPosition, HasMoved, Health, PlayerId, Property, Transporting,
@@ -31,6 +31,73 @@ fn v4_game(map: &str, seed: u64) -> GameSession {
 fn ask(game: &mut GameSession) -> Result<Strategy, AdvisorError> {
     let (real, advisor) = game.advisor_mut();
     advisor.strategy(real).cloned()
+}
+
+/// 参謀の地域は現時点の盤面を使い、購入見込みの部隊は含めない。
+#[test]
+fn regional_power_matches_current_board() {
+    let mut game = v4_game("map_1", 2);
+    advance_to(&mut game, 5);
+    let response = serde_json::to_value(ask(&mut game).unwrap()).unwrap();
+    let regions = response["regions"].as_array().expect("地域一覧");
+    assert!(!regions.is_empty());
+    let mut contact = false;
+    for region in regions {
+        let cells = region["cells"].as_array().unwrap();
+        assert!(cells.contains(&region["at"]));
+        let mut power = [0u64; 2];
+        for e in game.world().iter_entities() {
+            let (Some(pos), Some(faction), Some(stats), Some(hp)) = (
+                e.get::<GridPosition>(),
+                e.get::<Faction>(),
+                e.get::<UnitStats>(),
+                e.get::<Health>(),
+            ) else {
+                continue;
+            };
+            if cells.contains(&serde_json::json!({"x":pos.x,"y":pos.y})) {
+                power[usize::from(faction.0 != P1)] +=
+                    u64::from(stats.cost) * u64::from(hp.current) / u64::from(hp.max);
+            }
+        }
+        assert_eq!(region["own"], power[0]);
+        assert_eq!(region["enemy"], power[1]);
+        contact |= power[0] > 0 && power[1] > 0;
+    }
+    assert!(contact);
+}
+
+/// 最初から出す地域は、両軍がいて、互いに同じ場所の言い換えになっていない。
+/// 出さなかった地域のうち両軍がいるものは、出した地域のどれかで代表できる。
+#[test]
+fn featured_regions_stand_for_every_contested_place() {
+    let mut game = v4_game("map_42", 2);
+    advance_to(&mut game, 5);
+    let regions = ask(&mut game).unwrap().regions;
+    let same_place = |a: &Region, b: &Region| a.cells.contains(&b.at) || b.cells.contains(&a.at);
+    let (featured, folded): (Vec<_>, Vec<_>) = regions.iter().partition(|r| r.featured);
+    // 作戦地域は数十か所が重なり合うので、絞り込めていなければここで分かる
+    assert!((1..=8).contains(&featured.len()), "{}", featured.len());
+    assert!(folded.len() > featured.len());
+    for (i, region) in featured.iter().enumerate() {
+        assert!(region.own > 0 && region.enemy > 0);
+        assert!(featured[..i].iter().all(|other| !same_place(region, other)));
+    }
+    for region in folded.iter().filter(|r| r.own > 0 && r.enemy > 0) {
+        assert!(featured.iter().any(|other| same_place(region, other)));
+    }
+    assert!(
+        regions
+            .windows(2)
+            .all(|pair| pair[0].own.min(pair[0].enemy) >= pair[1].own.min(pair[1].enemy))
+    );
+}
+
+/// 首都どうしが陸でつながっていないマップには、V4 の作戦地域がない。
+#[test]
+fn maps_without_a_land_route_have_no_regions() {
+    let mut game = v4_game("map_37", 2);
+    assert_eq!(ask(&mut game).unwrap().regions, []);
 }
 
 fn propose(game: &mut GameSession) -> ProposedMove {

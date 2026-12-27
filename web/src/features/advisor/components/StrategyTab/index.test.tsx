@@ -54,8 +54,27 @@ describe("StrategyTab", () => {
     engine = showScene(smallMap);
   });
 
+  it("地域の戦力比は合計100に丸め、部隊不在と互角を区別する", async () => {
+    const at = { x: 3, y: 7 };
+    const empty = { x: 8, y: 9 };
+    await open({
+      ...real,
+      regions: [
+        { at, cells: [at], own: 51154, enemy: 24490, featured: true },
+        { at: empty, cells: [empty], own: 0, enemy: 0, featured: false },
+      ],
+    });
+    const row = screen.getByRole("button", { name: /\(3,7\) 周辺/ });
+    expect(row).toHaveTextContent("68 : 32");
+    fireEvent.click(row);
+    expect(advisor().pinned).toEqual({ kind: "region", at });
+    fireEvent.click(screen.getByRole("button", { name: /全地域/ }));
+    expect(screen.getByRole("button", { name: /\(8,9\) 周辺/ })).toHaveTextContent("部隊なし");
+  });
+
   it("両軍の収入、拠点、戦力を並べる", async () => {
     await open();
+    expect(screen.getByText(/全体評価/)).toBeInTheDocument();
     const table = screen.getByRole("table", { name: "形勢" });
     const { own, enemy } = smallMap.analysis;
     const income = within(table).getByRole("row", { name: /収入/ });

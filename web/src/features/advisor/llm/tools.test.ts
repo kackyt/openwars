@@ -3,6 +3,7 @@ import { useGameStore } from "../../../store/gameStore";
 import { islandMap, smallMap } from "../testing/fixtures";
 import { type FakeEngine, resetAdvisor, showScene } from "../testing/game";
 import { runTool, TOOLS } from "./tools";
+import { strategyForLlm } from "./view";
 
 describe("LLM に渡す tool", () => {
   let engine: FakeEngine;
@@ -104,7 +105,15 @@ describe("LLM に渡す tool", () => {
   });
 
   it("戦略を返す", async () => {
-    expect((await run("get_strategy")).value).toEqual(smallMap.strategy);
+    expect((await run("get_strategy")).value).toEqual(strategyForLlm(smallMap.strategy));
+  });
+
+  it("戦略の地域は、マスの一覧を除き、中心と戦力だけを渡す", async () => {
+    const region = { at: { x: 3, y: 7 }, own: 51154, enemy: 24490, featured: true };
+    engine.advisorStrategy.mockResolvedValue({
+      strategy: { ...smallMap.strategy, regions: [{ ...region, cells: [{ x: 3, y: 7 }] }] },
+    });
+    expect((await run("get_strategy")).value.regions).toEqual([region]);
   });
 
   it("手の比較は、番号でも、手の中身でも受け取る", async () => {
@@ -145,7 +154,7 @@ describe("LLM に渡す tool", () => {
   });
 
   it("引数が空文字でも、引数のない tool は動く", async () => {
-    expect((await run("get_strategy", "")).value).toEqual(smallMap.strategy);
+    expect((await run("get_strategy", "")).value).toEqual(strategyForLlm(smallMap.strategy));
   });
 
   it("知らない tool は、エラーを返す", async () => {
@@ -178,7 +187,7 @@ describe("LLM に渡す tool", () => {
 
   it("部隊を操作している途中でも答えられる", async () => {
     useGameStore.setState({ interactionState: "unit_selected" });
-    expect((await run("get_strategy")).value).toEqual(smallMap.strategy);
+    expect((await run("get_strategy")).value).toEqual(strategyForLlm(smallMap.strategy));
   });
 
   it("島マップの答えも、そのまま JSON にできる", async () => {

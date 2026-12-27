@@ -348,7 +348,20 @@ export interface ProductionPlan {
   unfilled: { operation: string; anchor: Cell; slot: string; amount: number; reason: string }[];
 }
 
+/** 局地戦の単位になる地域と、そこにいる両軍の戦力。地域どうしは重なる */
+export interface Region {
+  at: Cell;
+  cells: Cell[];
+  /** 部隊の費用 × HP の合計（G） */
+  own: number;
+  enemy: number;
+  /** 一覧に最初から出す */
+  featured: boolean;
+}
+
 export interface Strategy {
+  /** 地域に対応する前にビルドした WASM の答えには、ない */
+  regions?: Region[];
   victory: Planned<VictoryPlan>;
   operations: Planned<OperationView[]>;
   captures: Planned<CaptureTarget[]>;

@@ -34,7 +34,7 @@ export type AdvisorTab = "recommend" | "strategy" | "threat";
 /** 一覧で触れているか選んだもの */
 export type AdvisorTarget =
   | { kind: "move"; move: ProposedMove }
-  | { kind: "capture" | "defense"; at: Cell }
+  | { kind: "capture" | "defense" | "region"; at: Cell }
   | { kind: "unit"; id: string };
 
 /** エンジンに求めた答え */
@@ -164,6 +164,11 @@ const stillThere = (target: AdvisorTarget, state: Answers): boolean => {
         sameMove(move, target.move),
       );
     }
+    case "region":
+      return (
+        !state.strategy.value ||
+        !!state.strategy.value.regions?.some(({ at }) => sameCell(at, target.at))
+      );
     case "capture":
     case "defense": {
       const { value: strategy } = state.strategy;

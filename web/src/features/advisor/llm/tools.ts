@@ -24,7 +24,7 @@ import type { BoardView } from "../overlay/model";
 import { canQueryEngine, useAdvisorStore } from "../store/advisorStore";
 import type { ComparedMove, MoveInput, ProposedMove } from "../types";
 import type { ToolDefinition } from "./client";
-import { analysisForLlm, type Situation, toJson } from "./view";
+import { analysisForLlm, type Situation, strategyForLlm, toJson } from "./view";
 
 export const OFFER_CHOICES = "offer_choices";
 
@@ -264,7 +264,7 @@ export const runTool = async (name: string, argumentsText: string): Promise<Tool
       case "compare_moves":
         return await compareTool(engineWorker, args);
       case "get_strategy":
-        return outcome(await queryStrategy(engineWorker));
+        return outcome(strategyForLlm(await queryStrategy(engineWorker)));
       case "get_unit_info":
         return outcome(await engineWorker.advisorUnits(args));
       default:
@@ -293,7 +293,7 @@ export const boardSnapshot = async (): Promise<ToolOutcome | null> => {
   if (!isSameBoard()) return null;
   const analysis = await analysisOf(engineWorker, game);
   if (!isSameBoard()) return null;
-  const strategy = await queryStrategy(engineWorker);
+  const strategy = strategyForLlm(await queryStrategy(engineWorker));
   if (!isSameBoard()) return null;
   // 兵種を調べる tool がないので、盤面にある兵種と作れる兵種の性能を添える
   const types = [

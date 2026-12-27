@@ -26,6 +26,16 @@ const draw = (
 ) => strategyOverlay(plan, shown, layers, board);
 
 describe("strategyOverlay", () => {
+  it("選んだ地域はエンジンから届いた範囲だけを示す", () => {
+    const at = { x: 4, y: 3 };
+    const cells = [at, { x: 7, y: 4 }];
+    const overlay = draw({ kind: "region", at }, ALL_LAYERS, {
+      ...strategy,
+      regions: [{ at, cells, own: 1000, enemy: 500, featured: true }],
+    });
+    expect(overlay.boxes.map(({ cell }) => cell)).toEqual(cells);
+    expect(overlay.arrows).toEqual([]);
+  });
   it("取る拠点に、金の枠と優先順の番号を付ける", () => {
     const { badges, boxes } = draw();
     captures.forEach(({ at }, i) => {

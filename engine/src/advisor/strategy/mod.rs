@@ -7,17 +7,19 @@ mod operations;
 mod purchases;
 mod targets;
 
+use std::cmp::Reverse;
 use std::collections::BTreeMap;
 
 use bevy_ecs::prelude::*;
 use serde::Serialize;
 
-use super::moves::ProposedMove;
+use super::moves::{Cell, ProposedMove};
 use super::proposal::KnownOperation;
 use super::trial::{PurchaseBasis, TrialBoard};
 use crate::ai::island_campaign::IslandCampaignPortfolio;
 use crate::ai::islands::{IslandId, IslandMap};
 use crate::ai::planning::decision::AdoptedTurnPortfolio;
+use crate::ai::v4::capital_route::node_operation::area_powers;
 use crate::ai::v4::victory_roadmap::{StrategicOperation, VictoryRoadmap, VictoryRoadmapRegistry};
 use crate::components::{GridPosition, PlayerId, Property};
 use crate::resources::MatchState;
@@ -32,10 +34,11 @@ pub use targets::{AssignedUnit, CaptureTarget, CaptureTime, DefenseTarget, HoldL
 const NO_PLAN: &str = "計画なし";
 
 /// 前提。画面と LLM の両方に伝える。
-const ASSUMPTIONS: [&str; 3] = [
+const ASSUMPTIONS: [&str; 4] = [
     "V4 の計画は手番ごとに見直されます。手番数は今の見込みです",
     "占領完了までの手番数は、自軍は今の手番、敵は次の敵の手番を 1 と数えます。部隊による妨害と、輸送中の部隊は考えていません",
     "other_captures と other_threats は、V4 の計画にはない拠点です",
+    "regions の own と enemy は、at の周辺にいる部隊の費用 × HP の合計です。地域どうしは重なるので足し合わせられません。勝率ではなく、相性、地形、増援は考えていません",
 ];
 const FINAL_PURCHASES: &str =
     "部隊は動き終わっているので、この手番の購入は V4 が実際に選ぶものです";
@@ -73,9 +76,51 @@ impl<T> Planned<Vec<T>> {
     }
 }
 
+/// V4 が局地戦の単位にしている地域と、そこにいる両軍の戦力。
+///
+/// 地域どうしは重なるので、足し合わせても全体の戦力にはならない。
+#[derive(Clone, PartialEq, Eq, Debug, Serialize)]
+pub struct Region {
+    /// 中心の要衝
+    pub at: Cell,
+    /// 集計した範囲
+    pub cells: Vec<Cell>,
+    /// 部隊の費用 × HP の合計（G）
+    pub own: u64,
+    pub enemy: u64,
+    /// 両軍がいて、より激しい地域と重ならない。一覧に最初から出す
+    pub featured: bool,
+}
+
+/// 地域の一覧。両軍のうち少ない方の戦力が大きい順（ぶつかり合いの激しい順）に並べる。
+fn regions(board: &World, player: PlayerId) -> Vec<Region> {
+    let mut areas = area_powers(board, player);
+    areas.sort_unstable_by_key(|a| (Reverse(a.own.min(a.enemy)), a.anchor.y, a.anchor.x));
+    let mut result: Vec<Region> = Vec::with_capacity(areas.len());
+    for area in areas {
+        let at = area.anchor.into();
+        let cells: Vec<_> = area.cells.iter().copied().map(Cell::from).collect();
+        // 先に選んだ地域と、どちらかが相手の中心を含むなら、同じ場所の言い換えとみなす
+        let featured = area.own.min(area.enemy) > 0
+            && !result
+                .iter()
+                .any(|r| r.featured && (r.cells.contains(&at) || cells.contains(&r.at)));
+        result.push(Region {
+            at,
+            cells,
+            own: area.own,
+            enemy: area.enemy,
+            featured,
+        });
+    }
+    result
+}
+
 /// 手番の軍の戦略。
 #[derive(Clone, PartialEq, Eq, Debug, Serialize)]
 pub struct Strategy {
+    /// 地域ごとの戦力。首都どうしが陸でつながっていないマップでは空
+    pub regions: Vec<Region>,
     pub victory: Planned<VictoryPlan>,
     /// 島や前線ごとの作戦。拠点の一覧からは `operation` の番号で引く
     pub operations: Planned<Vec<OperationView>>,
@@ -194,6 +239,7 @@ pub(super) fn build(
         PurchaseBasis::Estimate => ESTIMATED_PURCHASES,
     });
     Strategy {
+        regions: regions(board, player),
         victory: Planned::from_option(operations::victory(&plan)),
         operations: Planned::from_list(operations::views(&plan, previous, &targets.captures)),
         captures: Planned::from_list(targets.captures),

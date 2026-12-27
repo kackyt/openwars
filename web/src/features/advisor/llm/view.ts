@@ -6,7 +6,7 @@ import { TERRAIN_MAP } from "../../../constants/mappings";
 import type { UnitData } from "../../../types/game";
 import { unitName } from "../labels";
 import type { BoardView } from "../overlay/model";
-import type { BoardAnalysis } from "../types";
+import type { BoardAnalysis, Strategy } from "../types";
 
 /** 首都の攻略では勝利予定の手番と同じ値になるので、LLM にも渡さない */
 const HIDDEN_KEYS = ["planned_completion_turn"];
@@ -68,6 +68,12 @@ export const analysisForLlm = (
     })),
   };
 };
+
+/** 戦略。地域のマスの一覧は量が多く、マップで見せるので除きます。 */
+export const strategyForLlm = ({ regions, ...strategy }: Strategy) => ({
+  ...strategy,
+  regions: regions?.map(({ cells: _, ...region }) => region),
+});
 
 /** 燃料と弾が半分を切った部隊にだけ、残りを添える */
 const shortages = ({ fuel, weapons }: UnitData) => {

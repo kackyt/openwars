@@ -11,6 +11,7 @@ vi.mock("../llm/client", async (original) => ({
 }));
 
 import { LlmError } from "../llm/client";
+import { strategyForLlm } from "../llm/view";
 import { startAdvisorSync, useAdvisorStore } from "./advisorStore";
 import { startChatSync, useChatStore } from "./chatStore";
 import { useLlmSettings } from "./llmSettingsStore";
@@ -111,7 +112,7 @@ describe("chatStore", () => {
     expect(messages[messages.length - 1]).toEqual({
       role: "tool",
       tool_call_id: "get_strategy",
-      content: JSON.stringify(smallMap.strategy),
+      content: JSON.stringify(strategyForLlm(smallMap.strategy)),
     });
     expect(last().text).toBe("都市を狙います。");
     expect(chat().totalTokens).toBe(30);

@@ -3,7 +3,7 @@
  * @description 質問に自動で添える、見ている欄と選んでいる対象。
  */
 import { useGameStore } from "../../../store/gameStore";
-import { propertyAt, propertyLabel, unitLabel } from "../labels";
+import { formatCell, propertyAt, propertyLabel, unitLabel } from "../labels";
 import { sameCell, sameMove } from "../moves";
 import { type AdvisorTab, type AdvisorTarget, useAdvisorStore } from "../store/advisorStore";
 import type { Candidate, Cell, ProposedMove, Strategy } from "../types";
@@ -62,6 +62,10 @@ const targetContext = (target: AdvisorTarget): QuestionContext | null => {
       const unit = unitData.find(({ id }) => id === target.id);
       if (!unit) return null;
       return { label: unitLabel(unit), text: `${unitLabel(unit)} [[unit:${unit.id}]]` };
+    }
+    case "region": {
+      const label = `${formatCell(target.at)} 周辺`;
+      return { label, text: label };
     }
     case "capture":
     case "defense": {

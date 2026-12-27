@@ -13,6 +13,7 @@ import type {
   Cell,
   DefenseTarget,
   ProductionPlan,
+  Region,
   VictoryPlan,
 } from "../../types";
 import { AnswerView } from "../AnswerView";
@@ -20,6 +21,62 @@ import { PropertyIcon, UnitIcon } from "../icons";
 import { list, mark } from "../parts.css";
 import { Section } from "../Section";
 import { TargetRow } from "../TargetRow";
+
+/** 戦力の比率だけを合計100にする。両軍とも不在なら比率は定義しない。 */
+const powerRatio = (own: number, enemy: number) => {
+  if (own + enemy === 0) return "部隊なし";
+  const share = Math.round((100 * own) / (own + enemy));
+  return `${share} : ${100 - share}`;
+};
+
+/** 地域の範囲は重なり得るので、地域の合計から全体の戦力は求めない。 */
+const Regions = ({ regions }: { regions: Region[] }) => {
+  const [expanded, setExpanded] = useState(false);
+  const pinned = useAdvisorStore((state) => state.pinned);
+  if (!regions.length) return null;
+  const featured = regions.filter((region) => region.featured);
+  const selected = (region: Region) => pinned?.kind === "region" && sameCell(pinned.at, region.at);
+  const shown = expanded
+    ? regions
+    : regions.filter((region) => region.featured || selected(region));
+  return (
+    <Section title="地域別の戦力比（自軍 : 敵軍）">
+      {shown.length === 0 && (
+        <Text size="xs" c="dimmed">
+          両軍が集まる地域はまだありません。
+        </Text>
+      )}
+      <ul className={list} aria-label="地域別の戦力比">
+        {shown.map((region) => (
+          <TargetRow
+            key={formatCell(region.at)}
+            target={{ kind: "region", at: region.at }}
+            selected={selected(region)}
+            result={
+              <Text span size="sm" fw={600}>
+                {powerRatio(region.own, region.enemy)}
+              </Text>
+            }
+          >
+            <Text span size="sm">
+              {formatCell(region.at)} 周辺
+            </Text>
+          </TargetRow>
+        ))}
+      </ul>
+      {featured.length < regions.length && (
+        <Button
+          size="compact-xs"
+          variant="subtle"
+          aria-expanded={expanded}
+          onClick={() => setExpanded(!expanded)}
+        >
+          {expanded ? "代表地域に戻す" : `全地域を見る（${regions.length}）`}
+        </Button>
+      )}
+    </Section>
+  );
+};
 
 /** 両軍の形勢。場所に関わらないので、マップでなく数値で並べる */
 const Standing = ({ analysis }: { analysis: BoardAnalysis }) => {
@@ -30,26 +87,40 @@ const Standing = ({ analysis }: { analysis: BoardAnalysis }) => {
     ["部隊の総額", formatG(own.army_value), formatG(enemy.army_value)],
   ];
   return (
-    <Table aria-label="形勢" verticalSpacing={2} horizontalSpacing={6}>
-      <Table.Thead>
-        <Table.Tr>
-          <Table.Th />
-          <Table.Th ta="right">自軍</Table.Th>
-          <Table.Th ta="right">敵</Table.Th>
-        </Table.Tr>
-      </Table.Thead>
-      <Table.Tbody>
-        {rows.map(([name, ownValue, enemyValue]) => (
-          <Table.Tr key={name}>
-            <Table.Th scope="row">
-              <Text size="xs">{name}</Text>
-            </Table.Th>
-            <Table.Td ta="right">{ownValue}</Table.Td>
-            <Table.Td ta="right">{enemyValue}</Table.Td>
+    <Section title="形勢判断">
+      {/* 総合点は自軍視点の差分。戦力比や勝率とは区別する。 */}
+      <Text size="sm" fw={600}>
+        全体評価：
+        {analysis.v4_score.total_score > 0
+          ? "自軍優勢"
+          : analysis.v4_score.total_score < 0
+            ? "敵軍優勢"
+            : "互角"}
+        （{analysis.v4_score.total_score.toLocaleString("ja-JP", { signDisplay: "exceptZero" })}{" "}
+        点）
+      </Text>
+      <Text size="sm">戦力比（自軍 : 敵軍） {powerRatio(own.army_value, enemy.army_value)}</Text>
+      <Table aria-label="形勢" verticalSpacing={2} horizontalSpacing={6}>
+        <Table.Thead>
+          <Table.Tr>
+            <Table.Th />
+            <Table.Th ta="right">自軍</Table.Th>
+            <Table.Th ta="right">敵</Table.Th>
           </Table.Tr>
-        ))}
-      </Table.Tbody>
-    </Table>
+        </Table.Thead>
+        <Table.Tbody>
+          {rows.map(([name, ownValue, enemyValue]) => (
+            <Table.Tr key={name}>
+              <Table.Th scope="row">
+                <Text size="xs">{name}</Text>
+              </Table.Th>
+              <Table.Td ta="right">{ownValue}</Table.Td>
+              <Table.Td ta="right">{enemyValue}</Table.Td>
+            </Table.Tr>
+          ))}
+        </Table.Tbody>
+      </Table>
+    </Section>
   );
 };
 
@@ -304,6 +375,7 @@ export const StrategyTab = () => {
         return (
           <Stack gap="md">
             {analysis && <Standing analysis={analysis} />}
+            <Regions regions={strategy.regions ?? []} />
             {victory.status === "planned" && (
               <Section title="勝ち方">
                 <Victory victory={victory.value} />
