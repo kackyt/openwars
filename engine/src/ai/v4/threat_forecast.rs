@@ -62,42 +62,6 @@ pub(crate) struct Assumption {
     pub attacked: Option<AttackedEnemy>,
 }
 
-/// `forecast` と `forecast_unit` が共有する盤面準備の結果。
-struct PreparedForecast<'a> {
-    board: Board<'a>,
-    lost: HashSet<Entity>,
-    map: &'a Map,
-    reaches: HashMap<Entity, BTreeSet<Cell>>,
-    occupied: HashMap<Cell, OccupantInfo>,
-}
-
-fn prepare_forecast<'a>(
-    all: &'a [UnitView],
-    map: &'a Map,
-    registry: &'a MasterDataRegistry,
-    chart: &'a DamageChart,
-    player: PlayerId,
-) -> PreparedForecast<'a> {
-    // 同じ敵の到達は、部隊への攻撃とマスの両方で使う
-    let occupied = occupancy(all.iter());
-    let reaches: HashMap<Entity, BTreeSet<Cell>> = all
-        .iter()
-        .filter(|u| u.owner != player && u.stats.min_range <= 1)
-        .map(|enemy| (enemy.entity, reachable(map, registry, &occupied, enemy)))
-        .collect();
-    let board = Board::new(map, registry, chart, all, player, |enemy, _| {
-        reaches[&enemy.entity].clone()
-    });
-    let lost = board.losses();
-    PreparedForecast {
-        board,
-        lost,
-        map,
-        reaches,
-        occupied,
-    }
-}
-
 fn collect_views(
     world: &World,
     registry: &MasterDataRegistry,
@@ -154,31 +118,28 @@ pub(crate) fn forecast(
         return ThreatForecast::default();
     };
     let all = collect_views(world, registry, player, assumption);
-    let prepared = prepare_forecast(&all, map, registry, chart, player);
-    let units = prepared
-        .board
+    // 同じ敵の到達は、部隊への攻撃とマスの両方で使う
+    let occupied = occupancy(all.iter());
+    let reaches: HashMap<Entity, BTreeSet<Cell>> = all
+        .iter()
+        .filter(|u| u.owner != player && u.stats.min_range <= 1)
+        .map(|enemy| (enemy.entity, reachable(map, registry, &occupied, enemy)))
+        .collect();
+    let board = Board::new(map, registry, chart, &all, player, |enemy, _| {
+        reaches[&enemy.entity].clone()
+    });
+    let lost = board.losses();
+    let units = board
         .own
         .iter()
-        .zip(&prepared.board.options)
+        .zip(&board.options)
         .filter(|(_, options)| !options.is_empty())
-        .map(|(target, options)| {
-            build_unit_threat(&prepared.board, &prepared.lost, target, options)
-        })
+        .map(|(target, options)| build_unit_threat(&board, &lost, target, options))
         .collect();
 
     let mut cells: BTreeMap<Cell, u32> = BTreeMap::new();
-    for enemy in prepared
-        .board
-        .enemies
-        .iter()
-        .filter(|e| prepared.board.is_armed(e))
-    {
-        for (x, y) in attacked_cells(
-            prepared.map,
-            enemy,
-            prepared.reaches.get(&enemy.entity),
-            &prepared.occupied,
-        ) {
+    for enemy in board.enemies.iter().filter(|e| board.is_armed(e)) {
+        for (x, y) in attacked_cells(map, enemy, reaches.get(&enemy.entity), &occupied) {
             *cells.entry((y, x)).or_default() += 1;
         }
     }
@@ -193,6 +154,8 @@ pub(crate) fn forecast(
 ///
 /// 全軍割り当て（`predicted_loss`）は `forecast` と同じ条件で計算しつつ、
 /// 呼び出し側が使わない全マップの攻撃範囲走査（`cells`）と他部隊の最小撃破数探索を省く。
+/// 直接攻撃の敵の到達探索も `Board::new` の遅延ガード（`max_movement + 1`）に任せることで、
+/// 遠方の敵の経路探索と事前 `reaches` 構築・複製を省く。
 pub(crate) fn forecast_unit(
     world: &World,
     player: PlayerId,
@@ -206,22 +169,19 @@ pub(crate) fn forecast_unit(
         return None;
     };
     let all = collect_views(world, registry, player, Some(assumption));
-    let prepared = prepare_forecast(&all, map, registry, chart, player);
-    let (target, options) = prepared
-        .board
+    let board = Board::new(map, registry, chart, &all, player, |enemy, occupied| {
+        reachable(map, registry, occupied, enemy)
+    });
+    let lost = board.losses();
+    let (target, options) = board
         .own
         .iter()
-        .zip(&prepared.board.options)
+        .zip(&board.options)
         .find(|(target, _)| target.entity == assumption.unit)?;
     if options.is_empty() {
         return None;
     }
-    Some(build_unit_threat(
-        &prepared.board,
-        &prepared.lost,
-        target,
-        options,
-    ))
+    Some(build_unit_threat(&board, &lost, target, options))
 }
 
 /// 敵の残弾を、次の敵手番の初めに拠点で補給を受けた後の値にする。補給輸送車による補給は見込まない。
@@ -689,10 +649,11 @@ mod tests {
     fn forecast_unit_matches_full_forecast_for_the_target_unit() {
         let mut world = fixture();
         let me = unit(&mut world, 2, (5, 5), 60);
-        // 別の味方（弱った部隊）を置いて全軍割り当ての競合も再現する
+        // 別の味方（弱った部隊）と遠方の敵（到達探索のスキップ対象）を置いて競合と遅延ガードの両方を確かめる
         unit(&mut world, 2, (8, 5), 1);
         unit(&mut world, 1, (5, 7), 100);
         unit(&mut world, 1, (7, 5), 100);
+        unit(&mut world, 1, (11, 11), 100);
         let assumed = Assumption {
             unit: me,
             position: at((5, 5)),
