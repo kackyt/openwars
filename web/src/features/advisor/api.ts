@@ -45,11 +45,17 @@ export const queryAnalysis = async (worker: Remote<EngineWorker>) =>
 export const queryStrategy = async (worker: Remote<EngineWorker>) =>
   unwrap<Strategy>(await worker.advisorStrategy(), "strategy");
 
-/** 上位の候補。1 番目が V4 の提案。 */
+/**
+ * 上位の候補。1 番目が V4 の提案で、ほかは採点のある手だけです。画面も LLM もこの一覧を使います。
+ * 生産で添えられるほかの兵種は、費用の順に並べただけで勧める根拠がないので、除きます。
+ */
 export const queryCandidates = async (
   worker: Remote<EngineWorker>,
   limit: number = DEFAULT_CANDIDATES,
-) => unwrap<Candidate[]>(await worker.advisorCandidates(limit), "candidates");
+) =>
+  unwrap<Candidate[]>(await worker.advisorCandidates(limit), "candidates").filter(
+    ({ rank, score }) => rank === 1 || score != null,
+  );
 
 /** 1〜4 手を、同じ項目で並べて比べます。 */
 export const queryCompare = async (worker: Remote<EngineWorker>, moves: MoveInput[]) =>

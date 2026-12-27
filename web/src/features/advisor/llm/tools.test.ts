@@ -73,6 +73,21 @@ describe("LLM に渡す tool", () => {
     expect(["own", "enemy"]).toContain(value.units[0].side);
   });
 
+  it("LLM に渡す候補は、画面に並べる手だけにする", async () => {
+    const [first, second, third] = smallMap.candidates;
+    engine.advisorCandidates.mockResolvedValue({
+      candidates: [
+        { ...first, score: null },
+        { ...second, score: 10 },
+        { ...third, score: null },
+      ],
+    });
+    const { value, moves } = await run("get_candidates");
+    const ids = [first.move_id, second.move_id];
+    expect(value.map(({ move_id }: { move_id: string }) => move_id)).toEqual(ids);
+    expect(Object.keys(moves)).toEqual(ids);
+  });
+
   it("候補の番号と手の対応を覚える", async () => {
     const { value, moves } = await run("get_candidates");
     expect(value).toHaveLength(smallMap.candidates.length);
@@ -91,7 +106,7 @@ describe("LLM に渡す tool", () => {
             operation: {
               purpose: "首都の攻略",
               anchor: { x: 1, y: 1 },
-              planned_completion_turn: 77,
+              planned_completion_turn: 987654,
               continued: true,
             },
           },
@@ -101,7 +116,7 @@ describe("LLM に渡す tool", () => {
     const { content } = await run("get_candidates");
     expect(content).toContain("首都の攻略");
     expect(content).not.toContain("planned_completion_turn");
-    expect(content).not.toContain("77");
+    expect(content).not.toContain("987654");
   });
 
   it("戦略を返す", async () => {

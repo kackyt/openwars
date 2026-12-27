@@ -1,50 +1,18 @@
-import { Checkbox, Stack, Text, Title } from "@mantine/core";
-import { useGameStore } from "../../../../store/gameStore";
+import { Stack, Text, Title } from "@mantine/core";
 import { useBoardView, useSelectedMove } from "../../hooks";
 import { KILL_TEXT } from "../../labels";
 import { sameMove } from "../../moves";
-import { type BoardView, hpText } from "../../overlay/model";
-import { canAsk, useAdvisorStore } from "../../store/advisorStore";
-import type { BoardAnalysis, Candidate, MoveFacts, ProposedMove } from "../../types";
+import type { BoardView } from "../../overlay/model";
+import { useAdvisorStore } from "../../store/advisorStore";
+import type { BoardAnalysis, Candidate } from "../../types";
 import { AnswerView } from "../AnswerView";
 import { CompareTable } from "../CompareTable";
-import { UnitIcon } from "../icons";
 import { MoveDetail } from "../MoveDetail";
-import { list, mark } from "../parts.css";
+import { list } from "../parts.css";
 import { TargetRow } from "../TargetRow";
-
-/** 手をする部隊か、作る部隊の絵 */
-const MoveIcon = ({ move, board }: { move: ProposedMove; board: BoardView }) => {
-  if (move.kind === "end_turn") return null;
-  const type =
-    move.kind === "produce" ? move.unit_type : board.units.find(({ id }) => id === move.unit)?.type;
-  return type ? <UnitIcon type={type} faction={board.faction} /> : null;
-};
-
-/** 行の右端に出す、手の結果 */
-const resultText = ({ combat, capture }: MoveFacts): string | null => {
-  if (combat) return `敵 HP ${hpText(combat.enemy).text}`;
-  if (capture) return `耐久 ${capture.points_before} → ${capture.points_after}`;
-  return null;
-};
-
-const CompareBox = ({ move, label }: { move: ProposedMove; label: string }) => {
-  const compareList = useAdvisorStore((state) => state.compareList);
-  const toggleCompare = useAdvisorStore((state) => state.toggleCompare);
-  const askable = useGameStore(canAsk);
-  const checked = compareList.some((other) => sameMove(other, move));
-  return (
-    <Checkbox
-      size="xs"
-      mr={6}
-      aria-label={`${label}を比べる`}
-      title="比べる"
-      checked={checked}
-      disabled={!askable}
-      onChange={() => toggleCompare(move)}
-    />
-  );
-};
+import { CandidateTable } from "./CandidateTable";
+import * as css from "./index.css";
+import { CompareBox, MoveIcon, PlanFlag } from "./parts";
 
 /** 選んでいる手の、結果と理由 */
 const SelectedMove = ({ candidates, board }: { candidates: Candidate[]; board: BoardView }) => {
@@ -63,6 +31,9 @@ const SelectedMove = ({ candidates, board }: { candidates: Candidate[]; board: B
       ? "おすすめ: "
       : `候補 ${candidate.rank}: `;
   const reason = candidate?.reason;
+  // 点数で比べずに決めた手は、一覧の札と同じ「作戦」の名前で説明する
+  const isPlan = !!reason?.recorded && candidate?.score == null;
+  const reasonTitle = isPlan ? "作戦の意図" : "おすすめの理由";
 
   return (
     <Stack gap="xs">
@@ -70,14 +41,14 @@ const SelectedMove = ({ candidates, board }: { candidates: Candidate[]; board: B
         {`${heading}${label}`}
       </Title>
       {selected.facts && <MoveDetail move={selected.move} facts={selected.facts} board={board} />}
-      {reason ? (
-        <>
+      {reason && (
+        <div role="note" aria-label={reasonTitle} className={css.reason}>
+          <div className={css.reasonTitle}>
+            {isPlan && <PlanFlag />}
+            {reasonTitle}
+          </div>
           <Text size="sm">{reason.summary}</Text>
-        </>
-      ) : (
-        <Text size="xs" c="dimmed">
-          理由の説明があるのは、おすすめの手だけです。
-        </Text>
+        </div>
       )}
     </Stack>
   );
@@ -151,7 +122,6 @@ const Comparison = () => {
 export const RecommendTab = () => {
   const answer = useAdvisorStore((state) => state.candidates);
   const analysis = useAdvisorStore((state) => state.analysis.value);
-  const selected = useSelectedMove();
   const board = useBoardView();
 
   return (
@@ -159,34 +129,7 @@ export const RecommendTab = () => {
       {(candidates) => (
         <Stack gap="md">
           <SelectedMove candidates={candidates} board={board} />
-          <section>
-            <Title order={4} size="xs" c="dimmed" mb={4}>
-              候補
-            </Title>
-            <ul className={list} aria-label="候補">
-              {candidates.map(({ move, label, rank, facts, move_id }) => (
-                <TargetRow
-                  key={move_id}
-                  target={{ kind: "move", move }}
-                  selected={!!selected && sameMove(selected.move, move)}
-                  mark={<span className={mark.plain}>{rank}</span>}
-                  icon={<MoveIcon move={move} board={board} />}
-                  result={
-                    <Text span size="xs">
-                      {resultText(facts)}
-                    </Text>
-                  }
-                  action={
-                    move.kind === "end_turn" ? null : <CompareBox move={move} label={label} />
-                  }
-                >
-                  <Text span size="sm">
-                    {label}
-                  </Text>
-                </TargetRow>
-              ))}
-            </ul>
-          </section>
+          <CandidateTable candidates={candidates} board={board} />
           <Comparison />
           {analysis && <Opportunities analysis={analysis} candidates={candidates} board={board} />}
         </Stack>

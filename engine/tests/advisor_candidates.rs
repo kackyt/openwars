@@ -76,19 +76,24 @@ fn alternatives_cover_the_same_unit_and_another_unit() {
     }
 }
 
-/// 点数は、V4 が採点で選んだときだけ全候補に付く。
+/// 部隊の手は、V4 が採点で選ばなかったときも、ほかの手には採点が付く。購入には付かない。
 #[test]
-fn scores_are_given_for_all_candidates_or_none() {
-    let (mut scored, mut unscored) = (false, false);
+fn unit_moves_keep_their_scores_even_when_the_proposal_has_none() {
+    let (mut all, mut others_only, mut purchases) = (false, false, false);
     play(&mut v4_game("map_1"), 5, |game| {
         let list = candidates(game, DEFAULT_CANDIDATES);
-        let count = list.iter().filter(|c| c.score.is_some()).count();
-        assert!(count == 0 || count == list.len(), "{list:#?}");
-        scored |= count > 1;
-        unscored |= count == 0;
+        let (first, others) = list.split_first().unwrap();
+        if matches!(first.mv, ProposedMove::Produce { .. }) {
+            assert!(list.iter().all(|c| c.score.is_none()), "{list:#?}");
+            purchases |= !others.is_empty();
+        } else {
+            assert!(others.iter().all(|c| c.score.is_some()), "{list:#?}");
+            all |= first.score.is_some() && !others.is_empty();
+            others_only |= first.score.is_none() && !others.is_empty();
+        }
         follow_proposal(game)
     });
-    assert!(scored && unscored);
+    assert!(all && others_only && purchases);
 }
 
 /// 毎手 `candidates` を呼んでも、提案の手順は変わらない。

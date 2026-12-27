@@ -186,7 +186,7 @@ describe("ChatPanel", () => {
     streamChat.mockRejectedValue(new LlmError("auth"));
     await ask("？");
     expect(within(log()).getByRole("alert")).toHaveTextContent("API キーが正しくない");
-    expect(screen.getByRole("list", { name: "候補" })).toBeInTheDocument();
+    expect(screen.getByRole("table", { name: "候補" })).toBeInTheDocument();
   });
 
   it("返答の途中で盤面が変わったら、そのことを出す", async () => {
@@ -232,7 +232,7 @@ describe("ChatPanel", () => {
     await ask("？");
     fireEvent.click(screen.getByRole("button", { name: "会話をたたむ" }));
     expect(screen.queryByRole("log")).toBeNull();
-    expect(screen.getByRole("list", { name: "候補" })).toBeInTheDocument();
+    expect(screen.getByRole("table", { name: "候補" })).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "会話を広げる" }));
     expect(log()).toHaveTextContent("返答です。");
   });

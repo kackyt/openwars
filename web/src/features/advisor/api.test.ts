@@ -32,6 +32,20 @@ describe("助言の問い合わせ", () => {
     expect(advisorCandidates).toHaveBeenCalledWith(5);
   });
 
+  it("候補は、おすすめと採点のある手だけにする", async () => {
+    const [first] = smallMap.candidates;
+    const ranksOf = async (scores: (number | null)[]) => {
+      const candidates = scores.map((score, i) => ({ ...first, rank: i + 1, score }));
+      const worker = asWorker({ advisorCandidates: async () => ({ candidates }) });
+      return (await queryCandidates(worker)).map(({ rank }) => rank);
+    };
+    // 作戦で決めた手。ほかの部隊の手には採点がある
+    expect(await ranksOf([null, 30, 20])).toEqual([1, 2, 3]);
+    // 生産。ほかの兵種は費用の順に並んでいるだけ
+    expect(await ranksOf([null, null, null])).toEqual([1]);
+    expect(await ranksOf([30, 20, 0])).toEqual([1, 2, 3]);
+  });
+
   it("エンジンが断った理由を、種類と文の付いた例外にする", async () => {
     const worker = asWorker({
       advisorAnalyze: async () => ({
