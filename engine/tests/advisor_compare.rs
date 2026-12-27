@@ -231,23 +231,38 @@ fn production_facts_report_cost_and_remaining_funds() {
     assert_eq!(production.cost, before - funds(&game));
 }
 
+const FACTS_MAX_TURNS: u32 = 6;
+const FACTS_MIN_ATTACKS: usize = 10;
+const FACTS_MIN_CAPTURES: usize = 5;
+
 /// 実際の対局の攻撃と占領が、事実として返した範囲に収まる。
 #[test]
 fn facts_match_what_actually_happens() {
-    let mut game = session("map_1", 1, AiVersion::V4, AiVersion::V4);
+    let mut game = session("map_1", 1, AiVersion::V4, AiVersion::V1);
     let (mut attacks, mut captures) = (0, 0);
-    while game.world().resource::<MatchState>().current_turn_number.0 <= 5 {
+    while game.world().resource::<MatchState>().current_turn_number.0 <= FACTS_MAX_TURNS
+        && (attacks < FACTS_MIN_ATTACKS || captures < FACTS_MIN_CAPTURES)
+    {
         let player = active(&game);
         engine::ai::execute_ai_turn(game.world_mut(), player);
         let commands = pending_commands(game.world());
         discard_pending_commands(game.world_mut());
         let mv = ProposedMove::from_commands(&commands);
-        let expected = mv.as_ref().and_then(|mv| {
-            compare(&mut game, std::slice::from_ref(mv))
-                .unwrap()
-                .remove(0)
-                .facts
-        });
+        // 検証対象の攻撃・占領のときだけ compare() を呼び、無関係な手での計算を省く
+        let expected = mv
+            .as_ref()
+            .filter(|mv| {
+                matches!(
+                    mv,
+                    ProposedMove::Attack { .. } | ProposedMove::Capture { .. }
+                )
+            })
+            .and_then(|mv| {
+                compare(&mut game, std::slice::from_ref(mv))
+                    .unwrap()
+                    .remove(0)
+                    .facts
+            });
         game.submit(&commands);
         let Some(expected) = expected else { continue };
 
@@ -283,7 +298,10 @@ fn facts_match_what_actually_happens() {
             captures += 1;
         }
     }
-    assert!(attacks >= 10 && captures >= 5, "{attacks} {captures}");
+    assert!(
+        attacks >= FACTS_MIN_ATTACKS && captures >= FACTS_MIN_CAPTURES,
+        "{attacks} {captures}"
+    );
 }
 
 /// 反撃で最後の弾を使った敵は、次の敵手番の攻撃に数えない。

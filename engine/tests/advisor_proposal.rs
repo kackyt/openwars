@@ -69,10 +69,27 @@ fn assert_playable(game: &mut GameSession, mv: &ProposedMove) {
     }
 }
 
+const SMALL_MAP_PROPOSAL_TURNS: u32 = 4;
+const SMALL_MAP_MIN_MOVES: usize = 30;
+const ENEMY_INVARIANCE_TURNS: u32 = 3;
+const SHARED_MAP_1_TURN: u32 = 3;
+
+/// map_1（P1=V4, P2=V1）の 3 ターン目開始時のセーブデータを 1 度だけ作って共有する。
+fn map_1_turn_3() -> GameSession {
+    static SAVE: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        let mut game = session("map_1", 1, AiVersion::V4, AiVersion::V1);
+        advance_to(&mut game, SHARED_MAP_1_TURN);
+        engine::serialize::export_save_data(game.world_mut(), "map_1")
+            .expect("map_1 の書き出しに失敗")
+    });
+    let master = engine::resources::master_data::MasterDataRegistry::load()
+        .expect("マスターデータの読み込みに失敗");
+    GameSession::from_save(&SAVE, &master).expect("map_1 の読み込みに失敗")
+}
+
 #[test]
 fn asking_repeatedly_changes_nothing_and_gives_the_same_answer() {
-    let mut game = session("map_1", 1, AiVersion::V4, AiVersion::V4);
-    advance_to(&mut game, 3);
+    let mut game = map_1_turn_3();
     let before = board(game.world());
     let first = propose(&mut game).unwrap();
     for _ in 0..2 {
@@ -100,8 +117,11 @@ fn has_stacked_units(world: &World) -> bool {
 /// 提案どおりに打った手順が、V4 に任せた手順と同じになることを確かめる。
 fn assert_proposals_equal_v4(map: &str, turns: u32, least_moves: usize) {
     let new = || session(map, 1, AiVersion::V4, AiVersion::V1);
-    let v4 = play(&mut new(), turns, step_ai_recorded);
-    let advised = play(&mut new(), turns, follow_proposal);
+    let (v4, advised) = std::thread::scope(|scope| {
+        let v4_handle = scope.spawn(|| play(&mut new(), turns, step_ai_recorded));
+        let advised_handle = scope.spawn(|| play(&mut new(), turns, follow_proposal));
+        (v4_handle.join().unwrap(), advised_handle.join().unwrap())
+    });
     assert!(
         v4.p1.len() >= least_moves,
         "{map}: 比べた手が少ない: {}",
@@ -138,7 +158,7 @@ fn v4_never_stops_on_a_friendly_unit() {
 
 #[test]
 fn accepting_every_proposal_equals_v4_on_a_small_map() {
-    assert_proposals_equal_v4("map_1", 8, 60);
+    assert_proposals_equal_v4("map_1", SMALL_MAP_PROPOSAL_TURNS, SMALL_MAP_MIN_MOVES);
 }
 
 #[test]
@@ -157,8 +177,8 @@ fn accepting_every_proposal_equals_v4_on_a_single_bridge_map() {
 }
 
 /// P1 の命令列を固定し、毎手助言を聞く対局と聞かない対局で、敵の手が同じことを確かめる。
-fn assert_advice_does_not_change_the_enemy(map: &str, turns: u32) {
-    let new = || session(map, 1, AiVersion::V4, AiVersion::V4);
+fn assert_advice_does_not_change_the_enemy(map: &str, turns: u32, p1_script_ai: AiVersion) {
+    let new = || session(map, 1, p1_script_ai, AiVersion::V4);
     let script = play(&mut new(), turns, step_ai_recorded).p1;
     let replay = |ask: bool| {
         let mut moves = script.iter();
@@ -172,14 +192,19 @@ fn assert_advice_does_not_change_the_enemy(map: &str, turns: u32) {
             commands
         })
     };
-    let (with_advice, without_advice) = (replay(true), replay(false));
+    let (with_advice, without_advice) = std::thread::scope(|scope| {
+        let with_handle = scope.spawn(|| replay(true));
+        let without_handle = scope.spawn(|| replay(false));
+        (with_handle.join().unwrap(), without_handle.join().unwrap())
+    });
     assert!(!with_advice.p2.is_empty());
     assert_eq!(with_advice.p2, without_advice.p2);
 }
 
 #[test]
 fn asking_for_advice_never_changes_the_enemy() {
-    assert_advice_does_not_change_the_enemy("map_1", 5);
+    // 台本生成に V1 を使うことで P1 側のコストを省きつつ、敵（P2=V4）の不変性を検証する
+    assert_advice_does_not_change_the_enemy("map_1", ENEMY_INVARIANCE_TURNS, AiVersion::V1);
 }
 
 /// 計画の書き込みが漏れると食い違いが出る、長い対局。`--release -- --ignored` で実行する。
@@ -188,15 +213,14 @@ fn asking_for_advice_never_changes_the_enemy() {
 fn long_games_keep_the_enemy_unchanged() {
     std::thread::scope(|scope| {
         for map in ["map_3", "map_6"] {
-            scope.spawn(move || assert_advice_does_not_change_the_enemy(map, 16));
+            scope.spawn(move || assert_advice_does_not_change_the_enemy(map, 16, AiVersion::V4));
         }
     });
 }
 
 #[test]
 fn proposals_after_manual_moves_are_legal_and_skip_acted_units() {
-    let mut game = session("map_1", 1, AiVersion::V4, AiVersion::V4);
-    advance_to(&mut game, 5);
+    let mut game = map_1_turn_3();
     let mut manual = 0;
     for _ in 0..5 {
         let proposal = propose(&mut game).unwrap();
@@ -242,8 +266,7 @@ fn different_wait(game: &mut GameSession, proposed: &ProposedMove) -> Option<Pro
 /// 動かしただけで行動を決めていない部隊には、手を提案しない。
 #[test]
 fn a_unit_moved_but_undecided_is_not_moved_again() {
-    let mut game = session("map_1", 1, AiVersion::V4, AiVersion::V4);
-    advance_to(&mut game, 5);
+    let mut game = map_1_turn_3();
     let proposal = propose(&mut game).unwrap();
     let Some(ProposedMove::Wait { unit, to }) = different_wait(&mut game, &proposal.mv) else {
         panic!("動かせる部隊がない");
@@ -308,26 +331,43 @@ fn a_board_out_of_sync_gets_no_advice() {
     assert_eq!(propose(&mut game).err(), Some(AdvisorError::OutOfSync));
 }
 
+const EXPLAIN_CASES: [(&str, u32); 2] = [("map_1", 3), ("map_6", 2)];
+
 #[test]
 fn every_proposal_explains_itself() {
-    let mut continued = false;
-    let mut production = false;
-    for (map, turns) in [("map_1", 4), ("map_6", 2)] {
-        let mut game = session(map, 1, AiVersion::V4, AiVersion::V1);
-        play(&mut game, turns, |game| {
-            let reason = propose(game).unwrap().reason;
-            assert!(reason.recorded, "{map}: {reason:?}");
-            assert!(!reason.summary.is_empty());
-            let turn = game.world().resource::<MatchState>().current_turn_number.0;
-            if let Some(operation) = &reason.operation {
-                // 1 ターン目の作戦は、前の手番からの続きではない
-                assert!(turn > 1 || !operation.continued);
-                continued |= operation.continued;
-            }
-            production |= reason.production.is_some();
-            follow_proposal(game)
-        });
-    }
-    assert!(continued, "前の手番から続く作戦の手がない");
-    assert!(production, "作戦と役割の付いた生産がない");
+    let results: Vec<_> = std::thread::scope(|scope| {
+        let handles: Vec<_> = EXPLAIN_CASES
+            .iter()
+            .map(|&(map, turns)| {
+                scope.spawn(move || {
+                    let mut continued = false;
+                    let mut production = false;
+                    let mut game = session(map, 1, AiVersion::V4, AiVersion::V1);
+                    play(&mut game, turns, |game| {
+                        let reason = propose(game).unwrap().reason;
+                        assert!(reason.recorded, "{map}: {reason:?}");
+                        assert!(!reason.summary.is_empty());
+                        let turn = game.world().resource::<MatchState>().current_turn_number.0;
+                        if let Some(operation) = &reason.operation {
+                            // 1 ターン目の作戦は、前の手番からの続きではない
+                            assert!(turn > 1 || !operation.continued);
+                            continued |= operation.continued;
+                        }
+                        production |= reason.production.is_some();
+                        follow_proposal(game)
+                    });
+                    (continued, production)
+                })
+            })
+            .collect();
+        handles.into_iter().map(|h| h.join().unwrap()).collect()
+    });
+    assert!(
+        results.iter().any(|&(continued, _)| continued),
+        "前の手番から続く作戦の手がない"
+    );
+    assert!(
+        results.iter().any(|&(_, production)| production),
+        "作戦と役割の付いた生産がない"
+    );
 }

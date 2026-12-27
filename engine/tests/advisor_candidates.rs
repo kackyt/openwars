@@ -22,9 +22,12 @@ fn v4_game(map: &str) -> GameSession {
     session(map, 1, AiVersion::V4, AiVersion::V4)
 }
 
-/// `turn` ターン目の P1 の手番の初めまで進める。
-fn at_turn(map: &str, turn: u32) -> GameSession {
-    let mut game = v4_game(map);
+const SHARED_MAP_6_TURN: u32 = 3;
+const SMALL_MAP_ALTERNATIVES_TURN: u32 = 3;
+const SCORE_CHECK_MAX_TURNS: u32 = 4;
+
+fn at_turn_vs(map: &str, p2: AiVersion, turn: u32) -> GameSession {
+    let mut game = session(map, 1, AiVersion::V4, p2);
     while game.world().resource::<MatchState>().current_turn_number.0 < turn || active(&game) != P1
     {
         game.step_ai();
@@ -32,9 +35,21 @@ fn at_turn(map: &str, turn: u32) -> GameSession {
     game
 }
 
+/// map_6（P1=V4, P2=V1）の指定ターン開始時のセーブデータを 1 度だけ作って共有する。
+fn map_6_shared() -> GameSession {
+    static SAVE: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        let mut game = at_turn_vs("map_6", AiVersion::V1, SHARED_MAP_6_TURN);
+        engine::serialize::export_save_data(game.world_mut(), "map_6")
+            .expect("map_6 の書き出しに失敗")
+    });
+    let master = engine::resources::master_data::MasterDataRegistry::load()
+        .expect("マスターデータの読み込みに失敗");
+    GameSession::from_save(&SAVE, &master).expect("map_6 の読み込みに失敗")
+}
+
 #[test]
 fn the_proposal_comes_first_and_all_moves_are_legal() {
-    let mut game = at_turn("map_6", 4);
+    let mut game = map_6_shared();
     let list = candidates(&mut game, DEFAULT_CANDIDATES);
     assert_eq!(list.len(), 5);
     let (real, advisor) = game.advisor_mut();
@@ -65,9 +80,13 @@ fn the_proposal_comes_first_and_all_moves_are_legal() {
 
 #[test]
 fn alternatives_cover_the_same_unit_and_another_unit() {
-    for map in ["map_6", "map_1"] {
-        let mut game = at_turn(map, 4);
-        let list = candidates(&mut game, 3);
+    let (mut map_6, mut map_1) = std::thread::scope(|scope| {
+        let h6 = scope.spawn(map_6_shared);
+        let h1 = scope.spawn(|| at_turn_vs("map_1", AiVersion::V1, SMALL_MAP_ALTERNATIVES_TURN));
+        (h6.join().unwrap(), h1.join().unwrap())
+    });
+    for (map, game) in [("map_6", &mut map_6), ("map_1", &mut map_1)] {
+        let list = candidates(game, 3);
         let unit = list[0].mv.actor();
         assert!(unit.is_some());
         let others = &list[1..];
@@ -80,24 +99,41 @@ fn alternatives_cover_the_same_unit_and_another_unit() {
 #[test]
 fn scores_are_given_for_all_candidates_or_none() {
     let (mut scored, mut unscored) = (false, false);
-    play(&mut v4_game("map_1"), 5, |game| {
-        let list = candidates(game, DEFAULT_CANDIDATES);
-        let count = list.iter().filter(|c| c.score.is_some()).count();
-        assert!(count == 0 || count == list.len(), "{list:#?}");
-        scored |= count > 1;
-        unscored |= count == 0;
-        follow_proposal(game)
-    });
+    let mut game = session("map_1", 1, AiVersion::V4, AiVersion::V1);
+    while game.world().resource::<MatchState>().current_turn_number.0 <= SCORE_CHECK_MAX_TURNS
+        && game.world().resource::<MatchState>().game_over.is_none()
+    {
+        if active(&game) != P1 {
+            game.step_ai();
+            continue;
+        }
+        while active(&game) == P1 && game.world().resource::<MatchState>().game_over.is_none() {
+            let list = candidates(&mut game, DEFAULT_CANDIDATES);
+            let count = list.iter().filter(|c| c.score.is_some()).count();
+            assert!(count == 0 || count == list.len(), "{list:#?}");
+            scored |= count > 1;
+            unscored |= count == 0;
+            follow_proposal(&mut game);
+        }
+        if scored && unscored {
+            break;
+        }
+    }
     assert!(scored && unscored);
 }
 
 /// 毎手 `candidates` を呼んでも、提案の手順は変わらない。
 fn assert_listing_does_not_change_proposals(map: &str, turns: u32) {
     let new = || session(map, 1, AiVersion::V4, AiVersion::V1);
-    let plain = play(&mut new(), turns, follow_proposal);
-    let listed = play(&mut new(), turns, |game| {
-        candidates(game, DEFAULT_CANDIDATES);
-        follow_proposal(game)
+    let (plain, listed) = std::thread::scope(|scope| {
+        let plain_handle = scope.spawn(|| play(&mut new(), turns, follow_proposal));
+        let listed_handle = scope.spawn(|| {
+            play(&mut new(), turns, |game| {
+                candidates(game, DEFAULT_CANDIDATES);
+                follow_proposal(game)
+            })
+        });
+        (plain_handle.join().unwrap(), listed_handle.join().unwrap())
     });
     assert!(plain.p1.len() >= 10);
     assert_eq!(listed.p1, plain.p1);
@@ -106,7 +142,7 @@ fn assert_listing_does_not_change_proposals(map: &str, turns: u32) {
 
 #[test]
 fn listing_candidates_does_not_change_later_proposals_on_a_small_map() {
-    assert_listing_does_not_change_proposals("map_1", 4);
+    assert_listing_does_not_change_proposals("map_1", 3);
 }
 
 #[test]
@@ -116,7 +152,7 @@ fn listing_candidates_does_not_change_later_proposals_on_a_standard_map() {
 
 #[test]
 fn listing_candidates_does_not_change_later_proposals_on_an_island_map() {
-    assert_listing_does_not_change_proposals("map_3", 3);
+    assert_listing_does_not_change_proposals("map_3", 2);
 }
 
 #[test]

@@ -8,7 +8,7 @@ use bevy_ecs::prelude::*;
 use serde::Serialize;
 
 use super::moves::{Cell, IllegalMove, ProposedMove, validate};
-use crate::ai::v4::threat_forecast::{Assumption, AttackedEnemy, forecast};
+use crate::ai::v4::threat_forecast::{Assumption, AttackedEnemy, forecast_unit};
 use crate::components::{Ammo, Damagable, Faction, GridPosition, Health, Property, UnitStats};
 use crate::resources::master_data::MasterDataRegistry;
 use crate::resources::{DamageChart, Map, MovementType, Players, UnitRegistry};
@@ -369,10 +369,7 @@ fn exposure(
         hp,
         attacked,
     };
-    let threat = forecast(world, player, Some(&assumption))
-        .units
-        .into_iter()
-        .find(|threat| threat.unit == unit);
+    let threat = forecast_unit(world, player, &assumption);
     Some(match threat {
         Some(threat) => Exposure {
             attackers: threat.attackers.len() as u32,

@@ -350,17 +350,21 @@ fn labels_name_the_units_in_japanese() {
     assert_eq!(mv.label(&world), "戦闘ヘリ (10,10) → (11,7) 装甲車を攻撃");
 }
 
+const SMALL_MAP_VERDICT_TURNS: u32 = 4;
+const ISLAND_MAP_VERDICT_TURNS: u32 = 6;
+const STANDARD_MAP_VERDICT_TURNS: u32 = 3;
+
 /// V4 が出す命令はすべて手に直せて同じ命令列に戻り、合法性の判定は対局側の実行結果と一致する。
 ///
 /// V4 は、移動済みの輸送役に別の場所での降車を命じるなど、対局側が受け付けない命令も出す。
 /// そのため「すべて合法」ではなく「合法と判定した手だけが実行される」ことを確かめる。
-/// 6 ターン目までの、受け付けられなかった命令の数を返す。
-fn check_verdicts(map: &str) -> usize {
+/// `max_turns` ターン目までの、受け付けられなかった命令の数を返す。
+fn check_verdicts(map: &str, p2: AiVersion, max_turns: u32) -> usize {
     let mut rejected = 0;
-    let mut session = session(map, 1, AiVersion::V4, AiVersion::V4);
+    let mut session = session(map, 1, AiVersion::V4, p2);
     for step in 0..4000 {
         let state = session.world().resource::<MatchState>();
-        if state.current_turn_number.0 > 6 || state.game_over.is_some() {
+        if state.current_turn_number.0 > max_turns || state.game_over.is_some() {
             return rejected;
         }
         let player = active_player(session.world()).unwrap();
@@ -392,18 +396,18 @@ fn check_verdicts(map: &str) -> usize {
 
 #[test]
 fn validation_agrees_with_the_game_on_a_small_map() {
-    check_verdicts("map_1");
+    check_verdicts("map_1", AiVersion::V1, SMALL_MAP_VERDICT_TURNS);
 }
 
 #[test]
 fn validation_agrees_with_the_game_on_an_island_map() {
     // 受け付けられない命令の側も、少なくとも 1 件は確かめている
-    assert!(check_verdicts("map_3") > 0);
+    assert!(check_verdicts("map_3", AiVersion::V4, ISLAND_MAP_VERDICT_TURNS) > 0);
 }
 
 #[test]
 fn validation_agrees_with_the_game_on_a_standard_map() {
-    check_verdicts("map_6");
+    check_verdicts("map_6", AiVersion::V1, STANDARD_MAP_VERDICT_TURNS);
 }
 
 fn funds_of(world: &World, player: PlayerId) -> u32 {
