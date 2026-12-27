@@ -38,7 +38,7 @@ const useToggleKey = () => {
   }, []);
 };
 
-/** 助言を開くボタンコンポーネント。開いている間は出しません。 */
+/** 参謀本部を開くボタンコンポーネント。開いている間は出しません。 */
 export const AdvisorToggle = () => {
   const open = useAdvisorStore((state) => state.open);
   const setOpen = useAdvisorStore((state) => state.setOpen);
@@ -47,8 +47,8 @@ export const AdvisorToggle = () => {
     <ActionIcon
       variant="default"
       size={TILE_SIZE}
-      aria-label="助言を開く"
-      title="助言を開く（A）"
+      aria-label="参謀本部を開く"
+      title="参謀本部を開く（A）"
       onClick={() => setOpen(true)}
     >
       <svg aria-hidden="true" width="100%" height="100%" viewBox="0 0 32 32">
@@ -76,7 +76,7 @@ export const AdvisorToggle = () => {
 };
 
 /**
- * 助言サイドバーコンポーネント
+ * 参謀本部のサイドバーコンポーネント
  * おすすめ、戦略、脅威の 3 つの欄を切り替えて表示します。
  * 閉じている間も、盤面の見張りと A キーの受け付けのために置いておきます。
  */
@@ -94,7 +94,7 @@ export const AdvisorSidebar = () => {
   if (!open) return null;
 
   return (
-    <aside aria-label="助言" className={bottom > 0 ? sidebar.bottom : sidebar.right}>
+    <aside aria-label="参謀本部" className={bottom > 0 ? sidebar.bottom : sidebar.right}>
       <div className={header}>
         <Tabs value={tab} onChange={(value) => value && setTab(value as AdvisorTab)}>
           <Tabs.List grow>
@@ -106,8 +106,8 @@ export const AdvisorSidebar = () => {
           </Tabs.List>
         </Tabs>
         <CloseButton
-          aria-label="助言を閉じる"
-          title="助言を閉じる（A）"
+          aria-label="参謀本部を閉じる"
+          title="参謀本部を閉じる（A）"
           onClick={() => setOpen(false)}
         />
       </div>

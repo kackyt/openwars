@@ -88,15 +88,16 @@ describe("ChatPanel", () => {
       await act(settle);
       expect(log()).toHaveTextContent("残る返答です。");
     }
-    fireEvent.click(screen.getByRole("button", { name: "助言を閉じる" }));
+    fireEvent.click(screen.getByRole("button", { name: "参謀本部を閉じる" }));
     act(() => advisor().setOpen(true));
     await act(settle);
     expect(log()).toHaveTextContent("残る返答です。");
   });
 
   it("書きかけの質問は、閉じて開き直しても残る", async () => {
+    expect(input()).toHaveAttribute("placeholder", "参謀に相談する…");
     fireEvent.change(input(), { target: { value: "書きかけ" } });
-    fireEvent.click(screen.getByRole("button", { name: "助言を閉じる" }));
+    fireEvent.click(screen.getByRole("button", { name: "参謀本部を閉じる" }));
     act(() => advisor().setOpen(true));
     await act(settle);
     expect(input().value).toBe("書きかけ");
@@ -219,6 +220,7 @@ describe("ChatPanel", () => {
 
   it("変換を決める Enter を、変換中と伝えないブラウザ（Safari）でも送らない", async () => {
     answerWith("はい");
+    expect(input()).toHaveAttribute("placeholder", "参謀に相談する…");
     fireEvent.change(input(), { target: { value: "書きかけ" } });
     fireEvent.keyDown(input(), { key: "Enter", keyCode: 229 });
     await act(settle);

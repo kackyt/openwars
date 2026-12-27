@@ -48,7 +48,7 @@ const Block = ({ block }: { block: ReplyBlock }) => {
 
 /** 返答を待っている間に、何をしているか */
 const progressText = ({ steps }: ChatTurn): string =>
-  steps.length > 0 ? "盤面を調べています…" : "考え中…";
+  steps.length > 0 ? "参謀が戦況を分析しています…" : "参謀が考えています…";
 
 interface ReplyProps {
   turn: ChatTurn;

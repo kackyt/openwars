@@ -45,7 +45,7 @@ function App() {
   const selectDropCargo = useGameStore((state) => state.selectDropCargo);
   const endTurn = useGameStore((state) => state.endTurn);
   const gameOver = useGameStore((state) => state.gameOver);
-  // 助言サイドバーが取る場所。盤面と、その上のパネルを内側へ寄せる
+  // 参謀本部のサイドバーが取る場所。盤面と、その上のパネルを内側へ寄せる
   const reserved = useReservedSpace();
 
   /** アクションメニュー選択時のハンドラー */

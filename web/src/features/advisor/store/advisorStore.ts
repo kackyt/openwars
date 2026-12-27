@@ -1,6 +1,6 @@
 /**
  * @file advisorStore.ts
- * @description 助言サイドバーの状態。開閉、見ている欄、選んだ対象と、エンジンの答えを持ちます。
+ * @description 参謀本部のサイドバーの状態。開閉、見ている欄、選んだ対象と、エンジンの答えを持ちます。
  */
 import type { Remote } from "comlink";
 import { create } from "zustand";

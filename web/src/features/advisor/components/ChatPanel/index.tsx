@@ -112,7 +112,7 @@ const QuestionForm = () => {
       <Group gap={6} align="flex-end" wrap="nowrap">
         <Textarea
           aria-label="質問"
-          placeholder="自由に入力…"
+          placeholder="参謀に相談する…"
           flex={1}
           autosize
           minRows={1}

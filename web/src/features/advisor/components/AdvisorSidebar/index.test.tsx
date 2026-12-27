@@ -27,14 +27,14 @@ describe("AdvisorSidebar", () => {
   });
 
   it("最初は閉じていて、ボタンで開き、× で閉じる", async () => {
-    expect(screen.queryByRole("complementary", { name: "助言" })).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "助言を開く" }));
+    expect(screen.queryByRole("complementary", { name: "参謀本部" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "参謀本部を開く" }));
     await act(settle);
-    expect(screen.getByRole("complementary", { name: "助言" })).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "助言を開く" })).toBeNull();
+    expect(screen.getByRole("complementary", { name: "参謀本部" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "参謀本部を開く" })).toBeNull();
 
-    fireEvent.click(screen.getByRole("button", { name: "助言を閉じる" }));
-    expect(screen.queryByRole("complementary", { name: "助言" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "参謀本部を閉じる" }));
+    expect(screen.queryByRole("complementary", { name: "参謀本部" })).toBeNull();
   });
 
   it("3 つの欄を切り替えられる", async () => {
@@ -80,7 +80,7 @@ describe("AdvisorSidebar", () => {
     dialog.remove();
   });
 
-  it("求めている間は考え中と出し、断られたら理由と「もう一度」を出す", async () => {
+  it("回答を待つ間は「参謀が考えています…」と出し、断られたら理由と「もう一度」を出す", async () => {
     let answer: (value: unknown) => void = () => {};
     engine.advisorCandidates.mockImplementationOnce(
       () =>
@@ -90,7 +90,7 @@ describe("AdvisorSidebar", () => {
     );
     pressA();
     await act(settle);
-    expect(screen.getByText("考え中…")).toBeInTheDocument();
+    expect(screen.getByText("参謀が考えています…")).toBeInTheDocument();
 
     answer({ error: { code: "no_proposal", message: "提案できる手が見つかりません" } });
     await act(settle);

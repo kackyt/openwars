@@ -1,6 +1,6 @@
 /**
  * @file layout.ts
- * @description 助言サイドバーが盤面から取る場所。
+ * @description 参謀本部のサイドバーが盤面から取る場所。
  */
 import { useWindowSize } from "../../hooks/useWindowSize";
 import type { Size } from "../../utils/camera";

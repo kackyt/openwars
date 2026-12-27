@@ -44,7 +44,7 @@ export const AnswerView = <T,>({ answer, children }: AnswerViewProps<T>) => {
     <Group gap="xs">
       <Loader size="xs" />
       <Text size="sm" c="dimmed">
-        考え中…
+        参謀が考えています…
       </Text>
     </Group>
   );
