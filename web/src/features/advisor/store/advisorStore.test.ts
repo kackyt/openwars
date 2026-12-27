@@ -126,13 +126,6 @@ describe("advisorStore", () => {
     expect(advisor().pinned).toEqual(target);
   });
 
-  it("開閉をブラウザに覚えさせる", () => {
-    advisor().setOpen(true);
-    expect(localStorage.getItem("openwars_advisor_open")).toBe("true");
-    advisor().setOpen(false);
-    expect(localStorage.getItem("openwars_advisor_open")).toBe("false");
-  });
-
   it("盤面が変わっても、同じ手が残っていれば選んだままにし、なくなれば外す", async () => {
     advisor().setOpen(true);
     await settle();

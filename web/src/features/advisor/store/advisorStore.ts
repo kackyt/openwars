@@ -22,7 +22,6 @@ import type {
   Strategy,
 } from "../types";
 
-const OPEN_KEY = "openwars_advisor_open";
 /** 会話の欄の高さ (px) の初期値と下限、窓の高さに対する上限 */
 const CHAT_HEIGHT = 318;
 const MIN_CHAT_HEIGHT = 150;
@@ -152,22 +151,6 @@ export const isTabAnswered = (state: Answers & { tab: AdvisorTab }): boolean =>
 export const canAsk = (game: GameState): boolean =>
   canQueryEngine(game) && game.interactionState === "idle";
 
-const loadOpen = (): boolean => {
-  try {
-    return localStorage.getItem(OPEN_KEY) === "true";
-  } catch {
-    return false;
-  }
-};
-
-const saveOpen = (open: boolean) => {
-  try {
-    localStorage.setItem(OPEN_KEY, String(open));
-  } catch {
-    // 保存できない設定のブラウザでは、次に開いたときに閉じた状態から始まるだけでよい
-  }
-};
-
 /** 選んでいた対象が、今の盤面と答えにまだあるか。答えがまだなければ、あるものとする */
 const stillThere = (target: AdvisorTarget, state: Answers): boolean => {
   switch (target.kind) {
@@ -243,7 +226,7 @@ export const useAdvisorStore = create<AdvisorState>((set, get) => {
 
   return {
     ...forNewBoard(),
-    open: loadOpen(),
+    open: false,
     tab: "recommend",
     pinned: null,
     pinnedRevision: 0,
@@ -258,7 +241,6 @@ export const useAdvisorStore = create<AdvisorState>((set, get) => {
     chatHeight: CHAT_HEIGHT,
 
     setOpen: (open) => {
-      saveOpen(open);
       set({ open, hovered: null, touchedRef: null, cameraRequest: open ? "reveal" : null });
       void get().refresh();
     },
