@@ -35,6 +35,10 @@ describe("RecommendTab", () => {
     expect(shown.textContent).not.toMatch(/V4|次点|総合点|記録なし/);
   });
 
+  it("AI の内部の記録は出さない", () => {
+    expect(screen.queryByText("判断の記録")).toBeNull();
+  });
+
   it("候補をすべて並べる", () => {
     const list = screen.getByRole("list", { name: "候補" });
     expect(within(list).getAllByRole("listitem")).toHaveLength(smallMap.candidates.length);

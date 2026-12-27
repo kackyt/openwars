@@ -8,7 +8,6 @@ import { canAsk, useAdvisorStore } from "../../store/advisorStore";
 import type { BoardAnalysis, Candidate, MoveFacts, ProposedMove } from "../../types";
 import { AnswerView } from "../AnswerView";
 import { CompareTable } from "../CompareTable";
-import { DecisionRecord } from "../DecisionRecord";
 import { UnitIcon } from "../icons";
 import { MoveDetail } from "../MoveDetail";
 import { list, mark } from "../parts.css";
@@ -74,7 +73,6 @@ const SelectedMove = ({ candidates, board }: { candidates: Candidate[]; board: B
       {reason ? (
         <>
           <Text size="sm">{reason.summary}</Text>
-          <DecisionRecord reason={reason} />
         </>
       ) : (
         <Text size="xs" c="dimmed">
