@@ -47,8 +47,20 @@ describe("systemPrompt", () => {
     expect(prompt).toMatch(/own\.unit.*acted.*既存部隊.*増産.*次に試す行動/);
   });
 
+  it.each([true, false])("tool 対応が %s でも施設に止まる価値を兵種と所有者で判断する", (tools) => {
+    const prompt = systemPrompt(tools);
+    expect(prompt).toMatch(
+      /都市・空港・港に止まる.*占領できない部隊.*所有者.*兵種.*地形防御.*補給.*前進/,
+    );
+    expect(prompt).toMatch(/自軍の手番開始時.*自軍施設.*地上部隊は都市.*航空機は空港.*艦船は港/);
+    expect(prompt).toMatch(/資金.*最大20HP（表示で2）.*弾薬・燃料.*補給のみ/);
+    expect(prompt).toContain("中立・敵施設では回復・補給なし");
+    expect(prompt).toMatch(/地形防御.*地上部隊は都市.*艦船は港で有効.*航空機は空港でも無効/);
+    expect(prompt).toMatch(/航空機は空港外.*艦船は港外.*更新前から0.*所有者を問わず日次消費なし/);
+  });
+
   it("長くなりすぎない。兵種の性能と相性は、必要なときに調べさせる", () => {
-    expect(systemPrompt(true).length).toBeLessThan(2500);
+    expect(systemPrompt(true).length).toBeLessThanOrEqual(4000);
     expect(systemPrompt(true)).toContain("get_unit_info");
   });
 
