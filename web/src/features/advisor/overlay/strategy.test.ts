@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { FACTION_GREEN } from "../../../constants/mappings";
-import { islandMap, type Scene, smallMap } from "../testing/fixtures";
-import type { CaptureTarget, DefenseTarget, Planned, Strategy } from "../types";
+import { islandMap, type Scene, threatenedBy } from "../testing/fixtures";
+import type { CaptureTarget, Planned, Strategy } from "../types";
 import { type BoardView, overlayCells } from "./model";
 import { ALL_LAYERS, strategyOverlay } from "./strategy";
 
@@ -18,7 +18,7 @@ const planOf = <T>(planned: Planned<T>): T => {
 const { strategy } = islandMap;
 const board = boardOf(islandMap);
 const captures = planOf(strategy.captures);
-const defenses = planOf(strategy.defenses);
+const first = threatenedBy(islandMap, 3);
 const draw = (
   shown: Parameters<typeof strategyOverlay>[1] = null,
   layers = ALL_LAYERS,
@@ -49,28 +49,18 @@ describe("strategyOverlay", () => {
     });
   });
 
-  it("守る拠点に、盾と、敵の占領完了までの手番数を付ける。取られなければ − とする", () => {
-    const [first] = defenses;
-    const cases: [DefenseTarget["enemy"], string][] = [
-      [{ turns: 3, unit: islandMap.units[0].id }, "3"],
-      [null, "−"],
-    ];
-    for (const [enemy, text] of cases) {
-      const plan: Strategy = {
-        ...strategy,
-        defenses: { status: "planned", value: [{ ...first, enemy }] },
-      };
-      const overlay = draw(null, ALL_LAYERS, plan);
-      expect(overlay.badges).toContainEqual({
-        cell: first.at,
-        text,
-        shape: "shield",
-        tone: "shield",
-      });
-      expect(overlay.boxes).toContainEqual(
-        expect.objectContaining({ cell: first.at, tone: "shield", dashed: true }),
-      );
-    }
+  it("守る拠点に、盾と、敵の占領完了までの手番数を付ける", () => {
+    const plan: Strategy = { ...strategy, defenses: { status: "planned", value: [first] } };
+    const overlay = draw(null, ALL_LAYERS, plan);
+    expect(overlay.badges).toContainEqual({
+      cell: first.at,
+      text: "3",
+      shape: "shield",
+      tone: "shield",
+    });
+    expect(overlay.boxes).toContainEqual(
+      expect.objectContaining({ cell: first.at, tone: "shield", dashed: true }),
+    );
   });
 
   it("今回作る部隊を、施設からの吹き出しにする", () => {
@@ -91,18 +81,26 @@ describe("strategyOverlay", () => {
   });
 
   it("取る拠点に触れると、担当部隊からの線を足す", () => {
-    const target = captures.find(({ units }) => units.length > 0) as CaptureTarget;
-    const { arrows, boxes } = draw({ kind: "capture", at: target.at });
-    expect(arrows.map(({ from, to }) => [from, to])).toEqual(
-      target.units.map(({ at }) => [at, target.at]),
-    );
-    expect(boxes).toContainEqual(expect.objectContaining({ cell: target.at, strong: true }));
+    const [target] = captures;
+    const [walker, arrived] = islandMap.units.filter(({ faction }) => faction === "green");
+    const unitOf = ({ id, type, x, y }: typeof walker) => ({
+      unit: id,
+      unit_type: type,
+      at: { x, y },
+      role: "占領",
+    });
+    // もう拠点の上にいる部隊には、線を引かない
+    const at = { x: arrived.x, y: arrived.y };
+    const aimed = { ...target, at, units: [unitOf(walker), unitOf(arrived)] };
+    const plan: Strategy = { ...strategy, captures: { status: "planned", value: [aimed] } };
+    const { arrows, boxes } = draw({ kind: "capture", at }, ALL_LAYERS, plan);
+    expect(arrows.map(({ from, to }) => [from, to])).toEqual([[{ x: walker.x, y: walker.y }, at]]);
+    expect(boxes).toContainEqual(expect.objectContaining({ cell: at, strong: true }));
   });
 
   it("守る拠点に触れると、いちばん早く占領を終える敵からの線を足す", () => {
     const enemy = islandMap.units.find(({ faction }) => faction === "blue");
     if (!enemy) throw new Error("敵がいない");
-    const [first] = defenses;
     const plan: Strategy = {
       ...strategy,
       defenses: {
@@ -135,25 +133,6 @@ describe("strategyOverlay", () => {
     expect(count(draw(null, { ...ALL_LAYERS, hold: false }), "shield")).toBe(0);
     expect(draw(null, { ...ALL_LAYERS, make: false }).ghosts).toEqual([]);
     expect(draw(null, { ...ALL_LAYERS, advance: false }).bands).toEqual([]);
-  });
-
-  it("敵に取られそうな拠点は、守りたい拠点と同じ盾で示す", () => {
-    const [other] = smallMap.strategy.other_threats;
-    const overlay = strategyOverlay(smallMap.strategy, null, ALL_LAYERS, boardOf(smallMap));
-    expect(overlay.badges).toContainEqual(
-      expect.objectContaining({ cell: other.at, shape: "shield" }),
-    );
-  });
-
-  it("ほかに取れる拠点は、触れたときだけ、別の色の枠で示す", () => {
-    const [first] = captures;
-    const extra = { ...first, at: { x: 0, y: 0 } };
-    const plan: Strategy = { ...strategy, other_captures: [extra] };
-    expect(draw(null, ALL_LAYERS, plan).boxes.some(({ tone }) => tone === "muted")).toBe(false);
-    const touched = draw({ kind: "capture", at: extra.at }, ALL_LAYERS, plan);
-    expect(touched.boxes).toContainEqual(
-      expect.objectContaining({ cell: extra.at, tone: "muted" }),
-    );
   });
 
   it("計画がなくても描ける", () => {

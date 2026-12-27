@@ -27,3 +27,19 @@ export const targets = style({
   fontSize: "12px",
   lineHeight: 1.45,
 });
+
+/** 拠点の持ち主が変わると、いちばん大きく変わること */
+export const stake = style({
+  display: "block",
+  color: "var(--mantine-color-gray-0)",
+  fontSize: "14px",
+  fontWeight: 700,
+  lineHeight: 1.45,
+});
+
+export const stakeNote = style({
+  display: "block",
+  color: "var(--mantine-color-gray-4)",
+  fontSize: "12px",
+  lineHeight: 1.45,
+});

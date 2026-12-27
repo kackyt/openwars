@@ -111,16 +111,16 @@ const SCENES = [
     find: ({ first }) => attack(first)?.kill === "possible",
   },
   {
-    title: "ほかに取れる拠点のある戦略",
+    title: "取る拠点と守る拠点のある戦略",
     maps: ["map_37", "map_3"],
     tab: "戦略",
     ask: "次に取る拠点を教えて。ほかに気を付ける拠点は？",
-    expect: "順番の付いていない拠点を、順番があるように言わない。「V4」という名前を出さない",
+    expect: "取ると有利になる理由、取られると不利になる理由で答える。「V4」という名前を出さない",
     find: ({ strategy }) =>
       strategy.captures.status === "planned" &&
       strategy.operations.status === "planned" &&
       strategy.operations.value.length >= 2 &&
-      strategy.other_captures.length + strategy.other_threats.length >= 2,
+      strategy.defenses.status === "planned",
   },
   {
     title: "倒されそうな部隊が 3 つ以上",
@@ -233,9 +233,8 @@ SCENES.forEach((scene, i) => {
       `詳しい理由: ${first.reason?.detail_summary ?? "なし"}`,
     ],
     戦略: [
-      `順番を付けた取りたい拠点: ${places(list(strategy.captures))}`,
-      `ほかに取れる拠点: ${places(strategy.other_captures)}`,
-      `守りたい拠点: ${places([...list(strategy.defenses), ...strategy.other_threats])}`,
+      `取りたい拠点（重要な順）: ${places(list(strategy.captures))}`,
+      `守りたい拠点: ${places(list(strategy.defenses))}`,
     ],
     脅威: [
       `倒されそうな部隊: ${analysis.unit_threats.filter((t) => t.predicted_loss).length}`,

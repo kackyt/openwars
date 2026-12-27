@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useGameStore } from "../../../store/gameStore";
 import type { ChatRequest, ChatResult, WireToolCall } from "../llm/client";
-import { smallMap } from "../testing/fixtures";
+import { smallMap, threatenedBy } from "../testing/fixtures";
 import { type FakeEngine, resetAdvisor, settle, showScene } from "../testing/game";
 
 const streamChat = vi.hoisted(() => vi.fn());
@@ -191,16 +191,13 @@ describe("chatStore", () => {
 
   it("拠点について聞くときは、どの一覧の拠点かを添える", async () => {
     answerWith({ text: "はい" });
+    const target = threatenedBy(smallMap, 3);
+    engine.advisorStrategy.mockResolvedValue({
+      strategy: { ...smallMap.strategy, defenses: { status: "planned", value: [target] } },
+    });
     useAdvisorStore.getState().setTab("strategy");
     await settle();
-    const [outside] = smallMap.strategy.other_threats;
-    useAdvisorStore.getState().pin({ kind: "defense", at: outside.at });
-    await chat().send("ここは？");
-    expect(last().prompt).toContain("敵に取られそうな拠点");
-
-    const { defenses } = smallMap.strategy;
-    if (defenses.status !== "planned") throw new Error("計画がない");
-    useAdvisorStore.getState().pin({ kind: "defense", at: defenses.value[0].at });
+    useAdvisorStore.getState().pin({ kind: "defense", at: target.at });
     await chat().send("ここは？");
     expect(last().prompt).toContain("守りたい拠点");
   });

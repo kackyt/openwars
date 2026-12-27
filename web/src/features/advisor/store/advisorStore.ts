@@ -173,13 +173,9 @@ const stillThere = (target: AdvisorTarget, state: Answers): boolean => {
     case "defense": {
       const { value: strategy } = state.strategy;
       if (!strategy) return true;
-      const [planned, others] =
-        target.kind === "capture"
-          ? [strategy.captures, strategy.other_captures]
-          : [strategy.defenses, strategy.other_threats];
+      const planned = target.kind === "capture" ? strategy.captures : strategy.defenses;
       const listed: { at: Cell }[] = [
         ...(planned.status === "planned" ? planned.value : []),
-        ...others,
         // 脅威の欄の一覧は、戦略でなく盤面分析から作っている
         ...(target.kind === "defense" ? (state.analysis.value?.property_threats ?? []) : []),
       ];

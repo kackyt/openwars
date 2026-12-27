@@ -43,13 +43,11 @@ const planNote = (
   const isTarget = ({ at }: { at: Cell }) => sameCell(at, target.at);
   if (target.kind === "defense") {
     const planned = strategy.defenses.status === "planned" ? strategy.defenses.value : [];
-    if (planned.some(isTarget)) return "守りたい拠点 ";
-    return strategy.other_threats.some(isTarget) ? "敵に取られそうな拠点 " : "";
+    return planned.some(isTarget) ? "守りたい拠点 " : "";
   }
   const planned = strategy.captures.status === "planned" ? strategy.captures.value : [];
   const index = planned.findIndex(isTarget);
-  if (index >= 0) return `取りたい拠点 ${index + 1} `;
-  return strategy.other_captures.some(isTarget) ? "ほかに取れる拠点 " : "";
+  return index >= 0 ? `取りたい拠点 ${index + 1} ` : "";
 };
 
 const targetContext = (target: AdvisorTarget): QuestionContext | null => {

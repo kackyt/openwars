@@ -94,7 +94,7 @@ export const TOOLS: ToolDefinition[] = [
   define(
     "get_strategy",
     "おすすめの、数手番先までの方針を返す。勝ち筋、取る拠点、守る拠点、生産の計画、前の手番からの変化。" +
-      "other_captures と other_threats は、おすすめの一覧にはない拠点。",
+      "取る拠点と守る拠点は、特に重要なものだけ。ほかの拠点へ向かう部隊は assignments にある。",
   ),
   define(
     "get_unit_info",

@@ -10,7 +10,7 @@ use serde::Serialize;
 use super::facts::{CombatFacts, HpChange, KillChance, capture_facts, combat_facts};
 use super::moves::{Cell, ProposedMove, UnitKey, validate};
 use crate::ai::eval::{BoardMetrics, compute_objective_metrics, evaluate_board_with_metrics};
-use crate::ai::v4::property_control::capture_threats;
+use crate::ai::v4::home_defense::threatened_properties;
 use crate::ai::v4::threat_forecast::forecast;
 use crate::collections::{HashMap, HashSet};
 use crate::components::{
@@ -198,17 +198,24 @@ fn property_threats(world: &World, own: PlayerId) -> Vec<PropertyThreatView> {
             ))
         })
         .collect();
-    capture_threats(world, own, CAPTURE_HORIZON)
-        .into_iter()
-        .filter_map(|threat| {
-            Some(PropertyThreatView {
-                at: threat.property.into(),
-                terrain: terrains.get(&threat.property)?,
-                by: UnitKey(threat.unit),
-                turns: threat.turns,
-            })
-        })
-        .collect()
+    let mut views: Vec<PropertyThreatView> = Vec::new();
+    for threat in threatened_properties(world, own) {
+        let at = Cell::from(threat.property);
+        // 早い順に並んでいるので、同じ拠点に来る敵は最初の 1 体で代表させる
+        if threat.turns > CAPTURE_HORIZON || views.iter().any(|view| view.at == at) {
+            continue;
+        }
+        let Some(terrain) = terrains.get(&threat.property) else {
+            continue;
+        };
+        views.push(PropertyThreatView {
+            at,
+            terrain,
+            by: UnitKey(threat.enemy),
+            turns: threat.turns,
+        });
+    }
+    views
 }
 
 /// この手番に撃破しうる攻撃（敵ごとに 1 手）と、できる占領（拠点ごとに 1 手）。

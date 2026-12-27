@@ -1,7 +1,7 @@
 import { act, fireEvent, screen, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it } from "vitest";
 import { useAdvisorStore } from "../../store/advisorStore";
-import { smallMap } from "../../testing/fixtures";
+import { smallMap, threatenedBy } from "../../testing/fixtures";
 import { type FakeEngine, resetAdvisor, settle, showScene } from "../../testing/game";
 import { show } from "../../testing/render";
 import type { ProductionPlan, Strategy } from "../../types";
@@ -150,29 +150,17 @@ describe("StrategyTab", () => {
     expect(text()).not.toMatch(/V4|計画|作戦|任務|記録|不足|取り置き|担当|勝利予定|完了予定/);
   });
 
-  it("取りたい拠点は、ほかに取れる拠点も同じ一覧に並べる", async () => {
+  it("取りたい拠点は、重要な順に番号を付け、取ると何が有利になるかを書く", async () => {
     await open();
-    const { captures, other_captures } = real;
-    if (captures.status !== "planned") throw new Error();
-    const all = captures.value.length + other_captures.length;
-    const more = screen.queryByRole("button", { name: /か所も見る/ });
-    if (more) fireEvent.click(more);
-    expect(rowsOf("取りたい拠点")).toHaveLength(all);
-  });
-
-  it("取りたい拠点は、まず上位の 5 件だけを出し、残りは開いて見る", async () => {
     const { captures } = real;
     if (captures.status !== "planned") throw new Error();
-    const many = Array.from({ length: 8 }, (_, i) => ({
-      ...captures.value[0],
-      at: { x: i, y: 0 },
-    }));
-    await open({ ...real, captures: { status: "planned", value: many }, other_captures: [] });
-    expect(rowsOf("取りたい拠点")).toHaveLength(5);
-    fireEvent.click(screen.getByRole("button", { name: "ほか 3 か所も見る" }));
-    expect(rowsOf("取りたい拠点")).toHaveLength(8);
-    fireEvent.click(screen.getByRole("button", { name: "上位だけにする" }));
-    expect(rowsOf("取りたい拠点")).toHaveLength(5);
+    const rows = rowsOf("取りたい拠点");
+    expect(rows).toHaveLength(captures.value.length);
+    captures.value.forEach(({ at, reasons }, i) => {
+      expect(rows[i]).toHaveTextContent(new RegExp(`^${i + 1}.*\\(${at.x},${at.y}\\)`));
+      expect(reasons.length).toBeGreaterThan(0);
+      for (const reason of reasons) expect(rows[i]).toHaveTextContent(reason);
+    });
   });
 
   it("AI の事情の説明は、勝ち方に添えない", async () => {
@@ -188,22 +176,32 @@ describe("StrategyTab", () => {
     expect(text()).not.toContain("日程");
   });
 
-  it("敵に取られそうな拠点は、守りたい拠点に入れ、早い順に並べる", async () => {
-    await open({ ...real, defenses: none });
-    expect(rowsOf("守りたい拠点")).toHaveLength(real.other_threats.length);
-    const turns = rowsOf("守りたい拠点").map((row) =>
-      Number(row.textContent?.match(/敵 約 (\d+) 手番/)?.[1] ?? Number.POSITIVE_INFINITY),
-    );
-    expect(turns).toEqual([...turns].sort((a, b) => a - b));
+  it("敵が乗っている拠点には、先に倒す敵を書く", async () => {
+    const { captures } = real;
+    if (captures.status !== "planned") throw new Error();
+    const [target] = captures.value;
+    const held = { ...target, held_by: { unit: smallMap.units[0].id, unit_type: "rockets" } };
+    const free = { ...target, at: { x: 0, y: 0 }, held_by: null };
+    await open({ ...real, captures: { status: "planned", value: [held, free] } });
+    const rows = rowsOf("取りたい拠点");
+    expect(rows[0]).toHaveTextContent("敵のロケットランチャーがいます。先に倒す必要があります");
+    expect(rows[1]).not.toHaveTextContent("先に倒す");
+  });
+
+  it("守りたい拠点は、取られると何が不利になるかと、向かってくる敵の数を書く", async () => {
+    const target = threatenedBy(smallMap, 3);
+    await open({ ...real, defenses: { status: "planned", value: [target] } });
+    const [row] = rowsOf("守りたい拠点");
+    for (const reason of target.reasons) expect(row).toHaveTextContent(reason);
+    expect(row).toHaveTextContent("約 3 手番");
+    expect(row).toHaveTextContent("敵の歩兵 2 部隊が向かっています");
   });
 
   it("取る所も守る所もなければ、そう書く", async () => {
     await open({
       ...real,
       captures: none,
-      other_captures: [],
       defenses: none,
-      other_threats: [],
     });
     expect(screen.getByText("今は、すぐに取りに行ける拠点はありません。")).toBeInTheDocument();
     expect(screen.getByText("今のところ、敵に取られそうな拠点はありません。")).toBeInTheDocument();

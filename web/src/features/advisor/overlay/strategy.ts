@@ -3,7 +3,6 @@
  * @description 戦略（取る、守る、作る、進む）をマップに示す印。
  */
 import { TERRAIN_CAPITAL } from "../../../constants/mappings";
-import { defensesOf } from "../defenses";
 import { sameCell } from "../moves";
 import type { AdvisorTarget } from "../store/advisorStore";
 import type { AssignedUnit, CaptureTime, Cell, Planned, Strategy } from "../types";
@@ -64,7 +63,7 @@ const takeOverlay = (strategy: Strategy, touched: Cell | null, board: BoardView)
 };
 
 const holdOverlay = (strategy: Strategy, touched: Cell | null, board: BoardView): OverlayModel => {
-  const targets = defensesOf(strategy);
+  const targets = listOf(strategy.defenses);
   const hot = targets.find(({ at }) => touched && sameCell(at, touched));
   return {
     ...EMPTY_OVERLAY,
@@ -77,7 +76,7 @@ const holdOverlay = (strategy: Strategy, touched: Cell | null, board: BoardView)
     })),
     badges: targets.map(({ at, enemy }) => ({
       cell: at,
-      text: enemy ? String(enemy.turns) : "−",
+      text: String(enemy.turns),
       shape: "shield",
       tone: "shield",
     })),
@@ -117,17 +116,6 @@ const advanceOverlay = (strategy: Strategy, board: BoardView): OverlayModel => {
   };
 };
 
-/** 順番を付けていない、ほかに取れる拠点。触れたときだけ、違う枠で示す */
-const outsidePlan = (strategy: Strategy, shown: AdvisorTarget | null): OverlayModel => {
-  if (shown?.kind !== "capture" && shown?.kind !== "defense") return EMPTY_OVERLAY;
-  const isTouched = ({ at }: { at: Cell }) => sameCell(at, shown.at);
-  if (shown.kind !== "capture" || !strategy.other_captures.some(isTouched)) return EMPTY_OVERLAY;
-  return {
-    ...EMPTY_OVERLAY,
-    boxes: [{ cell: shown.at, tone: "muted", dashed: true, strong: true }],
-  };
-};
-
 export const strategyOverlay = (
   strategy: Strategy,
   shown: AdvisorTarget | null,
@@ -155,6 +143,5 @@ export const strategyOverlay = (
     layers.take ? takeOverlay(strategy, touched("capture"), board) : EMPTY_OVERLAY,
     layers.hold ? holdOverlay(strategy, touched("defense"), board) : EMPTY_OVERLAY,
     layers.make ? makeOverlay(strategy, board) : EMPTY_OVERLAY,
-    outsidePlan(strategy, shown),
   ].reduce(mergeOverlays, { ...EMPTY_OVERLAY, dim: DIM });
 };

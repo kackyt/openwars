@@ -28,7 +28,9 @@ pub use operations::{
     AssignedForce, OperationRef, OperationView, PlanChanges, Retargeted, Shortfall, VictoryPlan,
 };
 pub use purchases::{LaterPurchase, ProductionPlan, Purchase, Saving, UnfilledNeed};
-pub use targets::{AssignedUnit, CaptureTarget, CaptureTime, DefenseTarget, HoldLineView};
+pub use targets::{
+    AssignedUnit, Assignment, CaptureTarget, CaptureTime, DefenseTarget, HoldLineView, Holder,
+};
 
 /// 記録がない項目に付ける言葉。
 const NO_PLAN: &str = "計画なし";
@@ -36,8 +38,8 @@ const NO_PLAN: &str = "計画なし";
 /// 前提。画面と LLM の両方に伝える。
 const ASSUMPTIONS: [&str; 4] = [
     "V4 の計画は手番ごとに見直されます。手番数は今の見込みです",
-    "占領完了までの手番数は、自軍は今の手番、敵は次の敵の手番を 1 と数えます。部隊による妨害と、輸送中の部隊は考えていません",
-    "other_captures と other_threats は、V4 の計画にはない拠点です",
+    "占領完了までの手番数は、自軍は今の手番、敵は次の敵の手番を 1 と数えます。今の盤面の部隊が動かないものとし、輸送中の部隊は考えていません",
+    "captures と defenses は特に重要な拠点だけです。V4 が部隊を向かわせているほかの拠点は assignments にあります",
     "regions の own と enemy は、at の周辺にいる部隊の費用 × HP の合計です。地域どうしは重なるので足し合わせられません。勝率ではなく、相性、地形、増援は考えていません",
 ];
 const FINAL_PURCHASES: &str =
@@ -124,14 +126,12 @@ pub struct Strategy {
     pub victory: Planned<VictoryPlan>,
     /// 島や前線ごとの作戦。拠点の一覧からは `operation` の番号で引く
     pub operations: Planned<Vec<OperationView>>,
-    /// この手番に狙う拠点。V4 の優先順
+    /// 取ると特に有利になる拠点。V4 が占領役を向かわせている中から、重要な順に 3 か所まで
     pub captures: Planned<Vec<CaptureTarget>>,
-    /// 計画にはないが、敵より遅れずに取れる拠点。早く取れる順
-    pub other_captures: Vec<CaptureTarget>,
-    /// 守る拠点。敵が早く占領を終えられる順
+    /// 取られると特に不利になる拠点。敵の占領役が次に取りに来るものを、重要な順に 3 か所まで
     pub defenses: Planned<Vec<DefenseTarget>>,
-    /// 計画にはないが、敵に占領されそうな拠点。敵が早く終えられる順
-    pub other_threats: Vec<DefenseTarget>,
+    /// V4 が拠点へ向かわせている部隊。上の一覧に挙げない拠点も含む
+    pub assignments: Vec<Assignment>,
     /// 部隊で敵を止める線。小規模マップだけにある
     pub hold_line: Planned<HoldLineView>,
     pub production: Planned<ProductionPlan>,
@@ -243,9 +243,8 @@ pub(super) fn build(
         victory: Planned::from_option(operations::victory(&plan)),
         operations: Planned::from_list(operations::views(&plan, previous, &targets.captures)),
         captures: Planned::from_list(targets.captures),
-        other_captures: targets.other_captures,
         defenses: Planned::from_list(targets.defenses),
-        other_threats: targets.other_threats,
+        assignments: targets.assignments,
         hold_line: Planned::from_option(targets::hold_line(&plan)),
         production: Planned::from_option(purchases::plan(
             trial.world(),

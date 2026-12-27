@@ -265,7 +265,10 @@ export interface CaptureTarget {
   terrain: string;
   owner: number | null;
   operation: number | null;
+  /** 取ると何が有利になるか。大きいものから */
   reasons: string[];
+  /** 今この拠点に乗っている敵。占領の前に倒す必要がある */
+  held_by: { unit: string; unit_type: string } | null;
   income: number;
   units: AssignedUnit[];
   own: CaptureTime | null;
@@ -276,8 +279,12 @@ export interface DefenseTarget {
   at: Cell;
   terrain: string;
   operation: number | null;
+  /** 取られると何が不利になるか。大きいものから */
+  reasons: string[];
   units: AssignedUnit[];
-  enemy: CaptureTime | null;
+  enemy: CaptureTime;
+  /** 次にこの拠点を取りに来る敵の占領役の数 */
+  attackers: number;
   income: number;
   production_site: boolean;
 }
@@ -368,10 +375,12 @@ export interface Strategy {
   regions?: Region[];
   victory: Planned<VictoryPlan>;
   operations: Planned<OperationView[]>;
+  /** 取ると特に有利になる拠点。重要な順に 3 か所まで */
   captures: Planned<CaptureTarget[]>;
-  other_captures: CaptureTarget[];
+  /** 取られると特に不利になる拠点。重要な順に 3 か所まで */
   defenses: Planned<DefenseTarget[]>;
-  other_threats: DefenseTarget[];
+  /** 部隊を向かわせている拠点。上の一覧に挙げない拠点も含む */
+  assignments: { unit: string; at: Cell; role: string }[];
   hold_line: Planned<{ cells: Cell[]; needed: Cell[] }>;
   production: Planned<ProductionPlan>;
   changes: Planned<PlanChanges>;
