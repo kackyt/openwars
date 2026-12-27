@@ -1,9 +1,6 @@
 //! 手の実行と、JSON の窓口の検証。
 
-#[path = "support/advisor_game.rs"]
-mod advisor_game;
-
-use advisor_game::{active, follow_proposal, play, session};
+use crate::advisor_game::{active, follow_proposal, play, session};
 use engine::advisor::moves::{IllegalMove, ProposedMove};
 use engine::advisor::{AdvisorError, BoardVersion, DEFAULT_CANDIDATES, MoveInput, MoveRequest};
 use engine::ai::ai_version::AiVersion;

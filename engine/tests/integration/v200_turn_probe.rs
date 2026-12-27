@@ -10,8 +10,7 @@
 //!
 //! 出力: 1 件ごとに標準出力へ `PROBE {"job":..., "p1":[[ログのid|null, x, y, hp, 兵種]...],
 //! "p2":[[ログのid, x, y, hp]...], "commands":[...]}`。
-#[path = "branch_sim.rs"]
-mod branch_sim;
+use crate::branch_fixture;
 
 use bevy_ecs::prelude::*;
 use engine::ai::ai_version::{AiVersion, PlayerAiSettings};
@@ -81,12 +80,12 @@ fn run_job(md: &MasterDataRegistry, job: &serde_json::Value) -> serde_json::Valu
         let Some(board) = snapshot(round) else {
             continue;
         };
-        branch_sim::place_snapshot(&mut world, md, board, &mut entities);
-        branch_sim::place_funds(&mut world, &metrics, round);
+        branch_fixture::place_snapshot(&mut world, md, board, &mut entities);
+        branch_fixture::place_funds(&mut world, &metrics, round);
         play_p1_turn(&mut world, &mut schedule, round);
     }
-    branch_sim::place_snapshot(&mut world, md, snapshot(from - 1).unwrap(), &mut entities);
-    branch_sim::place_funds(&mut world, &metrics, from - 1);
+    branch_fixture::place_snapshot(&mut world, md, snapshot(from - 1).unwrap(), &mut entities);
+    branch_fixture::place_funds(&mut world, &metrics, from - 1);
     let commands = play_p1_turn(&mut world, &mut schedule, from - 1);
 
     // 手番後の盤面（ログの id に戻す。手番中に生産した部隊は id なし）

@@ -1,7 +1,6 @@
 //! 対局ログの各ラウンド終了盤面を復元し、全体前進の GO／WAIT 判定を時系列で出力する。
 //! 通常テストでは実行しない。ASSAULT_LOG・ASSAULT_MAP・ASSAULT_PLAYER・ASSAULT_OUT を指定して起動する。
-#[path = "branch_sim.rs"]
-mod branch_fixture;
+use crate::branch_fixture;
 use engine::ai::assault_decision::{AssaultDecision, judge_assault};
 use engine::components::*;
 use engine::resources::master_data::MasterDataRegistry;

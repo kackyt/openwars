@@ -1,6 +1,6 @@
 //! 実対局の途中盤面を同条件で復元し、局地攻略の候補を実エンジンで比較する診断。
 //! 通常テストでは実行せず、scripts/run_assault_probe.py から局面を明示して起動する。
-#[path = "branch_sim.rs"]
+#[path = "support/branch_fixture.rs"]
 mod branch_fixture;
 
 use engine::ai::ai_version::{AiVersion, PlayerAiSettings};

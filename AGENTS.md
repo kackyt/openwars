@@ -184,6 +184,11 @@ pub struct UnitMovedEvent {
 ロジック単体テストは必ず実装する
 GUIは後回し
 
+- `engine` の結合テストは調査用の `#[ignore]` も含め、`engine/tests/integration/` に機能別のモジュールとして追加する。新しいファイルは同じディレクトリの `main.rs` に `mod 名前;` で登録する。
+- 複数のモジュールで使う共通処理は `engine/tests/support/` に置き、`integration/main.rs` で一度だけ宣言して `crate::` から参照する。テスト本体を共通処理として読み込まない。
+- `engine/tests/` 直下の各 `.rs` は個別にコンパイル・リンクされる。独立させるのは外部ツールが実行ファイル名を指定する場合（`branch_sim`、`assault_probe_scenarios`）やプロセスの隔離が必要な場合に限り、追加時は理由を明記する。
+- 一部だけ実行する場合は `cargo test -p engine --test integration advisor_strategy::` のようにモジュール名で絞る。
+
 ### Git Workflow
 GitHub Flowを採用する
 

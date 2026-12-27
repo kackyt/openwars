@@ -31,6 +31,13 @@
   - 開発用起動: `pnpm dev` （またはワークスペースルートから `pnpm -C web dev`）
   - ビルド: `pnpm build` （またはワークスペースルートから `pnpm -C web build`）
 
+## Engine Integration Tests
+
+- `engine` の結合テストは調査用の `#[ignore]` も含め、`engine/tests/integration/` に機能別のモジュールとして追加する。新しいファイルは同じディレクトリの `main.rs` に `mod 名前;` で登録する。
+- 複数のモジュールで使う共通処理は `engine/tests/support/` に置き、`integration/main.rs` で一度だけ宣言して `crate::` から参照する。テスト本体を共通処理として読み込まない。
+- `engine/tests/` 直下の各 `.rs` は個別にコンパイル・リンクされる。独立させるのは外部ツールが実行ファイル名を指定する場合（`branch_sim`、`assault_probe_scenarios`）やプロセスの隔離が必要な場合に限り、追加時は理由を明記する。
+- 一部だけ実行する場合は `cargo test -p engine --test integration advisor_strategy::` のようにモジュール名で絞る。
+
 ## Development Workflow
 1. **Issue駆動**: すべての作業はIssueから開始し、専用ブランチを作成します。
 2. **実装・セルフレビュー**: コーディング規約やテスト充足度を確認（PR作成前に実施）。

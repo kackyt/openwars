@@ -1,9 +1,6 @@
 //! 手ごとの事実と比較の検証。
 
-#[path = "support/advisor_game.rs"]
-mod advisor_game;
-
-use advisor_game::{active, flat_board, session, session_of, unit_at, unit_of};
+use crate::advisor_game::{active, flat_board, session, session_of, unit_at, unit_of};
 use bevy_ecs::prelude::*;
 use engine::advisor::moves::{Cell, IllegalMove, ProposedMove, UnitKey, UnitTypeKey};
 use engine::advisor::{

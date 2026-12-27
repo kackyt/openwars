@@ -1,12 +1,9 @@
 //! 「倒されそう」の予測が、実際の対局でどれだけ当たるかの計測。
 //!
 //! 時間がかかるので、普段のテストでは実行しない。
-//! `cargo test -p engine --release --test advisor_threat_accuracy -- --ignored --nocapture`
+//! `cargo test -p engine --release --test integration advisor_threat_accuracy:: -- --ignored --nocapture`
 
-#[path = "support/advisor_game.rs"]
-mod advisor_game;
-
-use advisor_game::{active, session};
+use crate::advisor_game::{active, session};
 use bevy_ecs::prelude::Entity;
 use engine::ai::ai_version::AiVersion;
 use engine::collections::HashSet;

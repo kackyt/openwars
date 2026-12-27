@@ -8,8 +8,7 @@
 //! 3. 決着か `BRANCH_MAX_TURN` 手番の終了までの結果と、各ラウンドの要約を `BRANCH_OUT` に書く。
 //!
 //! 弾薬・燃料はログに無いので満タンで置く。
-#[path = "branch_sim.rs"]
-mod branch_fixture;
+use crate::branch_fixture;
 
 use bevy_ecs::prelude::*;
 use engine::ai::ai_version::{AiVersion, PlayerAiSettings};

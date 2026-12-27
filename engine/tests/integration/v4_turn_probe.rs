@@ -10,11 +10,10 @@
 //! 座標は再現データの識別にだけ使う。
 //! 生産だけを比べる: `PROBE_EXHAUST=1` で P2 の部隊をすべて行動済みにする（`human_p2end.py` の盤面と組み合わせる）。
 //! 出力: 標準出力に `PROBE {"turn":..,"seed":..,"enemies_before":..,"enemies_after":..,"actions":[..]}`
-#[path = "branch_sim.rs"]
-mod branch_sim;
-#[path = "support/v4_dependency_probe.rs"]
+use crate::branch_fixture;
+#[path = "../support/v4_dependency_probe.rs"]
 mod dependency_probe;
-#[path = "support/human_turn_replay.rs"]
+#[path = "../support/human_turn_replay.rs"]
 mod human_turn_replay;
 
 use bevy_ecs::prelude::*;
@@ -54,11 +53,11 @@ fn place_p2_start(
         .ok()
         .and_then(|v| v.parse::<u64>().ok())
     {
-        Some(order) => branch_sim::shuffled_units(snapshot, order),
+        Some(order) => branch_fixture::shuffled_units(snapshot, order),
         None => snapshot.clone(),
     };
-    branch_sim::place_snapshot(world, md, &snapshot, entities);
-    branch_sim::place_funds(world, metrics, turn);
+    branch_fixture::place_snapshot(world, md, &snapshot, entities);
+    branch_fixture::place_funds(world, metrics, turn);
     let index = world
         .resource::<Players>()
         .0
