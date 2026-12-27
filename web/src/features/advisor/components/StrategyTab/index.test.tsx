@@ -146,38 +146,103 @@ describe("StrategyTab", () => {
     expect(screen.getByText("今のところ、敵に取られそうな拠点はありません。")).toBeInTheDocument();
   });
 
-  it("作るとよい部隊は兵種ごとにまとめ、費用の合計と残る資金を出す", async () => {
+  /** 「作るとよい部隊」の表の、本体の行 */
+  const orderRows = () =>
+    within(screen.getByRole("table", { name: "作るとよい部隊" }))
+      .getAllByRole("row")
+      .slice(1);
+  const [first] = production.now;
+  const bought = (aim: string, targets: string[] = [], x = 6) => ({
+    ...first,
+    move: { kind: "produce" as const, site: { x, y: 5 }, unit_type: "infantry" },
+    purpose: { operation: "占領", slot: "戦闘", aim, targets, anchor: { x: 1, y: 1 } },
+  });
+  const openWith = (now: ProductionPlan["now"]) =>
+    open({ ...real, production: { status: "planned", value: { ...production, now } } });
+
+  it("作るとよい部隊は、部隊・費用・買う目的の表にし、施設の場所は出さない", async () => {
     await open({ ...real, production: { status: "planned", value: production } });
-    const rows = rowsOf("作るとよい部隊");
+    const table = screen.getByRole("table", { name: "作るとよい部隊" });
+    expect(
+      within(table)
+        .getAllByRole("columnheader")
+        .map((head) => head.textContent),
+    ).toEqual(["部隊", "費用", "買う目的"]);
+    const rows = orderRows();
     expect(rows.map((row) => row.textContent)).toEqual([
       expect.stringContaining("軽歩兵 ×2"),
       expect.stringContaining("輸送ヘリ ×1"),
     ]);
     expect(rows[0]).toHaveTextContent("2,000G");
-    expect(rows[0]).toHaveTextContent("(6,5)、(5,6)");
-    expect(text()).toContain("残る資金 2,000G");
-    expect(text()).toContain("うち 1,000G は、次の手番に残しておくのがおすすめです");
-    expect(screen.getByRole("heading", { name: /部隊を動かすと変わります/ })).toBeInTheDocument();
+    expect(table.textContent).not.toMatch(/施設|\(6,5\)/);
+    expect(text()).not.toContain("残る資金");
+    expect(text()).toContain("1,000G は、次の手番のために残しましょう。");
+    expect(screen.getByRole("heading", { name: "この手番に作るとよい部隊" })).toBeInTheDocument();
+    expect(text()).toContain("部隊を動かすと変わります");
   });
 
-  it("作る目的の記録があれば添える", async () => {
-    const [first] = production.now;
+  it("ためる資金は、何を買うためかを 1 文で言う", async () => {
+    const saving = { amount: 3985, unit_types: ["fighter"] };
+    await open({ ...real, production: { status: "planned", value: { ...production, saving } } });
+    expect(text()).toContain("軽戦闘機を買うために、3,985G は使わずに残しましょう。");
+    expect(text()).not.toMatch(/残る資金|うち/);
+  });
+
+  it("作る部隊がなく資金をためるときは、1 文だけにする", async () => {
+    const value = { ...production, now: [], saving: { amount: 3985, unit_types: ["fighter"] } };
+    await open({ ...real, production: { status: "planned", value } });
+    expect(text()).toContain("この手番は作らず、軽戦闘機を買う資金をためましょう。");
+    expect(text()).not.toMatch(/3,985G|資金をためるのがおすすめ/);
+  });
+
+  it("次の手番以降の目安は、手番ごとに 1 行へまとめる", async () => {
+    const later = (turns_ahead: number, unit_type: string, cost: number) => ({
+      turns_ahead,
+      site: { x: 1, y: 1 },
+      unit_type,
+      label: "",
+      cost,
+      operation: "占領",
+      anchor: { x: 1, y: 1 },
+    });
     await open({
       ...real,
       production: {
         status: "planned",
         value: {
           ...production,
-          now: [
-            {
-              ...first,
-              purpose: { operation: "占領", slot: "戦闘", anchor: { x: 1, y: 1 } },
-            },
-          ],
+          later: {
+            status: "planned",
+            value: [
+              later(1, "infantry", 1000),
+              later(1, "recon", 4200),
+              later(1, "infantry", 1000),
+              later(2, "recon", 4200),
+            ],
+          },
         },
       },
     });
-    expect(rowsOf("作るとよい部隊")[0]).toHaveTextContent("占領のため");
+    const table = screen.getByRole("table", { name: "次の手番以降の目安" });
+    const [, first, second] = within(table).getAllByRole("row");
+    expect(first).toHaveTextContent("1 手番後軽歩兵 ×2、装甲車 ×16,200G");
+    expect(second).toHaveTextContent("2 手番後装甲車 ×14,200G");
+  });
+
+  it("同じ兵種でも目的が違えば行を分け、狙う敵を添える", async () => {
+    await openWith([
+      bought("拠点を占領する"),
+      bought("拠点を占領する", [], 5),
+      bought("占領の邪魔になる敵を倒す", ["recon", "infantry"]),
+      bought("占領の邪魔になる敵を倒す", ["infantry", "artillery"], 5),
+    ]);
+    const rows = orderRows();
+    expect(rows).toHaveLength(2);
+    expect(rows[0]).toHaveTextContent("軽歩兵 ×2");
+    expect(rows[0]).toHaveTextContent("拠点を占領する");
+    expect(rows[0]).not.toHaveTextContent("狙う敵");
+    expect(rows[1]).toHaveTextContent("占領の邪魔になる敵を倒す");
+    expect(rows[1]).toHaveTextContent("狙う敵: 装甲車、軽歩兵、砲台");
   });
 
   it("行を押すと拠点を選び、触れると強調する", async () => {

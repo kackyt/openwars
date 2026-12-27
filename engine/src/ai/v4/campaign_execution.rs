@@ -169,6 +169,27 @@ impl V4CampaignExecutionRegistry {
         }
     }
 
+    /// この手番にその施設で発注した部隊が、島の作戦で受け持つ役割と、行き先の陸地。
+    pub(crate) fn role_of(
+        &self,
+        player_id: PlayerId,
+        turn: u32,
+        (x, y): (usize, usize),
+        unit_type: UnitType,
+    ) -> Option<(CampaignProductionRole, IslandId, Option<GridPosition>)> {
+        self.records
+            .iter()
+            // 同じ手番に発注し直すと追記されるので、新しいものを使う
+            .rev()
+            .find(|record| {
+                record.player_id == player_id
+                    && record.planned_turn == turn
+                    && (record.facility_x, record.facility_y) == (x, y)
+                    && record.unit_type == unit_type
+            })
+            .map(|record| (record.role, record.island_id, record.mission_target))
+    }
+
     pub(crate) fn mark_issued(
         &mut self,
         player_id: PlayerId,

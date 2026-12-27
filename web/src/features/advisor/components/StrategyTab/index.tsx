@@ -12,6 +12,7 @@ import type {
   CaptureTarget,
   Cell,
   DefenseTarget,
+  LaterPurchase,
   ProductionPlan,
   Region,
   VictoryPlan,
@@ -21,6 +22,7 @@ import { PropertyIcon, UnitIcon } from "../icons";
 import { list, mark } from "../parts.css";
 import { Section } from "../Section";
 import { TargetRow } from "../TargetRow";
+import * as css from "./index.css";
 
 /** 戦力の比率だけを合計100にする。両軍とも不在なら比率は定義しない。 */
 const powerRatio = (own: number, enemy: number) => {
@@ -275,83 +277,146 @@ const DefenseRow = ({ target, board }: { target: DefenseTarget; board: BoardView
   />
 );
 
-/** 同じ兵種の購入をまとめたもの */
+/** 同じ兵種で目的も同じ購入をまとめたもの */
 interface Order {
   unitType: string;
   count: number;
   cost: number;
-  sites: string[];
-  purposes: string[];
+  /** 何をする部隊か。記録がなければ null */
+  aim: string | null;
+  /** 倒そうとしている敵の兵種 */
+  targets: string[];
 }
 
 const ordersOf = ({ now }: ProductionPlan): Order[] => {
   const orders = new Map<string, Order>();
   for (const { move, cost, purpose } of now) {
     if (move.kind !== "produce") continue;
-    const order = orders.get(move.unit_type) ?? {
+    const aim = purpose?.aim ?? null;
+    const key = `${move.unit_type}/${aim}`;
+    const order = orders.get(key) ?? {
       unitType: move.unit_type,
       count: 0,
       cost: 0,
-      sites: [],
-      purposes: [],
+      aim,
+      targets: [],
     };
     order.count += 1;
     order.cost += cost;
-    order.sites.push(formatCell(move.site));
-    if (purpose && !order.purposes.includes(purpose.operation)) {
-      order.purposes.push(purpose.operation);
-    }
-    orders.set(move.unit_type, order);
+    order.targets = [...new Set([...order.targets, ...(purpose?.targets ?? [])])];
+    orders.set(key, order);
   }
   return [...orders.values()];
 };
 
+/** この手番に買う部隊と、その目的の表 */
+const Orders = ({ orders, board }: { orders: Order[]; board: BoardView }) => (
+  <Table
+    aria-label="作るとよい部隊"
+    verticalSpacing={8}
+    horizontalSpacing={6}
+    className={css.orders}
+  >
+    <Table.Thead>
+      <Table.Tr>
+        <Table.Th className={css.unitColumn}>部隊</Table.Th>
+        <Table.Th className={css.costColumn}>費用</Table.Th>
+        <Table.Th>買う目的</Table.Th>
+      </Table.Tr>
+    </Table.Thead>
+    <Table.Tbody>
+      {orders.map(({ unitType, count, cost, aim, targets }) => (
+        <Table.Tr key={`${unitType}/${aim}`}>
+          <Table.Td>
+            <span className={css.unit}>
+              <UnitIcon type={unitType} faction={board.faction} />
+              <span>
+                {unitName(unitType)} ×{count}
+              </span>
+            </span>
+          </Table.Td>
+          <Table.Td className={css.cost}>{formatG(cost)}</Table.Td>
+          <Table.Td>
+            <span className={css.aim}>{aim ?? "—"}</span>
+            {targets.length > 0 && (
+              <span className={css.targets}>狙う敵: {targets.map(unitName).join("、")}</span>
+            )}
+          </Table.Td>
+        </Table.Tr>
+      ))}
+    </Table.Tbody>
+  </Table>
+);
+
+/** 資金を使わずに残す理由を 1 文にする。ためないときは null */
+const savingText = ({ saving, now }: ProductionPlan): string | null => {
+  if (!saving) return null;
+  const names = saving.unit_types.map(unitName).join("、");
+  if (!names) return `${formatG(saving.amount)} は、次の手番のために残しましょう。`;
+  // 作る部隊がないときは、残す金額は手元の資金そのものなので言わない
+  if (now.length === 0) return `この手番は作らず、${names}を買う資金をためましょう。`;
+  return `${names}を買うために、${formatG(saving.amount)} は使わずに残しましょう。`;
+};
+
+/** 次の手番以降に買う部隊を、手番ごとに 1 行へまとめた表 */
+const Later = ({ purchases }: { purchases: LaterPurchase[] }) => {
+  const turns = new Map<number, { counts: Map<string, number>; cost: number }>();
+  for (const { turns_ahead, unit_type, cost } of purchases) {
+    const turn = turns.get(turns_ahead) ?? { counts: new Map<string, number>(), cost: 0 };
+    turn.counts.set(unit_type, (turn.counts.get(unit_type) ?? 0) + 1);
+    turn.cost += cost;
+    turns.set(turns_ahead, turn);
+  }
+  return (
+    <>
+      <Text size="sm" fw={700} mt={8}>
+        次の手番以降の目安
+      </Text>
+      <Table aria-label="次の手番以降の目安" horizontalSpacing={6} className={css.orders}>
+        <Table.Thead>
+          <Table.Tr>
+            <Table.Th className={css.turnColumn}>いつ</Table.Th>
+            <Table.Th>買う予定の部隊</Table.Th>
+            <Table.Th className={css.costColumn}>費用</Table.Th>
+          </Table.Tr>
+        </Table.Thead>
+        <Table.Tbody>
+          {[...turns]
+            .sort(([a], [b]) => a - b)
+            .map(([turnsAhead, { counts, cost }]) => (
+              <Table.Tr key={turnsAhead}>
+                <Table.Td>{turnsAhead} 手番後</Table.Td>
+                <Table.Td>
+                  {[...counts].map(([type, count]) => `${unitName(type)} ×${count}`).join("、")}
+                </Table.Td>
+                <Table.Td className={css.cost}>{formatG(cost)}</Table.Td>
+              </Table.Tr>
+            ))}
+        </Table.Tbody>
+      </Table>
+    </>
+  );
+};
+
 const Production = ({ production, board }: { production: ProductionPlan; board: BoardView }) => {
   const orders = ordersOf(production);
-  const { saving, later, funds_left: left } = production;
+  const { later, basis } = production;
+  const saving = savingText(production);
   return (
-    <Stack gap={4}>
-      {orders.length === 0 ? (
+    <Stack gap={6}>
+      {basis === "estimate" && (
+        <Text size="xs" c="dimmed">
+          部隊を動かすと変わります。
+        </Text>
+      )}
+      {orders.length > 0 && <Orders orders={orders} board={board} />}
+      {orders.length === 0 && !saving && (
         <Text size="sm" c="dimmed">
           この手番は、作らずに資金をためるのがおすすめです。
         </Text>
-      ) : (
-        <ul className={list} aria-label="作るとよい部隊">
-          {orders.map((order) => (
-            <li key={order.unitType}>
-              <Group gap="xs" wrap="nowrap">
-                <UnitIcon type={order.unitType} faction={board.faction} />
-                <div>
-                  <Text size="sm">
-                    {unitName(order.unitType)} ×{order.count}（{formatG(order.cost)}）
-                  </Text>
-                  <Text size="xs" c="dimmed">
-                    {[
-                      `施設 ${order.sites.join("、")}`,
-                      ...order.purposes.map((purpose) => `${purpose}のため`),
-                    ].join("・")}
-                  </Text>
-                </div>
-              </Group>
-            </li>
-          ))}
-        </ul>
       )}
-      <Text size="xs">残る資金 {formatG(left)}</Text>
-      {saving && (
-        <Text size="xs">
-          うち {formatG(saving.amount)} は、次の手番に残しておくのがおすすめです
-          {saving.unit_types.length > 0 &&
-            `（${saving.unit_types.map(unitName).join("、")}を買うため）`}
-        </Text>
-      )}
-      {later.status === "planned" &&
-        later.value.map((purchase) => (
-          <Text size="xs" key={`${purchase.turns_ahead}-${purchase.label}`}>
-            {purchase.turns_ahead} 手番後の目安: {unitName(purchase.unit_type)}（
-            {formatG(purchase.cost)}）
-          </Text>
-        ))}
+      {saving && <Text size="sm">{saving}</Text>}
+      {later.status === "planned" && <Later purchases={later.value} />}
     </Stack>
   );
 };
@@ -371,7 +436,6 @@ export const StrategyTab = () => {
         const { victory, production, hold_line: holdLine } = strategy;
         const captures = strategy.captures.status === "planned" ? strategy.captures.value : [];
         const defenses = defensesOf(strategy);
-        const estimated = production.status === "planned" && production.value.basis === "estimate";
         return (
           <Stack gap="md">
             {analysis && <Standing analysis={analysis} />}
@@ -415,9 +479,7 @@ export const StrategyTab = () => {
               )}
             </Section>
             {production.status === "planned" && (
-              <Section
-                title={`この手番に作るとよい部隊${estimated ? "（部隊を動かすと変わります）" : ""}`}
-              >
+              <Section title="この手番に作るとよい部隊">
                 <Production production={production.value} board={board} />
               </Section>
             )}

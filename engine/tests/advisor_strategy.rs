@@ -100,6 +100,24 @@ fn maps_without_a_land_route_have_no_regions() {
     assert_eq!(ask(&mut game).unwrap().regions, []);
 }
 
+/// 画面の「買う目的」を空欄にしないために、島の作戦の購入も含め、すべての購入に目的が付く。
+/// 戦闘部隊には、戦闘計画が倒そうとしている敵も分かるようにする。
+#[test]
+fn every_planned_purchase_has_a_purpose() {
+    let mut game = v4_game("map_3", 2);
+    let mut targeted = false;
+    for turn in 1..=7 {
+        advance_to(&mut game, turn);
+        let strategy = ask(&mut game).unwrap();
+        for purchase in strategy.production.value().into_iter().flat_map(|p| &p.now) {
+            let purpose = purchase.purpose.as_ref();
+            let purpose = purpose.unwrap_or_else(|| panic!("目的がない: {purchase:?}"));
+            targeted |= !purpose.targets.is_empty();
+        }
+    }
+    assert!(targeted);
+}
+
 fn propose(game: &mut GameSession) -> ProposedMove {
     let (real, advisor) = game.advisor_mut();
     advisor.propose(real).expect("提案がない").mv.clone()

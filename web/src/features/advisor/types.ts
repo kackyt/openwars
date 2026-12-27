@@ -153,6 +153,10 @@ export interface OperationReason {
 export interface ProductionReason {
   operation: string;
   slot: string;
+  /** 何をする部隊か。「〜ため」「〜部隊」と続けられる */
+  aim: string;
+  /** 戦闘部隊が入る計画で倒そうとしている敵の兵種。分からなければ空 */
+  targets: string[];
   anchor: Cell;
 }
 
