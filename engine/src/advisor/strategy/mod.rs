@@ -5,6 +5,7 @@
 
 mod operations;
 mod purchases;
+mod routes;
 mod targets;
 
 use std::cmp::Reverse;
@@ -28,6 +29,7 @@ pub use operations::{
     AssignedForce, OperationRef, OperationView, PlanChanges, Retargeted, Shortfall, VictoryPlan,
 };
 pub use purchases::{LaterPurchase, ProductionPlan, Purchase, Saving, UnfilledNeed};
+pub use routes::RouteView;
 pub use targets::{
     AssignedUnit, Assignment, CaptureTarget, CaptureTime, DefenseTarget, HoldLineView, Holder,
 };
@@ -123,6 +125,8 @@ fn regions(board: &World, player: PlayerId) -> Vec<Region> {
 pub struct Strategy {
     /// 地域ごとの戦力。首都どうしが陸でつながっていないマップでは空
     pub regions: Vec<Region>,
+    /// 首都へ向かう進路が複数ある場合だけ返す。
+    pub routes: Vec<RouteView>,
     pub victory: Planned<VictoryPlan>,
     /// 島や前線ごとの作戦。拠点の一覧からは `operation` の番号で引く
     pub operations: Planned<Vec<OperationView>>,
@@ -240,6 +244,7 @@ pub(super) fn build(
     });
     Strategy {
         regions: regions(board, player),
+        routes: routes::views(&plan),
         victory: Planned::from_option(operations::victory(&plan)),
         operations: Planned::from_list(operations::views(&plan, previous, &targets.captures)),
         captures: Planned::from_list(targets.captures),

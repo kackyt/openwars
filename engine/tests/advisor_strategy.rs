@@ -883,3 +883,56 @@ fn matches<T>(left: &[T], right: &[T], same: impl Fn(&T, &T) -> bool) -> usize {
         })
         .count()
 }
+
+/// 進路全体の不足と、橋に実際にいる部隊数を混同しない。
+#[test]
+fn route_advice_uses_both_bridges_and_current_forces() {
+    let master = engine::resources::master_data::MasterDataRegistry::load().unwrap();
+    for save in [
+        include_str!(
+            "../../docs/07-project-management/plans/advisor-sidebar-34/scenes/map20-turn4.sav"
+        ),
+        include_str!(
+            "../../docs/07-project-management/plans/advisor-sidebar-34/scenes/map20-turn8.sav"
+        ),
+    ] {
+        let mut game = GameSession::from_save(save.trim(), &master).unwrap();
+        let strategy = ask(&mut game).unwrap();
+        let routes = &strategy.routes;
+        assert_eq!(routes.len(), 2);
+        assert_eq!(routes[0].at, Cell { x: 18, y: 6 });
+        assert_eq!(routes[1].at, Cell { x: 8, y: 18 });
+        for route in routes {
+            assert_eq!(route.landmark, "橋");
+            assert_eq!(route.radius, 3);
+        }
+        assert_eq!(routes[0].enemy_units, 0);
+        assert!(routes[0].highest_demand);
+        assert!(routes[0].reinforce_for.is_none());
+        assert!(routes[1].short_of_force && routes[1].best_capture_opportunity);
+        assert_eq!(routes[1].own_units, 0);
+        assert_eq!(routes[0].local_balance, "自軍優勢");
+        if game.world().resource::<MatchState>().current_turn_number.0 == 8 {
+            assert_eq!((routes[0].own_units, routes[1].enemy_units), (14, 11));
+            assert_eq!(routes[1].reinforce_for, Some("自軍側で敵の進出を止める"));
+            assert_eq!(routes[1].local_balance, "敵軍優勢");
+        } else {
+            assert_eq!((routes[0].own_units, routes[1].enemy_units), (5, 0));
+            assert_eq!(
+                routes[1].reinforce_for,
+                Some("手薄な進路に増援し、拠点攻略に備える")
+            );
+        }
+        assert_eq!(ask(&mut game).unwrap().routes, *routes);
+    }
+}
+
+#[test]
+fn route_advice_does_not_invent_a_second_front() {
+    let mut game = v4_game("map_1", 1);
+    assert!(ask(&mut game).unwrap().routes.is_empty());
+    let mut mountains = v4_game("map_6", 1);
+    let routes = ask(&mut mountains).unwrap().routes;
+    assert_eq!(routes.len(), 2);
+    assert!(routes.iter().all(|route| route.landmark == "進路の要所"));
+}

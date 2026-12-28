@@ -71,6 +71,14 @@ describe("systemPrompt", () => {
     expect(prompt).toMatch(/航空機は空港外.*艦船は港外.*更新前から0.*所有者を問わず日次消費なし/);
   });
 
+  it.each([true, false])("進路の増援と要所の現況を区別する (tool=%s)", (tools) => {
+    const prompt = systemPrompt(tools);
+    expect(prompt).toMatch(/routes.*reinforce_for.*増援先.*座標/);
+    expect(prompt).toMatch(/radius.*own_units.*enemy_units.*首都の守備隊/);
+    expect(prompt).toMatch(/highest_demand.*主攻.*防衛.*推測せず/);
+    if (tools) expect(prompt).toContain("進路の比較には get_strategy");
+  });
+
   it("長くなりすぎない。兵種の性能と相性は、必要なときに調べさせる", () => {
     expect(systemPrompt(true).length).toBeLessThanOrEqual(4000);
     expect(systemPrompt(true)).toContain("get_unit_info");

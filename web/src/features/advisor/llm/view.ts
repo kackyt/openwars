@@ -119,7 +119,8 @@ export const analysisForLlm = (
 };
 
 /** 戦略。地域のマスの一覧は量が多く、マップで見せるので除きます。 */
-export const strategyForLlm = ({ regions, ...strategy }: Strategy) => ({
+export const strategyForLlm = ({ routes, regions, ...strategy }: Strategy) => ({
+  routes: routes ?? [],
   ...strategy,
   regions: regions?.map(({ cells: _, ...region }) => region),
 });

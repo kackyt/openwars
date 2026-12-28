@@ -374,7 +374,24 @@ export interface Region {
   featured: boolean;
 }
 
+/** 首都攻略の進路。周辺の実数と進路全体の比較を分ける。 */
+export interface RouteView {
+  at: Cell;
+  landmark: string;
+  radius: number;
+  own_units: number;
+  enemy_units: number;
+  local_balance: string;
+  short_of_force: boolean;
+  best_capture_opportunity: boolean;
+  highest_demand: boolean;
+  main_effort: boolean;
+  reinforce_for: string | null;
+}
+
 export interface Strategy {
+  /** 複数の陸路がないときは空。旧版の WASM では未定義。 */
+  routes?: RouteView[];
   /** 地域に対応する前にビルドした WASM の答えには、ない */
   regions?: Region[];
   victory: Planned<VictoryPlan>;

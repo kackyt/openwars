@@ -197,6 +197,40 @@ describe("LLM に渡す tool", () => {
     expect(content).not.toContain("987654");
   });
 
+  it("進路ごとの比較を tool と一括送信の両方に残す", async () => {
+    const north = {
+      at: { x: 18, y: 6 },
+      landmark: "橋",
+      radius: 3,
+      own_units: 4,
+      enemy_units: 0,
+      local_balance: "自軍優勢",
+      short_of_force: false,
+      highest_demand: false,
+      best_capture_opportunity: true,
+      main_effort: true,
+      reinforce_for: null,
+    };
+    const routes = [
+      north,
+      {
+        ...north,
+        at: { x: 8, y: 18 },
+        own_units: 0,
+        enemy_units: 5,
+        local_balance: "敵軍優勢",
+        short_of_force: true,
+        highest_demand: true,
+        best_capture_opportunity: false,
+        main_effort: false,
+        reinforce_for: "自軍側で敵の進出を止める",
+      },
+    ];
+    engine.advisorStrategy.mockResolvedValue({ strategy: { ...smallMap.strategy, routes } });
+    expect((await run("get_strategy")).value.routes).toEqual(routes);
+    expect((await boardSnapshot())?.content).toContain(JSON.stringify(routes));
+  });
+
   it("戦略を返す", async () => {
     expect((await run("get_strategy")).value).toEqual(strategyForLlm(smallMap.strategy));
   });

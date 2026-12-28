@@ -52,8 +52,8 @@ pub use reason::{DecisionReason, MissionReason, OperationReason, ProductionReaso
 pub use strategy::{
     AssignedForce, AssignedUnit, Assignment, CaptureTarget, CaptureTime, DefenseTarget,
     HoldLineView, Holder, LaterPurchase, OperationRef, OperationView, PlanChanges, Planned,
-    ProductionPlan, Purchase, Region, Retargeted, Saving, Shortfall, Strategy, UnfilledNeed,
-    VictoryPlan,
+    ProductionPlan, Purchase, Region, Retargeted, RouteView, Saving, Shortfall, Strategy,
+    UnfilledNeed, VictoryPlan,
 };
 pub use trial::PurchaseBasis;
 
