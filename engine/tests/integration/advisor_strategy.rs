@@ -10,11 +10,11 @@ use engine::advisor::moves::{Cell, ProposedMove, validate};
 use engine::advisor::{AdvisorError, AttackAdvice, PurchaseBasis, Region, Strategy};
 use engine::ai::ai_version::AiVersion;
 use engine::components::{
-    ActionCompleted, Faction, GridPosition, HasMoved, Health, PlayerId, Property, Transporting,
-    UnitStats,
+    ActionCompleted, Ammo, Faction, GridPosition, HasMoved, Health, PlayerId, Property,
+    Transporting, UnitStats,
 };
 use engine::events::ProduceUnitCommand;
-use engine::resources::master_data::MasterDataRegistry;
+use engine::resources::master_data::{MasterDataRegistry, UnitName};
 use engine::resources::{
     DamageChart, GameOverCondition, GameRng, MatchState, Players, Terrain, UnitType,
 };
@@ -975,41 +975,91 @@ fn the_place_to_attack_is_where_most_damage_is_done() {
     assert!(plan.dealt > 0 && plan.enemy > 0);
 }
 
+/// 戦車 2 両で攻撃できる位置に、敵の戦車を 1 両置く。戻り値は、自軍の後の戦車と敵の戦車。
+fn two_tanks_on_one(world: &mut World) -> (Entity, Entity) {
+    unit_of(world, 1, (5, 1), UnitType::Tank);
+    let second = unit_of(world, 1, (5, 3), UnitType::Tank);
+    (second, unit_of(world, 2, (8, 2), UnitType::Tank))
+}
+
+/// 平地で隣り合う戦車どうしの、ダメージの期待値。ゲームの計算に乱数の期待値の 5 を足す。
+/// 撃てる武器がなければ 0。
+fn tank_hit(world: &World, hp: u32, (ammo1, ammo2): (u32, u32), counter: bool) -> u32 {
+    let master = world.resource::<MasterDataRegistry>();
+    let stats = tank_stats(world);
+    combat::get_detailed_expected_damage(
+        &stats,
+        hp,
+        (ammo1, ammo2),
+        &stats,
+        master.get_terrain_defense_bonus(Terrain::Plains),
+        1,
+        master,
+        world.resource::<DamageChart>(),
+        counter,
+    )
+    .map_or(0, |(damage, _)| damage + 5)
+}
+
+fn tank_stats(world: &World) -> UnitStats {
+    world
+        .resource::<MasterDataRegistry>()
+        .create_unit_stats(&UnitName(UnitType::Tank.as_str().to_owned()))
+        .unwrap()
+}
+
 /// 先に削った敵の反撃は、敵の残り HP で計算し直してから、受ける部隊の HP で頭打ちにする。
 /// 傷ついた部隊は、敵を半分まで削った後でも、反撃で全滅しうる。
 #[test]
 fn a_damaged_attacker_can_still_lose_everything_to_a_weakened_target() {
     const LEFT: u32 = 10;
     let mut world = attack_board();
-    unit_of(&mut world, 1, (5, 1), UnitType::Tank);
-    let damaged = unit_of(&mut world, 1, (5, 3), UnitType::Tank);
+    let (damaged, _) = two_tanks_on_one(&mut world);
     world.get_mut::<Health>(damaged).unwrap().current = LEFT;
-    let target = unit_of(&mut world, 2, (8, 2), UnitType::Tank);
 
-    // ゲームのダメージ計算で、敵の HP から損害の期待値を求める。乱数の期待値は +5
-    let stats = world.get::<UnitStats>(target).unwrap().clone();
-    let master = world.resource::<MasterDataRegistry>();
-    let hit = |attacker_hp: u32, counter: bool| {
-        5 + combat::get_expected_damage(
-            &stats,
-            attacker_hp,
-            (stats.max_ammo1, stats.max_ammo2),
-            &stats,
-            master.get_terrain_defense_bonus(Terrain::Plains),
-            1,
-            master,
-            world.resource::<DamageChart>(),
-            counter,
-        )
-    };
-    let left = 100 - hit(100, false);
-    assert!(left > 0 && hit(left, true) >= LEFT, "敵の残り HP {left}");
-    let expected = stats.cost * hit(100, true) / 100 + stats.cost * LEFT / 100;
+    let stats = tank_stats(&world);
+    let full = (stats.max_ammo1, stats.max_ammo2);
+    let left = 100 - tank_hit(&world, 100, full, false);
+    assert!(
+        left > 0 && tank_hit(&world, left, full, true) >= LEFT,
+        "敵の残り HP {left}"
+    );
+    let expected = stats.cost * tank_hit(&world, 100, full, true) / 100 + stats.cost * LEFT / 100;
 
     let strategy = check(&mut session_of(&mut world));
     let plan = strategy.attack.strike().expect("攻める場所がない");
     assert_eq!(plan.strikes.len(), 2, "{plan:?}");
     assert_eq!(plan.received, expected, "{plan:?}");
+}
+
+/// 反撃のたびに敵の弾は減る。主武器の弾が切れたら副武器で、それもなければ反撃できない。
+#[test]
+fn a_target_that_runs_out_of_ammo_stops_striking_back() {
+    let mut received = Vec::new();
+    for ammo2 in [0, 1] {
+        let mut world = attack_board();
+        let (_, target) = two_tanks_on_one(&mut world);
+        let mut ammo = world.get_mut::<Ammo>(target).unwrap();
+        (ammo.ammo1, ammo.ammo2) = (1, ammo2);
+
+        let stats = tank_stats(&world);
+        let full = (stats.max_ammo1, stats.max_ammo2);
+        let left = 100 - tank_hit(&world, 100, full, false);
+        let first = tank_hit(&world, 100, (1, ammo2), true);
+        let second = tank_hit(&world, left, (0, ammo2), true);
+        assert!(first > 0 && second < tank_hit(&world, left, (1, ammo2), true));
+
+        let strategy = check(&mut session_of(&mut world));
+        let plan = strategy.attack.strike().expect("攻める場所がない");
+        assert_eq!(plan.strikes.len(), 2, "{plan:?}");
+        assert_eq!(
+            plan.received,
+            stats.cost * first / 100 + stats.cost * second / 100,
+            "副武器の残弾 {ammo2}: {plan:?}"
+        );
+        received.push(second);
+    }
+    assert!(received[0] == 0 && received[1] > 0, "{received:?}");
 }
 
 /// 挙げた攻撃は、どれもそのまま実行できる。
