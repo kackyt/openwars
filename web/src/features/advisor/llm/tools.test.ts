@@ -21,15 +21,19 @@ describe("LLM に渡す tool", () => {
 
   it("盤面分析に、資金、作れる部隊、積み荷、燃料の少ない部隊を添える", async () => {
     const own = smallMap.units.filter(({ faction }) => faction === "green");
-    const [carrier, cargo] = own;
+    const [carrier] = own;
     useGameStore.setState({
       unitData: smallMap.units.map((unit) =>
-        unit.id === carrier.id ? { ...unit, fuel: { current: 10, max: 60 } } : unit,
+        unit.id === carrier.id
+          ? {
+              ...unit,
+              fuel: { current: 10, max: 60 },
+              is_loaded: true,
+              cargo: [{ id: "900", type: "infantry" }],
+            }
+          : unit,
       ),
     });
-    engine.getLoadedUnits.mockImplementation(async (id) =>
-      id === carrier.id ? [{ id: cargo.id, type: cargo.type }] : [],
-    );
     const { value } = await run("get_board_analysis");
 
     expect(value.funds).toBe(smallMap.turnInfo.funds);
@@ -37,7 +41,11 @@ describe("LLM に渡す tool", () => {
     expect(value.production[0].units).toEqual([{ type: "infantry", name: "軽歩兵", cost: 1000 }]);
     expect(value.production[0].sites.length).toBeGreaterThan(0);
     const described = value.units.find((unit: { id: string }) => unit.id === carrier.id);
-    expect(described).toMatchObject({ type: carrier.type, fuel: "10/60", cargo: [cargo.id] });
+    expect(described).toMatchObject({
+      type: carrier.type,
+      fuel: "10/60",
+      cargo: [{ id: "900", type: "infantry", name: "軽歩兵" }],
+    });
   });
 
   it("兵種の性能と相性を、求められた分だけ調べる", async () => {

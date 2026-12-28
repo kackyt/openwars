@@ -33,13 +33,24 @@ fn damage_is_given_only_against_the_requested_units() {
     let answer = ask(r#"{"types": ["rockets", "infantry"], "against": ["infantry", "fighter"]}"#);
     let rockets = &answer["units"][0];
     assert_eq!(rockets["range"], json!([2, 3]));
-    assert_eq!(rockets["indirect"], true);
+    assert_eq!(rockets["indirect_distances"], json!([2, 3]));
     // 撃てない相手は含めない
     assert_eq!(rockets["damage"], json!({ "infantry": 87 }));
     let infantry = &answer["units"][1];
     assert_eq!(infantry["can_capture"], true);
-    assert_eq!(infantry["indirect"], false);
+    assert_eq!(infantry["indirect_distances"], json!([]));
     assert_eq!(infantry["cargo"], Value::Null);
+}
+
+/// 重戦車は隣なら直接攻撃、離れれば間接攻撃になる
+#[test]
+fn a_unit_with_both_attacks_lists_only_its_indirect_distances() {
+    let answer = ask(r#"{"types": ["tankz", "supplytruck"]}"#);
+    let tank = &answer["units"][0];
+    assert_eq!(tank["range"], json!([1, 3]));
+    assert_eq!(tank["indirect_distances"], json!([2, 3]));
+    // 武器のない部隊
+    assert_eq!(answer["units"][1]["indirect_distances"], json!([]));
 }
 
 #[test]

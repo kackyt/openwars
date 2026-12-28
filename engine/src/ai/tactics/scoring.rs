@@ -691,15 +691,11 @@ fn solo_hunt_score(
             .turns(stats, position, enemy_position, stats.max_range)
             .turns
             + ship_blocked_penalty(board, unit, enemy_position);
-        let base_damage = board
-            .damage_chart
-            .get_base_damage(stats.unit_type, enemy_type)
-            .or_else(|| {
-                board
-                    .damage_chart
-                    .get_base_damage_secondary(stats.unit_type, enemy_type)
-            })
-            .unwrap_or(0);
+        let base_damage = crate::systems::combat::get_base_damage(
+            stats.unit_type,
+            enemy_type,
+            &board.damage_chart,
+        );
         let potential =
             base_damage as f32 * (enemy_value as f32 / 100.0) * (2.0 - enemy_hp as f32 / 100.0);
         if potential > max_potential {

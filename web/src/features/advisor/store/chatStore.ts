@@ -187,6 +187,12 @@ export const useChatStore = create<ChatState>((set, get) => {
     const id = nextId++;
     const revision = currentRevision();
     const context = questionContext();
+    // 同じ盤面の手は、前の返答で調べたものも番号で呼べる。LLM は履歴の番号をそのまま使う
+    const knownMoves = Object.fromEntries(
+      get().turns.flatMap(({ moves }) =>
+        Object.entries(moves).filter(([, move]) => move.revision === revision),
+      ),
+    );
     const turn: ChatTurn = {
       id,
       revision,
@@ -198,7 +204,7 @@ export const useChatStore = create<ChatState>((set, get) => {
       blocks: null,
       choices: [],
       comparison: null,
-      moves: {},
+      moves: knownMoves,
       status: "streaming",
       error: null,
       boardChanged: false,
@@ -208,7 +214,11 @@ export const useChatStore = create<ChatState>((set, get) => {
 
     try {
       const board = settings.toolSupport ? null : await boardSnapshot();
-      if (board) patch(id, () => ({ moves: withRevision(board.moves, revision) }));
+      if (board) {
+        patch(id, ({ moves }) => ({
+          moves: { ...moves, ...withRevision(board.moves, revision) },
+        }));
+      }
       await converse(id, board?.content ?? null, controller.signal);
       finish(id);
     } catch (error) {

@@ -92,7 +92,7 @@ export const TOOLS: ToolDefinition[] = [
   ),
   define(
     "get_unit_info",
-    "兵種の値段、移動、燃料、射程、占領、積める部隊を返す。against を書くと、その相手への基礎ダメージも返す。" +
+    "兵種の値段、移動、燃料、射程、占領、積める部隊を返す。indirect_distances は間接攻撃になる距離で、射程のほかの距離は直接攻撃。against を書くと、その相手への基礎ダメージも返す。" +
       `兵種は ${unitTypes}`,
     {
       types: { type: "array", items: { type: "string" }, description: "調べる兵種" },
@@ -207,7 +207,7 @@ const compareTool = async (worker: Remote<EngineWorker>, args: Record<string, un
   return outcome(comparison, { comparison, moves: Object.fromEntries(named) });
 };
 
-/** 手番の軍の資金、今作れる部隊、輸送部隊の積み荷を集めます。 */
+/** 手番の軍の資金と、今作れる部隊を集めます。 */
 const situationOf = async (worker: Remote<EngineWorker>, game: GameState): Promise<Situation> => {
   const board = boardOf(game);
   const production = new Map<string, Situation["production"][number]>();
@@ -220,17 +220,10 @@ const situationOf = async (worker: Remote<EngineWorker>, game: GameState): Promi
     group.sites.push(`${x},${y}`);
     production.set(key, group);
   }
-  const cargo: Situation["cargo"] = {};
-  for (const unit of board.units) {
-    if (unit.faction !== board.faction || unit.is_loaded) continue;
-    const loaded = await worker.getLoadedUnits(unit.id);
-    if (loaded.length > 0) cargo[unit.id] = loaded.map(({ id }) => id);
-  }
   return {
     turn: game.turnInfo?.turn ?? 0,
     funds: game.turnInfo?.funds ?? 0,
     production: [...production.values()],
-    cargo,
   };
 };
 

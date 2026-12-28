@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { unitLabel } from "../labels";
 import { smallMap } from "../testing/fixtures";
 import { parseReply, type RefSource, refsOf } from "./reply";
 
@@ -28,6 +29,16 @@ describe("parseReply", () => {
     ]);
     expect(flat(text)).toContain(`(${unit.x},${unit.y})〕 が 〔`);
     expect(flat(text)).toContain(`〔${candidate.label}〕`);
+  });
+
+  it("積み荷は、運んでいる部隊の場所を示す札にする", () => {
+    const [carrier, ...others] = smallMap.units;
+    const units = [{ ...carrier, cargo: [{ id: "900", type: "infantry" }] }, ...others];
+    const blocks = parseReply("[[unit:900]]", { ...source, units }, false);
+    expect(refsOf(blocks)).toEqual([{ kind: "unit", id: carrier.id }]);
+    expect(blocks[0].segments[0]).toMatchObject({
+      label: `軽歩兵（${unitLabel(carrier)} に搭載中）`,
+    });
   });
 
   it("ID の周りの空白は無視する", () => {

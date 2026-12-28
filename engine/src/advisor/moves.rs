@@ -385,11 +385,13 @@ impl ProposedMove {
 
     /// 人が読む短い表記。手を実行する前の盤面で作る。
     pub fn label(&self, world: &World) -> String {
+        // 部隊の兵種名
         let name = |key: UnitKey| {
             world
                 .get::<UnitStats>(key.0)
                 .map_or("不明な部隊", |stats| stats.unit_type.as_str())
         };
+        // 部隊の現在地。盤面にいない部隊なら、何も書かない
         let place = |key: UnitKey| {
             world
                 .get::<GridPosition>(key.0)

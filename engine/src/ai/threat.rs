@@ -495,11 +495,12 @@ mod tests {
     }
 
     #[test]
-    fn threat_selects_secondary_only_when_legal_and_uses_current_hp_and_defense() {
+    fn threat_selects_stronger_legal_weapon_and_uses_current_hp_and_defense() {
         let registry = crate::resources::master_data::MasterDataRegistry::load().unwrap();
         let mut chart = DamageChart::new();
-        chart.insert_damage(UnitType::Tank, UnitType::Infantry, 80);
-        chart.insert_secondary_damage(UnitType::Tank, UnitType::Infantry, 30);
+        // マスターデータと同じく、歩兵には副兵装（機銃）のほうが強い。
+        chart.insert_damage(UnitType::Tank, UnitType::Infantry, 28);
+        chart.insert_secondary_damage(UnitType::Tank, UnitType::Infantry, 45);
         let mut enemy = EnemyThreatInfo::new(
             GridPosition { x: 0, y: 0 },
             UnitType::Tank,
@@ -511,7 +512,7 @@ mod tests {
             (0, 9),
         );
         // 主兵装が弾切れでも、合法な副兵装が残れば本番と同じ副兵装のダメージになる。
-        let expected = crate::systems::combat::calculate_damage_formula(30, 60, 20, false);
+        let expected = crate::systems::combat::calculate_damage_formula(45, 60, 20, false);
         assert_eq!(
             shot_damage(&enemy, UnitType::Infantry, 1, 20, &chart, &registry),
             expected
@@ -525,10 +526,17 @@ mod tests {
             shot_damage(&enemy, UnitType::Infantry, 1, 20, &chart, &registry),
             0
         );
+        // 両方撃てるなら、強いほうの副兵装を使う。
         enemy.ammo = (6, 9);
         assert_eq!(
             shot_damage(&enemy, UnitType::Infantry, 1, 20, &chart, &registry),
-            crate::systems::combat::calculate_damage_formula(80, 60, 20, false)
+            expected
+        );
+        // 副兵装が弾切れなら、弱いほうの主兵装を使う。
+        enemy.ammo = (6, 0);
+        assert_eq!(
+            shot_damage(&enemy, UnitType::Infantry, 1, 20, &chart, &registry),
+            crate::systems::combat::calculate_damage_formula(28, 60, 20, false)
         );
         // 武器が対応しない航空機は、チャートに値があっても射撃不能。
         enemy.unit_type = UnitType::HeavySpGun;
@@ -648,7 +656,8 @@ mod tests {
         let registry = crate::resources::master_data::MasterDataRegistry::load().unwrap();
         let mut chart = DamageChart::new();
         chart.insert_damage(UnitType::Artillery, UnitType::Infantry, 50);
-        chart.insert_damage(UnitType::Tank, UnitType::Infantry, 60);
+        // 戦車は歩兵に対して、より強い副兵装（機銃）を使う。
+        chart.insert_secondary_damage(UnitType::Tank, UnitType::Infantry, 60);
         let enemy = [
             EnemyThreatInfo::new(
                 GridPosition { x: 0, y: 0 },

@@ -53,8 +53,6 @@ export interface Situation {
   funds: number;
   /** 作れる施設（sites）ごとの兵種。同じ顔ぶれの施設はまとめる */
   production: { sites: string[]; units: { type: string; name: string; cost: number }[] }[];
-  /** 輸送部隊ごとの、乗せている部隊の ID */
-  cargo: Record<string, string[]>;
 }
 
 /**
@@ -71,7 +69,7 @@ export const analysisForLlm = (
     ...analysis
   }: BoardAnalysis,
   board: BoardView,
-  { turn, funds, production, cargo }: Situation,
+  { turn, funds, production }: Situation,
 ) => {
   const losses = analysis.unit_threats.filter((threat) => threat.predicted_loss);
   const sideOf = (faction: string) => {
@@ -103,7 +101,10 @@ export const analysisForLlm = (
       hp: unit.hp,
       acted: unit.is_exhausted,
       ...shortages(unit),
-      ...(cargo[unit.id] ? { cargo: cargo[unit.id] } : {}),
+      // 降車の手を比べるには、一覧に出ない積み荷の ID が要る
+      ...(unit.faction === board.faction && unit.cargo?.length
+        ? { cargo: unit.cargo.map(({ id, type }) => ({ id, type, name: unitName(type) })) }
+        : {}),
     })),
     properties: board.properties.map((property) => ({
       name: TERRAIN_MAP[property.type] ?? property.type,

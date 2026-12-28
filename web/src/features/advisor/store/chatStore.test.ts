@@ -11,6 +11,7 @@ vi.mock("../llm/client", async (original) => ({
 }));
 
 import { LlmError } from "../llm/client";
+import { refsOf } from "../llm/reply";
 import { strategyForLlm } from "../llm/view";
 import { startAdvisorSync, useAdvisorStore } from "./advisorStore";
 import { startChatSync, useChatStore } from "./chatStore";
@@ -406,6 +407,27 @@ describe("chatStore", () => {
     await settle();
     await chat().choose(compare);
     expect(chat().turns).toHaveLength(count);
+  });
+
+  it("同じ盤面なら、前の返答で調べた手を、次の返答でも札と選択肢に使える", async () => {
+    const [first, second] = smallMap.candidates;
+    answerWith({ toolCalls: [call("get_candidates")] }, { text: "候補です。" });
+    await chat().send("？");
+    const text = `[[move:${first.move_id}]] です。`;
+    const compare = { kind: "compare", label: "比べる", move_ids: [first.move_id, second.move_id] };
+    const offer = call("offer_choices", {
+      choices: [compare, { kind: "question", label: "次は？", prompt: "次は？" }],
+    });
+    answerWith({ text, toolCalls: [offer] });
+    await chat().send("もう一度");
+    expect(refsOf(last().blocks ?? [])).toEqual([{ kind: "move", id: first.move_id }]);
+    expect(last().choices).toContainEqual(expect.objectContaining({ kind: "compare" }));
+
+    // 盤面が変わったら、前の番号は使わせない
+    changeBoard();
+    await settle();
+    await chat().send("もう一度");
+    expect(refsOf(last().blocks ?? [])).toEqual([]);
   });
 
   it("tool に対応しないモデルには、盤面の情報を添えて、tool を送らない", async () => {

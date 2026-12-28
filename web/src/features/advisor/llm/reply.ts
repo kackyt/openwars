@@ -4,7 +4,7 @@
  * 返答は文字として扱い、HTML として解釈しません。
  */
 import type { PropertyData, UnitData } from "../../../types/game";
-import { propertyAt, propertyLabel, unitLabel } from "../labels";
+import { propertyAt, propertyLabel, unitLabel, unitName } from "../labels";
 import type { Cell } from "../types";
 import type { NamedMove } from "./tools";
 
@@ -55,7 +55,15 @@ const parseRef = (body: string, source: RefSource): ReplySegment | null => {
   switch (kind) {
     case "unit": {
       const unit = source.units.find((candidate) => candidate.id === id);
-      return unit ? { kind: "ref", ref: { kind, id }, label: unitLabel(unit) } : null;
+      if (unit) return { kind: "ref", ref: { kind, id }, label: unitLabel(unit) };
+      // 積み荷は盤面にいないので、運んでいる部隊の場所を示す
+      for (const carrier of source.units) {
+        const cargo = carrier.cargo?.find((loaded) => loaded.id === id);
+        if (!cargo) continue;
+        const label = `${unitName(cargo.type)}（${unitLabel(carrier)} に搭載中）`;
+        return { kind: "ref", ref: { kind, id: carrier.id }, label };
+      }
+      return null;
     }
     case "base": {
       const [x, y] = id.split(",").map(Number);

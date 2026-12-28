@@ -44,7 +44,6 @@ export const fakeEngine = (scene: Scene) => {
     getProducibleUnits: vi.fn(async (_x: number, _y: number) => [
       { type: "infantry", name: "軽歩兵", cost: 1000 },
     ]),
-    getLoadedUnits: vi.fn(async (_id: string): Promise<{ id: string; type: string }[]> => []),
     /** 版を確かめて、盤面を 1 つ進める。部隊の配置は変えない */
     advisorExecute: vi.fn(async (request: unknown): Promise<unknown> => {
       if ((request as { board_version: number }).board_version !== version) {

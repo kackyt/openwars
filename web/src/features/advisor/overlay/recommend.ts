@@ -78,20 +78,23 @@ const actionOverlay = (
     case "load":
       return toward(move.transport, "own");
     case "drop": {
-      const cargo = board.units.find(({ id }) => id === move.cargo);
+      // 積み荷は盤面の一覧にいないので、運んでいる部隊から探す
+      const carrier = board.units.find(({ id }) => id === move.unit);
+      const cargo = carrier?.cargo?.find(({ id }) => id === move.cargo);
       return {
         ...EMPTY_OVERLAY,
-        litUnits: [move.cargo],
+        litUnits: [],
         boxes: [{ cell: move.drop_to, tone: "own", strong: true }],
         arrows: [{ from: to, to: move.drop_to, tone: "own", head: true }],
-        ghosts: cargo
-          ? [
-              {
-                sprite: { unitType: cargo.type, faction: cargo.faction },
-                cell: move.drop_to,
-              },
-            ]
-          : [],
+        ghosts:
+          carrier && cargo
+            ? [
+                {
+                  sprite: { unitType: cargo.type, faction: carrier.faction },
+                  cell: move.drop_to,
+                },
+              ]
+            : [],
       };
     }
     case "wait":

@@ -498,7 +498,7 @@ describe("StrategyTab", () => {
       await open(real, { ...analysis, unit_threats: [tough] });
       expect(screen.getByText("倒されそうな部隊はありません。")).toBeInTheDocument();
       fireEvent.click(more());
-      expect(rowsOf("危ない部隊")[0]).toHaveTextContent("全部に攻撃されても残る");
+      expect(rowsOf("危ない部隊")[0]).toHaveTextContent("残る見込み（乱数を除く）");
     });
 
     it("行を押すと部隊を選ぶ。選んだ部隊は、たたんでも残る", async () => {
