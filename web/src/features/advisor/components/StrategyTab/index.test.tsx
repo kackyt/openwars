@@ -93,6 +93,13 @@ describe("StrategyTab", () => {
       }),
     );
 
+  it("形勢判断を一番上に出す", async () => {
+    await open();
+    const [first, second] = screen.getAllByRole("heading");
+    expect(first).toHaveTextContent("形勢判断");
+    expect(second).toHaveTextContent("攻める場所");
+  });
+
   it("総合評価は、優勢な側の段だけを点灯し、点数は出さない", async () => {
     await open();
     for (const [score, verdict] of [

@@ -126,7 +126,8 @@ const QUERIES: {
 /** 欄ごとに要る答え */
 const NEEDS: Record<AdvisorTab, (keyof Answers)[]> = {
   recommend: ["candidates", "analysis"],
-  strategy: ["strategy", "analysis"],
+  // エンジンは頼んだ順に答える。欄の先頭の形勢判断が後から割り込んで下がずれないように、先に頼む
+  strategy: ["analysis", "strategy"],
 };
 
 /** 人間の手番で、決着していないか。操作の途中でもよい */
