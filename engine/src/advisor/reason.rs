@@ -119,6 +119,8 @@ pub(super) fn explain(
 }
 
 /// 短い理由の文。
+///
+/// 特別な優先度のない戦術の手は、層の説明がどれも同じ文になる。向かう先を言えるなら、それだけを出す。
 fn summarize(
     layer: Option<DecisionLayer>,
     priority: Option<&'static str>,
@@ -128,8 +130,12 @@ fn summarize(
     let Some(layer) = layer else {
         return "記録なし".to_owned();
     };
-    let mut text = format!("{}。", priority.unwrap_or(layer.description()));
-    if let Some(target) = mission.and_then(|m| m.target) {
+    let target = mission.and_then(|m| m.target);
+    let mut text = match (layer, priority, target) {
+        (DecisionLayer::Tactics, None, Some(_)) => String::new(),
+        _ => format!("{}。", priority.unwrap_or(layer.description())),
+    };
+    if let Some(target) = target {
         text += &format!("({},{}) へ向かう動きです。", target.x, target.y);
     }
     if let Some(production) = production {
@@ -392,6 +398,20 @@ mod tests {
         assert_eq!(
             summarize(layer, Some("担当の拠点へ近づきます"), Some(&mission), None),
             "担当の拠点へ近づきます。(3,4) へ向かう動きです。"
+        );
+        // 特別な優先度がなければ、向かう先だけを言う。向かう先もなければ、層の説明を残す
+        assert_eq!(
+            summarize(layer, None, Some(&mission), None),
+            "(3,4) へ向かう動きです。"
+        );
+        assert_eq!(
+            summarize(layer, None, None, None),
+            "いまの盤面で、いちばん効果が高い手です。"
+        );
+        // ほかの層の説明は、手ごとに違うので残す
+        assert_eq!(
+            summarize(Some(DecisionLayer::SureKill), None, Some(&mission), None),
+            "乱数が最小でも倒しきれる攻撃です。(3,4) へ向かう動きです。"
         );
         let production = ProductionReason {
             operation: "占領",
