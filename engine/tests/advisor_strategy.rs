@@ -512,9 +512,7 @@ fn properties_that_unlock_new_units_come_first() {
     }
     let strategy = check(&mut session_of(&mut world));
     let captures = strategy.captures.value().expect("取る拠点がない");
-    // 勝敗が決まる敵の首都の次に、航空機を作れるようになる空港が来る
-    let capital = Cell { x: 11, y: 11 };
-    let first = captures.iter().find(|t| t.at != capital).unwrap();
+    let first = &captures[0];
     assert_eq!(first.at, Cell { x: 3, y: 2 }, "{captures:#?}");
     let reasons = first.reasons.join("・");
     assert!(reasons.contains("航空機を作れるようになる"), "{reasons}");
@@ -1014,7 +1012,15 @@ fn without_a_reachable_enemy_the_next_base_is_shown() {
         let infantry = unit_of(&mut world, 1, (1, 1), UnitType::Infantry);
         unit_of(&mut world, 2, (10, 10), UnitType::Infantry);
         world.get_mut::<ActionCompleted>(infantry).unwrap().0 = acted;
-        check(&mut session_of(&mut world)).attack
+        let strategy = check(&mut session_of(&mut world));
+        // 敵の首都は取れば勝ちだと誰でも知っているので、取る拠点の一覧にも挙げない
+        let enemy_capital = Cell { x: 11, y: 11 };
+        let captures = strategy.captures.value().map_or(&[][..], Vec::as_slice);
+        assert!(
+            captures.iter().all(|t| t.at != enemy_capital),
+            "{captures:?}"
+        );
+        strategy.attack
     };
     let AttackAdvice::Advance { value: Some(next) } = board(true, false) else {
         panic!("次に向かう拠点がない");

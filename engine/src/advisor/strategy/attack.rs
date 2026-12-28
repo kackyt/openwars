@@ -18,7 +18,7 @@ use crate::collections::{HashMap, HashSet};
 use crate::components::{
     ActionCompleted, Faction, GridPosition, Health, PlayerId, Property, Transporting, UnitStats,
 };
-use crate::resources::{Map, Terrain};
+use crate::resources::Map;
 use crate::systems::combat;
 
 /// 1 か所とみなす広さ。中心の敵から、このマス数まで。届くかどうかの判定には使わない。
@@ -289,20 +289,16 @@ pub(super) fn advise(
     }
 }
 
-/// 優先する順に並んだ拠点から、まだ取れる最初の 1 つを選ぶ。敵の首都は、取れば勝ちだと誰でも
-/// 知っているので挙げない。ほかに拠点がなければ None。
+/// 優先する順に並んだ拠点から、勧める最初の 1 つを選ぶ。なければ None。
 fn first_step(
     plan: &Plan,
     sites: &ProductionRange,
-    aims: impl Iterator<Item = GridPosition>,
+    mut aims: impl Iterator<Item = GridPosition>,
 ) -> Option<Prize> {
-    let (at, terrain) = aims
-        .filter(|at| plan.can_be_taken(*at))
-        .filter_map(|at| Some((at, plan.property(at)?.terrain)))
-        .find(|(_, terrain)| *terrain != Terrain::Capital)?;
+    let at = aims.find(|at| plan.is_worth_naming(*at))?;
     Some(Prize {
         at: at.into(),
-        terrain: terrain.as_str(),
+        terrain: plan.property(at)?.terrain.as_str(),
         reason: Stakes::of(plan, sites, at).gains().into_iter().next(),
     })
 }

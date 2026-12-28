@@ -24,7 +24,7 @@ use crate::ai::planning::decision::AdoptedTurnPortfolio;
 use crate::ai::v4::capital_route::node_operation::area_powers;
 use crate::ai::v4::victory_roadmap::{StrategicOperation, VictoryRoadmap, VictoryRoadmapRegistry};
 use crate::components::{GridPosition, PlayerId, Property};
-use crate::resources::MatchState;
+use crate::resources::{MatchState, Terrain};
 
 pub use attack::{AttackAdvice, AttackPlan, AttackTarget, Landmark, Prize, Strike};
 pub use operations::{
@@ -43,7 +43,7 @@ const NO_PLAN: &str = "計画なし";
 const ASSUMPTIONS: [&str; 5] = [
     "V4 の計画は手番ごとに見直されます。手番数は今の見込みです",
     "占領完了までの手番数は、自軍は今の手番、敵は次の敵の手番を 1 と数えます。今の盤面の部隊が動かないものとし、輸送中の部隊は考えていません",
-    "captures と defenses は特に重要な拠点だけです。V4 が部隊を向かわせているほかの拠点は assignments にあります",
+    "captures と defenses は特に重要な拠点だけで、敵の首都は captures に挙げません。V4 が部隊を向かわせているほかの拠点は assignments にあります",
     "attack は、まだ動いていない部隊がこの手番に攻撃できる敵だけを見て、敵をいちばん減らせる 1 か所です。dealt は全員で攻撃したときの見込みで、乱数で変わります。次の敵手番の反撃は考えていません",
     "regions の own と enemy は、at の周辺にいる部隊の費用 × HP の合計です。地域どうしは重なるので足し合わせられません。勝率ではなく、相性、地形、増援は考えていません",
 ];
@@ -208,6 +208,14 @@ impl<'a> Plan<'a> {
         self.property(at).is_some_and(|property| {
             property.owner_id != Some(self.player) && property.max_capture_points > 0
         })
+    }
+
+    /// 取りに行くよう勧める拠点か。首都は、取れば勝ちだと誰でも知っているので勧めない。
+    fn is_worth_naming(&self, at: GridPosition) -> bool {
+        self.can_be_taken(at)
+            && self
+                .property(at)
+                .is_some_and(|property| property.terrain != Terrain::Capital)
     }
 
     fn island_of(&self, at: GridPosition) -> Option<IslandId> {
