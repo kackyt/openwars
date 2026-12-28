@@ -153,33 +153,57 @@ fn threats(
     units: &[UnitView<'_>],
     cache: &mut ActionTurnDistanceCache,
 ) -> Option<Vec<Threat>> {
+    let islands = world.get_resource::<IslandMap>()?;
+    let home = world
+        .iter_entities()
+        .filter(|entity| {
+            entity.get::<Property>().is_some_and(|property| {
+                property.owner_id == Some(player) && property.terrain == Terrain::Capital
+            })
+        })
+        .filter_map(|entity| entity.get::<GridPosition>().copied())
+        .min_by_key(|position| (position.y, position.x))?;
+    let home_island = islands.get_island_at(&home)?.id;
+    threats_from(
+        world,
+        player,
+        units,
+        cache,
+        |position| {
+            islands
+                .get_island_at(&position)
+                .is_some_and(|island| island.id == home_island)
+        },
+        false,
+    )
+}
+
+/// `watched` のマスにいる敵の占領役だけを見た、[`threats`]。
+/// `standing_first` なら、同じ早さで取れる拠点のうち、敵が今乗っている拠点を選ぶ。
+fn threats_from(
+    world: &World,
+    player: PlayerId,
+    units: &[UnitView<'_>],
+    cache: &mut ActionTurnDistanceCache,
+    watched: impl Fn(GridPosition) -> bool,
+    standing_first: bool,
+) -> Option<Vec<Threat>> {
     let map = world.get_resource::<Map>()?;
     let data = world.get_resource::<MasterDataRegistry>()?;
-    let islands = world.get_resource::<IslandMap>()?;
     let mut properties = world
         .iter_entities()
         .filter_map(|entity| Some((*entity.get::<GridPosition>()?, *entity.get::<Property>()?)))
         .collect::<Vec<_>>();
     properties.sort_unstable_by_key(|(position, _)| (position.y, position.x));
-    let home = properties
-        .iter()
-        .find(|(_, property)| {
-            property.owner_id == Some(player) && property.terrain == Terrain::Capital
-        })?
-        .0;
-    let home_island = islands.get_island_at(&home)?.id;
     // 敵の到着手番を実際の盤面（自軍の部隊・ZOC）で求める。
     // 空の盤面では、陣地線の向こうの敵もすべて最短で拠点へ来ることになり、
     // 森の攻防中でも自陣防衛が間接部隊を射点へ出発させ続ける。
     let empty = occupancy(units);
     let mut result = Vec::new();
-    for enemy in units.iter().filter(|unit| {
-        unit.owner != player
-            && unit.stats.can_capture
-            && islands
-                .get_island_at(&unit.position)
-                .is_some_and(|island| island.id == home_island)
-    }) {
+    for enemy in units
+        .iter()
+        .filter(|unit| unit.owner != player && unit.stats.can_capture && watched(unit.position))
+    {
         // 一体の占領役を複数拠点へ同時に進ませない。まず敵から見た最早の占領先を選ぶ。
         // 手近な中立を取れる敵を、遠い自軍拠点への即時脅威として数えない。
         let target = properties
@@ -203,7 +227,8 @@ fn threats(
                 ))
             })
             .min_by_key(|(completion, arrival, position, _)| {
-                (*completion, *arrival, position.y, position.x)
+                let elsewhere = standing_first && *position != enemy.position;
+                (*completion, *arrival, elsewhere, position.y, position.x)
             });
         let Some((completion, arrival, position, property)) = target else {
             continue;
@@ -538,6 +563,34 @@ fn command_for_order(
         }
     };
     Some((unit.entity, command))
+}
+
+/// 敵の占領役が次に取りに来る自軍の拠点。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ThreatenedProperty {
+    pub property: GridPosition,
+    pub enemy: Entity,
+    /// 占領を終えるまでの手番数。次の敵の手番を 1 と数える
+    pub turns: u32,
+}
+
+/// 敵の占領役ごとに、次に取りに来る自軍の拠点。早く占領を終えられる順。
+///
+/// 防衛の割り当てと同じ見積もりで、自軍の部隊と足止めを数え、敵 1 体が狙う拠点は 1 つに絞る。
+/// 防衛の割り当てと違い、首都のない陸地も見る。同じ早さなら、敵が今乗っている拠点を選ぶ。
+pub(crate) fn threatened_properties(world: &World, player: PlayerId) -> Vec<ThreatenedProperty> {
+    let units = units(world, &HashSet::default());
+    let mut cache = ActionTurnDistanceCache::default();
+    threats_from(world, player, &units, &mut cache, |_| true, true)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|threat| ThreatenedProperty {
+            property: threat.property,
+            enemy: threat.enemy,
+            // `deadline` は、着く手番と占領の回数の和から 2 を引いた値
+            turns: threat.deadline + 1,
+        })
+        .collect()
 }
 
 /// この手番の、守る拠点と担当の部隊の組。まだ割り当てていなければ空。

@@ -98,6 +98,13 @@ export interface GameState {
   propertyData: PropertyData[];
   terrainDefs: Record<string, number>;
   gameOver: { winner: number } | { draw: boolean } | null;
+  /** 新しい対局とロードのたびに 1 進む番号。前の対局の結果を見分けるのに使う */
+  gameEpoch: number;
+  /**
+   * End Turn を押してから、次の手番の盤面を取り込むまでの間か。
+   * この間は、エンジンの手番と画面の手番がずれている
+   */
+  endingTurn: boolean;
 
   // UI / Interaction State
   interactionState:
@@ -182,6 +189,8 @@ export const useGameStore = create<GameState>((set, get) => ({
   propertyData: [],
   terrainDefs: {},
   gameOver: null,
+  gameEpoch: 0,
+  endingTurn: false,
 
   interactionState: "idle",
   selectedUnitId: null,
@@ -225,6 +234,7 @@ export const useGameStore = create<GameState>((set, get) => ({
         appState: "playing",
         topology: topology as "square" | "hex",
         playerSettings,
+        gameEpoch: get().gameEpoch + 1,
       });
       await get().syncGameState();
 
@@ -347,6 +357,10 @@ export const useGameStore = create<GameState>((set, get) => ({
   },
 
   cancelInteraction: () => {
+    // 降車は、移動の命令を送ってから降ろす部隊を選ぶ。途中でやめても部隊は動いているので、位置を取り込む
+    const hasMoved = ["drop_unit_selection", "drop_target_selection"].includes(
+      get().interactionState,
+    );
     set({
       interactionState: "idle",
       selectedUnitId: null,
@@ -359,6 +373,7 @@ export const useGameStore = create<GameState>((set, get) => ({
       loadedUnits: [],
       dropCargoId: null,
     });
+    if (hasMoved) void get().syncGameState();
   },
 
   executeAction: async (actionType: string, targetId?: string) => {
@@ -621,12 +636,14 @@ export const useGameStore = create<GameState>((set, get) => ({
     const { engineWorker } = get();
     if (!engineWorker) return;
 
+    set({ endingTurn: true });
     try {
       const gameOverObj = await engineWorker.checkGameOver();
       if (gameOverObj) return;
 
       await engineWorker.endTurn();
       await get().syncGameState();
+      set({ endingTurn: false });
 
       const { turnInfo, playerSettings } = get();
       if (turnInfo) {
@@ -640,6 +657,8 @@ export const useGameStore = create<GameState>((set, get) => ({
     } catch (e) {
       console.error("Failed to end turn:", e);
       set({ interactionState: "idle" });
+    } finally {
+      set({ endingTurn: false });
     }
   },
 
@@ -665,6 +684,7 @@ export const useGameStore = create<GameState>((set, get) => ({
         topology: parseSaveTopology(saveStr),
         // 操作モードはタイトル画面の既定値を維持し、AIバージョンだけをセーブから復元する。
         playerSettings,
+        gameEpoch: get().gameEpoch + 1,
       });
 
       await get().syncGameState();
@@ -701,7 +721,11 @@ export const useGameStore = create<GameState>((set, get) => ({
         const normalizedVersions = await engineWorker.reapplyNormalizedPlayerAiVersions();
         const playerSettings = mergeLoadedAiVersions(currentPlayerSettings, normalizedVersions);
         get().cancelInteraction();
-        set({ playerSettings, topology: parseSaveTopology(saveStr) });
+        set({
+          playerSettings,
+          topology: parseSaveTopology(saveStr),
+          gameEpoch: get().gameEpoch + 1,
+        });
         await get().syncGameState();
         const { turnInfo } = get();
         if (turnInfo && isAiPhase(turnInfo.phase, playerSettings)) {
@@ -745,7 +769,11 @@ export const useGameStore = create<GameState>((set, get) => ({
         const normalizedVersions = await engineWorker.reapplyNormalizedPlayerAiVersions();
         const playerSettings = mergeLoadedAiVersions(currentPlayerSettings, normalizedVersions);
         get().cancelInteraction();
-        set({ playerSettings, topology: parseSaveTopology(saveStr) });
+        set({
+          playerSettings,
+          topology: parseSaveTopology(saveStr),
+          gameEpoch: get().gameEpoch + 1,
+        });
         await get().syncGameState();
         const { turnInfo } = get();
         if (turnInfo && isAiPhase(turnInfo.phase, playerSettings)) {

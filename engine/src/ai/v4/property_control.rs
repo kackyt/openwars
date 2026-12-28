@@ -15,6 +15,7 @@ use crate::components::{
 };
 use crate::resources::master_data::MasterDataRegistry;
 use crate::resources::{Map, MovementType};
+use crate::systems::movement::OccupantInfo;
 use bevy_ecs::prelude::World;
 /// 行動フェーズ。`(round, player_order)` の辞書順で比較する。
 ///
@@ -212,8 +213,9 @@ impl Capturer {
 /// `by` の部隊が `within_turns` 手番以内に占領を終えられる、`wanted` の拠点。
 /// 手番数、行、列の順に並べる。
 ///
-/// 到着は [`capture_arrival_turns`] と同じく地形・移動力・燃料だけで測り、部隊による妨害は
-/// 考えない。占領値は今の値を使う。搭載中の部隊は含めない。
+/// 相手の部隊が今の場所から動かないものとして数える。相手のいるマスは通れず、隣では止まる。
+/// 味方の部隊は場所をゆずれるので、道をふさぐものに数えない。占領値は今の値を使う。
+/// 搭載中の部隊は含めない。
 pub(crate) fn capture_forecasts(
     world: &World,
     by: Capturers,
@@ -227,6 +229,7 @@ pub(crate) fn capture_forecasts(
         return Vec::new();
     };
     let capturers = capturers(world, by);
+    let occupied = blockers(world, by);
     let mut cache = ActionTurnDistanceCache::default();
     let mut forecasts: Vec<_> = world
         .iter_entities()
@@ -252,7 +255,8 @@ pub(crate) fn capture_forecasts(
                     break;
                 }
                 let unit = &capturers[index];
-                let Some(arrival) = arrival_turns(map, registry, unit, at, &mut cache) else {
+                let Some(arrival) = arrival_turns(map, registry, &occupied, unit, at, &mut cache)
+                else {
                     continue;
                 };
                 let found = (unit.finish(arrival, points), index);
@@ -271,18 +275,32 @@ pub(crate) fn capture_forecasts(
     forecasts
 }
 
-/// `owner` の拠点のうち、相手が `within_turns` 手番以内に占領を終えられるもの。
-pub(crate) fn capture_threats(
-    world: &World,
-    owner: PlayerId,
-    within_turns: u32,
-) -> Vec<CaptureForecast> {
-    capture_forecasts(
-        world,
-        Capturers::EnemiesOf(owner),
-        |_, property| property.owner_id == Some(owner),
-        within_turns,
-    )
+/// `by` の占領役の道をふさぐ、相手の部隊。搭載中の部隊は含めない。
+fn blockers(world: &World, by: Capturers) -> HashMap<(usize, usize), OccupantInfo> {
+    world
+        .iter_entities()
+        .filter(|unit| !unit.contains::<Transporting>())
+        .filter_map(|unit| {
+            let player_id = unit.get::<Faction>()?.0;
+            let blocks = match by {
+                Capturers::Active(active) => player_id != active,
+                Capturers::EnemiesOf(owner) => player_id == owner,
+            };
+            if !blocks {
+                return None;
+            }
+            let at = unit.get::<GridPosition>()?;
+            let stats = unit.get::<UnitStats>()?;
+            let occupant = OccupantInfo {
+                player_id,
+                is_transport: false,
+                unit_type: stats.unit_type,
+                loadable_types: Vec::new(),
+                free_slots: 0,
+            };
+            Some(((at.x, at.y), occupant))
+        })
+        .collect()
 }
 
 /// 占領できる部隊を、位置（行・列）の順に集める。
@@ -325,6 +343,7 @@ fn capturers(world: &World, by: Capturers) -> Vec<Capturer> {
 fn arrival_turns(
     map: &Map,
     registry: &MasterDataRegistry,
+    occupied: &HashMap<(usize, usize), OccupantInfo>,
     unit: &Capturer,
     at: GridPosition,
     cache: &mut ActionTurnDistanceCache,
@@ -336,17 +355,21 @@ fn arrival_turns(
     if unit.fuel == 0 {
         return None;
     }
-    capture_arrival_turns(
+    calculate_action_distance_to_range(
         map,
         registry,
+        occupied,
         (unit.at.x, unit.at.y),
         (at.x, at.y),
         unit.movement_type,
         unit.max_movement,
         unit.fuel,
+        0,
+        0,
         unit.player,
         cache,
     )
+    .map(|distance| distance.turns)
 }
 
 use crate::ai::v4::{
@@ -1231,6 +1254,22 @@ mod tests {
         assert_eq!(turns(&world, Capturers::Active(OWN)), None);
     }
 
+    /// 敵が道をふさいでいる拠点と、敵が乗っている拠点には着けない。
+    #[test]
+    fn enemies_on_the_way_or_on_the_property_stop_the_capture() {
+        let mut world = plain_board((8, 5));
+        infantry(&mut world, OWN, (2, 5), 100);
+        for y in (0..12).filter(|y| *y != 5) {
+            let mut map = world.resource_mut::<Map>();
+            map.set_terrain(5, y, Terrain::Sea).unwrap();
+        }
+        assert!(turns(&world, Capturers::Active(OWN)).is_some());
+        let guard = infantry(&mut world, FOE, (5, 5), 100);
+        assert_eq!(turns(&world, Capturers::Active(OWN)), None);
+        *world.get_mut::<GridPosition>(guard).unwrap() = GridPosition { x: 8, y: 5 };
+        assert_eq!(turns(&world, Capturers::Active(OWN)), None);
+    }
+
     /// 途中で打ち切っても、全部の部隊を調べた答えと同じになる。
     #[test]
     fn pruning_keeps_the_same_answer() {
@@ -1263,6 +1302,7 @@ mod tests {
                         let arrival = arrival_turns(
                             world.resource::<Map>(),
                             &master,
+                            &blockers(world, by),
                             unit,
                             at,
                             &mut ActionTurnDistanceCache::default(),

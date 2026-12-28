@@ -3,39 +3,49 @@
 //! V4 の計画にあるものと、計画にはないが盤面から言えるもの（`other_…`）を分けて返す。
 //! 記録がない項目は、空にせず「計画なし」と返す。
 
+mod attack;
 mod operations;
 mod purchases;
+mod routes;
 mod targets;
 
+use std::cmp::Reverse;
 use std::collections::BTreeMap;
 
 use bevy_ecs::prelude::*;
 use serde::Serialize;
 
-use super::moves::ProposedMove;
+use super::moves::{Cell, ProposedMove};
 use super::proposal::KnownOperation;
 use super::trial::{PurchaseBasis, TrialBoard};
 use crate::ai::island_campaign::IslandCampaignPortfolio;
 use crate::ai::islands::{IslandId, IslandMap};
 use crate::ai::planning::decision::AdoptedTurnPortfolio;
+use crate::ai::v4::capital_route::node_operation::area_powers;
 use crate::ai::v4::victory_roadmap::{StrategicOperation, VictoryRoadmap, VictoryRoadmapRegistry};
 use crate::components::{GridPosition, PlayerId, Property};
-use crate::resources::MatchState;
+use crate::resources::{MatchState, Terrain};
 
+pub use attack::{AttackAdvice, AttackPlan, AttackTarget, Landmark, Prize, Strike};
 pub use operations::{
     AssignedForce, OperationRef, OperationView, PlanChanges, Retargeted, Shortfall, VictoryPlan,
 };
 pub use purchases::{LaterPurchase, ProductionPlan, Purchase, Saving, UnfilledNeed};
-pub use targets::{AssignedUnit, CaptureTarget, CaptureTime, DefenseTarget, HoldLineView};
+pub use routes::RouteView;
+pub use targets::{
+    AssignedUnit, Assignment, CaptureTarget, CaptureTime, DefenseTarget, HoldLineView, Holder,
+};
 
 /// 記録がない項目に付ける言葉。
 const NO_PLAN: &str = "計画なし";
 
 /// 前提。画面と LLM の両方に伝える。
-const ASSUMPTIONS: [&str; 3] = [
+const ASSUMPTIONS: [&str; 5] = [
     "V4 の計画は手番ごとに見直されます。手番数は今の見込みです",
-    "占領完了までの手番数は、自軍は今の手番、敵は次の敵の手番を 1 と数えます。部隊による妨害と、輸送中の部隊は考えていません",
-    "other_captures と other_threats は、V4 の計画にはない拠点です",
+    "占領完了までの手番数は、自軍は今の手番、敵は次の敵の手番を 1 と数えます。今の盤面の部隊が動かないものとし、輸送中の部隊は考えていません",
+    "captures と defenses は特に重要な拠点だけで、敵の首都は captures に挙げません。V4 が部隊を向かわせているほかの拠点は assignments にあります",
+    "attack は、まだ動いていない部隊がこの手番に攻撃できる敵だけを見て、敵をいちばん減らせる 1 か所です。dealt は全員で攻撃したときの見込みで、乱数で変わります。次の敵手番の反撃は考えていません",
+    "regions の own と enemy は、at の周辺にいる部隊の費用 × HP の合計です。地域どうしは重なるので足し合わせられません。勝率ではなく、相性、地形、増援は考えていません",
 ];
 const FINAL_PURCHASES: &str =
     "部隊は動き終わっているので、この手番の購入は V4 が実際に選ぶものです";
@@ -73,20 +83,64 @@ impl<T> Planned<Vec<T>> {
     }
 }
 
+/// V4 が局地戦の単位にしている地域と、そこにいる両軍の戦力。
+///
+/// 地域どうしは重なるので、足し合わせても全体の戦力にはならない。
+#[derive(Clone, PartialEq, Eq, Debug, Serialize)]
+pub struct Region {
+    /// 中心の要衝
+    pub at: Cell,
+    /// 集計した範囲
+    pub cells: Vec<Cell>,
+    /// 部隊の費用 × HP の合計（G）
+    pub own: u64,
+    pub enemy: u64,
+    /// 両軍がいて、より激しい地域と重ならない。一覧に最初から出す
+    pub featured: bool,
+}
+
+/// 地域の一覧。両軍のうち少ない方の戦力が大きい順（ぶつかり合いの激しい順）に並べる。
+fn regions(board: &World, player: PlayerId) -> Vec<Region> {
+    let mut areas = area_powers(board, player);
+    areas.sort_unstable_by_key(|a| (Reverse(a.own.min(a.enemy)), a.anchor.y, a.anchor.x));
+    let mut result: Vec<Region> = Vec::with_capacity(areas.len());
+    for area in areas {
+        let at = area.anchor.into();
+        let cells: Vec<_> = area.cells.iter().copied().map(Cell::from).collect();
+        // 先に選んだ地域と、どちらかが相手の中心を含むなら、同じ場所の言い換えとみなす
+        let featured = area.own.min(area.enemy) > 0
+            && !result
+                .iter()
+                .any(|r| r.featured && (r.cells.contains(&at) || cells.contains(&r.at)));
+        result.push(Region {
+            at,
+            cells,
+            own: area.own,
+            enemy: area.enemy,
+            featured,
+        });
+    }
+    result
+}
+
 /// 手番の軍の戦略。
 #[derive(Clone, PartialEq, Eq, Debug, Serialize)]
 pub struct Strategy {
+    /// 地域ごとの戦力。首都どうしが陸でつながっていないマップでは空
+    pub regions: Vec<Region>,
+    /// 首都へ向かう進路が複数ある場合だけ返す。
+    pub routes: Vec<RouteView>,
+    /// どこを攻めればよいか。1 か所だけ答える
+    pub attack: AttackAdvice,
     pub victory: Planned<VictoryPlan>,
     /// 島や前線ごとの作戦。拠点の一覧からは `operation` の番号で引く
     pub operations: Planned<Vec<OperationView>>,
-    /// この手番に狙う拠点。V4 の優先順
+    /// 取ると特に有利になる拠点。V4 が占領役を向かわせている中から、重要な順に 3 か所まで
     pub captures: Planned<Vec<CaptureTarget>>,
-    /// 計画にはないが、敵より遅れずに取れる拠点。早く取れる順
-    pub other_captures: Vec<CaptureTarget>,
-    /// 守る拠点。敵が早く占領を終えられる順
+    /// 取られると特に不利になる拠点。敵の占領役が次に取りに来るものを、重要な順に 3 か所まで
     pub defenses: Planned<Vec<DefenseTarget>>,
-    /// 計画にはないが、敵に占領されそうな拠点。敵が早く終えられる順
-    pub other_threats: Vec<DefenseTarget>,
+    /// V4 が拠点へ向かわせている部隊。上の一覧に挙げない拠点も含む
+    pub assignments: Vec<Assignment>,
     /// 部隊で敵を止める線。小規模マップだけにある
     pub hold_line: Planned<HoldLineView>,
     pub production: Planned<ProductionPlan>,
@@ -156,6 +210,14 @@ impl<'a> Plan<'a> {
         })
     }
 
+    /// 取りに行くよう勧める拠点か。首都は、取れば勝ちだと誰でも知っているので勧めない。
+    fn is_worth_naming(&self, at: GridPosition) -> bool {
+        self.can_be_taken(at)
+            && self
+                .property(at)
+                .is_some_and(|property| property.terrain != Terrain::Capital)
+    }
+
     fn island_of(&self, at: GridPosition) -> Option<IslandId> {
         self.islands?.get_island_at(&at).map(|island| island.id)
     }
@@ -186,20 +248,25 @@ pub(super) fn build(
 ) -> Strategy {
     let plan = Plan::read(board, player);
     let mut trial = TrialBoard::copy_of(board);
+    // 購入の見込みを求めると盤面が進むので、その前に調べる
+    let attacks = attack::available(trial.world_mut(), player);
     let (basis, bought) = trial.purchases(player, next);
-    let targets = targets::find(&plan, trial.world());
+    let sites = targets::ProductionRange::observe(&plan);
+    let targets = targets::find(&plan, &sites, trial.world());
     let mut assumptions = ASSUMPTIONS.to_vec();
     assumptions.push(match basis {
         PurchaseBasis::Final => FINAL_PURCHASES,
         PurchaseBasis::Estimate => ESTIMATED_PURCHASES,
     });
     Strategy {
+        regions: regions(board, player),
+        routes: routes::views(&plan),
+        attack: attack::advise(&plan, &attacks, &sites, &targets.captures),
         victory: Planned::from_option(operations::victory(&plan)),
         operations: Planned::from_list(operations::views(&plan, previous, &targets.captures)),
         captures: Planned::from_list(targets.captures),
-        other_captures: targets.other_captures,
         defenses: Planned::from_list(targets.defenses),
-        other_threats: targets.other_threats,
+        assignments: targets.assignments,
         hold_line: Planned::from_option(targets::hold_line(&plan)),
         production: Planned::from_option(purchases::plan(
             trial.world(),

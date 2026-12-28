@@ -5,7 +5,9 @@ export interface UnitData {
   x: number;
   y: number;
   hp: number;
+  /** 積み荷があるか。搭載されている部隊は、一覧に出ない */
   is_loaded: boolean;
+  cargo?: { id: string; type: string }[];
   is_exhausted: boolean;
   has_moved?: boolean;
   fuel: { current: number; max: number };

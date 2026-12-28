@@ -117,6 +117,12 @@ export const CAMERA_PADDING_RIGHT = 120;
 export const CAMERA_MAX_SCALE = 2;
 /** マップ全体を表示するときに、画面の端に空ける幅 (px) */
 export const CAMERA_FIT_MARGIN = 16;
+/** 決まったマスを見せるときに、拡大しすぎないための倍率の上限 */
+export const CAMERA_FOCUS_MAX_SCALE = 1.5;
+/** 決まったマスを見せるときに避ける、画面の上下の幅 (px)。右上と左下のパネルに隠れないようにする */
+export const CAMERA_FOCUS_INSET = 120;
+/** 見る範囲を動かすのにかける時間 (ms) */
+export const CAMERA_MOVE_MS = 250;
 /** 「＋」「−」ボタン 1 回で変わる倍率 */
 export const ZOOM_BUTTON_FACTOR = 1.25;
 /** ホイール 1px あたりの拡大の速さ */

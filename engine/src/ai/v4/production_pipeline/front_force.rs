@@ -260,10 +260,7 @@ fn prepare_screen(
             (*ty, keys)
         })
     })
-    .with_need(Some(Need {
-        role: "砲台の前に立つ部隊",
-        missing: 1,
-    }));
+    .with_need(Some(Need::new("砲台の前に立つ部隊", 1)));
     if !buy(
         input,
         state,
@@ -355,10 +352,7 @@ fn gun_reason(
             (*unit_type, keys)
         })
     })
-    .with_need(Some(Need {
-        role: "前線を撃つ砲台",
-        missing: 1,
-    }))
+    .with_need(Some(Need::new("前線を撃つ砲台", 1)))
 }
 
 /// 買う砲台の兵種。今いる敵への打撃の平均が費用あたりで最も大きい、輸送車で運ぶ砲。

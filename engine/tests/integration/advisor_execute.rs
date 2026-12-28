@@ -44,6 +44,29 @@ fn parse(answer: &str) -> Value {
 }
 
 #[test]
+fn production_explains_capture_demand_before_the_purchase() {
+    // 実際の生産局面を WASM と同じ JSON 窓口に通し、配分後の値との混同を防ぐ。
+    let master = engine::resources::master_data::MasterDataRegistry::load().unwrap();
+    let save =
+        include_str!("../../../docs/07-project-management/plans/advisor-sidebar-34/scenes/07.sav");
+    let mut game = GameSession::from_save(save.trim(), &master).unwrap();
+    let (world, advisor) = game.advisor_mut();
+    let answer = parse(&advisor.candidates_json(world, 1));
+    let reason = &answer["candidates"][0]["reason"];
+    let need = &reason["detail"]["need"];
+    assert_eq!(need["role"], "占領", "{answer}");
+    assert_eq!(need["missing"], 1);
+    let capture = &need["capture"];
+    assert_eq!(capture["targets"], json!([{"x": 17, "y": 16}]), "{need}");
+    // 対象が一つでも、行き先の指示がなければ未指定のまま返す。
+    assert_eq!(capture.get("mission_target"), Some(&Value::Null));
+    assert_eq!(capture["committed"], 0);
+    assert_eq!(capture["requested"], 1);
+    assert_eq!(capture["effective"], 1);
+    assert_eq!(capture["filled_before"], 0);
+}
+
+#[test]
 fn an_old_version_is_refused_and_nothing_moves() {
     let mut game = map_1();
     let old = version(&mut game);

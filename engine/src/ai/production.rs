@@ -327,7 +327,7 @@ impl CampaignProductionRequirement {
             Self::Capture => ("占領", shortfall.capture_units),
             Self::Combat => ("戦闘", shortfall.combat_units),
         };
-        Need { role, missing }
+        Need::new(role, missing)
     }
 }
 

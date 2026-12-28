@@ -57,6 +57,21 @@ pub struct ScorePart {
 pub struct NeedReason {
     pub role: &'static str,
     pub missing: u32,
+    /// 占領の需要を算出した購入だけに付く。ほかの購入の JSON は変えない。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub capture: Option<CaptureDemand>,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug, Serialize)]
+pub struct CaptureDemand {
+    /// 需要を数えた範囲。購入した部隊の行き先を指定するものではない。
+    pub targets: Vec<Cell>,
+    /// 購入時に割り当てられた占領先。割り当てがなければ代表地点で補わない。
+    pub mission_target: Option<Cell>,
+    pub committed: u32,
+    pub requested: u32,
+    pub effective: u32,
+    pub filled_before: u32,
 }
 
 /// 決め手。
@@ -112,9 +127,17 @@ pub(super) fn describe(world: &World, comparison: &Comparison) -> DetailReason {
             },
             Verdict::Rule(rule) => DecidedBy::Rule { rule },
         },
-        need: comparison.need.map(|need| NeedReason {
+        need: comparison.need.as_ref().map(|need| NeedReason {
             role: need.role,
             missing: need.missing,
+            capture: need.capture.as_ref().map(|basis| CaptureDemand {
+                targets: basis.targets.iter().copied().map(Cell::from).collect(),
+                mission_target: basis.mission_target.map(Cell::from),
+                committed: basis.committed,
+                requested: basis.requested,
+                effective: basis.effective,
+                filled_before: basis.filled_before,
+            }),
         }),
     }
 }
@@ -414,10 +437,7 @@ mod tests {
                 vec![Key::higher("優先度", NORMAL.0), Key::higher("総合点", 8000)],
             ),
         ));
-        compared.need = Some(Need {
-            role: "占領",
-            missing: 3,
-        });
+        compared.need = Some(Need::new("占領", 3));
         let detail = serde_json::to_value(describe(&World::new(), &compared)).unwrap();
         let options = detail["options"].as_array().unwrap();
         let relations: Vec<_> = options.iter().map(|o| o["relation"].clone()).collect();

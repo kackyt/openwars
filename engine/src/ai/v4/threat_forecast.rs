@@ -150,6 +150,35 @@ pub(crate) fn forecast(
     ThreatForecast { units, cells }
 }
 
+/// 味方の移動後の配置で、攻撃が届く部隊と損失の見込みを調べる。
+/// 退避で空いたマスや移動後の ZOC を敵の到達判定に反映する。
+pub(crate) fn after_relocations(
+    world: &World,
+    player: PlayerId,
+    positions: &HashMap<Entity, GridPosition>,
+) -> Vec<(Entity, bool)> {
+    let map = world.resource::<Map>();
+    let registry = world.resource::<MasterDataRegistry>();
+    let chart = world.resource::<DamageChart>();
+    let mut all = collect_views(world, registry, player, None);
+    for unit in &mut all {
+        if let Some(at) = positions.get(&unit.entity) {
+            unit.position = *at;
+        }
+    }
+    let board = Board::new(map, registry, chart, &all, player, |enemy, occupied| {
+        reachable(map, registry, occupied, enemy)
+    });
+    let lost = board.losses();
+    board
+        .own
+        .iter()
+        .zip(&board.options)
+        .filter(|(_, options)| !options.is_empty())
+        .map(|(unit, _)| (unit.entity, lost.contains(&unit.entity)))
+        .collect()
+}
+
 /// 指定した仮定の 1 部隊についてのみ脅威を返す。
 ///
 /// 全軍割り当て（`predicted_loss`）は `forecast` と同じ条件で計算しつつ、

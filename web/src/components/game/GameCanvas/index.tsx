@@ -1,6 +1,6 @@
 import { Container, Sprite, Stage } from "@pixi/react";
 import * as PIXI from "pixi.js";
-import { useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { PRODUCIBLE_TERRAINS } from "../../../constants/mappings";
 import {
   ACTION_MENU_SIZE,
@@ -8,6 +8,7 @@ import {
   STAGE_BACKGROUND_COLOR,
   TILE_SIZE,
 } from "../../../constants/rendering";
+import { useWindowSize } from "../../../hooks/useWindowSize";
 import { useCameraStore } from "../../../store/cameraStore";
 import { useGameStore } from "../../../store/gameStore";
 import { globalToGrid, menuPosition, type Point, type Size } from "../../../utils/camera";
@@ -18,12 +19,25 @@ import { ReachableLayer } from "../ReachableLayer";
 import { UnitLayer } from "../UnitLayer";
 import { gameSurface } from "./index.css";
 
+interface GameCanvasProps {
+  /** 窓のうち、盤面に使わない右側と下側の幅 (px) */
+  reservedRight: number;
+  reservedBottom: number;
+  /** 地形の上、部隊の下に重ねるもの。位置は等倍のマップの座標 */
+  underUnits?: ReactNode;
+  /** 部隊の上に重ねるもの */
+  overUnits?: ReactNode;
+  /** 部隊の濃さ。省くと、すべてそのまま描く */
+  unitAlpha?: (unitId: string) => number;
+}
+
 /**
  * ゲームキャンバスコンポーネント
  * PixiJSのStage上にマップやユニット、カーソル等のゲーム盤面を描画し、
  * ドラッグによる移動、ホイールとピンチによる拡大縮小、クリックによる操作のハンドリングを行います。
  */
-export const GameCanvas = () => {
+export const GameCanvas = (props: GameCanvasProps) => {
+  const { reservedRight, reservedBottom, underUnits, overUnits, unitAlpha } = props;
   // Zustand のセレクタを用いて必要な状態のみを個別に購読する (再描画の抑制)
   const mapData = useGameStore((state) => state.mapData);
   const unitData = useGameStore((state) => state.unitData);
@@ -51,14 +65,12 @@ export const GameCanvas = () => {
   const columns = mapData[0]?.length || 0;
   const rows = mapData.length;
 
-  // ウィンドウサイズ変更時に、盤面の表示領域を追従させる
-  useEffect(() => {
-    const handleResize = () =>
-      setViewport({ width: window.innerWidth, height: window.innerHeight });
-    handleResize();
-    window.addEventListener("resize", handleResize);
-    return () => window.removeEventListener("resize", handleResize);
-  }, [setViewport]);
+  // 窓の大きさと、ほかのパネルが取る場所に、盤面の表示領域を追従させる
+  const { width, height } = useWindowSize();
+  useEffect(
+    () => setViewport({ width: width - reservedRight, height: height - reservedBottom }),
+    [width, height, reservedRight, reservedBottom, setViewport],
+  );
 
   useEffect(() => setMap(columns, rows, topology), [columns, rows, topology, setMap]);
 
@@ -86,6 +98,10 @@ export const GameCanvas = () => {
    * @param point 画面上の位置
    */
   const getCellData = (point: Point) => {
+    // Pixi は盤面の外の動きも伝える。隣のパネルの下にあるはずのマスを指したことにしない
+    if (point.x < 0 || point.y < 0 || point.x > viewport.width || point.y > viewport.height) {
+      return null;
+    }
     const { gridX, gridY } = globalToGrid(point, camera, topology);
 
     // グリッド範囲外チェック
@@ -214,8 +230,10 @@ export const GameCanvas = () => {
           />
           <Container x={camera.x} y={camera.y} scale={camera.scale}>
             <MapLayer />
+            {underUnits}
             <ReachableLayer tileSize={TILE_SIZE} />
-            <UnitLayer />
+            <UnitLayer alphaOf={unitAlpha} />
+            {overUnits}
             {hoverX >= 0 && hoverY >= 0 && (
               <CursorLayer x={hoverX} y={hoverY} tileSize={TILE_SIZE} />
             )}

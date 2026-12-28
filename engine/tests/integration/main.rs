@@ -6,6 +6,7 @@ mod advisor_game;
 
 mod advisor_analysis;
 mod advisor_candidates;
+mod advisor_catalog;
 mod advisor_compare;
 mod advisor_detail;
 mod advisor_execute;

@@ -33,7 +33,8 @@ pub struct Candidate {
     pub facts: MoveFacts,
     /// V4 の提案にだけ付ける。ほかの手は V4 が選んだ手ではないので、理由がない
     pub reason: Option<DecisionReason>,
-    /// 戦術の採点。勝率ではない。V4 が採点で提案を選んだときだけ、全候補に付ける
+    /// 戦術の採点。勝率ではない。購入と、採点せずに選んだ提案にはない。
+    /// 提案にないときも、ほかの部隊の手には付く。その点数は、提案と比べたものではない
     pub score: Option<i32>,
 }
 
@@ -80,7 +81,7 @@ impl Alternatives {
                 .into_iter()
                 .map(|mv| (mv, None))
                 .collect(),
-            _ => tactics_moves(world, proposal),
+            _ => tactics_moves(world),
         };
         Self(collect_needed(moves, &proposal.mv, |mv| {
             validate(world, mv).is_ok()
@@ -178,7 +179,7 @@ fn is_scored_choice(proposal: &Proposal) -> bool {
 }
 
 /// 戦術の評価で上位の手。順位の高い順、同じ順位は部隊の位置（行・列）の順。
-fn tactics_moves(world: &mut World, proposal: &Proposal) -> Vec<(ProposedMove, Option<i32>)> {
+fn tactics_moves(world: &mut World) -> Vec<(ProposedMove, Option<i32>)> {
     let Some(player) = active_player(world) else {
         return Vec::new();
     };
@@ -189,13 +190,12 @@ fn tactics_moves(world: &mut World, proposal: &Proposal) -> Vec<(ProposedMove, O
             .map(|p| (p.y, p.x));
         (Reverse(candidate.scored.rank), position)
     });
-    let scored = is_scored_choice(proposal);
     ranked
         .into_iter()
         .map(|candidate| {
             (
                 ProposedMove::from_ai(candidate.entity, &candidate.scored.command),
-                scored.then_some(candidate.scored.rank.1),
+                Some(candidate.scored.rank.1),
             )
         })
         .collect()

@@ -63,7 +63,7 @@ impl<'de> Deserialize<'de> for UnitTypeKey {
 }
 
 /// マップ上のマス。
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
 pub struct Cell {
     pub x: usize,
     pub y: usize,
@@ -385,27 +385,44 @@ impl ProposedMove {
 
     /// 人が読む短い表記。手を実行する前の盤面で作る。
     pub fn label(&self, world: &World) -> String {
+        // 部隊の兵種名
         let name = |key: UnitKey| {
             world
                 .get::<UnitStats>(key.0)
                 .map_or("不明な部隊", |stats| stats.unit_type.as_str())
         };
+        // 部隊の現在地。盤面にいない部隊なら、何も書かない
+        let place = |key: UnitKey| {
+            world
+                .get::<GridPosition>(key.0)
+                .map_or_else(String::new, |p| format!(" ({},{})", p.x, p.y))
+        };
         // 「兵種 (現在地) → (移動先) 行動」の形
         let moving = |unit: UnitKey, to: Cell, action: String| {
-            let from = world
-                .get::<GridPosition>(unit.0)
-                .map_or_else(String::new, |p| format!(" ({},{})", p.x, p.y));
-            format!("{}{from} → ({},{}) {action}", name(unit), to.x, to.y)
+            format!(
+                "{}{} → ({},{}) {action}",
+                name(unit),
+                place(unit),
+                to.x,
+                to.y
+            )
         };
         match *self {
             Self::Wait { unit, to } => moving(unit, to, "待機".to_owned()),
             Self::Attack { unit, to, target } => {
-                moving(unit, to, format!("{}を攻撃", name(target)))
+                // 同じ兵種の別の敵と見分けられるように、相手の位置も書く
+                moving(
+                    unit,
+                    to,
+                    format!("{}{} を攻撃", name(target), place(target)),
+                )
             }
             Self::Capture { unit, to } => moving(unit, to, "占領".to_owned()),
-            Self::Supply { unit, to, target } => {
-                moving(unit, to, format!("{}に補給", name(target)))
-            }
+            Self::Supply { unit, to, target } => moving(
+                unit,
+                to,
+                format!("{}{} に補給", name(target), place(target)),
+            ),
             Self::Merge { unit, to, target } => moving(unit, to, format!("{}に合流", name(target))),
             Self::Load {
                 unit,

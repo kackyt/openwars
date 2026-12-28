@@ -403,6 +403,86 @@ pub(in crate::ai::v4) fn capital_route_node_predecessors_released(
         })
 }
 
+/// 所属、現在地、残存戦力、占領能力、地上部隊かどうか。
+type UnitObservation = (PlayerId, GridPosition, u64, bool, bool);
+
+/// 盤面にいる全部隊を読む。戦力は、費用に残りHPの割合を掛けた値。
+fn observe_units(world: &World) -> Vec<UnitObservation> {
+    world
+        .iter_entities()
+        .filter_map(|entity| {
+            let faction = entity.get::<Faction>()?;
+            let position = *entity.get::<GridPosition>()?;
+            let stats = entity.get::<UnitStats>()?;
+            let health = entity.get::<Health>()?;
+            Some((
+                faction.0,
+                position,
+                u64::from(stats.cost)
+                    .saturating_mul(u64::from(health.current))
+                    .saturating_div(u64::from(health.max.max(1))),
+                stats.can_capture,
+                !matches!(stats.movement_type, MovementType::Air | MovementType::Ship),
+            ))
+        })
+        .collect()
+}
+
+/// 部隊の残存戦力を、所属する地域の自軍または敵軍に加算する。
+#[derive(Default)]
+struct Power {
+    own: u64,
+    enemy: u64,
+}
+
+impl Power {
+    fn observe(&mut self, cells: &[GridPosition], player: PlayerId, unit: &UnitObservation) {
+        let &(owner, position, value, _, _) = unit;
+        if cells.contains(&position) {
+            let side = if owner == player {
+                &mut self.own
+            } else {
+                &mut self.enemy
+            };
+            *side = side.saturating_add(value);
+        }
+    }
+}
+
+/// 作戦地域1つと、そこにいる両軍の戦力。
+pub(crate) struct AreaPower<'a> {
+    pub anchor: GridPosition,
+    pub cells: &'a [GridPosition],
+    pub own: u64,
+    pub enemy: u64,
+}
+
+/// 構築済みの作戦地域（Area）を、現在の部隊配置で観測する。作戦の進み具合は見ない。
+/// 首都間のDAGがない盤面では空を返す。
+pub(crate) fn area_powers(world: &World, player: PlayerId) -> Vec<AreaPower<'_>> {
+    let Some(registry) = world.get_resource::<CapitalRouteNodeOperationRegistry>() else {
+        return Vec::new();
+    };
+    let units = observe_units(world);
+    registry
+        .operations
+        .values()
+        .filter(|op| op.id.topology.player_id == player && op.scope == CapitalRouteNodeScope::Area)
+        .map(|op| {
+            let mut power = Power::default();
+            for unit in &units {
+                power.observe(&op.control_area, player, unit);
+            }
+            AreaPower {
+                anchor: op.anchor,
+                cells: &op.control_area,
+                own: power.own,
+                enemy: power.enemy,
+            }
+        })
+        .collect()
+}
+
 /// Squadの到着ではなく、地域の敵味方・占領対象・橋通過実績からNode状態を更新する。
 ///
 /// `Contested` は敵が実際に地域へ存在する場合だけを表す。Squadがまだanchorへ着いて
@@ -432,24 +512,7 @@ pub(in crate::ai::v4) fn refresh_capital_route_node_operations(
             ))
         })
         .collect::<HashMap<_, _>>();
-    let unit_observations = world
-        .iter_entities()
-        .filter_map(|entity| {
-            let faction = entity.get::<Faction>()?;
-            let position = *entity.get::<GridPosition>()?;
-            let stats = entity.get::<UnitStats>()?;
-            let health = entity.get::<Health>()?;
-            Some((
-                faction.0,
-                position,
-                u64::from(stats.cost)
-                    .saturating_mul(u64::from(health.current))
-                    .saturating_div(u64::from(health.max.max(1))),
-                stats.can_capture,
-                !matches!(stats.movement_type, MovementType::Air | MovementType::Ship),
-            ))
-        })
-        .collect::<Vec<_>>();
+    let unit_observations = observe_units(world);
     let mut operations = world
         .remove_resource::<CapitalRouteNodeOperationRegistry>()
         .unwrap_or_default();
@@ -496,18 +559,12 @@ pub(in crate::ai::v4) fn refresh_capital_route_node_operations(
                 continue;
             }
 
-            let mut friendly_power = 0_u64;
-            let mut enemy_power = 0_u64;
+            let mut power = Power::default();
             let mut friendly_ground_on_exit = false;
             let mut capturer_on_target = false;
-            for (owner, position, power, can_capture, is_ground) in &unit_observations {
-                if operation.control_area.contains(position) {
-                    if *owner == player_id {
-                        friendly_power = friendly_power.saturating_add(*power);
-                    } else {
-                        enemy_power = enemy_power.saturating_add(*power);
-                    }
-                }
+            for unit in &unit_observations {
+                power.observe(&operation.control_area, player_id, unit);
+                let (owner, position, _, can_capture, is_ground) = unit;
                 if *owner == player_id && *is_ground && operation.crossing_exit == Some(*position) {
                     friendly_ground_on_exit = true;
                 }
@@ -520,6 +577,10 @@ pub(in crate::ai::v4) fn refresh_capital_route_node_operations(
                 }
             }
 
+            let Power {
+                own: friendly_power,
+                enemy: enemy_power,
+            } = power;
             let owned_capture_targets = operation
                 .capture_targets
                 .iter()

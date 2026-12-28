@@ -27,6 +27,19 @@ use crate::ai::v4::*;
 use crate::resources::GridTopology;
 
 #[test]
+fn defense_capture_demand_excludes_owned_properties() {
+    // 防衛範囲に自軍の拠点が混じっても、占領要員の根拠には含めない。
+    let mut scan = multi_factory_scan();
+    let cluster = [pos(1, 1), pos(2, 1), pos(3, 1)];
+    scan.open_properties = vec![cluster[1], cluster[2], pos(6, 1)];
+    let targets = |kind| {
+        super::operation_builder::capture_objectives(&scan, kind, &cluster).collect::<Vec<_>>()
+    };
+    assert_eq!(targets(OperationKind::Defense), cluster[1..]);
+    assert_eq!(targets(OperationKind::Capture), cluster);
+}
+
+#[test]
 fn forward_stage_squad_outranks_rear_advance_squad_for_frontline_rotation() {
     let _code_path = crate::ai::code_path::enter(crate::ai::code_path::CodePath::Extended);
     let forward_stage =

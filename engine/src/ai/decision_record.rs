@@ -155,8 +155,8 @@ impl DecisionLayer {
             Self::CarrierDrop => "運んできた歩兵を、拠点の近くで降ろします",
             Self::Sealift => "離れた陸地の部隊を、船やヘリで運びます",
             Self::TransportStep => "輸送の予定を 1 つ進めます",
-            Self::Tactics => "通常の戦術で、いちばん評価の高い手です",
-            Self::Reassigned => "任務を終えた部隊に、次の仕事を割り当てました",
+            Self::Tactics => "いまの盤面で、いちばん効果が高い手です",
+            Self::Reassigned => "手の空いた部隊を、次の目的へ向かわせます",
             Self::LateRelief => "前へ進めなかったので、生産施設の場所を空けます",
             Self::FinalFerry => "味方が場所を空けるのを待ってから、砲台の輸送を決めました",
             Self::KeepReturn => "燃料が切れる前に帰れるよう、航空機を空港か帰れる所へ動かします",
@@ -361,10 +361,10 @@ pub(crate) fn note_purchase(comparison: impl FnOnce() -> Option<Comparison>) {
 }
 
 /// 最後に記録した購入の比較に、埋める役割の不足を添える。
-pub(crate) fn note_need(need: Need) {
+pub(crate) fn note_need(need: impl FnOnce() -> Need) {
     update(|pending| {
         if let Some(comparison) = pending.purchases.last_mut() {
-            comparison.need = Some(need);
+            comparison.need = Some(need());
         }
     });
 }

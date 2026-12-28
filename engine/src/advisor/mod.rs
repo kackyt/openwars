@@ -5,6 +5,7 @@
 
 mod analysis;
 mod candidates;
+mod catalog;
 mod compare;
 mod detail;
 mod facts;
@@ -32,11 +33,15 @@ use moves::IllegalMove;
 use proposal::Planner;
 
 pub use analysis::{
-    BoardAnalysis, Opportunity, PropertyThreatView, SideStanding, ThreatCell, UnitThreatView,
+    BoardAnalysis, Opportunity, PropertyThreatView, Retreat, SideStanding, ThreatCell,
+    UnitThreatView,
 };
 pub use candidates::{Candidate, DEFAULT_CANDIDATES, MAX_CANDIDATES};
+pub use catalog::unit_catalog_json;
 pub use compare::{ComparedMove, MoveId, MoveInput};
-pub use detail::{ComparedKey, ComparedOption, DecidedBy, DetailReason, NeedReason, ScorePart};
+pub use detail::{
+    CaptureDemand, ComparedKey, ComparedOption, DecidedBy, DetailReason, NeedReason, ScorePart,
+};
 pub use facts::{
     CaptureFacts, CombatFacts, CounterStatus, Exposure, HpChange, HpValue, KillChance, MoveFacts,
     ProductionFacts,
@@ -45,9 +50,10 @@ pub use json::MoveRequest;
 pub use proposal::Proposal;
 pub use reason::{DecisionReason, MissionReason, OperationReason, ProductionReason};
 pub use strategy::{
-    AssignedForce, AssignedUnit, CaptureTarget, CaptureTime, DefenseTarget, HoldLineView,
-    LaterPurchase, OperationRef, OperationView, PlanChanges, Planned, ProductionPlan, Purchase,
-    Retargeted, Saving, Shortfall, Strategy, UnfilledNeed, VictoryPlan,
+    AssignedForce, AssignedUnit, Assignment, AttackAdvice, AttackPlan, AttackTarget, CaptureTarget,
+    CaptureTime, DefenseTarget, HoldLineView, Holder, Landmark, LaterPurchase, OperationRef,
+    OperationView, PlanChanges, Planned, Prize, ProductionPlan, Purchase, Region, Retargeted,
+    RouteView, Saving, Shortfall, Strategy, Strike, UnfilledNeed, VictoryPlan,
 };
 pub use trial::PurchaseBasis;
 
@@ -151,7 +157,8 @@ impl Advisor {
     pub fn analyze(&mut self, real: &World) -> Result<&BoardAnalysis, AdvisorError> {
         self.ensure_playable(real)?;
         if self.analysis.is_none() {
-            self.analysis = analysis::analyze(self.mirror.world_mut());
+            self.analysis =
+                analysis::analyze(self.mirror.world_mut(), &mut self.moves, self.version);
         }
         self.analysis.as_ref().ok_or(AdvisorError::NoProposal)
     }

@@ -1026,6 +1026,17 @@ fn count_committed_force(
     force
 }
 
+/// 需要の計算と助言で同じ拠点を数える。防衛では自軍の拠点を除く。
+pub(super) fn capture_objectives<'a>(
+    scan: &'a BoardScan,
+    kind: OperationKind,
+    cluster: &'a [GridPosition],
+) -> impl Iterator<Item = GridPosition> + 'a {
+    cluster.iter().copied().filter(move |position| {
+        kind != OperationKind::Defense || scan.open_properties.contains(position)
+    })
+}
+
 fn observed_operation_facts(
     input: &OperationObservation<'_>,
     requires_transport: bool,
@@ -1055,14 +1066,7 @@ fn observed_operation_facts(
 
     // 防衛作戦の対象は守る地点であり、自軍が保持している拠点に占領要員は要らない。
     // 敵や中立に渡っている拠点だけを、奪還のための占領対象として数える。
-    let target_property_count = if kind == OperationKind::Defense {
-        cluster
-            .iter()
-            .filter(|position| scan.open_properties.contains(position))
-            .count()
-    } else {
-        cluster.len()
-    };
+    let target_property_count = capture_objectives(scan, kind, cluster).count();
     OperationFacts {
         target_property_count: target_property_count as u32,
         friendly_capture_units_committed,

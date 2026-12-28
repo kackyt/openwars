@@ -6,12 +6,19 @@ use bevy_ecs::prelude::*;
 use serde::Serialize;
 
 use super::detail::{DetailReason, describe, sentence};
-use super::moves::{Cell, ProposedMove};
+use super::moves::{Cell, ProposedMove, UnitTypeKey};
 use crate::ai::decision_record::{DecisionLayer, DecisionRecord};
+use crate::ai::islands::IslandMap;
 use crate::ai::squad::{MissionPhase, MissionType, SquadManager, TransportPhase};
-use crate::ai::v4::trace::{ProductionDecision, ProductionTraceDiagnostics};
+use crate::ai::v4::artillery_ferry::is_ferried_gun;
+use crate::ai::v4::campaign_execution::{CampaignProductionRole, V4CampaignExecutionRegistry};
+use crate::ai::v4::operation::{OperationKind, SlotKind};
+use crate::ai::v4::trace::{
+    ProductionDecision, ProductionPlanTrace, ProductionStepTrace, ProductionTraceDiagnostics,
+};
 use crate::ai::v4::victory_roadmap::VictoryRoadmapRegistry;
-use crate::components::PlayerId;
+use crate::components::{GridPosition, PlayerId};
+use crate::resources::{UnitRegistry, UnitType};
 
 /// 手の理由。
 #[derive(Clone, PartialEq, Debug, Serialize)]
@@ -60,6 +67,10 @@ pub struct OperationReason {
 pub struct ProductionReason {
     pub operation: &'static str,
     pub slot: &'static str,
+    /// 何をする部隊か。画面では、作戦と役割の名前の代わりにこれを出す
+    pub aim: &'static str,
+    /// 戦闘部隊が入る計画で倒そうとしている敵の兵種。分からなければ空
+    pub targets: Vec<UnitTypeKey>,
     pub anchor: Cell,
 }
 
@@ -118,14 +129,11 @@ fn summarize(
         return "記録なし".to_owned();
     };
     let mut text = format!("{}。", priority.unwrap_or(layer.description()));
-    if let Some((mission, target)) = mission.and_then(|m| m.target.map(|target| (m, target))) {
-        text += &format!(
-            "任務は{}、目標は ({},{}) です。",
-            mission.kind, target.x, target.y
-        );
+    if let Some(target) = mission.and_then(|m| m.target) {
+        text += &format!("({},{}) へ向かう動きです。", target.x, target.y);
     }
     if let Some(production) = production {
-        text += &format!("{}のための{}です。", production.operation, production.slot);
+        text += &format!("{}部隊です。", production.aim);
     }
     text
 }
@@ -192,9 +200,22 @@ pub(super) fn production_of(
     let ProposedMove::Produce { site, unit_type } = mv else {
         return None;
     };
-    let step = world
+    bought_for_operation(world, player, turn, *site, unit_type.0)
+        .or_else(|| bought_for_island(world, player, turn, *site, unit_type.0))
+}
+
+/// 前線の作戦の枠を埋める購入。
+fn bought_for_operation(
+    world: &World,
+    player: PlayerId,
+    turn: u32,
+    site: Cell,
+    unit_type: UnitType,
+) -> Option<ProductionReason> {
+    let trace = world
         .get_resource::<ProductionTraceDiagnostics>()?
-        .plan_for_turn(player, turn)?
+        .plan_for_turn(player, turn)?;
+    let step = trace
         .steps
         .iter()
         // 同じ手番に計画を立て直すと追記されるので、新しいものを使う
@@ -209,14 +230,146 @@ pub(super) fn production_of(
                 unit_type: planned,
                 facility,
                 ..
-            } => planned == unit_type.0 && Cell::from(facility) == *site,
+            } => planned == unit_type && Cell::from(facility) == site,
             _ => false,
         })?;
+    let extra = extra_of(world, step, unit_type);
+    let targets = if extra.is_none() && step.slot_kind == SlotKind::Combat {
+        targets_of(trace, step, unit_type)
+    } else {
+        Vec::new()
+    };
     Some(ProductionReason {
         operation: step.operation_kind.description(),
         slot: step.slot_kind.description(),
+        aim: aim_of(step.operation_kind, step.slot_kind, extra),
+        targets,
         anchor: step.operation_anchor.into(),
     })
+}
+
+/// 作戦の枠を埋めるのでない買い足し。記録には最優先の作戦が書いてあるだけなので、理由にしない。
+#[derive(Clone, Copy)]
+enum Extra {
+    /// 砲台を運ぶ輸送車
+    Carrier,
+    /// 主戦場を撃つ砲台
+    Gun,
+    /// 主戦場への編成と、残った資金の買い足し
+    Line,
+}
+
+/// 占領役の買い足しは、枠を埋める占領役と目的が同じなので分けない。
+fn extra_of(world: &World, step: &ProductionStepTrace, unit_type: UnitType) -> Option<Extra> {
+    if !matches!(
+        step.decision,
+        ProductionDecision::ProducedImmediateReinforcement { .. }
+    ) {
+        return None;
+    }
+    match step.slot_kind {
+        SlotKind::Transport => Some(Extra::Carrier),
+        SlotKind::Combat => {
+            let gun = world
+                .get_resource::<UnitRegistry>()
+                .and_then(|registry| registry.get_stats(unit_type))
+                .is_some_and(is_ferried_gun);
+            Some(if gun { Extra::Gun } else { Extra::Line })
+        }
+        SlotKind::Capture | SlotKind::Intercept => None,
+    }
+}
+
+/// その部隊を買う戦闘計画が、倒そうとしている敵の兵種。今いる敵を先にして、3 つまで。
+fn targets_of(
+    trace: &ProductionPlanTrace,
+    step: &ProductionStepTrace,
+    unit_type: UnitType,
+) -> Vec<UnitTypeKey> {
+    let mut targets: Vec<_> = trace
+        .rolling_combat_plans
+        .iter()
+        .filter(|plan| {
+            plan.operation_kind == step.operation_kind
+                && plan.anchor == step.operation_anchor
+                && plan
+                    .purchases
+                    .iter()
+                    .any(|p| p.build_turn == 0 && p.unit_type == unit_type)
+        })
+        .flat_map(|plan| &plan.targets)
+        .collect();
+    targets.sort_by_key(|target| target.available_turn);
+    let mut kinds: Vec<UnitTypeKey> = Vec::new();
+    for target in targets {
+        let kind = UnitTypeKey(target.unit_type);
+        if kinds.len() < 3 && !kinds.contains(&kind) {
+            kinds.push(kind);
+        }
+    }
+    kinds
+}
+
+/// 島の作戦で発注した部隊。前線の作戦の記録には残らない。
+fn bought_for_island(
+    world: &World,
+    player: PlayerId,
+    turn: u32,
+    site: Cell,
+    unit_type: UnitType,
+) -> Option<ProductionReason> {
+    let (role, island, mission) = world
+        .get_resource::<V4CampaignExecutionRegistry>()?
+        .role_of(player, turn, (site.x, site.y), unit_type)?;
+    let here = GridPosition {
+        x: site.x,
+        y: site.y,
+    };
+    let overseas = world
+        .get_resource::<IslandMap>()
+        .and_then(|islands| islands.get_island_at(&here))
+        .is_some_and(|home| home.id != island);
+    let (slot, aim) = match (role, overseas) {
+        (CampaignProductionRole::Transport, true) => ("輸送", "離れた陸地へ部隊を運ぶ"),
+        (CampaignProductionRole::Transport, false) => ("輸送", "前線へ部隊を運ぶ"),
+        (CampaignProductionRole::Capture, true) => ("占領", "離れた陸地の拠点を占領する"),
+        (CampaignProductionRole::Capture, false) => ("占領", "拠点を占領する"),
+        (CampaignProductionRole::Combat, true) => ("戦闘", "離れた陸地の敵と戦う"),
+        (CampaignProductionRole::Combat, false) => ("戦闘", "敵と戦う"),
+    };
+    Some(ProductionReason {
+        operation: "島の作戦",
+        slot,
+        aim,
+        targets: Vec::new(),
+        anchor: mission.map_or(site, Cell::from),
+    })
+}
+
+/// 作戦の中の役割を、何をする部隊かの文にする。
+///
+/// 作戦の名前だけでは、占領作戦の戦闘役（戦闘ヘリなど）まで「占領のため」になる。
+fn aim_of(operation: OperationKind, slot: SlotKind, extra: Option<Extra>) -> &'static str {
+    use OperationKind::{AssaultCapital, Capture, Defense};
+    match extra {
+        Some(Extra::Carrier) => return "砲台を前線へ運ぶ",
+        Some(Extra::Gun) => return "前線の後ろから敵を撃つ",
+        Some(Extra::Line) => return "前線の戦力を増やす",
+        None => {}
+    }
+    match (slot, operation) {
+        (SlotKind::Capture, Capture) => "拠点を占領する",
+        // 防衛で数える占領の対象は、敵や中立に渡っている拠点だけ
+        (SlotKind::Capture, Defense) => "取られた拠点を取り返す",
+        (SlotKind::Capture, AssaultCapital) => "敵の首都を占領する",
+        (SlotKind::Combat, Capture) => "占領の邪魔になる敵を倒す",
+        (SlotKind::Combat, Defense) => "拠点に迫る敵を倒す",
+        (SlotKind::Combat, AssaultCapital) => "敵の首都への道をふさぐ敵を倒す",
+        (SlotKind::Transport, Capture) => "占領に向かう部隊を運ぶ",
+        (SlotKind::Transport, Defense) => "拠点を取り返す部隊を運ぶ",
+        (SlotKind::Transport, AssaultCapital) => "敵の首都へ向かう部隊を運ぶ",
+        (SlotKind::Intercept, _) => "ほかの部隊が届かない敵を迎え撃つ",
+    }
 }
 
 #[cfg(test)]
@@ -238,11 +391,13 @@ mod tests {
         let layer = Some(DecisionLayer::Tactics);
         assert_eq!(
             summarize(layer, Some("担当の拠点へ近づきます"), Some(&mission), None),
-            "担当の拠点へ近づきます。任務は占領、目標は (3,4) です。"
+            "担当の拠点へ近づきます。(3,4) へ向かう動きです。"
         );
         let production = ProductionReason {
-            operation: "防衛",
-            slot: "迎撃",
+            operation: "占領",
+            slot: "戦闘",
+            aim: "占領の邪魔になる敵を倒す",
+            targets: Vec::new(),
             anchor: Cell { x: 0, y: 0 },
         };
         assert_eq!(
@@ -252,7 +407,33 @@ mod tests {
                 None,
                 Some(&production)
             ),
-            "生産の計画に沿った購入です。防衛のための迎撃です。"
+            "生産の計画に沿った購入です。占領の邪魔になる敵を倒す部隊です。"
         );
+    }
+
+    /// 作戦の名前だけでなく、その中の役割で説明する。戦闘ヘリを「占領のため」と言わない。
+    #[test]
+    fn a_purchase_is_explained_by_its_role_in_the_operation() {
+        use OperationKind::{AssaultCapital, Capture, Defense};
+        for (operation, slot, expected) in [
+            (Capture, SlotKind::Capture, "拠点を占領する"),
+            (Capture, SlotKind::Combat, "占領の邪魔になる敵を倒す"),
+            (Capture, SlotKind::Transport, "占領に向かう部隊を運ぶ"),
+            (Defense, SlotKind::Capture, "取られた拠点を取り返す"),
+            (Defense, SlotKind::Combat, "拠点に迫る敵を倒す"),
+            (AssaultCapital, SlotKind::Capture, "敵の首都を占領する"),
+        ] {
+            assert_eq!(aim_of(operation, slot, None), expected);
+        }
+        // 枠を埋めるのでない買い足しは、作戦の欄を理由にしない。記録が最優先の作戦に付くだけ
+        for operation in [Capture, Defense, AssaultCapital] {
+            for (slot, extra, expected) in [
+                (SlotKind::Transport, Extra::Carrier, "砲台を前線へ運ぶ"),
+                (SlotKind::Combat, Extra::Gun, "前線の後ろから敵を撃つ"),
+                (SlotKind::Combat, Extra::Line, "前線の戦力を増やす"),
+            ] {
+                assert_eq!(aim_of(operation, slot, Some(extra)), expected);
+            }
+        }
     }
 }

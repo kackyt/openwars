@@ -1,23 +1,25 @@
 //! 盤面分析。手番の軍から見た今の形勢、次の敵手番の危険、この手番の好機をまとめる。
 //!
-//! 「今どうなっているか」だけを返し、「どう動くか」は候補一覧に任せる。
+//! 手番全体のおすすめとは別に、危険な部隊が退避できるマスも調べる。
 
 use std::cmp::Reverse;
 
 use bevy_ecs::prelude::*;
 use serde::Serialize;
 
-use super::facts::{CombatFacts, HpChange, KillChance, capture_facts, combat_facts};
+use super::compare::MoveList;
+use super::facts::{CombatFacts, HpChange, KillChance, capture_facts, combat_facts, facts};
 use super::moves::{Cell, ProposedMove, UnitKey, validate};
+use super::{BoardVersion, MoveId};
 use crate::ai::eval::{BoardMetrics, compute_objective_metrics, evaluate_board_with_metrics};
-use crate::ai::v4::property_control::capture_threats;
-use crate::ai::v4::threat_forecast::forecast;
+use crate::ai::v4::home_defense::threatened_properties;
+use crate::ai::v4::threat_forecast::{after_relocations, forecast};
 use crate::collections::{HashMap, HashSet};
 use crate::components::{
     ActionCompleted, Faction, GridPosition, HasMoved, Health, PlayerId, Property, Transporting,
     UnitStats,
 };
-use crate::resources::{CombatLedger, Players};
+use crate::resources::{CombatLedger, Map, Players};
 use crate::session::active_player;
 use crate::systems::{combat, movement};
 
@@ -90,6 +92,15 @@ pub struct Opportunity {
     pub kill: Option<KillChance>,
 }
 
+/// 単独で移動して待機すると、次の敵手番の攻撃が届かなくなる手。
+#[derive(Clone, Debug, Serialize)]
+pub struct Retreat {
+    pub move_id: MoveId,
+    #[serde(rename = "move")]
+    pub mv: ProposedMove,
+    pub label: String,
+}
+
 /// 手番の軍から見た盤面の分析。
 #[derive(Clone, Debug, Serialize)]
 pub struct BoardAnalysis {
@@ -99,6 +110,9 @@ pub struct BoardAnalysis {
     pub v4_score: BoardMetrics,
     /// 危険の大きい順
     pub unit_threats: Vec<UnitThreatView>,
+    pub retreats: Vec<Retreat>,
+    /// 全退避先に移った配置で新たに倒されそうな味方。移動経路の組み合わせは未検証。
+    pub new_losses_after_retreats: Vec<UnitKey>,
     pub threat_cells: Vec<ThreatCell>,
     pub property_threats: Vec<PropertyThreatView>,
     /// 敵ごとに、いちばんよい攻撃
@@ -109,7 +123,11 @@ pub struct BoardAnalysis {
 }
 
 /// 控えの盤面を分析する。手番の軍と相手がいなければ None。
-pub(super) fn analyze(world: &mut World) -> Option<BoardAnalysis> {
+pub(super) fn analyze(
+    world: &mut World,
+    moves: &mut MoveList,
+    version: BoardVersion,
+) -> Option<BoardAnalysis> {
     let own = active_player(world)?;
     let enemy = world
         .get_resource::<Players>()?
@@ -144,12 +162,17 @@ pub(super) fn analyze(world: &mut World) -> Option<BoardAnalysis> {
             (view.at.y, view.at.x),
         )
     });
+    let unit_threats: Vec<_> = unit_threats.into_iter().map(|(_, view)| view).collect();
+    let (retreats, new_losses_after_retreats) =
+        retreats(world, own, &unit_threats, &threats.cells, moves, version);
     let (kills, captures) = opportunities(world, own);
     Some(BoardAnalysis {
         own: standing(world, own),
         enemy: standing(world, enemy),
         v4_score: evaluate_board_with_metrics(world, own, None),
-        unit_threats: unit_threats.into_iter().map(|(_, view)| view).collect(),
+        unit_threats,
+        retreats,
+        new_losses_after_retreats,
         threat_cells: threats
             .cells
             .into_iter()
@@ -164,6 +187,106 @@ pub(super) fn analyze(world: &mut World) -> Option<BoardAnalysis> {
         captures,
         assumptions: ASSUMPTIONS.to_vec(),
     })
+}
+
+/// 現在の攻撃範囲外にある移動先を、選択肢の少ない部隊から割り当てる。
+/// 個別の手に加え、退避後の配置でも攻撃が届かないことを確かめる。
+fn retreats(
+    world: &mut World,
+    own: PlayerId,
+    threats: &[UnitThreatView],
+    cells: &[(GridPosition, u32)],
+    moves: &mut MoveList,
+    version: BoardVersion,
+) -> (Vec<Retreat>, Vec<UnitKey>) {
+    let mut unavailable: HashSet<_> = cells.iter().map(|(at, _)| (at.x, at.y)).collect();
+    unavailable.extend(
+        world
+            .query_filtered::<&GridPosition, (With<Faction>, Without<Transporting>)>()
+            .iter(world)
+            .map(|at| (at.x, at.y)),
+    );
+    let mut choices = Vec::new();
+    for threat in threats.iter().filter(|t| t.predicted_loss) {
+        let unit = threat.unit.0;
+        if world.get::<ActionCompleted>(unit).is_none_or(|done| done.0) {
+            continue;
+        }
+        let mut tiles: Vec<_> = movement::reachable_tiles_for(world, unit)
+            .into_iter()
+            .filter(|at| !unavailable.contains(at))
+            .collect();
+        let map = world.resource::<Map>();
+        let from = threat.at;
+        tiles.sort_unstable_by_key(|&(x, y)| (map.distance(from.x, from.y, x, y), y, x));
+        choices.push((threat.unit, tiles));
+    }
+    choices.sort_by_key(|(_, tiles)| tiles.len());
+    let mut positions = HashMap::default();
+    // 一度危険と分かった移動先は再利用しない。各マスの調査は部隊ごとに 1 回まで。
+    let mut choices: Vec<_> = choices
+        .into_iter()
+        .map(|(unit, tiles)| (unit, tiles.into_iter()))
+        .collect();
+    loop {
+        for (unit, tiles) in &mut choices {
+            if positions.contains_key(&unit.0) {
+                continue;
+            }
+            for (x, y) in tiles {
+                if unavailable.contains(&(x, y)) {
+                    continue;
+                }
+                let mv = ProposedMove::Wait {
+                    unit: *unit,
+                    to: Cell { x, y },
+                };
+                if facts(world, &mv)
+                    .ok()
+                    .and_then(|f| f.exposure)
+                    .is_some_and(|e| e.attackers == 0)
+                {
+                    unavailable.insert((x, y));
+                    positions.insert(unit.0, GridPosition { x, y });
+                    break;
+                }
+            }
+        }
+        if positions.is_empty() {
+            return (vec![], vec![]);
+        }
+        let risks = after_relocations(world, own, &positions);
+        let before = positions.len();
+        for (unit, _) in &risks {
+            positions.remove(unit);
+        }
+        if positions.len() != before {
+            continue;
+        }
+        let new_losses = risks
+            .into_iter()
+            .filter(|(unit, lost)| {
+                *lost
+                    && !threats
+                        .iter()
+                        .any(|t| t.unit.0 == *unit && t.predicted_loss)
+            })
+            .map(|(unit, _)| UnitKey(unit))
+            .collect();
+        let result = choices
+            .into_iter()
+            .filter_map(|(unit, _)| {
+                let to = Cell::from(*positions.get(&unit.0)?);
+                let mv = ProposedMove::Wait { unit, to };
+                Some(Retreat {
+                    move_id: moves.id_of(version, &mv),
+                    label: mv.label(world),
+                    mv,
+                })
+            })
+            .collect();
+        return (result, new_losses);
+    }
 }
 
 fn standing(world: &mut World, player: PlayerId) -> SideStanding {
@@ -198,32 +321,42 @@ fn property_threats(world: &World, own: PlayerId) -> Vec<PropertyThreatView> {
             ))
         })
         .collect();
-    capture_threats(world, own, CAPTURE_HORIZON)
-        .into_iter()
-        .filter_map(|threat| {
-            Some(PropertyThreatView {
-                at: threat.property.into(),
-                terrain: terrains.get(&threat.property)?,
-                by: UnitKey(threat.unit),
-                turns: threat.turns,
-            })
-        })
-        .collect()
+    let mut views: Vec<PropertyThreatView> = Vec::new();
+    for threat in threatened_properties(world, own) {
+        let at = Cell::from(threat.property);
+        // 早い順に並んでいるので、同じ拠点に来る敵は最初の 1 体で代表させる
+        if threat.turns > CAPTURE_HORIZON || views.iter().any(|view| view.at == at) {
+            continue;
+        }
+        let Some(terrain) = terrains.get(&threat.property) else {
+            continue;
+        };
+        views.push(PropertyThreatView {
+            at,
+            terrain,
+            by: UnitKey(threat.enemy),
+            turns: threat.turns,
+        });
+    }
+    views
 }
 
-/// この手番に撃破しうる攻撃（敵ごとに 1 手）と、できる占領（拠点ごとに 1 手）。
-fn opportunities(world: &mut World, own: PlayerId) -> (Vec<Opportunity>, Vec<Opportunity>) {
+/// 動ける部隊と、この手番に止まれるマス。
+#[derive(Clone, Copy)]
+pub(super) struct Stop {
+    pub(super) unit: Entity,
+    pub(super) at: GridPosition,
+    /// 動かずにここにいるか。間接攻撃は、動いた手番には撃てない
+    pub(super) still: bool,
+}
+
+/// 行動していない部隊が止まれるマスを、すべて挙げる。部隊の位置（行・列）の順。盤面は変えない。
+pub(super) fn stops(world: &mut World, own: PlayerId) -> Vec<Stop> {
     // 部隊のいるマス。自分のいるマスのほかには止まれない
     let occupied: HashSet<(usize, usize)> = world
         .query_filtered::<&GridPosition, (With<Faction>, Without<Transporting>)>()
         .iter(world)
         .map(|at| (at.x, at.y))
-        .collect();
-    let capturable: HashSet<(usize, usize)> = world
-        .query::<(&GridPosition, &Property)>()
-        .iter(world)
-        .filter(|(_, p)| p.owner_id != Some(own) && p.max_capture_points > 0)
-        .map(|(at, _)| (at.x, at.y))
         .collect();
     let mut units: Vec<(GridPosition, Entity)> = world
         .query_filtered::<
@@ -237,47 +370,67 @@ fn opportunities(world: &mut World, own: PlayerId) -> (Vec<Opportunity>, Vec<Opp
     // 同じよさの手は、部隊の位置（行・列）が先のものを選ぶ
     units.sort_unstable_by_key(|(at, _)| (at.y, at.x));
 
+    let mut stops = Vec::new();
+    for (from, unit) in units {
+        let has_moved = world.get::<HasMoved>(unit).is_some_and(|m| m.0);
+        for (x, y) in movement::reachable_tiles_for(world, unit) {
+            let at = GridPosition { x, y };
+            if at == from || !occupied.contains(&(x, y)) {
+                stops.push(Stop {
+                    unit,
+                    at,
+                    still: !has_moved && at == from,
+                });
+            }
+        }
+    }
+    stops
+}
+
+/// この手番に撃破しうる攻撃（敵ごとに 1 手）と、できる占領（拠点ごとに 1 手）。
+fn opportunities(world: &mut World, own: PlayerId) -> (Vec<Opportunity>, Vec<Opportunity>) {
+    let capturable: HashSet<(usize, usize)> = world
+        .query::<(&GridPosition, &Property)>()
+        .iter(world)
+        .filter(|(_, p)| p.owner_id != Some(own) && p.max_capture_points > 0)
+        .map(|(at, _)| (at.x, at.y))
+        .collect();
+
     let mut kills: HashMap<Entity, (KillKey, ProposedMove)> = HashMap::default();
     let mut captures: HashMap<(usize, usize), (u32, ProposedMove)> = HashMap::default();
-    for (from, entity) in units {
-        let unit = UnitKey(entity);
-        let has_moved = world.get::<HasMoved>(entity).is_some_and(|m| m.0);
-        let can_capture = world
-            .get::<UnitStats>(entity)
-            .is_some_and(|stats| stats.can_capture);
-        for (x, y) in movement::reachable_tiles_for(world, entity) {
-            let at = GridPosition { x, y };
-            if at != from && occupied.contains(&(x, y)) {
+    for Stop { unit, at, still } in stops(world, own) {
+        let to = Cell::from(at);
+        for target in combat::get_attackable_targets_at(world, unit, at, still) {
+            let Some(combat) = combat_facts(world, unit, to, target) else {
+                continue;
+            };
+            if combat.kill == KillChance::Impossible {
                 continue;
             }
-            let to = Cell { x, y };
-            let still = !has_moved && at == from;
-            for target in combat::get_attackable_targets_at(world, entity, at, still) {
-                let Some(combat) = combat_facts(world, entity, to, target) else {
-                    continue;
+            let key = kill_key(&combat);
+            if kills.get(&target).is_none_or(|(best, _)| key > *best) {
+                let mv = ProposedMove::Attack {
+                    unit: UnitKey(unit),
+                    to,
+                    target: UnitKey(target),
                 };
-                if combat.kill == KillChance::Impossible {
-                    continue;
-                }
-                let key = kill_key(&combat);
-                if kills.get(&target).is_none_or(|(best, _)| key > *best) {
-                    let target_key = UnitKey(target);
-                    let mv = ProposedMove::Attack {
-                        unit,
-                        to,
-                        target: target_key,
-                    };
-                    kills.insert(target, (key, mv));
-                }
+                kills.insert(target, (key, mv));
             }
-            if can_capture
-                && capturable.contains(&(x, y))
-                && let Some(capture) = capture_facts(world, entity, to)
+        }
+        let can_capture = world
+            .get::<UnitStats>(unit)
+            .is_some_and(|stats| stats.can_capture);
+        if can_capture
+            && capturable.contains(&(at.x, at.y))
+            && let Some(capture) = capture_facts(world, unit, to)
+        {
+            let turns = capture.turns_to_complete;
+            if captures
+                .get(&(at.y, at.x))
+                .is_none_or(|(best, _)| turns < *best)
             {
-                let turns = capture.turns_to_complete;
-                if captures.get(&(y, x)).is_none_or(|(best, _)| turns < *best) {
-                    captures.insert((y, x), (turns, ProposedMove::Capture { unit, to }));
-                }
+                let unit = UnitKey(unit);
+                captures.insert((at.y, at.x), (turns, ProposedMove::Capture { unit, to }));
             }
         }
     }
