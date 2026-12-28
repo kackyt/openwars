@@ -10,13 +10,14 @@ use bevy_ecs::prelude::*;
 use serde::Serialize;
 
 use super::super::analysis::{self, Stop};
-use super::super::facts::{Counter, combat_with_counter};
+use super::super::facts::{AmmoLeft, Counter, combat_with_counter};
 use super::super::moves::{Cell, UnitKey, UnitTypeKey};
 use super::Plan;
 use super::targets::{CaptureTarget, ProductionRange, Stakes};
 use crate::collections::{HashMap, HashSet};
 use crate::components::{
-    ActionCompleted, Faction, GridPosition, Health, PlayerId, Property, Transporting, UnitStats,
+    ActionCompleted, Ammo, Faction, GridPosition, Health, PlayerId, Property, Transporting,
+    UnitStats,
 };
 use crate::resources::Map;
 use crate::systems::combat;
@@ -147,7 +148,8 @@ pub(super) fn available(world: &mut World, player: PlayerId) -> Vec<Attack> {
     for attack in &mut attacks {
         // 部隊の HP で頭打ちにする前のダメージで比べる。どこでも全滅するなら、守りの固いマスを選ぶ
         attack.from.sort_unstable_by_key(|(counter, at)| {
-            let damage = counter.map_or(0, |counter| counter.profile.damage(MAX_HP));
+            let weapon = counter.and_then(|counter| counter.weapons[0]);
+            let damage = weapon.map_or(0, |(_, profile)| profile.damage(MAX_HP));
             (damage, at.y, at.x)
         });
     }
@@ -157,11 +159,13 @@ pub(super) fn available(world: &mut World, player: PlayerId) -> Vec<Attack> {
 }
 
 /// 盤面にいる敵。
+#[derive(Clone, Copy)]
 struct Foe {
     unit: Entity,
     unit_type: UnitTypeKey,
     at: GridPosition,
     hp: u32,
+    ammo: AmmoLeft,
     cost: u32,
 }
 
@@ -182,6 +186,9 @@ fn foes(plan: &Plan) -> Vec<Foe> {
                 unit_type: UnitTypeKey(stats.unit_type),
                 at: *unit.get()?,
                 hp: unit.get::<Health>()?.current,
+                ammo: unit
+                    .get::<Ammo>()
+                    .map_or((0, 0), |ammo| (ammo.ammo1, ammo.ammo2)),
                 cost: stats.cost,
             })
         })
@@ -206,18 +213,20 @@ struct Next<'a> {
     to: Cell,
     dealt: u32,
     received: u32,
+    /// 反撃した後の、敵の残弾
+    ammo: AmmoLeft,
 }
 
 /// `foes` だけを相手に、敵をいちばん減らせる攻撃から順に割り当てる。
 ///
 /// 1 部隊は 1 回だけ攻撃し、同じマスには 1 部隊しか止まれない。先に削った敵は、残りの HP までしか
-/// 減らせず、反撃も残りの HP で計算する。
+/// 減らせず、反撃も残りの HP と残弾で計算する。
 fn assign<'a>(attacks: &'a [Attack], foes: &[&Foe]) -> Assault<'a> {
-    let mut hp: HashMap<Entity, (&Foe, u32)> =
-        foes.iter().map(|foe| (foe.unit, (*foe, foe.hp))).collect();
+    // 攻撃を割り当てるたびに、敵の HP と残弾を減らしていく
+    let mut now: HashMap<Entity, Foe> = foes.iter().map(|foe| (foe.unit, **foe)).collect();
     let mut pool: Vec<&Attack> = attacks
         .iter()
-        .filter(|attack| hp.contains_key(&attack.target))
+        .filter(|attack| now.contains_key(&attack.target))
         .collect();
     let mut taken: HashSet<Cell> = HashSet::default();
     let mut assault = Assault::default();
@@ -226,12 +235,18 @@ fn assign<'a>(attacks: &'a [Attack], foes: &[&Foe]) -> Assault<'a> {
             .iter()
             .filter_map(|&attack| {
                 let (counter, to) = attack.from.iter().find(|(_, to)| !taken.contains(to))?;
-                let (foe, left) = hp[&attack.target];
+                let foe = now[&attack.target];
+                let hit = counter.and_then(|counter| {
+                    let (damage, ammo) = counter.hit(foe.hp, foe.ammo)?;
+                    Some((counter.received_value(damage), ammo))
+                });
+                let (received, ammo) = hit.unwrap_or((0, foe.ammo));
                 Some(Next {
                     attack,
                     to: *to,
-                    dealt: foe.cost * attack.damage.min(left) / MAX_HP,
-                    received: counter.map_or(0, |counter| counter.received_value(left)),
+                    dealt: foe.cost * attack.damage.min(foe.hp) / MAX_HP,
+                    received,
+                    ammo,
                 })
             })
             .filter(|next| next.dealt > 0)
@@ -242,11 +257,10 @@ fn assign<'a>(attacks: &'a [Attack], foes: &[&Foe]) -> Assault<'a> {
             return assault;
         };
         let target = next.attack.target;
-        let left = {
-            let (_, left) = hp.get_mut(&target).expect("相手は foes にいる");
-            *left = left.saturating_sub(next.attack.damage);
-            *left
-        };
+        let foe = now.get_mut(&target).expect("相手は foes にいる");
+        foe.hp = foe.hp.saturating_sub(next.attack.damage);
+        foe.ammo = next.ammo;
+        let left = foe.hp;
         match assault.left.iter_mut().find(|(unit, _)| *unit == target) {
             Some((_, hp)) => *hp = left,
             None => assault.left.push((target, left)),
@@ -439,6 +453,7 @@ mod tests {
             unit_type: UnitTypeKey(UnitType::Infantry),
             at: GridPosition { x: 0, y: 0 },
             hp,
+            ammo: (9, 0),
             cost,
         }
     }
@@ -454,11 +469,17 @@ mod tests {
                 .iter()
                 .map(|(base_damage, x)| {
                     let counter = (*base_damage > 0).then_some(Counter {
-                        profile: AttackProfile {
-                            base_damage: *base_damage,
-                            defense_bonus: 0,
-                            is_counter: true,
-                        },
+                        weapons: [
+                            Some((
+                                1,
+                                AttackProfile {
+                                    base_damage: *base_damage,
+                                    defense_bonus: 0,
+                                    is_counter: true,
+                                },
+                            )),
+                            None,
+                        ],
                         health: Health {
                             current: 100,
                             max: 100,
