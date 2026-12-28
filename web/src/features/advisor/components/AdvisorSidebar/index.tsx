@@ -64,12 +64,20 @@ export const AdvisorToggle = () => {
         {/* 斜めの眉と左右に張り出した白ひげで表情を付ける */}
         <path fill="#383025" d="M10 14l5 2v1h-5Zm12 0-5 2v1h5Z" />
         <path stroke="#302334" strokeWidth="2" d="M13 17v1.5m6-1.5v1.5" />
-        <path fill="#fff9ea" stroke="#937659" strokeWidth=".6" d="M16 20q-3-2-7 3 5 1 7-2 2 3 7 2-4-5-7-3Z" />
+        <path
+          fill="#fff9ea"
+          stroke="#937659"
+          strokeWidth=".6"
+          d="M16 20q-3-2-7 3 5 1 7-2 2 3 7 2-4-5-7-3Z"
+        />
         {/* 帽体を頭より広くし、ひさしを額に重ねる */}
         <path fill="#697542" stroke="#30371f" d="M6 11 2 7Q0 4 6 3L16 1l10 2q6 1 4 4l-4 4Z" />
         <path fill="#211e18" d="M6 9h20v3q-10 5-20 0Z" />
         <path fill="#a9231c" d="M6 7h20v3H6Z" />
-        <path fill="#ffca45" d="M6 9h20v2H6Zm10-7 1 2.3 2.6.2-2 1.7.7 2.5L16 7.3l-2.3 1.4.7-2.5-2-1.7 2.6-.2Z" />
+        <path
+          fill="#ffca45"
+          d="M6 9h20v2H6Zm10-7 1 2.3 2.6.2-2 1.7.7 2.5L16 7.3l-2.3 1.4.7-2.5-2-1.7 2.6-.2Z"
+        />
       </svg>
     </ActionIcon>
   );
