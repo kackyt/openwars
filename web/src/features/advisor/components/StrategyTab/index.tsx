@@ -1,10 +1,9 @@
-import { Button, Group, Stack, Table, Text } from "@mantine/core";
+import { Stack, Table, Text } from "@mantine/core";
 import type { ReactNode } from "react";
 import { useBoardView } from "../../hooks";
 import { formatCell, formatG, propertyAt, unitName } from "../../labels";
 import { sameCell } from "../../moves";
 import type { BoardView } from "../../overlay/model";
-import type { StrategyLayers } from "../../overlay/strategy";
 import { useAdvisorStore } from "../../store/advisorStore";
 import type {
   CaptureTarget,
@@ -20,36 +19,9 @@ import { Section } from "../Section";
 import { TargetRow } from "../TargetRow";
 import { Attack } from "./Attack";
 import * as css from "./index.css";
+import { LayerSwitch } from "./LayerSwitch";
 import { Regions } from "./Regions";
 import { Standing } from "./Standing";
-
-const LAYERS: { key: keyof StrategyLayers; label: string }[] = [
-  { key: "attack", label: "攻める" },
-  { key: "take", label: "取る" },
-  { key: "hold", label: "守る" },
-  { key: "make", label: "作る" },
-];
-
-/** マップに出す種類の切り替え */
-const LayerToggles = () => {
-  const layers = useAdvisorStore((state) => state.strategyLayers);
-  const toggleLayer = useAdvisorStore((state) => state.toggleStrategyLayer);
-  return (
-    <Group gap={6}>
-      {LAYERS.map(({ key, label }) => (
-        <Button
-          key={key}
-          size="compact-sm"
-          variant={layers[key] ? "white" : "default"}
-          aria-pressed={layers[key]}
-          onClick={() => toggleLayer(key)}
-        >
-          {label}
-        </Button>
-      ))}
-    </Group>
-  );
-};
 
 interface BaseRowProps {
   kind: "capture" | "defense";
@@ -288,13 +260,21 @@ export const StrategyTab = () => {
         const defenses = strategy.defenses.status === "planned" ? strategy.defenses.value : [];
         return (
           <Stack gap="md">
-            <Section title="攻める場所">
+            <Section
+              title="攻める場所"
+              action={
+                attack.status !== "done" &&
+                attack.value && <LayerSwitch layer="attack" section="攻める場所" />
+              }
+            >
               <Attack attack={attack} faction={board.faction} />
             </Section>
             {analysis && <Standing analysis={analysis} faction={board.faction} />}
             <Regions regions={strategy.regions ?? []} faction={board.faction} />
-            <LayerToggles />
-            <Section title="取りたい拠点">
+            <Section
+              title="取りたい拠点"
+              action={captures.length > 0 && <LayerSwitch layer="take" section="取りたい拠点" />}
+            >
               {captures.length === 0 ? (
                 <Text size="sm" c="dimmed">
                   すぐに取りに行ける拠点はありません。
@@ -312,7 +292,10 @@ export const StrategyTab = () => {
                 </ul>
               )}
             </Section>
-            <Section title="守りたい拠点">
+            <Section
+              title="守りたい拠点"
+              action={defenses.length > 0 && <LayerSwitch layer="hold" section="守りたい拠点" />}
+            >
               {defenses.length === 0 ? (
                 <Text size="sm" c="dimmed">
                   敵に取られそうな拠点はありません。
@@ -332,7 +315,14 @@ export const StrategyTab = () => {
               )}
             </Section>
             {production.status === "planned" && (
-              <Section title="この手番に作るとよい部隊">
+              <Section
+                title="この手番に作るとよい部隊"
+                action={
+                  production.value.now.length > 0 && (
+                    <LayerSwitch layer="make" section="この手番に作るとよい部隊" />
+                  )
+                }
+              >
                 <Production production={production.value} board={board} />
               </Section>
             )}

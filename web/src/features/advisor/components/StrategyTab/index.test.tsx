@@ -391,14 +391,38 @@ describe("StrategyTab", () => {
     expect(advisor().pinned).toEqual(target);
   });
 
-  it("マップに出す種類を切り替えられる", async () => {
-    await open();
-    fireEvent.click(screen.getByRole("button", { name: "取る", pressed: true }));
+  it("欄ごとに、見出しの隣のスイッチでマップの印を消せる", async () => {
+    await open({
+      ...strikeAt(),
+      defenses: { status: "planned", value: [threatenedBy(smallMap, 3)] },
+      production: { status: "planned", value: production },
+    });
+    const sections = ["攻める場所", "取りたい拠点", "守りたい拠点", "この手番に作るとよい部隊"];
+    for (const name of sections) {
+      const section = screen.getByRole("heading", { name }).closest("section");
+      if (!section) throw new Error(`欄がない: ${name}`);
+      const toggle = within(section).getByRole("switch", { name: `${name}をマップに表示` });
+      expect(toggle).toBeChecked();
+    }
+    const take = screen.getByRole("switch", { name: "取りたい拠点をマップに表示" });
+    fireEvent.click(take);
+    expect(take).not.toBeChecked();
     expect(advisor().strategyLayers).toEqual({
       attack: true,
       take: false,
       hold: true,
       make: true,
     });
+  });
+
+  it("マップに出すものがない欄には、スイッチを置かない", async () => {
+    await open({
+      ...real,
+      attack: { status: "done" },
+      captures: none,
+      defenses: none,
+      production: none,
+    });
+    expect(screen.queryAllByRole("switch")).toEqual([]);
   });
 });

@@ -4,11 +4,18 @@ import { style, styleVariants } from "@vanilla-extract/css";
 export const list = style({ listStyle: "none", margin: 0, padding: 0 });
 
 /** 欄の中のまとまりの見出し。本文より先に目に入るように、金の線を付けて白く大きくする */
-export const sectionTitle = style({
+export const sectionHeader = style({
+  display: "flex",
+  alignItems: "center",
+  justifyContent: "space-between",
+  gap: "8px",
   marginBottom: "8px",
   padding: "3px 0 3px 10px",
   borderLeft: "4px solid #ffc936",
   borderBottom: "1px solid var(--mantine-color-dark-4)",
+});
+
+export const sectionTitle = style({
   color: "var(--mantine-color-gray-0)",
   fontSize: "15px",
   fontWeight: 700,
