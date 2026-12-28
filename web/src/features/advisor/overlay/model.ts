@@ -2,6 +2,8 @@
  * @file model.ts
  * @description 助言がマップに重ねる印のデータ。描き方は AdvisorLayer が決めます。
  */
+import { FACTION_BLUE, FACTION_GREEN, PHASE_P1 } from "../../../constants/mappings";
+import type { GameState } from "../../../store/gameStore";
 import type { PropertyData, UnitData } from "../../../types/game";
 import { sameCell } from "../moves";
 import type { Cell, HpChange } from "../types";
@@ -45,6 +47,15 @@ export interface BoardView {
   /** 自軍の勢力 */
   faction: string;
 }
+
+/** 手番の軍から見た、`game` の盤面 */
+export const boardOf = (
+  game: Pick<GameState, "unitData" | "propertyData" | "turnInfo">,
+): BoardView => ({
+  units: game.unitData,
+  properties: game.propertyData,
+  faction: game.turnInfo?.phase === PHASE_P1 ? FACTION_GREEN : FACTION_BLUE,
+});
 
 /** 部隊のいるマス。盤面にいなければ null */
 export const unitCell = (board: BoardView, id: string): Cell | null => {

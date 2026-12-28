@@ -4,13 +4,7 @@
  * 盤面を変える tool は渡しません。
  */
 import type { Remote } from "comlink";
-import {
-  FACTION_BLUE,
-  FACTION_GREEN,
-  PHASE_P1,
-  PRODUCIBLE_TERRAINS,
-  UNIT_MAP,
-} from "../../../constants/mappings";
+import { PRODUCIBLE_TERRAINS, UNIT_MAP } from "../../../constants/mappings";
 import { type GameState, useGameStore } from "../../../store/gameStore";
 import type { EngineWorker } from "../../../worker/engineWorker";
 import {
@@ -20,7 +14,7 @@ import {
   queryCompare,
   queryStrategy,
 } from "../api";
-import type { BoardView } from "../overlay/model";
+import { boardOf } from "../overlay/model";
 import { canQueryEngine, useAdvisorStore } from "../store/advisorStore";
 import type { ComparedMove, MoveInput, ProposedMove } from "../types";
 import type { ToolDefinition } from "./client";
@@ -158,12 +152,6 @@ const outcome = (value: unknown, extra: Partial<ToolOutcome> = {}): ToolOutcome 
   ...extra,
 });
 const failure = (code: string, message: string) => outcome({ error: { code, message } });
-
-export const boardOf = (game: GameState): BoardView => ({
-  units: game.unitData,
-  properties: game.propertyData,
-  faction: game.turnInfo?.phase === PHASE_P1 ? FACTION_GREEN : FACTION_BLUE,
-});
 
 const parseArguments = (text: string): Record<string, unknown> | null => {
   try {
