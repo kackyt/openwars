@@ -1,6 +1,6 @@
 import { Stack, Table, Text } from "@mantine/core";
 import type { ReactNode } from "react";
-import { useBoardView } from "../../hooks";
+import { useShownAnswers } from "../../hooks";
 import { formatCell, formatG, propertyAt, unitName } from "../../labels";
 import { sameCell } from "../../moves";
 import type { BoardView } from "../../overlay/model";
@@ -249,12 +249,11 @@ const Production = ({ production, board }: { production: ProductionPlan; board: 
  * プレイヤーが次に何をするとよいかを出します。AI の内部の記録（作戦や不足など）は出しません。
  */
 export const StrategyTab = () => {
-  const answer = useAdvisorStore((state) => state.strategy);
-  const analysis = useAdvisorStore((state) => state.analysis.value);
-  const board = useBoardView();
+  const { strategy: answer, analysis: standing, board, stale } = useShownAnswers();
+  const { value: analysis } = standing;
 
   return (
-    <AnswerView answer={answer}>
+    <AnswerView answer={answer} stale={stale}>
       {(strategy) => {
         const { attack, production, hold_line: holdLine } = strategy;
         const captures = strategy.captures.status === "planned" ? strategy.captures.value : [];
@@ -262,6 +261,7 @@ export const StrategyTab = () => {
         return (
           <Stack gap="md">
             {analysis && <Standing analysis={analysis} faction={board.faction} />}
+            <Regions regions={strategy.regions ?? []} faction={board.faction} />
             <Section
               title="攻める場所"
               action={
@@ -272,7 +272,6 @@ export const StrategyTab = () => {
               <Attack attack={attack} faction={board.faction} />
             </Section>
             {analysis && <Threats analysis={analysis} board={board} />}
-            <Regions regions={strategy.regions ?? []} faction={board.faction} />
             <Section
               title="取りたい拠点"
               action={captures.length > 0 && <LayerSwitch layer="take" section="取りたい拠点" />}

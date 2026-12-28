@@ -1,7 +1,7 @@
 import { act, fireEvent, screen, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it } from "vitest";
 import { useGameStore } from "../../../../store/gameStore";
-import { useAdvisorStore } from "../../store/advisorStore";
+import { startAdvisorSync, useAdvisorStore } from "../../store/advisorStore";
 import { type DelegatedMove, useExecutionStore } from "../../store/executionStore";
 import { smallMap } from "../../testing/fixtures";
 import {
@@ -228,6 +228,33 @@ describe("RecommendTab", () => {
     fireEvent.click(button);
     await act(settle);
     expect(executed()).toEqual([{ move: target?.move, board_version: FIRST_VERSION }]);
+  });
+
+  it("打った後は、新しい答えがそろうまで前の候補を残し、その手は打たせない", async () => {
+    const stop = startAdvisorSync();
+    await act(settle);
+    // 候補だけが遅れて届く。盤面の版は、先に届いた盤面分析から分かっている
+    let answer: () => void = () => {};
+    const { candidates } = smallMap;
+    engine.advisorAnalyze.mockResolvedValue({ board_version: 8, analysis: smallMap.analysis });
+    engine.advisorCandidates.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          answer = () => resolve({ board_version: 8, candidates });
+        }),
+    );
+    const table = screen.getByRole("table", { name: "候補" });
+    fireEvent.click(executeButton());
+    await act(settle);
+    expect(executed()).toHaveLength(1);
+    expect(advisor().boardVersion).toBe(8);
+    expect(screen.getByRole("table", { name: "候補" })).toBe(table);
+    expect(executeButton(second)).toBeDisabled();
+
+    answer();
+    await act(settle);
+    expect(executeButton(second)).toBeEnabled();
+    stop();
   });
 
   it("ダブルクリックの 2 回目では、次に並んだ手を打たない", async () => {

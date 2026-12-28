@@ -1,6 +1,7 @@
 import { act, fireEvent, screen, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it } from "vitest";
-import { useAdvisorStore } from "../../store/advisorStore";
+import { useGameStore } from "../../../../store/gameStore";
+import { startAdvisorSync, useAdvisorStore } from "../../store/advisorStore";
 import { smallMap, threatenedBy } from "../../testing/fixtures";
 import { type FakeEngine, resetAdvisor, settle, showScene } from "../../testing/game";
 import { show } from "../../testing/render";
@@ -93,11 +94,11 @@ describe("StrategyTab", () => {
       }),
     );
 
-  it("形勢判断を一番上に出す", async () => {
-    await open();
-    const [first, second] = screen.getAllByRole("heading");
-    expect(first).toHaveTextContent("形勢判断");
-    expect(second).toHaveTextContent("攻める場所");
+  it("形勢判断と地域別の戦力比を、続けて一番上に出す", async () => {
+    const at = { x: 3, y: 7 };
+    await open({ ...real, regions: [{ at, cells: [at], own: 1, enemy: 1, featured: true }] });
+    const titles = screen.getAllByRole("heading").map((heading) => heading.textContent);
+    expect(titles.slice(0, 3)).toEqual(["形勢判断", "地域別の戦力比", "攻める場所"]);
   });
 
   it("総合評価は、優勢な側の段だけを点灯し、点数は出さない", async () => {
@@ -428,6 +429,31 @@ describe("StrategyTab", () => {
       hold: true,
       make: true,
     });
+  });
+
+  it("手を打っても欄を消さず、答えを待つ間は押せなくし、開いた一覧も閉じない", async () => {
+    await open();
+    const stop = startAdvisorSync();
+    await act(settle);
+    fireEvent.click(screen.getByRole("button", { name: /倒されにくい部隊も見る/ }));
+    const list = screen.getByRole("list", { name: "危ない部隊" });
+    const rows = rowsOf("危ない部隊").length;
+
+    act(() => useGameStore.setState({ unitData: [...smallMap.units] }));
+    expect(screen.queryByText("参謀が考えています…")).toBeNull();
+    expect(list).toBeInTheDocument();
+    expect(list.closest("[aria-busy]")).toHaveAttribute("aria-busy", "true");
+    fireEvent.click(within(rowsOf("危ない部隊")[0]).getByRole("button"));
+    expect(advisor().pinned).toBeNull();
+
+    await act(settle);
+    // 作り直さず、同じ部品のまま中身だけが新しくなる
+    expect(screen.getByRole("list", { name: "危ない部隊" })).toBe(list);
+    expect(rowsOf("危ない部隊")).toHaveLength(rows);
+    expect(list.closest("[aria-busy]")).toHaveAttribute("aria-busy", "false");
+    fireEvent.click(within(rowsOf("危ない部隊")[0]).getByRole("button"));
+    expect(advisor().pinned).not.toBeNull();
+    stop();
   });
 
   it("マップに出すものがない欄には、スイッチを置かない", async () => {

@@ -123,7 +123,9 @@ function App() {
                 onSaveClick={() => setSaveModalOpened(true)}
                 onLoadClick={() => setLoadModalOpened(true)}
                 isAiThinking={interactionState === "ai_thinking"}
-                isAdvisorActing={interactionState === "advisor_acting"}
+                isAdvisorActing={["advisor_acting", "advisor_delegating"].includes(
+                  interactionState,
+                )}
               />
               <AdvisorToggle />
               <DelegationControl />

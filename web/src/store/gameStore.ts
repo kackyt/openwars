@@ -48,7 +48,7 @@
  *
  *    ※ AIターン時は、一時的に interactionState: "ai_thinking" となり、
  *       すべてのプレイヤー入力が無視されます。
- *       参謀本部から手を実行している間も同じで、interactionState: "advisor_acting" となります。
+ *       参謀本部から手を実行している間も同じで、1 手だけなら interactionState: "advisor_acting"、手番を任せていれば "advisor_delegating" となります。
  */
 
 import * as Comlink from "comlink";
@@ -117,7 +117,8 @@ export interface GameState {
     | "drop_unit_selection"
     | "drop_target_selection"
     | "ai_thinking"
-    | "advisor_acting";
+    | "advisor_acting"
+    | "advisor_delegating";
   selectedUnitId: string | null;
   reachableCells: { x: number; y: number }[];
   // 攻撃・補給で共用する選択可能な対象ユニット一覧
@@ -181,7 +182,7 @@ export interface GameState {
 
 /** AI が考えているか参謀が手を実行していて、プレイヤーの盤面の操作を受け付けない間か */
 export const isInputLocked = ({ interactionState }: GameState): boolean =>
-  interactionState === "ai_thinking" || interactionState === "advisor_acting";
+  ["ai_thinking", "advisor_acting", "advisor_delegating"].includes(interactionState);
 
 export const useGameStore = create<GameState>((set, get) => ({
   appState: "menu",

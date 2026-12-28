@@ -4,7 +4,7 @@
  */
 import { useMemo } from "react";
 import { useGameStore } from "../../../store/gameStore";
-import { useBoardView } from "../hooks";
+import { useBoardView, useShownAnswers } from "../hooks";
 import type { NamedMove } from "../llm/tools";
 import { moveKey } from "../moves";
 import { useAdvisorStore } from "../store/advisorStore";
@@ -47,14 +47,13 @@ const useTabOverlay = (): OverlayModel => {
   const open = useAdvisorStore((state) => state.open);
   const tab = useAdvisorStore((state) => state.tab);
   const target = useAdvisorStore((state) => state.hovered ?? state.pinned);
-  const candidates = useAdvisorStore((state) => state.candidates.value);
-  const moveFacts = useAdvisorStore((state) => state.moveFacts);
-  const strategy = useAdvisorStore((state) => state.strategy.value);
-  const analysis = useAdvisorStore((state) => state.analysis.value);
+  const { moveFacts, board, ...shown } = useShownAnswers();
+  const { value: candidates } = shown.candidates;
+  const { value: strategy } = shown.strategy;
+  const { value: analysis } = shown.analysis;
   const layers = useAdvisorStore((state) => state.strategyLayers);
   // 部隊を操作している間は、移動範囲の色が見えるように暗くしない
   const operating = useGameStore((state) => state.interactionState !== "idle");
-  const board = useBoardView();
 
   return useMemo(() => {
     if (!open) return EMPTY_OVERLAY;

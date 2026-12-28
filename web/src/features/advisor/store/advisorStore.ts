@@ -10,6 +10,7 @@ import type { EngineWorker } from "../../../worker/engineWorker";
 import { type Answered, queryAnalysis, queryCandidates, queryCompare, queryStrategy } from "../api";
 import type { Ref } from "../llm/reply";
 import { moveKey, sameCell, sameMove } from "../moves";
+import { type BoardView, boardOf } from "../overlay/model";
 import { ALL_LAYERS, type StrategyLayers } from "../overlay/strategy";
 import type {
   BoardAnalysis,
@@ -49,18 +50,29 @@ interface Answers {
   strategy: Loadable<Strategy>;
 }
 
+/** エンジンの答えと、手ごとの事実 */
+export interface AnswerSet extends Answers {
+  /** 手ごとの事実。鍵は moveKey */
+  moveFacts: Record<string, MoveFacts>;
+}
+
+/** 前の盤面の答え。部隊の名前や位置が合うように、求めたときの盤面と一緒に持つ */
+interface KeptAnswers extends AnswerSet {
+  board: BoardView;
+}
+
 /** 盤面が変わると捨てるもの */
-interface BoardBound extends Answers {
+interface BoardBound extends AnswerSet {
+  /** 答えを求めたときの、エンジンの盤面の版。手の実行に添える。答えがまだなければ null */
+  boardVersion: number | null;
   /** 比べるために選んだ手 */
   compareList: ProposedMove[];
   comparison: Loadable<ComparedMove[]>;
-  /** 手ごとの事実。鍵は moveKey */
-  moveFacts: Record<string, MoveFacts>;
-  /** 答えを求めたときの、エンジンの盤面の版。手の実行に添える。答えがまだなければ null */
-  boardVersion: number | null;
 }
 
 interface AdvisorState extends BoardBound {
+  /** 新しい答えがそろうまで、欄とマップに出し続ける前の答え。読むのは表示だけ */
+  kept: KeptAnswers | null;
   open: boolean;
   tab: AdvisorTab;
   /** 押して選んだ対象。会話の対象にもなる */
@@ -149,6 +161,14 @@ export const canQueryEngine = (game: GameState): boolean =>
 export const isTabAnswered = (state: Answers & { tab: AdvisorTab }): boolean =>
   NEEDS[state.tab].every((key) => ["ready", "error"].includes(state[key].status));
 
+/** 見ている欄に要る答えが、`answers` にすべてあるか */
+const coversTab = (answers: Answers, tab: AdvisorTab): boolean =>
+  NEEDS[tab].every((key) => answers[key].value !== null);
+
+/** 今の盤面の答えがそろうまで、代わりに表示する前の答え。要らないか、なければ null */
+export const keptAnswers = (state: AdvisorState): KeptAnswers | null =>
+  state.kept && !isTabAnswered(state) && coversTab(state.kept, state.tab) ? state.kept : null;
+
 /** 助言を求められるか。部隊を操作している途中は求めない */
 export const canAsk = (game: GameState): boolean =>
   canQueryEngine(game) && game.interactionState === "idle";
@@ -180,6 +200,29 @@ const stillThere = (target: AdvisorTarget, state: Answers): boolean => {
       return listed.some(({ at }) => sameCell(at, target.at));
     }
   }
+};
+
+/**
+ * 盤面が変わったときに、出し続ける前の答え。
+ * 手を打つたびに欄とマップの印を消すと、ちらつくうえに、開いた一覧も閉じてしまう。
+ */
+const answersToKeep = (
+  state: AdvisorState,
+  game: GameState,
+  previous: GameState,
+): KeptAnswers | null => {
+  const sameTurn =
+    game.turnInfo?.turn === previous.turnInfo?.turn &&
+    game.turnInfo?.phase === previous.turnInfo?.phase;
+  // すぐに求め直せるときだけ残す。敵の手番や操作の途中、任せている間は、古い助言が長く残る。
+  // 参謀本部から 1 手だけ打ったときは、画面を合わせ終えるとすぐに求め直す
+  const asksSoon =
+    canAsk(game) || (canQueryEngine(game) && game.interactionState === "advisor_acting");
+  if (!state.open || !sameTurn || !asksSoon) return null;
+  // 続けて手を打ち、答えが届く前にまた変わったら、いま出しているものを残す
+  if (!coversTab(state, state.tab)) return state.kept;
+  const { candidates, analysis, strategy, moveFacts } = state;
+  return { candidates, analysis, strategy, moveFacts, board: boardOf(previous) };
 };
 
 export const useAdvisorStore = create<AdvisorState>((set, get) => {
@@ -237,6 +280,7 @@ export const useAdvisorStore = create<AdvisorState>((set, get) => {
 
   return {
     ...forNewBoard(),
+    kept: null,
     open: false,
     tab: "recommend",
     pinned: null,
@@ -346,7 +390,14 @@ export const startAdvisorSync = (): (() => void) => {
   const unsubscribe = useGameStore.subscribe((game, previous) => {
     // 別の対局の部隊は、ID が同じでも別の部隊
     if (game.gameEpoch !== previous.gameEpoch) {
-      useAdvisorStore.setState({ pinned: null, hovered: null, ...noRefs });
+      useAdvisorStore.setState((state) => ({
+        ...forNewBoard(),
+        kept: null,
+        revision: state.revision + 1,
+        pinned: null,
+        hovered: null,
+        ...noRefs,
+      }));
     }
     const boardChanged =
       game.unitData !== previous.unitData ||
@@ -355,6 +406,7 @@ export const startAdvisorSync = (): (() => void) => {
     if (boardChanged) {
       useAdvisorStore.setState((state) => ({
         ...forNewBoard(),
+        kept: answersToKeep(state, game, previous),
         revision: state.revision + 1,
         hovered: null,
         ...noRefs,

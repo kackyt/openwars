@@ -2,7 +2,7 @@ import { Button, Group, Loader, Paper, Stack, Switch, Text } from "@mantine/core
 import { useEffect, useRef } from "react";
 import { useGameStore } from "../../../../store/gameStore";
 import { useBoardView } from "../../hooks";
-import { canAsk, useAdvisorStore } from "../../store/advisorStore";
+import { canAsk, keptAnswers, useAdvisorStore } from "../../store/advisorStore";
 import {
   type DelegatedMove,
   type DelegationOutcome,
@@ -32,7 +32,8 @@ interface ExecuteButtonProps {
 export const ExecuteButton = ({ move, revision, label }: ExecuteButtonProps) => {
   const askable = useGameStore(canAsk);
   const isCurrent = useAdvisorStore((state) => state.revision === revision);
-  const isAnswered = useAdvisorStore((state) => state.boardVersion !== null);
+  // 新しい答えを待つ間は前の盤面の手が並んでいるので、押せなくする
+  const isAnswered = useAdvisorStore((state) => state.boardVersion !== null && !keptAnswers(state));
   const execute = useExecutionStore((state) => state.execute);
   if (move.kind === "end_turn") return null;
   return (

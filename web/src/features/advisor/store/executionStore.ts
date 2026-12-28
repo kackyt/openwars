@@ -98,7 +98,9 @@ export const useExecutionStore = create<ExecutionState>()(
         if (!game.engineWorker || !canAsk(game)) return;
         const isCurrent = () => useGameStore.getState().gameEpoch === game.gameEpoch;
 
-        useGameStore.setState({ interactionState: "advisor_acting" });
+        useGameStore.setState({
+          interactionState: mode === "single" ? "advisor_acting" : "advisor_delegating",
+        });
         set({ running: mode, stopping: false, outcome: null, message: null });
         let result: Result;
         try {

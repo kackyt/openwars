@@ -118,7 +118,7 @@ describe("executionStore", () => {
     it("手番終了の直前まで打ち、各手の理由を残す。手番は終えない", async () => {
       recommend(first, second);
       const finished = execution().delegate();
-      expect(game().interactionState).toBe("advisor_acting");
+      expect(game().interactionState).toBe("advisor_delegating");
       await wait(MIN_STEP_MS * 3);
       await finished;
 

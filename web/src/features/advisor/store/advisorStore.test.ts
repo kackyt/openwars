@@ -3,7 +3,7 @@ import { useGameStore } from "../../../store/gameStore";
 import { moveKey } from "../moves";
 import { islandMap, smallMap } from "../testing/fixtures";
 import { type FakeEngine, resetAdvisor, settle, showScene } from "../testing/game";
-import { startAdvisorSync, useAdvisorStore } from "./advisorStore";
+import { keptAnswers, startAdvisorSync, useAdvisorStore } from "./advisorStore";
 
 describe("advisorStore", () => {
   let engine: FakeEngine;
@@ -79,6 +79,93 @@ describe("advisorStore", () => {
     await settle();
     expect(advisor().candidates.value).toEqual(smallMap.candidates);
     expect(engine.advisorCandidates).toHaveBeenCalledTimes(2);
+  });
+
+  describe("前の答えを出し続ける", () => {
+    const kept = () => keptAnswers(advisor());
+    const open = async () => {
+      advisor().setTab("strategy");
+      advisor().setOpen(true);
+      await settle();
+    };
+
+    it("手を打つと、新しい答えがそろうまで、求めたときの盤面と一緒に残す", async () => {
+      await open();
+      expect(kept()).toBeNull();
+      const [, ...rest] = smallMap.units;
+      useGameStore.setState({ unitData: rest });
+      expect(kept()?.strategy.value).toEqual(smallMap.strategy);
+      expect(kept()?.board.units).toEqual(smallMap.units);
+
+      let answer: (value: unknown) => void = () => {};
+      engine.advisorStrategy.mockImplementation(
+        () =>
+          new Promise((resolve) => {
+            answer = resolve;
+          }),
+      );
+      await settle();
+      // 片方だけ届いても、混ぜて出さない
+      expect(advisor().analysis.status).toBe("ready");
+      expect(kept()).not.toBeNull();
+      answer({ strategy: smallMap.strategy });
+      await settle();
+      expect(kept()).toBeNull();
+    });
+
+    it("参謀本部から 1 手だけ打ったときも残す", async () => {
+      await open();
+      useGameStore.setState({ interactionState: "advisor_acting" });
+      changeBoard();
+      expect(kept()?.strategy.value).toEqual(smallMap.strategy);
+      useGameStore.setState({ interactionState: "idle" });
+      await settle();
+      expect(kept()).toBeNull();
+    });
+
+    it("答えが届く前に続けて手を打っても、残したままにする", async () => {
+      await open();
+      changeBoard();
+      changeBoard();
+      expect(kept()?.strategy.value).toEqual(smallMap.strategy);
+    });
+
+    it("新しい答えを断られたら、残さずに理由を出せるようにする", async () => {
+      await open();
+      engine.advisorStrategy.mockResolvedValue({ error: { code: "no_proposal", message: "x" } });
+      changeBoard();
+      await settle();
+      expect(advisor().strategy.status).toBe("error");
+      expect(kept()).toBeNull();
+    });
+
+    it.each([
+      ["手番が移る", { turnInfo: { turn: 5, phase: "P2", funds: 0 } }],
+      ["次のターンになる", { turnInfo: { ...smallMap.turnInfo, turn: 99 } }],
+      ["手番を任せている間に盤面が変わる", { interactionState: "advisor_delegating" as const }],
+      ["操作の途中で盤面が変わる", { interactionState: "drop_unit_selection" as const }],
+      ["決着する", { gameOver: { winner: 1 } }],
+      ["別の対局になる", { gameEpoch: 99 }],
+    ])("%sと、残さない", async (_, state) => {
+      await open();
+      useGameStore.setState({ ...state, unitData: [...smallMap.units] });
+      expect(kept()).toBeNull();
+    });
+
+    it("対局の番号が先に変わり、盤面が後から届いても、前の対局の答えを残さない", async () => {
+      await open();
+      useGameStore.setState({ gameEpoch: 99 });
+      changeBoard();
+      expect(kept()).toBeNull();
+    });
+
+    it("閉じている間に盤面が変わったら、開き直しても残さない", async () => {
+      await open();
+      advisor().setOpen(false);
+      changeBoard();
+      advisor().setOpen(true);
+      expect(kept()).toBeNull();
+    });
   });
 
   it("待っている間に盤面が変わった答えは捨てる", async () => {

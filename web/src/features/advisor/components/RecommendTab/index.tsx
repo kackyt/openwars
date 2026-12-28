@@ -1,6 +1,6 @@
 import { Stack, Text, Title } from "@mantine/core";
 import { useEffect, useRef } from "react";
-import { useBoardView, useSelectedMove } from "../../hooks";
+import { useSelectedMove, useShownAnswers } from "../../hooks";
 import { KILL_TEXT } from "../../labels";
 import { sameMove } from "../../moves";
 import type { BoardView } from "../../overlay/model";
@@ -21,7 +21,7 @@ import { CompareBox, MoveIcon, PlanFlag } from "./parts";
 /** 選んでいる手の、結果と理由 */
 const SelectedMove = ({ candidates, board }: { candidates: Candidate[]; board: BoardView }) => {
   const selected = useSelectedMove();
-  const analysis = useAdvisorStore((state) => state.analysis.value);
+  const { value: analysis } = useShownAnswers().analysis;
   if (!selected) return null;
   const candidate = candidates.find(({ move }) => sameMove(move, selected.move));
   const opportunities = [...(analysis?.kills ?? []), ...(analysis?.captures ?? [])];
@@ -134,9 +134,8 @@ const Comparison = () => {
  * おすすめの手と理由、ほかの候補、手の比較、任せて打った手を出します。LLM は使いません。
  */
 export const RecommendTab = () => {
-  const answer = useAdvisorStore((state) => state.candidates);
-  const analysis = useAdvisorStore((state) => state.analysis.value);
-  const board = useBoardView();
+  const { candidates: answer, analysis: opportunities, board, stale } = useShownAnswers();
+  const { value: analysis } = opportunities;
   const delegating = useExecutionStore((state) => state.running === "delegation");
   const isFinished = useExecutionStore((state) => state.outcome === "done");
   const top = useRef<HTMLDivElement>(null);
@@ -154,7 +153,7 @@ export const RecommendTab = () => {
       <ExecutionError />
       {/* 打ち終えたら任せた手を、途中で止めたら次の手を、先に見せる */}
       {isFinished && <DelegationLog />}
-      <AnswerView answer={answer}>
+      <AnswerView answer={answer} stale={stale}>
         {(candidates) => (
           <Stack gap="md">
             <SelectedMove candidates={candidates} board={board} />
