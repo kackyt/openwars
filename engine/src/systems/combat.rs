@@ -50,15 +50,17 @@ pub fn calculate_damage_formula(
 }
 
 /// ユニット間の基礎ダメージ（100%時のダメージ）をダメージチャートから取得します。
+/// 実際の武器選択と同じく、主武器・副武器の強いほうを返します（射程・残弾は考慮しません）。
 pub fn get_base_damage(
     attacker_type: UnitType,
     defender_type: UnitType,
     damage_chart: &DamageChart,
 ) -> u32 {
-    damage_chart
-        .get_base_damage(attacker_type, defender_type)
-        .or_else(|| damage_chart.get_base_damage_secondary(attacker_type, defender_type))
-        .unwrap_or(0)
+    stronger_weapon(
+        damage_chart.get_base_damage(attacker_type, defender_type),
+        damage_chart.get_base_damage_secondary(attacker_type, defender_type),
+    )
+    .map_or(0, |(_, damage)| damage)
 }
 
 /// ユニット、地形、ダメージチャートの情報から期待ダメージ量を算出します。
@@ -349,7 +351,10 @@ pub fn get_attackable_targets_at(
 }
 
 /// 攻撃者と防衛者のユニット名、距離に基づき、MasterDataRegistry の武器情報を参照して
-/// 最適な武器（主武器 または 副武器）を選択します。
+/// 使用する武器（主武器 または 副武器）を選択します。
+///
+/// 使用可能な武器（残弾あり・射程内・対象への基礎ダメージが1以上）のうち、
+/// 基礎ダメージが最も高いものを選びます。同値の場合は主武器を優先します。
 ///
 /// 戻り値: (使用する武器のスロット番号(1 or 2), 基礎ダメージ値, は間接攻撃か) または None
 pub fn select_weapon(
@@ -362,40 +367,40 @@ pub fn select_weapon(
 ) -> Option<(u32, u32, bool)> {
     let unit_record = master_data.get_unit(&UnitName(attacker_name.to_string()))?;
 
-    // 武器 1 を試行
-    if let Some(w1) = unit_record
-        .weapon1
-        .as_ref()
-        .and_then(|name| master_data.weapons.get(&UnitName(name.clone())))
-        && ammo1 > 0
-        && dist >= w1.range_min
-        && dist <= w1.range_max
-        && let Some(&dmg) = w1.damages.get(defender_name)
-        && dmg > 0
-    {
-        return Some((1, dmg, is_indirect_attack(dist)));
-    }
-
-    // 武器 2 を試行
-    if let Some(w2) = unit_record
-        .weapon2
-        .as_ref()
-        .and_then(|name| master_data.weapons.get(&UnitName(name.clone())))
-        && dist >= w2.range_min
-        && dist <= w2.range_max
-    {
-        // 備考: 副兵装（機関銃など）は通常、主兵装の弾薬を消費しません。
-        // openwars では ammo1/ammo2 を使用しますが、多くの副兵装は無限弾薬である可能性があります。
-        // ここでは ammo2 > 0 を条件としますが、Advance Wars のように無限弾薬とする場合は調整が必要です。
-        if ammo2 > 0
-            && let Some(&dmg) = w2.damages.get(defender_name)
-            && dmg > 0
-        {
-            return Some((2, dmg, is_indirect_attack(dist)));
+    // 武器を使用できる場合だけ、対象への基礎ダメージを返す
+    let usable_damage = |weapon_name: Option<&String>, ammo: u32| -> Option<u32> {
+        if ammo == 0 {
+            return None;
         }
-    }
+        let weapon = master_data.weapons.get(&UnitName(weapon_name?.clone()))?;
+        if !(weapon.range_min..=weapon.range_max).contains(&dist) {
+            return None;
+        }
+        weapon
+            .damages
+            .get(defender_name)
+            .copied()
+            .filter(|&damage| damage > 0)
+    };
 
-    None
+    let (slot, damage) = stronger_weapon(
+        usable_damage(unit_record.weapon1.as_ref(), ammo1),
+        usable_damage(unit_record.weapon2.as_ref(), ammo2),
+    )?;
+    Some((slot, damage, is_indirect_attack(dist)))
+}
+
+/// 主武器・副武器の基礎ダメージ（使用できない武器は `None`）から、強いほうを選びます。
+/// 同値の場合は主武器を優先します。
+///
+/// 戻り値: (武器のスロット番号(1 or 2), 基礎ダメージ値) または None
+pub(crate) fn stronger_weapon(primary: Option<u32>, secondary: Option<u32>) -> Option<(u32, u32)> {
+    match (primary, secondary) {
+        (Some(first), Some(second)) if second > first => Some((2, second)),
+        (Some(first), _) => Some((1, first)),
+        (None, Some(second)) => Some((2, second)),
+        (None, None) => None,
+    }
 }
 
 /// ユニットの攻撃コマンド(`AttackUnitCommand`)を処理するシステム。
@@ -658,6 +663,132 @@ pub fn remove_destroyed_units_system(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 両方の武器が使えるとき、相手ごとに基礎ダメージの高い武器を選ぶ
+    #[test]
+    fn select_weapon_uses_stronger_weapon() {
+        let master = MasterDataRegistry::load().unwrap();
+        let select = |attacker, defender| select_weapon(4, 9, attacker, defender, 1, &master);
+
+        // 歩兵には機銃（武器2）が強い
+        assert_eq!(select("軽戦車", "軽歩兵"), Some((2, 45, false)));
+        assert_eq!(select("中戦車", "重歩兵"), Some((2, 72, false)));
+        assert_eq!(select("重戦車", "軽歩兵"), Some((2, 95, false)));
+        assert_eq!(select("戦闘ヘリ", "軽歩兵"), Some((2, 65, false)));
+        // 車両には主砲（武器1）が強い
+        assert_eq!(select("軽戦車", "軽戦車"), Some((1, 45, false)));
+    }
+
+    /// 強いほうの武器が弾切れなら、弱いほうの武器を使う
+    #[test]
+    fn select_weapon_falls_back_when_stronger_weapon_is_empty() {
+        let master = MasterDataRegistry::load().unwrap();
+        let select =
+            |ammo1, ammo2, defender| select_weapon(ammo1, ammo2, "軽戦車", defender, 1, &master);
+
+        assert_eq!(select(4, 0, "軽歩兵"), Some((1, 28, false)));
+        assert_eq!(select(0, 9, "軽戦車"), Some((2, 4, false)));
+        assert_eq!(select(0, 0, "軽歩兵"), None);
+        // 射程外はどちらの武器も使えない
+        assert_eq!(select_weapon(4, 9, "軽戦車", "軽歩兵", 2, &master), None);
+    }
+
+    /// 威力が同じなら主武器を優先し、片方しか使えなければそれを選ぶ
+    #[test]
+    fn stronger_weapon_prefers_primary_on_tie() {
+        assert_eq!(stronger_weapon(Some(50), Some(50)), Some((1, 50)));
+        assert_eq!(stronger_weapon(Some(50), None), Some((1, 50)));
+        assert_eq!(stronger_weapon(None, Some(5)), Some((2, 5)));
+        assert_eq!(stronger_weapon(None, None), None);
+    }
+
+    /// AIの相性評価が使う基礎ダメージも、主武器・副武器の強いほうになる
+    #[test]
+    fn get_base_damage_returns_stronger_weapon_damage() {
+        let mut chart = DamageChart::new();
+        chart.insert_damage(UnitType::Tank, UnitType::Infantry, 28);
+        chart.insert_secondary_damage(UnitType::Tank, UnitType::Infantry, 45);
+        chart.insert_damage(UnitType::Tank, UnitType::Tank, 45);
+        chart.insert_secondary_damage(UnitType::Tank, UnitType::Tank, 4);
+
+        let damage = |defender| get_base_damage(UnitType::Tank, defender, &chart);
+        assert_eq!(damage(UnitType::Infantry), 45);
+        assert_eq!(damage(UnitType::Tank), 45);
+        // どちらの武器も対応しない相手には0
+        assert_eq!(damage(UnitType::Bomber), 0);
+    }
+
+    /// 攻撃・反撃とも強いほうの武器を使い、その武器の弾だけを消費する
+    #[test]
+    fn attack_and_counter_consume_ammo_of_stronger_weapon() {
+        // 1回戦わせて、(攻撃側の残弾, 防御側の残弾) を返す
+        let fight = |attacker_type: UnitType, defender_type: UnitType| {
+            let master = MasterDataRegistry::load().unwrap();
+            let mut world = World::new();
+            world.insert_resource(MatchState {
+                current_phase: Phase::Main,
+                ..Default::default()
+            });
+            world.insert_resource(Players(vec![
+                Player::new(1, "P1".to_string()),
+                Player::new(2, "P2".to_string()),
+            ]));
+            world.insert_resource(Map::new(5, 5, Terrain::Plains, GridTopology::Square));
+            world.insert_resource(GameRng::new(42));
+            // チャート未登録の組はマスターデータの基礎ダメージが使われる
+            world.insert_resource(DamageChart::new());
+            world.insert_resource(master);
+            world.insert_resource(Events::<AttackUnitCommand>::default());
+            world.insert_resource(Events::<UnitAttackedEvent>::default());
+
+            let mut spawn = |unit_type: UnitType, player: u32, y: usize| {
+                world
+                    .spawn((
+                        Health {
+                            current: 100,
+                            max: 100,
+                        },
+                        Ammo {
+                            ammo1: 4,
+                            max_ammo1: 4,
+                            ammo2: 4,
+                            max_ammo2: 4,
+                        },
+                        GridPosition { x: 0, y },
+                        Faction(PlayerId(player)),
+                        UnitStats {
+                            unit_type,
+                            ..UnitStats::mock()
+                        },
+                        ActionCompleted(false),
+                        HasMoved(false),
+                    ))
+                    .id()
+            };
+            let attacker = spawn(attacker_type, 1, 0);
+            let defender = spawn(defender_type, 2, 1);
+            world.send_event(AttackUnitCommand {
+                attacker_entity: attacker,
+                defender_entity: defender,
+            });
+            let mut schedule = Schedule::default();
+            schedule.add_systems(attack_unit_system);
+            schedule.run(&mut world);
+
+            let ammo = |entity| {
+                let ammo = world.get::<Ammo>(entity).unwrap();
+                (ammo.ammo1, ammo.ammo2)
+            };
+            (ammo(attacker), ammo(defender))
+        };
+
+        // 軽戦車の攻撃は機銃（武器2）、軽歩兵の反撃はマシンガン（武器1）
+        assert_eq!(fight(UnitType::Tank, UnitType::Infantry), ((4, 3), (3, 4)));
+        // 軽歩兵が攻撃したときの軽戦車の反撃も機銃（武器2）
+        assert_eq!(fight(UnitType::Infantry, UnitType::Tank), ((3, 4), (4, 3)));
+        // 戦車どうしは攻撃・反撃とも主砲（武器1）
+        assert_eq!(fight(UnitType::Tank, UnitType::Tank), ((3, 4), (3, 4)));
+    }
 
     #[test]
     fn test_attack_unit_system() {

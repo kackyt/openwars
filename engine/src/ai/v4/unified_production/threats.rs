@@ -14,7 +14,7 @@ use crate::collections::{HashMap, HashSet};
 use crate::components::{GridPosition, UnitStats};
 use crate::resources::master_data::{MasterDataRegistry, supply_types};
 use crate::resources::{DamageChart, Map, MovementType, Terrain, UnitType};
-use crate::systems::combat::calculate_damage_formula;
+use crate::systems::combat::{calculate_damage_formula, stronger_weapon};
 use crate::systems::movement::get_valid_movement_cost;
 use bevy_ecs::prelude::Entity;
 use std::cmp::Reverse;
@@ -655,7 +655,7 @@ pub(super) fn max_base_damage(chart: &DamageChart, att: UnitType, def: UnitType)
     p.max(s)
 }
 
-/// 武器1（残弾判定あり）と武器2（無制限副武装）の射程に従った期待ダメージを返す。
+/// 実戦闘（`select_weapon`）と同じく、残弾があり射程内の武器のうち強いほうの期待ダメージを返す。
 #[allow(clippy::too_many_arguments)]
 #[inline]
 pub(super) fn expected_damage(
@@ -678,26 +678,28 @@ pub(super) fn expected_damage(
     if is_counter && dist > 1 {
         return 0;
     }
-    // 武器1を先に試行（残弾ありかつ射程内かつ基礎ダメ > 0）
-    if let Some((rmin, rmax)) = prof.w1_range
-        && att_ammo.0 > 0
-        && dist >= rmin
-        && dist <= rmax
-        && let Some(bd) = chart.get_base_damage(att_type, def_type)
-        && bd > 0
-    {
-        return calculate_damage_formula(bd, att_hp, def_bonus, is_counter);
-    }
-    // 武器2を試行（射程内かつ基礎ダメ > 0、実エンジン準拠で弾薬チェックなし）
-    if let Some((rmin, rmax)) = prof.w2_range
-        && dist >= rmin
-        && dist <= rmax
-        && let Some(bd) = chart.get_base_damage_secondary(att_type, def_type)
-        && bd > 0
-    {
-        return calculate_damage_formula(bd, att_hp, def_bonus, is_counter);
-    }
-    0
+    // 残弾があり射程内で、基礎ダメージが1以上の武器だけを候補にする
+    let usable = |range: Option<(u32, u32)>, ammo: u32, damage: Option<u32>| {
+        range
+            .filter(|&(rmin, rmax)| ammo > 0 && (rmin..=rmax).contains(&dist))
+            .and(damage)
+            .filter(|&damage| damage > 0)
+    };
+    stronger_weapon(
+        usable(
+            prof.w1_range,
+            att_ammo.0,
+            chart.get_base_damage(att_type, def_type),
+        ),
+        usable(
+            prof.w2_range,
+            att_ammo.1,
+            chart.get_base_damage_secondary(att_type, def_type),
+        ),
+    )
+    .map_or(0, |(_, base_damage)| {
+        calculate_damage_formula(base_damage, att_hp, def_bonus, is_counter)
+    })
 }
 
 /// 敵地上直接ユニットが射点 `fpos` へ向かう進路（`ADVANCE_CORRIDOR_SLACK` 許容の進行コリドー）を通って、
@@ -789,4 +791,80 @@ fn enemy_breaches_corridor_in_2t(
     }
 
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{WeaponProfile, WeaponProfileTable};
+    use super::*;
+    use crate::resources::master_data::UnitName;
+    use crate::systems::combat::select_weapon;
+
+    /// 生産の期待ダメージが、全兵種・残弾・距離で実戦闘の武器選択と一致する
+    #[test]
+    fn expected_damage_matches_combat_weapon_selection() {
+        let master = MasterDataRegistry::load().unwrap();
+        let mut chart = DamageChart::new();
+        let mut table = WeaponProfileTable {
+            entries: Default::default(),
+        };
+        let types: Vec<UnitType> = master
+            .units
+            .keys()
+            .filter_map(|name| UnitType::from_str(&name.0))
+            .collect();
+        assert_eq!(types.len(), master.units.len());
+        for &attacker in &types {
+            let record = master
+                .get_unit(&UnitName(attacker.as_str().to_owned()))
+                .unwrap();
+            let weapon = |name: &Option<String>| {
+                name.as_ref()
+                    .and_then(|name| master.weapons.get(&UnitName(name.clone())))
+            };
+            let (first, second) = (weapon(&record.weapon1), weapon(&record.weapon2));
+            table.entries.insert(
+                attacker,
+                WeaponProfile {
+                    w1_range: first.map(|w| (w.range_min, w.range_max)),
+                    w2_range: second.map(|w| (w.range_min, w.range_max)),
+                },
+            );
+            for &defender in &types {
+                if let Some(&damage) = first.and_then(|w| w.damages.get(defender.as_str())) {
+                    chart.insert_damage(attacker, defender, damage);
+                }
+                if let Some(&damage) = second.and_then(|w| w.damages.get(defender.as_str())) {
+                    chart.insert_secondary_damage(attacker, defender, damage);
+                }
+            }
+        }
+
+        for &attacker in &types {
+            for &defender in &types {
+                for ammo in [(1, 1), (1, 0), (0, 1), (0, 0)] {
+                    for dist in 1..=8 {
+                        let combat = select_weapon(
+                            ammo.0,
+                            ammo.1,
+                            attacker.as_str(),
+                            defender.as_str(),
+                            dist,
+                            &master,
+                        )
+                        .map_or(0, |(_, damage, _)| {
+                            calculate_damage_formula(damage, 100, 0, false)
+                        });
+                        let forecast = expected_damage(
+                            &chart, &table, attacker, 100, ammo, defender, 0, dist, false,
+                        );
+                        assert_eq!(
+                            forecast, combat,
+                            "{attacker:?} -> {defender:?} 残弾{ammo:?} 距離{dist}"
+                        );
+                    }
+                }
+            }
+        }
+    }
 }
