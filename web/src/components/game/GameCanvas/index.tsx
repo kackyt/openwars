@@ -1,6 +1,6 @@
-import { Container, Sprite, Stage } from "@pixi/react";
-import * as PIXI from "pixi.js";
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import { Application, useApplication } from "@pixi/react";
+import { type FederatedPointerEvent, Texture } from "pixi.js";
+import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { PRODUCIBLE_TERRAINS } from "../../../constants/mappings";
 import {
   ACTION_MENU_SIZE,
@@ -16,8 +16,22 @@ import { listenWheel, MapGestures } from "../../../utils/mapGestures";
 import { CursorLayer } from "../CursorLayer";
 import { MapLayer } from "../MapLayer";
 import { ReachableLayer } from "../ReachableLayer";
+import "../pixi";
 import { UnitLayer } from "../UnitLayer";
 import { gameSurface } from "./index.css";
+
+/**
+ * 描画領域の大きさを、表示領域に合わせるコンポーネント
+ * Application の width と height は最初の 1 回しか効かないので、変わるたびに伝えます。
+ */
+const CanvasSize = ({ width, height }: Size) => {
+  // 準備ができる前にも描画されることがあり、そのときはまだ renderer がない
+  const { app, isInitialised } = useApplication();
+  useLayoutEffect(() => {
+    if (isInitialised) app.renderer.resize(width, height);
+  }, [app, isInitialised, width, height]);
+  return null;
+};
 
 interface GameCanvasProps {
   /** 窓のうち、盤面に使わない右側と下側の幅 (px) */
@@ -33,7 +47,7 @@ interface GameCanvasProps {
 
 /**
  * ゲームキャンバスコンポーネント
- * PixiJSのStage上にマップやユニット、カーソル等のゲーム盤面を描画し、
+ * PixiJSのApplication上にマップやユニット、カーソル等のゲーム盤面を描画し、
  * ドラッグによる移動、ホイールとピンチによる拡大縮小、クリックによる操作のハンドリングを行います。
  */
 export const GameCanvas = (props: GameCanvasProps) => {
@@ -90,6 +104,10 @@ export const GameCanvas = (props: GameCanvasProps) => {
     };
   }, [zoomAt, gestures]);
 
+  // Pixi の準備は非同期で、終わった直後には準備を始めた時点の古い内容が描かれる。
+  // その間に変わった表示領域や盤面が反映されるよう、準備ができたらもう一度描画する
+  const [, setPixiReady] = useState(false);
+
   const [hoverX, setHoverX] = useState(-1);
   const [hoverY, setHoverY] = useState(-1);
 
@@ -115,12 +133,12 @@ export const GameCanvas = (props: GameCanvasProps) => {
   };
 
   /** ポインターが押された時のイベントハンドラー */
-  const handlePointerDown = (e: PIXI.FederatedPointerEvent) => {
+  const handlePointerDown = (e: FederatedPointerEvent) => {
     gestures.down(e.pointerId, { x: e.global.x, y: e.global.y });
   };
 
   /** ポインターが動いた時のイベントハンドラー */
-  const handlePointerMove = (e: PIXI.FederatedPointerEvent) => {
+  const handlePointerMove = (e: FederatedPointerEvent) => {
     const point = { x: e.global.x, y: e.global.y };
     const effect = gestures.move(e.pointerId, point);
     if (effect.kind === "pan") {
@@ -144,7 +162,7 @@ export const GameCanvas = (props: GameCanvasProps) => {
   };
 
   /** ポインターが離された時のイベントハンドラー。クリックなら、状態に応じた操作をする */
-  const handlePointerUp = (e: PIXI.FederatedPointerEvent) => {
+  const handlePointerUp = (e: FederatedPointerEvent) => {
     const effect = gestures.up(e.pointerId, { x: e.global.x, y: e.global.y });
     if (effect.kind !== "tap") return;
 
@@ -208,25 +226,28 @@ export const GameCanvas = (props: GameCanvasProps) => {
 
   return (
     <div ref={surfaceRef} className={gameSurface}>
-      <Stage
+      <Application
         width={viewport.width}
         height={viewport.height}
-        options={{ backgroundColor: STAGE_BACKGROUND_COLOR }}
+        backgroundColor={STAGE_BACKGROUND_COLOR}
+        autoDensity={true}
+        onInit={() => setPixiReady(true)}
       >
-        <Container
-          interactive={true}
-          pointerdown={handlePointerDown}
-          pointermove={handlePointerMove}
-          pointerup={handlePointerUp}
-          pointerupoutside={handlePointerUp}
+        <CanvasSize width={viewport.width} height={viewport.height} />
+        <pixiContainer
+          eventMode="static"
+          onPointerDown={handlePointerDown}
+          onPointerMove={handlePointerMove}
+          onPointerUp={handlePointerUp}
+          onPointerUpOutside={handlePointerUp}
         >
-          <Sprite
-            texture={PIXI.Texture.WHITE}
+          <pixiSprite
+            texture={Texture.WHITE}
             width={viewport.width}
             height={viewport.height}
             alpha={0}
           />
-          <Container x={camera.x} y={camera.y} scale={camera.scale}>
+          <pixiContainer x={camera.x} y={camera.y} scale={camera.scale}>
             <MapLayer />
             {underUnits}
             <ReachableLayer tileSize={TILE_SIZE} />
@@ -235,9 +256,9 @@ export const GameCanvas = (props: GameCanvasProps) => {
             {hoverX >= 0 && hoverY >= 0 && (
               <CursorLayer x={hoverX} y={hoverY} tileSize={TILE_SIZE} />
             )}
-          </Container>
-        </Container>
-      </Stage>
+          </pixiContainer>
+        </pixiContainer>
+      </Application>
     </div>
   );
 };

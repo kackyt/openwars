@@ -15,5 +15,7 @@ export default defineConfig({
     globals: true,
     environment: "jsdom",
     setupFiles: "./src/test/setup.ts",
+    // @pixi/react は拡張子なしで react-reconciler を読み込み、Node では解決できないので Vite に任せる
+    server: { deps: { inline: ["@pixi/react"] } },
   },
 });

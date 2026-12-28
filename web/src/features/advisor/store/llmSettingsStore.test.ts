@@ -97,15 +97,13 @@ describe("llmSettingsStore", () => {
     expect(JSON.stringify({ ...localStorage })).not.toContain(KEY);
   });
 
-  it.each([
-    ["{壊れた"],
-    ["null"],
-    ['{"baseUrl": 3, "apiKey": {}}'],
-    ["[]"],
-  ])("保存した中身が %s でも、最初の設定で始まる", (broken) => {
-    localStorage.setItem("openwars_llm_settings", broken);
-    expect(loadSettings()).toEqual({ baseUrl: "", apiKey: "", model: "", toolSupport: true });
-  });
+  it.each([["{壊れた"], ["null"], ['{"baseUrl": 3, "apiKey": {}}'], ["[]"]])(
+    "保存した中身が %s でも、最初の設定で始まる",
+    (broken) => {
+      localStorage.setItem("openwars_llm_settings", broken);
+      expect(loadSettings()).toEqual({ baseUrl: "", apiKey: "", model: "", toolSupport: true });
+    },
+  );
 
   it("保存できないブラウザでも、開いている間は使える", () => {
     const setItem = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {

@@ -1,4 +1,4 @@
-import { Container, Graphics, Sprite, Text, useTick } from "@pixi/react";
+import { useTick } from "@pixi/react";
 import { TextStyle } from "pixi.js";
 import { useEffect, useRef, useState } from "react";
 import { UNIT_IMAGE_MAP } from "../../../constants/mappings";
@@ -24,6 +24,8 @@ import {
   UNIT_HP_THRESHOLD_WARNING,
 } from "../../../constants/rendering";
 import { useGameStore } from "../../../store/gameStore";
+import "../pixi";
+import { ImageSprite } from "../ImageSprite";
 
 /** バッジの描画レイアウト定数 */
 const BADGE_SIZE = 16;
@@ -103,8 +105,8 @@ export const UnitLayer = ({ alphaOf }: UnitLayerProps) => {
   }, [unitData, recentlyDestroyedUnitIds, clearRecentlyDestroyedUnits]);
 
   // Pixiのフレーム毎のアップデート
-  useTick((delta) => {
-    const step = HP_STEP * delta;
+  useTick(({ deltaTime }) => {
+    const step = HP_STEP * deltaTime;
 
     // HP減少時のスムーズな補間アニメーション
     let hpChanged = false;
@@ -146,7 +148,7 @@ export const UnitLayer = ({ alphaOf }: UnitLayerProps) => {
   });
 
   return (
-    <Container>
+    <pixiContainer>
       {/* ユニットの描画 */}
       {unitData.map((unit) => {
         const isSelectedAndMoving =
@@ -169,8 +171,8 @@ export const UnitLayer = ({ alphaOf }: UnitLayerProps) => {
         const displayHp = renderedHps[unit.id] ?? unit.hp;
 
         return (
-          <Container key={unit.id} x={px} y={py} alpha={alphaOf?.(unit.id) ?? 1}>
-            <Sprite
+          <pixiContainer key={unit.id} x={px} y={py} alpha={alphaOf?.(unit.id) ?? 1}>
+            <ImageSprite
               image={`/assets/units/${unit.faction}/${UNIT_IMAGE_MAP[unit.type] || "infantry"}.png`}
               width={TILE_SIZE}
               height={TILE_SIZE}
@@ -178,16 +180,17 @@ export const UnitLayer = ({ alphaOf }: UnitLayerProps) => {
 
             {/* L: 輸送車等に積載中であることを表すバッジ */}
             {unit.is_loaded && (
-              <Container x={TILE_SIZE - BADGE_SIZE} y={TILE_SIZE - BADGE_SIZE}>
-                <Graphics
+              <pixiContainer x={TILE_SIZE - BADGE_SIZE} y={TILE_SIZE - BADGE_SIZE}>
+                <pixiGraphics
                   draw={(g) => {
                     g.clear();
-                    g.beginFill(LOADED_BADGE_BG_COLOR, LOADED_BADGE_BG_ALPHA);
-                    g.drawRoundedRect(0, 0, BADGE_SIZE, BADGE_SIZE, BADGE_RADIUS);
-                    g.endFill();
+                    g.roundRect(0, 0, BADGE_SIZE, BADGE_SIZE, BADGE_RADIUS).fill({
+                      color: LOADED_BADGE_BG_COLOR,
+                      alpha: LOADED_BADGE_BG_ALPHA,
+                    });
                   }}
                 />
-                <Text
+                <pixiText
                   text="L"
                   style={
                     new TextStyle({ fill: "white", fontSize: BADGE_FONT_SIZE, fontWeight: "bold" })
@@ -195,21 +198,22 @@ export const UnitLayer = ({ alphaOf }: UnitLayerProps) => {
                   x={4}
                   y={1}
                 />
-              </Container>
+              </pixiContainer>
             )}
 
             {/* E: ターン内の行動を完了したことを表すバッジ */}
             {unit.is_exhausted && (
-              <Container x={TILE_SIZE - BADGE_SIZE} y={0}>
-                <Graphics
+              <pixiContainer x={TILE_SIZE - BADGE_SIZE} y={0}>
+                <pixiGraphics
                   draw={(g) => {
                     g.clear();
-                    g.beginFill(EXHAUSTED_BADGE_BG_COLOR, EXHAUSTED_BADGE_BG_ALPHA);
-                    g.drawRoundedRect(0, 0, BADGE_SIZE, BADGE_SIZE, BADGE_RADIUS);
-                    g.endFill();
+                    g.roundRect(0, 0, BADGE_SIZE, BADGE_SIZE, BADGE_RADIUS).fill({
+                      color: EXHAUSTED_BADGE_BG_COLOR,
+                      alpha: EXHAUSTED_BADGE_BG_ALPHA,
+                    });
                   }}
                 />
-                <Text
+                <pixiText
                   text="E"
                   style={
                     new TextStyle({ fill: "white", fontSize: BADGE_FONT_SIZE, fontWeight: "bold" })
@@ -217,21 +221,19 @@ export const UnitLayer = ({ alphaOf }: UnitLayerProps) => {
                   x={4}
                   y={1}
                 />
-              </Container>
+              </pixiContainer>
             )}
 
             {/* 耐久力HPバー (ユニット画像の下部) */}
-            <Graphics
+            <pixiGraphics
               draw={(g) => {
                 g.clear();
-                g.beginFill(HP_BAR_BG_COLOR, HP_BAR_BG_ALPHA);
-                g.drawRect(
+                g.rect(
                   HP_BAR_MARGIN_X,
                   TILE_SIZE - HP_BAR_OFFSET_Y_FROM_BOTTOM,
                   TILE_SIZE - 2 * HP_BAR_MARGIN_X,
                   HP_BAR_HEIGHT,
-                );
-                g.endFill();
+                ).fill({ color: HP_BAR_BG_COLOR, alpha: HP_BAR_BG_ALPHA });
 
                 const ratio = displayHp / HP_MAX;
                 let color = HP_COLOR_GOOD; // 緑
@@ -241,17 +243,15 @@ export const UnitLayer = ({ alphaOf }: UnitLayerProps) => {
                   color = HP_COLOR_WARNING; // 橙
                 }
 
-                g.beginFill(color);
-                g.drawRect(
+                g.rect(
                   HP_BAR_MARGIN_X,
                   TILE_SIZE - HP_BAR_OFFSET_Y_FROM_BOTTOM,
                   (TILE_SIZE - 2 * HP_BAR_MARGIN_X) * ratio,
                   HP_BAR_HEIGHT,
-                );
-                g.endFill();
+                ).fill(color);
               }}
             />
-          </Container>
+          </pixiContainer>
         );
       })}
 
@@ -270,7 +270,7 @@ export const UnitLayer = ({ alphaOf }: UnitLayerProps) => {
             : (1.0 - exp.progress) / EXPLOSION_FADE_THRESHOLD_DIV;
 
         return (
-          <Sprite
+          <ImageSprite
             key={`exp-${id}`}
             image="/assets/misc/boom.png"
             x={px + offset}
@@ -281,6 +281,6 @@ export const UnitLayer = ({ alphaOf }: UnitLayerProps) => {
           />
         );
       })}
-    </Container>
+    </pixiContainer>
   );
 };

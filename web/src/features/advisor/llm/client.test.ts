@@ -309,14 +309,15 @@ describe("testConnection", () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
-  it.each([
-    400, 404, 422,
-  ])("tool を付けると %i で断られるモデルは、対応なしとする", async (status) => {
-    fetchMock.mockResolvedValueOnce(Response.json({ error: {} }, { status }));
-    fetchMock.mockResolvedValueOnce(plain());
-    expect(await testConnection(settings, never)).toEqual({ toolSupport: false });
-    expect(JSON.parse(String(fetchMock.mock.calls[1][1]?.body))).not.toHaveProperty("tools");
-  });
+  it.each([400, 404, 422])(
+    "tool を付けると %i で断られるモデルは、対応なしとする",
+    async (status) => {
+      fetchMock.mockResolvedValueOnce(Response.json({ error: {} }, { status }));
+      fetchMock.mockResolvedValueOnce(plain());
+      expect(await testConnection(settings, never)).toEqual({ toolSupport: false });
+      expect(JSON.parse(String(fetchMock.mock.calls[1][1]?.body))).not.toHaveProperty("tools");
+    },
+  );
 
   it("tool を呼ばずに答えるモデルは、対応なしとする", async () => {
     fetchMock.mockImplementation(async () => plain());

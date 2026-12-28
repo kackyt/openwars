@@ -1,4 +1,3 @@
-import { Graphics } from "@pixi/react";
 import type * as PIXI from "pixi.js";
 import { useCallback } from "react";
 import {
@@ -8,6 +7,7 @@ import {
   CURSOR_MARGIN,
 } from "../../../constants/rendering";
 import { useGameStore } from "../../../store/gameStore";
+import "../pixi";
 
 interface CursorProps {
   x: number;
@@ -28,7 +28,6 @@ export const CursorLayer = ({ x, y, tileSize }: CursorProps) => {
   const draw = useCallback(
     (g: PIXI.Graphics) => {
       g.clear();
-      g.lineStyle(CURSOR_LINE_WIDTH, CURSOR_COLOR, 1);
 
       // コーナーだけを描画してターゲットスコープのように見せる
       // Top-Left
@@ -50,9 +49,11 @@ export const CursorLayer = ({ x, y, tileSize }: CursorProps) => {
       g.moveTo(CURSOR_MARGIN + CURSOR_CORNER_SIZE, tileSize - CURSOR_MARGIN);
       g.lineTo(CURSOR_MARGIN, tileSize - CURSOR_MARGIN);
       g.lineTo(CURSOR_MARGIN, tileSize - CURSOR_MARGIN - CURSOR_CORNER_SIZE);
+
+      g.stroke({ width: CURSOR_LINE_WIDTH, color: CURSOR_COLOR });
     },
     [tileSize],
   );
 
-  return <Graphics x={x * tileSize + offsetX} y={y * tileSize} draw={draw} />;
+  return <pixiGraphics x={x * tileSize + offsetX} y={y * tileSize} draw={draw} />;
 };

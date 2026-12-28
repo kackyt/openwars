@@ -114,16 +114,16 @@ Rustの標準に従い、ユニットテストは対象ファイル内の `#[cfg
 
 | カテゴリ | 技術 | バージョン | 備考 |
 | --- | --- | --- | --- |
-| ビルドツール | Vite | ^6.x | SWCプラグイン使用 |
-| UIフレームワーク | React | ^18.x | 関数コンポーネント + Hooks |
+| ビルドツール | Vite | ^8.x | SWCプラグイン使用 |
+| UIフレームワーク | React | ^19.x | 関数コンポーネント + Hooks |
 | 状態管理 | Zustand | ^5.x | グローバルストア |
-| UIライブラリ | Mantine | ^7.x | ダークモードデフォルト |
-| 2D描画 | PixiJS + @pixi/react | ^7.x | ゲームキャンバス描画 |
+| UIライブラリ | Mantine | ^9.x | ダークモードデフォルト |
+| 2D描画 | PixiJS + @pixi/react | ^8.x + ^9.x | ゲームキャンバス描画 |
 | CSS-in-TS | vanilla-extract | ^1.x | ゼロランタイムCSS |
 | Worker通信 | Comlink | ^4.x | WASMエンジンとの通信 |
 | リンター/フォーマッター | Biome | ^2.x | ESLint/Prettierの代替 |
 | パッケージマネージャー | pnpm | latest | **`npm` / `yarn` の使用は厳禁** |
-| 言語 | TypeScript | ~5.6 | `strict: true` 必須 |
+| 言語 | TypeScript | ~7.1 | `strict: true` 必須 |
 
 ### 一般原則
 

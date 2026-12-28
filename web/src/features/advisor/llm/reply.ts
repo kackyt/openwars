@@ -10,13 +10,10 @@ import type { NamedMove } from "./tools";
 
 /** 返答が触れた部隊、拠点、手 */
 export type Ref =
-  | { kind: "unit"; id: string }
-  | { kind: "base"; at: Cell }
-  | { kind: "move"; id: string };
+  { kind: "unit"; id: string } | { kind: "base"; at: Cell } | { kind: "move"; id: string };
 
 export type ReplySegment =
-  | { kind: "text"; text: string }
-  | { kind: "ref"; ref: Ref; label: string };
+  { kind: "text"; text: string } | { kind: "ref"; ref: Ref; label: string };
 
 /** 返答のかたまり。opinion は、V4 の戦略と区別して見せる LLM の見立て */
 export interface ReplyBlock {

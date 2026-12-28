@@ -59,16 +59,13 @@ describe("acceptChoices", () => {
     ]);
   });
 
-  it.each([
-    [undefined],
-    [null],
-    ["文字"],
-    [[null, 3, {}]],
-    [[{ kind: "execute", label: "打つ" }]],
-  ])("形が違う %j は、定型の選択肢にする", (broken) => {
-    expect(accept(broken)).toEqual(fallback);
-    expect(acceptChoices(broken, known, fallback)).toEqual(fallback);
-  });
+  it.each([[undefined], [null], ["文字"], [[null, 3, {}]], [[{ kind: "execute", label: "打つ" }]]])(
+    "形が違う %j は、定型の選択肢にする",
+    (broken) => {
+      expect(accept(broken)).toEqual(fallback);
+      expect(acceptChoices(broken, known, fallback)).toEqual(fallback);
+    },
+  );
 });
 
 describe("defaultChoices", () => {

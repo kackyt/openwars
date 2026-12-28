@@ -8,6 +8,6 @@
     "build:wasm": "wasm-pack build engine --target web --release --out-dir ../web/src/wasm"
   },
   "devDependencies": {
-    "rulesync": "^43.3.0"
+    "rulesync": "^56.0.1"
   }
 }

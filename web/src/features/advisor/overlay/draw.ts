@@ -32,14 +32,11 @@ export const drawBoxes = (g: Graphics, boxes: OverlayModel["boxes"], topology: T
     const color = TONE_COLOR[tone];
     const size = TILE_SIZE - 4;
     if (fill) {
-      g.lineStyle(0);
-      g.beginFill(color, fill);
-      g.drawRoundedRect(x + 2, y + 2, size, size, 5);
-      g.endFill();
+      g.roundRect(x + 2, y + 2, size, size, 5).fill({ color, alpha: fill });
     }
-    g.lineStyle(strong ? 4 : 2, color, 1);
+    const line = { width: strong ? 4 : 2, color };
     if (!dashed) {
-      g.drawRoundedRect(x + 2, y + 2, size, size, 5);
+      g.roundRect(x + 2, y + 2, size, size, 5).stroke(line);
       continue;
     }
     // Pixi の線には点線がないので、各辺を 3 つに分けて描く
@@ -55,6 +52,7 @@ export const drawBoxes = (g: Graphics, boxes: OverlayModel["boxes"], topology: T
         g.lineTo(edge, top + start + part);
       }
     }
+    g.stroke(line);
   }
 };
 
@@ -64,11 +62,14 @@ const AREA_WIDTH = { 1: 3, 2: 4, 3: 6 };
 
 export const drawAreas = (g: Graphics, areas: OverlayModel["areas"], topology: Topology) => {
   for (const { level, cells } of areas) {
-    g.lineStyle(AREA_WIDTH[level], AREA_LINE[level], 1);
-    for (const { from, to } of outlineSegments(cells, topology)) {
+    const segments = outlineSegments(cells, topology);
+    // 図形がないまま線を引くと、直前に描いた図形へ重ねて引かれてしまう
+    if (segments.length === 0) continue;
+    for (const { from, to } of segments) {
       g.moveTo(from.x, from.y);
       g.lineTo(to.x, to.y);
     }
+    g.stroke({ width: AREA_WIDTH[level], color: AREA_LINE[level] });
   }
 };
 
@@ -93,13 +94,12 @@ export const drawArrows = (g: Graphics, arrows: OverlayModel["arrows"], topology
 
     if (dotted) {
       const count = Math.max(2, Math.floor(length / DOT_GAP));
-      g.lineStyle(1, OUTLINE, 0.8);
-      g.beginFill(color, 0.9);
       for (let i = 1; i < count; i++) {
         const point = at(i / count);
-        g.drawCircle(point.x, point.y, DOT_RADIUS);
+        g.circle(point.x, point.y, DOT_RADIUS)
+          .fill({ color, alpha: 0.9 })
+          .stroke({ width: 1, color: OUTLINE, alpha: 0.8 });
       }
-      g.endFill();
       continue;
     }
 
@@ -110,12 +110,12 @@ export const drawArrows = (g: Graphics, arrows: OverlayModel["arrows"], topology
       [ARROW_WIDTH + 4, OUTLINE],
       [ARROW_WIDTH, color],
     ]) {
-      g.lineStyle(width, stroke, 1);
       g.moveTo(a.x, a.y);
       for (let i = 1; i <= steps; i++) {
         const point = at((end * i) / steps);
         g.lineTo(point.x, point.y);
       }
+      g.stroke({ width, color: stroke });
     }
     if (!head) continue;
     const angle = Math.atan2(b.y - bend.y, b.x - bend.x);
@@ -123,10 +123,9 @@ export const drawArrows = (g: Graphics, arrows: OverlayModel["arrows"], topology
       b.x - HEAD_LENGTH * Math.cos(angle - offset),
       b.y - HEAD_LENGTH * Math.sin(angle - offset),
     ];
-    g.lineStyle(2, OUTLINE, 1);
-    g.beginFill(color, 1);
-    g.drawPolygon([b.x, b.y, ...corner(0.55), ...corner(-0.55)]);
-    g.endFill();
+    g.poly([b.x, b.y, ...corner(0.55), ...corner(-0.55)])
+      .fill(color)
+      .stroke({ width: 2, color: OUTLINE });
   }
 };
 
@@ -140,8 +139,6 @@ export const drawBadges = (g: Graphics, badges: OverlayModel["badges"], topology
   for (const { cell, text, shape, tone } of badges) {
     const { x, y } = badgeCenter(cell, shape, topology);
     const { width, height } = badgeSize(text);
-    g.lineStyle(2, OUTLINE, 1);
-    g.beginFill(TONE_COLOR[tone], 1);
     if (shape === "shield") {
       const half = 13;
       g.moveTo(x - half, y - 12);
@@ -151,9 +148,9 @@ export const drawBadges = (g: Graphics, badges: OverlayModel["badges"], topology
       g.quadraticCurveTo(x - half, y + 11, x - half, y + 1);
       g.closePath();
     } else {
-      g.drawRoundedRect(x - width / 2, y - height / 2, width, height, height / 2);
+      g.roundRect(x - width / 2, y - height / 2, width, height, height / 2);
     }
-    g.endFill();
+    g.fill(TONE_COLOR[tone]).stroke({ width: 2, color: OUTLINE });
   }
 };
 
