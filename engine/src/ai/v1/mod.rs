@@ -406,12 +406,11 @@ pub(crate) fn decide_ai_action(
                     }
 
                     // ダメージ期待値を概算（相性とコストとHPを考慮）
-                    let base_dmg = damage_chart
-                        .get_base_damage(stats.unit_type, *e_type)
-                        .or_else(|| {
-                            damage_chart.get_base_damage_secondary(stats.unit_type, *e_type)
-                        })
-                        .unwrap_or(0);
+                    let base_dmg = crate::systems::combat::get_base_damage(
+                        stats.unit_type,
+                        *e_type,
+                        &damage_chart,
+                    );
 
                     // 価値 = ダメージ期待値 * ユニットコスト
                     // ※HPが低い敵ほど仕留めやすいため評価を少し上げる

@@ -244,10 +244,7 @@ fn select_nearest_compatible_cargo(
             enemy_types
                 .iter()
                 .map(|enemy_type| {
-                    chart
-                        .get_base_damage(stats.unit_type, *enemy_type)
-                        .or_else(|| chart.get_base_damage_secondary(stats.unit_type, *enemy_type))
-                        .unwrap_or(0)
+                    crate::systems::combat::get_base_damage(stats.unit_type, *enemy_type, chart)
                 })
                 .max()
                 .unwrap_or(0)

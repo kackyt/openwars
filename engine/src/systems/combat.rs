@@ -702,6 +702,22 @@ mod tests {
         assert_eq!(stronger_weapon(None, None), None);
     }
 
+    /// AIの相性評価が使う基礎ダメージも、主武器・副武器の強いほうになる
+    #[test]
+    fn get_base_damage_returns_stronger_weapon_damage() {
+        let mut chart = DamageChart::new();
+        chart.insert_damage(UnitType::Tank, UnitType::Infantry, 28);
+        chart.insert_secondary_damage(UnitType::Tank, UnitType::Infantry, 45);
+        chart.insert_damage(UnitType::Tank, UnitType::Tank, 45);
+        chart.insert_secondary_damage(UnitType::Tank, UnitType::Tank, 4);
+
+        let damage = |defender| get_base_damage(UnitType::Tank, defender, &chart);
+        assert_eq!(damage(UnitType::Infantry), 45);
+        assert_eq!(damage(UnitType::Tank), 45);
+        // どちらの武器も対応しない相手には0
+        assert_eq!(damage(UnitType::Bomber), 0);
+    }
+
     /// 攻撃・反撃とも強いほうの武器を使い、その武器の弾だけを消費する
     #[test]
     fn attack_and_counter_consume_ammo_of_stronger_weapon() {
