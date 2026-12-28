@@ -23,7 +23,7 @@ const exposureText = (exposure: Exposure): string => {
   if (exposure.attackers === 0) return "届く敵はいません。";
   const need =
     exposure.attackers_to_kill === null
-      ? "すべてに攻撃されても残ります。"
+      ? "すべてに攻撃されても残る見込みです（乱数を除く）。"
       : `${exposure.attackers_to_kill} 部隊に攻撃されると倒されます。`;
   return `敵 ${exposure.attackers} 部隊の攻撃が届きます。${need}`;
 };

@@ -92,7 +92,7 @@ export const TOOLS: ToolDefinition[] = [
   ),
   define(
     "get_unit_info",
-    "兵種の値段、移動、燃料、射程、占領、積める部隊を返す。against を書くと、その相手への基礎ダメージも返す。" +
+    "兵種の値段、移動、燃料、射程、占領、積める部隊を返す。indirect_distances は間接攻撃になる距離で、射程のほかの距離は直接攻撃。against を書くと、その相手への基礎ダメージも返す。" +
       `兵種は ${unitTypes}`,
     {
       types: { type: "array", items: { type: "string" }, description: "調べる兵種" },

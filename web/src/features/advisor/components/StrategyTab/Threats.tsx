@@ -40,7 +40,9 @@ const ThreatRow = ({ threat, board, selected }: ThreatRowProps) => {
         {unit ? unitLabel(unit) : formatCell(threat.at)}
       </Text>
       <Text span size="xs" c="dimmed" display="block">
-        {needed === null ? "全部に攻撃されても残る" : `敵 ${needed} 部隊で倒される`}
+        {needed === null
+          ? "全部に攻撃されても残る見込み（乱数を除く）"
+          : `敵 ${needed} 部隊で倒される`}
       </Text>
     </TargetRow>
   );

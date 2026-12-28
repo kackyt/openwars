@@ -32,7 +32,7 @@ pub enum WeaponSlot {
 
 /// 実際の攻撃距離が間接攻撃に該当するかを判定します。
 #[inline]
-fn is_indirect_attack(distance: u32) -> bool {
+pub(crate) fn is_indirect_attack(distance: u32) -> bool {
     distance > 1
 }
 

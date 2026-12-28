@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 
 use super::moves::UnitTypeKey;
 use crate::resources::{DamageChart, UnitRegistry};
+use crate::systems::combat::is_indirect_attack;
 
 /// 搭載できる部隊。
 #[derive(Serialize)]
@@ -28,8 +29,9 @@ struct UnitInfo {
     daily_fuel: u32,
     /// 攻撃できる距離の最小と最大
     range: [u32; 2],
-    /// 離れて撃つ間接攻撃の部隊か
-    indirect: bool,
+    /// 間接攻撃になる距離。反撃を受けず、移動した手番には撃てない。
+    /// 直接攻撃もできる兵種があるので、兵種ごとの可否ではなく距離で示す
+    indirect_distances: Vec<u32>,
     can_capture: bool,
     can_supply: bool,
     cargo: Option<Cargo>,
@@ -66,7 +68,9 @@ fn describe(world: &World, key: UnitTypeKey, against: &[UnitTypeKey]) -> Option<
         fuel: stats.max_fuel,
         daily_fuel: stats.daily_fuel_consumption,
         range: [stats.min_range, stats.max_range],
-        indirect: stats.min_range > 1,
+        indirect_distances: (stats.min_range..=stats.max_range)
+            .filter(|distance| is_indirect_attack(*distance))
+            .collect(),
         can_capture: stats.can_capture,
         can_supply: stats.can_supply,
         cargo: (stats.max_cargo > 0).then(|| Cargo {
