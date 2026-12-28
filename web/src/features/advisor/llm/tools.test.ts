@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { useGameStore } from "../../../store/gameStore";
 import { islandMap, smallMap } from "../testing/fixtures";
 import { type FakeEngine, resetAdvisor, showScene } from "../testing/game";
-import { runTool, TOOLS } from "./tools";
+import { boardSnapshot, runTool, TOOLS } from "./tools";
 import { strategyForLlm } from "./view";
 
 describe("LLM に渡す tool", () => {
@@ -75,6 +75,25 @@ describe("LLM に渡す tool", () => {
     const [unit] = smallMap.units;
     expect(value.units[0]).toMatchObject({ id: unit.id, x: unit.x, y: unit.y, hp: unit.hp });
     expect(["own", "enemy"]).toContain(value.units[0].side);
+  });
+
+  it("退避手の札は tool と一括送信の両方で引け、おすすめの札も残る", async () => {
+    const move_id = "101:999";
+    const move = { kind: "wait", unit: "42", to: { x: 5, y: 9 } };
+    const label = "軽歩兵 (5,7) → (5,9) 待機";
+    const retreats = [{ move_id, move, label }];
+    engine.advisorAnalyze.mockResolvedValue({
+      analysis: { ...smallMap.analysis, retreats, new_losses_after_retreats: ["43"] },
+    });
+    const { value, moves } = await run("get_board_analysis");
+    expect(value.retreats).toEqual(retreats);
+    expect(value.new_losses_after_retreats).toEqual(["43"]);
+    expect(moves[move_id]).toEqual({ move, label });
+    const snapshot = await boardSnapshot();
+    expect(snapshot?.content).toContain(label);
+    expect(snapshot?.moves[move_id]).toEqual({ move, label });
+    const first = smallMap.candidates[0];
+    expect(snapshot?.moves[first.move_id]?.move).toEqual(first.move);
   });
 
   it("倒されそうな味方を狙える敵への攻撃だけを対応付ける", async () => {

@@ -63,7 +63,13 @@ export interface Situation {
  * 危険のない部隊の ID も要るためです。
  */
 export const analysisForLlm = (
-  { threat_cells: _, v4_score, ...analysis }: BoardAnalysis,
+  {
+    threat_cells: _,
+    v4_score,
+    retreats = [],
+    new_losses_after_retreats = [],
+    ...analysis
+  }: BoardAnalysis,
   board: BoardView,
   { turn, funds, production, cargo }: Situation,
 ) => {
@@ -77,6 +83,8 @@ export const analysisForLlm = (
     funds,
     production,
     predicted_losses: losses.length,
+    retreats,
+    new_losses_after_retreats,
     // 攻撃元を倒せる手と、その敵が狙える味方を対応付ける。救出の成否は未計算。
     attacks_on_threats: analysis.kills.flatMap(({ move, label, kill }) => {
       if (move.kind !== "attack") return [];

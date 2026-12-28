@@ -50,7 +50,7 @@ const define = (name: string, description: string, properties: object = {}, requ
 export const TOOLS: ToolDefinition[] = [
   define(
     "get_board_analysis",
-    "今の盤面を調べる。両軍の形勢、次の敵手番の危険（部隊と拠点）、この手番の好機、全部隊と全拠点の一覧（ID と座標）を返す。",
+    "今の盤面を調べる。両軍の形勢、次の敵手番の危険（部隊と拠点）、攻撃範囲外への退避手（retreats）、この手番の好機、全部隊と全拠点の一覧（ID と座標）を返す。",
   ),
   define(
     "get_candidates",
@@ -189,13 +189,13 @@ const toMoveInput = (raw: unknown): MoveInput | null => {
   return typeof move.kind === "string" ? (move as unknown as ProposedMove) : null;
 };
 
+/** おすすめと退避手のどちらも、回答の札から同じ盤面の手を参照できるようにする。 */
+const namedMoves = (moves: (NamedMove & { move_id: string })[]) =>
+  Object.fromEntries(moves.map(({ move_id, move, label }) => [move_id, { move, label }]));
+
 const candidatesTool = async (worker: Remote<EngineWorker>) => {
   const candidates = await queryCandidates(worker);
-  return outcome(candidates.map(candidateForLlm), {
-    moves: Object.fromEntries(
-      candidates.map(({ move_id, move, label }) => [move_id, { move, label }]),
-    ),
-  });
+  return outcome(candidates.map(candidateForLlm), { moves: namedMoves(candidates) });
 };
 
 const compareTool = async (worker: Remote<EngineWorker>, args: Record<string, unknown>) => {
@@ -257,8 +257,10 @@ export const runTool = async (name: string, argumentsText: string): Promise<Tool
   }
   try {
     switch (name) {
-      case "get_board_analysis":
-        return outcome(await analysisOf(engineWorker, game));
+      case "get_board_analysis": {
+        const analysis = await analysisOf(engineWorker, game);
+        return outcome(analysis, { moves: namedMoves(analysis.retreats) });
+      }
       case "get_candidates":
         return await candidatesTool(engineWorker);
       case "compare_moves":
@@ -305,6 +307,7 @@ export const boardSnapshot = async (): Promise<ToolOutcome | null> => {
   const specs = await engineWorker.advisorUnits({ types, against: types });
   return {
     ...candidates,
+    moves: { ...candidates.moves, ...namedMoves(analysis.retreats) },
     content: `候補: ${candidates.content}\n盤面分析: ${toJson(analysis)}\n戦略: ${toJson(strategy)}\n兵種: ${toJson(specs)}`,
   };
 };

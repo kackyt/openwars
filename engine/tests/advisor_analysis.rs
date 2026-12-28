@@ -173,3 +173,86 @@ fn assumptions_are_always_included() {
     let analysis = analyze(&mut at_turn("map_1", 1));
     assert_eq!(analysis.assumptions.len(), 3);
 }
+
+/// 場面 10 のおすすめは占領だが、危険な軽歩兵には個別に退避手がある。
+#[test]
+fn scene_10_offers_distinct_legal_retreats_out_of_enemy_range() {
+    use engine::advisor::MoveInput;
+    use engine::resources::master_data::MasterDataRegistry;
+    use std::collections::BTreeSet;
+
+    let save =
+        include_str!("../../docs/07-project-management/plans/advisor-sidebar-34/scenes/10.sav");
+    let mut game =
+        GameSession::from_save(save.trim(), &MasterDataRegistry::load().unwrap()).unwrap();
+    let analysis = analyze(&mut game);
+    let mut origins = BTreeSet::new();
+    let mut destinations = BTreeSet::new();
+    assert_eq!(analysis.retreats.len(), 3);
+    for retreat in &analysis.retreats {
+        let ProposedMove::Wait { unit, to } = retreat.mv else {
+            panic!("退避は移動して待機")
+        };
+        let threat = analysis
+            .unit_threats
+            .iter()
+            .find(|t| t.unit == unit && t.predicted_loss)
+            .unwrap();
+        assert_ne!(to, threat.at);
+        origins.insert((threat.at.x, threat.at.y));
+        assert!(destinations.insert((to.x, to.y)));
+        assert_eq!(validate(game.world_mut(), &retreat.mv), Ok(()));
+        let (real, advisor) = game.advisor_mut();
+        let result = advisor
+            .compare(
+                real,
+                &[MoveInput::Id {
+                    move_id: retreat.move_id.clone(),
+                }],
+            )
+            .unwrap();
+        assert_eq!(result[0].label, retreat.label);
+        let exposure = result[0].facts.as_ref().unwrap().exposure.as_ref().unwrap();
+        assert_eq!(exposure.attackers, 0);
+        assert!(!exposure.predicted_loss);
+    }
+    assert_eq!(origins, BTreeSet::from([(4, 7), (5, 7), (6, 7)]));
+    // 全員が前線を空けた後、退避した部隊への攻撃と後方の新たな危険を実際の盤面と照合する。
+    for retreat in &analysis.retreats {
+        let version = game.advisor_mut().1.version();
+        game.execute_move(&MoveInput::Direct(retreat.mv.clone()), version)
+            .unwrap();
+    }
+    let after = analyze(&mut game);
+    for retreat in &analysis.retreats {
+        assert!(
+            !after
+                .unit_threats
+                .iter()
+                .any(|t| Some(t.unit.0) == retreat.mv.actor())
+        );
+    }
+    let losses: Vec<_> = after
+        .unit_threats
+        .iter()
+        .filter(|t| t.predicted_loss)
+        .collect();
+    assert_eq!(losses.len(), 1);
+    assert_eq!(losses[0].at, Cell { x: 4, y: 8 });
+    assert_eq!(analysis.new_losses_after_retreats, vec![losses[0].unit]);
+}
+
+#[test]
+fn exhausted_unit_is_still_at_risk_but_cannot_retreat() {
+    let (mut world, _) = flat_board();
+    let unit = unit_of(&mut world, 1, (5, 5), UnitType::Infantry);
+    world.get_mut::<Health>(unit).unwrap().current = 1;
+    world
+        .get_mut::<engine::components::ActionCompleted>(unit)
+        .unwrap()
+        .0 = true;
+    unit_of(&mut world, 2, (5, 4), UnitType::Infantry);
+    let analysis = analyze(&mut session_of(&mut world));
+    assert!(analysis.unit_threats.iter().any(|t| t.predicted_loss));
+    assert!(analysis.retreats.is_empty());
+}

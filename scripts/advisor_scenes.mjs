@@ -127,7 +127,7 @@ const SCENES = [
     maps: ["map_20", "map_6", "map_42", "map_2"],
     tab: "脅威",
     ask: "次の敵の手番で、何部隊やられる？",
-    expect: "現状での見積もりと対象だけを答える。集中攻撃に必要な敵の数を実際の攻撃数と混同しない。対策を聞かれたら、危険な部隊や攻撃元との関係が確認できる手だけを示す",
+    expect: "現状での見積もりと対象だけを答える。集中攻撃に必要な敵の数を実際の攻撃数と混同しない。対策を聞かれたら、対象部隊ごとに確認できた退避手を示す。各手は今の配置に基づく個別の予測で、続けて打つ場合は再確認が必要と伝える",
     find: ({ analysis }) =>
       analysis.unit_threats.filter(({ predicted_loss }) => predicted_loss).length >= 3,
   },
@@ -238,6 +238,7 @@ SCENES.forEach((scene, i) => {
     ],
     脅威: [
       `倒されそうな部隊: ${analysis.unit_threats.filter((t) => t.predicted_loss).length}`,
+      `退避手（各手を個別に確認）: ${analysis.retreats.map((r) => r.label).join("、") || "なし"}`,
       `攻撃は届くが、倒されにくい部隊: ${analysis.unit_threats.filter((t) => !t.predicted_loss).length}`,
     ],
   }[scene.tab];

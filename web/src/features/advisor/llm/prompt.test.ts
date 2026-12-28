@@ -45,7 +45,10 @@ describe("systemPrompt", () => {
   it.each([true, false])("被害数の質問と防御の相談を区別する (tool=%s)", (tools) => {
     const prompt = systemPrompt(tools);
     expect(prompt).toMatch(/被害数だけ.*predicted_losses.*目安.*手は提案しません/);
-    expect(prompt).toMatch(/防ぎ方.*exposure\.predicted_loss.*attackers.*無関係な占領/);
+    expect(prompt).toMatch(
+      /防ぎ方.*retreats.*各部隊.*\[\[move:ID\]\].*攻撃範囲外.*new_losses_after_retreats.*1 手ごとに危険を再確認/,
+    );
+    expect(prompt).toMatch(/退避手がない.*attacks_on_threats.*無関係な占領/);
     expect(prompt).toContain("全軍の被害数を再計算したことにはなりません");
     if (tools) expect(prompt).toContain("被害数だけなら get_board_analysis だけ");
   });

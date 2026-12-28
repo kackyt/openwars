@@ -239,6 +239,10 @@ export interface BoardAnalysis {
   /** V4 の評価点と内訳。勝率ではない */
   v4_score: Record<string, number>;
   unit_threats: UnitThreatView[];
+  /** 全退避先に移った配置で新たに倒されそうな味方の ID */
+  new_losses_after_retreats: string[];
+  /** 今の盤面から 1 手ずつ確認した、敵の攻撃が届かない退避先 */
+  retreats: { move_id: string; label: string; move: ProposedMove & { kind: "wait" } }[];
   threat_cells: ThreatCell[];
   property_threats: PropertyThreatView[];
   kills: Opportunity[];

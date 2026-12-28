@@ -33,7 +33,8 @@ use moves::IllegalMove;
 use proposal::Planner;
 
 pub use analysis::{
-    BoardAnalysis, Opportunity, PropertyThreatView, SideStanding, ThreatCell, UnitThreatView,
+    BoardAnalysis, Opportunity, PropertyThreatView, Retreat, SideStanding, ThreatCell,
+    UnitThreatView,
 };
 pub use candidates::{Candidate, DEFAULT_CANDIDATES, MAX_CANDIDATES};
 pub use catalog::unit_catalog_json;
@@ -156,7 +157,8 @@ impl Advisor {
     pub fn analyze(&mut self, real: &World) -> Result<&BoardAnalysis, AdvisorError> {
         self.ensure_playable(real)?;
         if self.analysis.is_none() {
-            self.analysis = analysis::analyze(self.mirror.world_mut());
+            self.analysis =
+                analysis::analyze(self.mirror.world_mut(), &mut self.moves, self.version);
         }
         self.analysis.as_ref().ok_or(AdvisorError::NoProposal)
     }
