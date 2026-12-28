@@ -6,7 +6,7 @@ status: "approved"
 created: "2026-08-15"
 updated: "2026-11-08"
 owner: "@t_kak"
-ace_entry_count: 11
+ace_entry_count: 12
 tags: [ace, playbook, performance]
 references:
   - docs/08-knowledge/PLAYBOOK.md

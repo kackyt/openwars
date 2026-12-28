@@ -1,12 +1,12 @@
 ---
 title: "PLAYBOOK - Testing"
 category: "testing"
-version: "1.4.0"
+version: "1.5.0"
 status: "approved"
 created: "2026-08-15"
-updated: "2026-12-26"
+updated: "2026-12-28"
 owner: "@t_kak"
-ace_entry_count: 8
+ace_entry_count: 11
 tags: [ace, playbook, testing]
 references:
   - docs/08-knowledge/PLAYBOOK.md
@@ -213,3 +213,22 @@ references:
 **Context**: PR #151 の小規模 V4 は `root != selected` をすべて `FireFirst`（間接部隊の射撃を先に済ませる）にした。`execution_order::select` の先行条件には、支援射撃のほかに、移動先の退去、進路上の前衛の移動、進路を塞ぐ敵への直接攻撃もある。計画時の計測（V4 対 V4、ヘックス、種 1、12 ターン）ではこの並べ替えは 0 回で、整合検査 34,162 件は食い違い 0 件だった。マージ前のレビュー（Codex）で指摘されたが、2026-12-26 の main（36d59e6）では未修正である。
 
 **Action**: 理由の列挙値は、原因を作った分岐が持つ情報（依存の辺の種類など）から決め、結果の差から推定しない。規則の理由は、原因の種類ごとに小さな盤面のテストを置く。計測で 0 回だった分岐は「問題なし」でなく「未検証」と扱う。
+
+<a id="ace-155-1"></a>
+
+### ACE-155-1: WASM の返り値を真似たモックは、engine が実際に返す形に合わせる（読み違えがテストにも写る）
+
+| フィールド | 値 |
+| ---------- | --- |
+| Category   | testing |
+| Origin     | PR #155 / Issue #34 |
+| Date       | 2026-12-28 |
+| Helpful    | 0 |
+| Harmful    | 0 |
+| Status     | active |
+
+**Insight**: フロントエンドのテストで engine の返り値を手で作ると、実装側の契約の読み違えがモックにもそのまま写り、テストは通るのに実機で動かない。フィールド名から意味を推測しやすい真偽値と、一覧から除かれる要素が特に危ない。
+
+**Context**: PR #155 で、`get_units` の `is_loaded`（積み荷を持つ輸送部隊）を「搭載されている部隊」と読み違え、積み荷のある輸送部隊だけを調べない条件を書いた。そのため LLM に渡す積み荷がいつも空になった。降車のプレビューも、`get_units` が返さない搭載中の部隊を一覧から探していて、画像が出なかった。テストは、`is_loaded` を立てない部隊に `getLoadedUnits` のモックで積み荷を返し、盤面にいる部隊を積み荷に見立てていたので、どちらも通っていた。Codex のレビューで見つかり、6f99b5a で `get_units` に `cargo` を含めて直した。
+
+**Action**: WASM の返り値を使う機能では、(1) `engine/src/wasm.rs` でフィールドの意味と、一覧から除かれる要素を読んで確かめる、(2) モックは engine の実際の出力（`scripts/advisor_fixtures.mjs` が書き出す盤面など）を元にし、手で変えるときは実際に起こる組み合わせにする（積み荷があるなら `is_loaded: true` で、積み荷の ID は一覧にない）、(3) 紛らわしいフィールドは `web/src/types/game.ts` に意味をコメントで書く、(4) 部隊ごとに追加で問い合わせるより、一覧に必要な情報を含めて条件分岐をなくす。[ACE-93-2](./testing.md#ace-93-2) のモックは変換の確認には使えるが、契約の正しさは確かめられない。

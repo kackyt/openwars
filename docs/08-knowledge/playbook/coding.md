@@ -1,12 +1,12 @@
 ---
 title: "PLAYBOOK - Coding"
 category: "coding"
-version: "1.2.0"
+version: "1.3.0"
 status: "approved"
 created: "2026-08-15"
-updated: "2026-12-26"
+updated: "2026-12-28"
 owner: "@t_kak"
-ace_entry_count: 7
+ace_entry_count: 8
 tags: [ace, playbook, coding]
 references:
   - docs/08-knowledge/PLAYBOOK.md
@@ -52,7 +52,7 @@ references:
 | Category   | coding |
 | Origin     | PR #71 |
 | Date       | 2026-07-25 |
-| Helpful    | 1 |
+| Helpful    | 2 |
 | Harmful    | 0 |
 | Status     | active |
 
@@ -148,7 +148,7 @@ references:
 | Category   | coding |
 | Origin     | PR #139 / Issue #135 |
 | Date       | 2026-12-25 |
-| Helpful    | 1 |
+| Helpful    | 2 |
 | Harmful    | 0 |
 | Status     | active |
 
@@ -157,3 +157,22 @@ references:
 **Context**: PR #139 の `artillery_duel/post.rs` でレビューから3点とも指摘された。(1) では、残った敵を行動済みの砲台が倒すと見込み、未行動の砲台が撃たずに前へ動いた。(2) は `left.get(turn)` が `None` のとき初期HPに戻る誤りで、弾数の違う間接部隊が混ざると起きる。この2点は a48d9c6 で直し、修正前に失敗する回帰テストを付けた。(3) は `volleys` が最初の `gun.ammo` で求めた威力を全手番で使う点で、マージ時点（1dc185b）では未対応である。
 
 **Action**: 試算を書いたら、最初の手番は未行動の部隊だけに限り、期間を過ぎた手番では最後の値を使い、弾・燃料・補給は手番ごとに更新する。省く要素があれば、コメントに書く。回帰テストは、行動済みの部隊がいる盤面と、弾数の違う兵種が混ざる盤面で用意する（例: `guns_that_have_acted_join_the_forecast_from_the_next_turn`、`enemies_stay_dead_beyond_the_forecast_of_shorter_lived_guns`）。長さが必ずそろう配列の添字を `.get()` と既定値0に置き換えると、長さの食い違いが「敵のHPは0」として隠れるので避ける。
+
+<a id="ace-155-3"></a>
+
+### ACE-155-3: 基礎ダメージや期待値による撃破・生存の予測は、画面でも LLM への指示でも確定のように書かない
+
+| フィールド | 値 |
+| ---------- | --- |
+| Category   | coding |
+| Origin     | PR #155 / Issue #34 |
+| Date       | 2026-12-28 |
+| Helpful    | 0 |
+| Harmful    | 0 |
+| Status     | active |
+
+**Insight**: 実際の戦闘は攻撃ごとに 0〜10 の乱数が加わる。乱数なしの計算で残る部隊は倒されうるし、期待値（+5）で倒せる敵は残りうる。同じ予測を使う表示が複数あると、1 か所を直しても、ほかに断定の文言が残る。
+
+**Context**: PR #155 で、`attackers_to_kill` が `null`（乱数なしの計算では倒されない）の部隊に「全部に攻撃されても残る」と表示していた。Codex の指摘を受けて、9c0511a で「危ない部隊」の欄と手の詳細を「残る見込み（乱数を除く）」に改め、LLM への指示にも生存を保証しないと書いた。しかし「攻める場所」の「○部隊を撃破」（`StrategyTab/Attack.tsx`）は `after_expected` による見込みのままで、マージ直前に同じ種類の指摘を受け、マージ時点（0dcef71）では未対応である。
+
+**Action**: 予測を表示するときは、元の値が乱数なし・期待値・最小と最大のどれかを確かめてから文言を決める。「撃破」「残る」と言い切るのは、撃破なら `kill` が `certain`（最小ダメージでも倒せる）、生存なら最大ダメージでも残るときだけにし、ほかは「見込み」と書く。文言の誤りを 1 つ直すときは、`attackers_to_kill`、`predicted_loss`、`after_expected`、`defeated` の使用箇所を、画面・LLM への指示・tool の説明にわたって検索し、同じ断定をまとめて直す。
