@@ -135,10 +135,9 @@ impl WasmEngine {
             .session
             .world()
             .get_resource::<crate::resources::Players>()
+            && let Some(p) = players.0.get(active_player_index)
         {
-            if let Some(p) = players.0.get(active_player_index) {
-                funds = p.funds;
-            }
+            funds = p.funds;
         }
 
         let json = format!(
@@ -229,11 +228,11 @@ impl WasmEngine {
                 } else {
                     10
                 };
-                let is_loaded = cargo_opt.map_or(false, |c| !c.loaded.is_empty());
+                let is_loaded = cargo_opt.is_some_and(|c| !c.loaded.is_empty());
 
                 let fuel_curr = fuel_opt.map_or(stats.max_fuel, |f| f.current);
                 let fuel_max = stats.max_fuel;
-                let is_exhausted = action_opt.map_or(false, |a| a.0);
+                let is_exhausted = action_opt.is_some_and(|a| a.0);
                 let has_moved = has_moved_opt.is_some_and(|h| h.0);
                 let ammo = ammo_opt.cloned();
 
@@ -267,29 +266,27 @@ impl WasmEngine {
                 if let Some(unit_rec) = registry.units.get(
                     &crate::resources::master_data::UnitName(unit_name_str.to_string()),
                 ) {
-                    if let Some(w1_name) = &unit_rec.weapon1 {
-                        if let Some(w1_rec) = registry
+                    if let Some(w1_name) = &unit_rec.weapon1
+                        && let Some(w1_rec) = registry
                             .weapons
                             .get(&crate::resources::master_data::UnitName(w1_name.clone()))
-                        {
-                            let ammo_curr = u.ammo.as_ref().map_or(w1_rec.ammo, |a| a.ammo1);
-                            weapons_json.push(format!(
-                                r#"{{"name": "{}", "ammo": {}, "max_ammo": {}, "min_range": {}, "max_range": {}}}"#,
-                                w1_name, ammo_curr, w1_rec.ammo, w1_rec.range_min, w1_rec.range_max
+                    {
+                        let ammo_curr = u.ammo.as_ref().map_or(w1_rec.ammo, |a| a.ammo1);
+                        weapons_json.push(format!(
+                            r#"{{"name": "{}", "ammo": {}, "max_ammo": {}, "min_range": {}, "max_range": {}}}"#,
+                            w1_name, ammo_curr, w1_rec.ammo, w1_rec.range_min, w1_rec.range_max
                             ));
-                        }
                     }
-                    if let Some(w2_name) = &unit_rec.weapon2 {
-                        if let Some(w2_rec) = registry
+                    if let Some(w2_name) = &unit_rec.weapon2
+                        && let Some(w2_rec) = registry
                             .weapons
                             .get(&crate::resources::master_data::UnitName(w2_name.clone()))
-                        {
-                            let ammo_curr = u.ammo.as_ref().map_or(w2_rec.ammo, |a| a.ammo2);
-                            weapons_json.push(format!(
-                                r#"{{"name": "{}", "ammo": {}, "max_ammo": {}, "min_range": {}, "max_range": {}}}"#,
-                                w2_name, ammo_curr, w2_rec.ammo, w2_rec.range_min, w2_rec.range_max
+                    {
+                        let ammo_curr = u.ammo.as_ref().map_or(w2_rec.ammo, |a| a.ammo2);
+                        weapons_json.push(format!(
+                            r#"{{"name": "{}", "ammo": {}, "max_ammo": {}, "min_range": {}, "max_range": {}}}"#,
+                            w2_name, ammo_curr, w2_rec.ammo, w2_rec.range_min, w2_rec.range_max
                             ));
-                        }
                     }
                 }
             }
@@ -381,15 +378,15 @@ impl WasmEngine {
     }
 
     pub fn check_game_over(&self) -> JsValue {
-        if let Some(match_state) = self.session.world().get_resource::<MatchState>() {
-            if let Some(game_over) = &match_state.game_over {
-                match game_over {
-                    crate::resources::GameOverCondition::Winner(player_id) => {
-                        return JsValue::from_str(&format!(r#"{{"winner": {}}}"#, player_id.0));
-                    }
-                    crate::resources::GameOverCondition::Draw => {
-                        return JsValue::from_str(r#"{"draw": true}"#);
-                    }
+        if let Some(match_state) = self.session.world().get_resource::<MatchState>()
+            && let Some(game_over) = &match_state.game_over
+        {
+            match game_over {
+                crate::resources::GameOverCondition::Winner(player_id) => {
+                    return JsValue::from_str(&format!(r#"{{"winner": {}}}"#, player_id.0));
+                }
+                crate::resources::GameOverCondition::Draw => {
+                    return JsValue::from_str(r#"{"draw": true}"#);
                 }
             }
         }
@@ -491,8 +488,8 @@ impl WasmEngine {
             .cloned();
 
         let mut producible = Vec::new();
-        if let Some(master_data) = &master_data_opt {
-            if crate::systems::production::can_produce_at_tile(
+        if let Some(master_data) = &master_data_opt
+            && crate::systems::production::can_produce_at_tile(
                 self.session.world_mut(),
                 active_player_id,
                 x as usize,
@@ -500,34 +497,32 @@ impl WasmEngine {
                 master_data,
             )
             .is_ok()
-            {
-                let mut target_prop = None;
-                let mut q_prop = self
-                    .session
-                    .world_mut()
-                    .query::<(&GridPosition, &Property)>();
-                for (pos, prop) in q_prop.iter(self.session.world()) {
-                    if pos.x == x as usize && pos.y == y as usize {
-                        target_prop = Some(prop.clone());
-                        break;
-                    }
+        {
+            let mut target_prop = None;
+            let mut q_prop = self
+                .session
+                .world_mut()
+                .query::<(&GridPosition, &Property)>();
+            for (pos, prop) in q_prop.iter(self.session.world()) {
+                if pos.x == x as usize && pos.y == y as usize {
+                    target_prop = Some(*prop);
+                    break;
                 }
+            }
 
-                if let Some(prop) = target_prop {
-                    // マスターデータの定義順（unit.csvの並び順）に従って、生産可能なユニットの一覧を構築します。
-                    for name in &master_data.unit_order {
-                        if let Some(record) = master_data.units.get(name) {
-                            if let Ok(u_type) = master_data.unit_type_for_name(&name.0) {
-                                if master_data.can_produce_unit(prop.terrain.as_str(), u_type) {
-                                    producible.push(format!(
-                                        r#"{{"type": "{}", "name": "{}", "cost": {}}}"#,
-                                        format!("{:?}", u_type).to_lowercase(),
-                                        record.name.0,
-                                        record.cost
-                                    ));
-                                }
-                            }
-                        }
+            if let Some(prop) = target_prop {
+                // マスターデータの定義順（unit.csvの並び順）に従って、生産可能なユニットの一覧を構築します。
+                for name in &master_data.unit_order {
+                    if let Some(record) = master_data.units.get(name)
+                        && let Ok(u_type) = master_data.unit_type_for_name(&name.0)
+                        && master_data.can_produce_unit(prop.terrain.as_str(), u_type)
+                    {
+                        producible.push(format!(
+                            r#"{{"type": "{}", "name": "{}", "cost": {}}}"#,
+                            format!("{:?}", u_type).to_lowercase(),
+                            record.name.0,
+                            record.cost
+                        ));
                     }
                 }
             }

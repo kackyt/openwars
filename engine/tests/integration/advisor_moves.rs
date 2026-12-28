@@ -1,9 +1,6 @@
 //! 助言で扱う手の型（命令との変換、合法性の判定）のテスト。
 
-#[path = "support/advisor_game.rs"]
-mod advisor_game;
-
-use advisor_game::{flat_board, session, unit_of};
+use crate::advisor_game::{flat_board, session, unit_of};
 use bevy_ecs::prelude::*;
 use engine::advisor::moves::{Cell, IllegalMove, ProposedMove, UnitKey, UnitTypeKey, validate};
 use engine::ai::ai_version::AiVersion;

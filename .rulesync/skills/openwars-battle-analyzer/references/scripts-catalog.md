@@ -24,7 +24,7 @@
 |---|---|---|
 | `scripts/run_matchup_sweep.py` | 複数変種（バイナリ＋環境変数）× マップ × seed × 先後を1つのキューで並列対戦 | 追跡 |
 | `scripts/eval_matchup.py` | 1変種の対戦と記録形式の定義（`collect_round_metrics`、決着時の盤面の扱い） | 追跡 |
-| `scripts/run_branch_sim.py` ＋ `engine/tests/branch_sim.rs` | ログの途中盤面から両軍AIで数ラウンド進める。`--from 1` で初期盤面から通しで回す | 追跡 |
+| `scripts/run_branch_sim.py` ＋ `engine/examples/branch_sim.rs` | ログの途中盤面から両軍AIで数ラウンド進める。`--from 1` で初期盤面から通しで回す | 追跡 |
 | `scripts/compare_branch_sim.py` | 分岐結果と実対局を指定ラウンド・地域の指標で比べる | 追跡 |
 | `scripts/convert_human_log.py` | 人間 JSONL を分岐シミュレーター入力の `seed0.json` に変換（最終ランのみ、積載・破壊を反映） | 追跡 |
 | `scripts/analyze_battle_log.py` | 人間 JSONL の概観 | 追跡 |
@@ -47,8 +47,8 @@
 
 ほかの変数は `grep -rhoE 'OPENWARS_[A-Z0-9_]+' engine/src | sort -u` で探す。試験スイッチ（`OPENWARS_V4_FRONT_FORCE` は**存在するだけで有効**、`=0` でも有効になる。`OPENWARS_FERRY_FOOT_PLAN` は `0` 以外で有効）は挙動を変えるので、比較の両側で揃える。
 
-## 4. 分岐シミュレーターの環境変数（`engine/tests/branch_sim.rs`）
+## 4. 分岐シミュレーターの環境変数（`engine/examples/branch_sim.rs`）
 
 `BRANCH_LOG`（入力 seed JSON）、`BRANCH_FROM`（1なら初期盤面から）、`BRANCH_TURNS`、`BRANCH_WARMUP`（記憶を温める手番数。途中から始めるなら `--warmup <from-1>`）、`BRANCH_MAP`、`BRANCH_PLAYER`（V4 の側。相手は V200）、`BRANCH_SEED`、`BRANCH_OUT`、`BRANCH_FORCED_PURCHASES`（購入一覧 JSON）、`BRANCH_FORCED_PLAYERS`（固定する側、既定 `1,2`）。
 
-実行ファイルは `cargo test --release -p engine --test branch_sim --no-run --message-format=json` の `executable` を別名で固定して使う。`target/release/deps` の古い `branch_sim-*.exe` を推測で使わない。メモリを食うので1本ずつ実行する。
+実行ファイルは `cargo build --release -p engine --features ai-probes --example branch_sim --message-format=json` の `executable` を別名で固定して使う。メモリを食うので1本ずつ実行する。

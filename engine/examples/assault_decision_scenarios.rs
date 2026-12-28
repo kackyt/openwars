@@ -1,6 +1,6 @@
 //! 対局ログの各ラウンド終了盤面を復元し、全体前進の GO／WAIT 判定を時系列で出力する。
-//! 通常テストでは実行しない。ASSAULT_LOG・ASSAULT_MAP・ASSAULT_PLAYER・ASSAULT_OUT を指定して起動する。
-#[path = "branch_sim.rs"]
+//! ASSAULT_LOG・ASSAULT_MAP・ASSAULT_PLAYER・ASSAULT_OUT を指定して起動する。
+#[path = "support/branch_fixture.rs"]
 mod branch_fixture;
 use engine::ai::assault_decision::{AssaultDecision, judge_assault};
 use engine::components::*;
@@ -8,9 +8,7 @@ use engine::resources::master_data::MasterDataRegistry;
 use engine::resources::*;
 use std::collections::HashMap;
 
-#[test]
-#[ignore]
-fn judge_all_rounds() -> anyhow::Result<()> {
+fn main() -> anyhow::Result<()> {
     let input = std::env::var("ASSAULT_LOG")?;
     let map_name = std::env::var("ASSAULT_MAP")?;
     let player = PlayerId(std::env::var("ASSAULT_PLAYER")?.parse()?);

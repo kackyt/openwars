@@ -66,10 +66,10 @@ RustとECS(Entity Component System)を活用し、モジュール化され拡張
 
 助言出力の計測は次で行う。
 
-- 「倒されそう」の的中率: `cargo test -p engine --release --test advisor_threat_accuracy -- --ignored --nocapture`
+- 「倒されそう」の的中率: `cargo test -p engine --release --test integration advisor_threat_accuracy:: -- --ignored --nocapture`
 - WASM での問い合わせの時間: `pnpm build:wasm` の後に `node scripts/advisor_timing.mjs`
-- 詳しい理由が付いた手の割合: `cargo test -p engine --release --test advisor_detail -- --ignored --nocapture`
-- 戦略が見込んだ購入の当たり方: `cargo test -p engine --release --test advisor_strategy -- --ignored --nocapture`
+- 詳しい理由が付いた手の割合: `cargo test -p engine --release --test integration advisor_detail:: -- --ignored --nocapture`
+- 戦略が見込んだ購入の当たり方: `cargo test -p engine --release --test integration advisor_strategy:: -- --ignored --nocapture`
 
 ### Phase 6: ヘックス（六角形）マップオプションの実装
 

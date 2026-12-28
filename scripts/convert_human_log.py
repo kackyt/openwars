@@ -1,7 +1,7 @@
 """人間プレイのイベントログ（`.jsonl`）を `scripts/run_branch_sim.py` 入力用 JSON へ変換する。
 
 元のログは移動・攻撃・生産などのイベントを 1 行ずつ記録した JSONL 形式である。
-`engine/tests/branch_sim.rs`（`scripts/run_branch_sim.py`）は、AI 対戦結果と同じ
+`engine/examples/branch_sim.rs`（`scripts/run_branch_sim.py`）は、AI 対戦結果と同じ
 `{"results": [{"strategic_history": [...], "metrics": [...]}]}` 形式の `seed<N>.json` を読むため、
 最終ランの `TurnSnapshot` と積載・破壊イベントから各ラウンド終了時点の盤面を復元する。
 

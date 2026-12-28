@@ -1,9 +1,6 @@
 //! 候補一覧の検証。
 
-#[path = "support/advisor_game.rs"]
-mod advisor_game;
-
-use advisor_game::{active, follow_proposal, play, session};
+use crate::advisor_game::{active, follow_proposal, play, session};
 use engine::advisor::moves::{ProposedMove, validate};
 use engine::advisor::{Candidate, DEFAULT_CANDIDATES, MoveInput};
 use engine::ai::ai_version::AiVersion;

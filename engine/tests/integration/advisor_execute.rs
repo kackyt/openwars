@@ -1,9 +1,6 @@
 //! 手の実行と、JSON の窓口の検証。
 
-#[path = "support/advisor_game.rs"]
-mod advisor_game;
-
-use advisor_game::{active, follow_proposal, play, session};
+use crate::advisor_game::{active, follow_proposal, play, session};
 use engine::advisor::moves::{IllegalMove, ProposedMove};
 use engine::advisor::{AdvisorError, BoardVersion, DEFAULT_CANDIDATES, MoveInput, MoveRequest};
 use engine::ai::ai_version::AiVersion;
@@ -51,7 +48,7 @@ fn production_explains_capture_demand_before_the_purchase() {
     // 実際の生産局面を WASM と同じ JSON 窓口に通し、配分後の値との混同を防ぐ。
     let master = engine::resources::master_data::MasterDataRegistry::load().unwrap();
     let save =
-        include_str!("../../docs/07-project-management/plans/advisor-sidebar-34/scenes/07.sav");
+        include_str!("../../../docs/07-project-management/plans/advisor-sidebar-34/scenes/07.sav");
     let mut game = GameSession::from_save(save.trim(), &master).unwrap();
     let (world, advisor) = game.advisor_mut();
     let answer = parse(&advisor.candidates_json(world, 1));
