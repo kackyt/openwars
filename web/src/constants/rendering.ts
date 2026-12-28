@@ -4,9 +4,6 @@
 /** タイルの1辺のサイズ (px) */
 export const TILE_SIZE = 48;
 
-/** メインゲーム画面の背景色 */
-export const STAGE_BACKGROUND_COLOR = 0x1099bb;
-
 /** ドラッグとクリックを判定する閾値 (px) */
 export const DRAG_THRESHOLD = 10;
 

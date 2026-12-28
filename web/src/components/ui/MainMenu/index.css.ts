@@ -19,24 +19,13 @@ export const scene = style({
 });
 
 export const menu = style({ width: "min(100%, 426px)", minWidth: 0 });
-export const logo = style({ display: "block", width: "100%", marginBottom: 16 });
 
-// 半透明の設定欄で背景を残しながら文字のコントラストを確保する
+// Mantine の標準背景色より優先し、設定欄の背後に海峡を透かす
 export const panel = style({
   padding: "var(--mantine-spacing-lg)",
-  borderRadius: "var(--mantine-radius-md)",
-  border: "1px solid var(--mantine-color-dark-4)",
-  boxShadow: "var(--mantine-shadow-xl)",
-  backgroundColor: "rgba(8, 24, 46, 0.91)",
-  display: "grid",
-  gap: "var(--mantine-spacing-sm)",
-});
-
-// 狭い画面でも両プレイヤーの設定を等幅にする
-export const players = style({
-  display: "grid",
-  gridTemplateColumns: "repeat(2, minmax(0, 1fr))",
-  gap: "var(--mantine-spacing-xs)",
+  selectors: {
+    [`${menu} &`]: { backgroundColor: "rgba(8, 24, 46, 0.91)" },
+  },
 });
 
 // ゲーム開始を黄色で強調し、ロードは枠線だけにする

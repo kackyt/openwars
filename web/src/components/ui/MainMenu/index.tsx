@@ -1,7 +1,6 @@
-import { Button, Select, Title } from "@mantine/core";
+import { Box, Button, Image, Paper, Select, SimpleGrid, Stack, Title } from "@mantine/core";
 import { useState } from "react";
 import { MAP_OPTIONS } from "../../../constants/maps";
-import { MAIN_MENU_MARGIN_TOP } from "../../../constants/rendering";
 import { useGameStore } from "../../../store/gameStore";
 import {
   applyPlayerMenuValue,
@@ -44,62 +43,64 @@ export const MainMenu = () => {
   };
 
   return (
-    <main className={styles.scene}>
-      <div className={styles.menu}>
+    <Box component="main" className={styles.scene}>
+      <Stack className={styles.menu}>
         <Title order={1}>
-          <img className={styles.logo} src="/assets/title/openwars.svg" alt="OpenWars Web" />
+          <Image src="/assets/title/openwars.svg" alt="OpenWars Web" />
         </Title>
-        <div className={styles.panel}>
-          <Select
-            label="Map"
-            data={MAP_OPTIONS}
-            value={mapName}
-            onChange={(val) => setMapName(val || "map_1")}
-          />
-
-          <Select
-            label="Grid Topology"
-            data={[
-              { value: "square", label: "Square (四角形)" },
-              { value: "hex", label: "Hex (六角形)" },
-            ]}
-            value={topology}
-            onChange={(val) => setTopology(val || "square")}
-          />
-
-          <div className={styles.players}>
+        <Paper className={styles.panel} shadow="xl" radius="md" withBorder>
+          <Stack gap="sm">
             <Select
-              label="Player 1 (Green)"
-              data={[...PLAYER_MENU_OPTIONS]}
-              value={toPlayerMenuValue(playerSettings[1])}
-              onChange={(value) => updatePlayerSelection(1, value)}
-              allowDeselect={false}
+              label="Map"
+              data={MAP_OPTIONS}
+              value={mapName}
+              onChange={(val) => setMapName(val || "map_1")}
             />
+
             <Select
-              label="Player 2 (Blue)"
-              data={[...PLAYER_MENU_OPTIONS]}
-              value={toPlayerMenuValue(playerSettings[2])}
-              onChange={(value) => updatePlayerSelection(2, value)}
-              allowDeselect={false}
+              label="Grid Topology"
+              data={[
+                { value: "square", label: "Square (四角形)" },
+                { value: "hex", label: "Hex (六角形)" },
+              ]}
+              value={topology}
+              onChange={(val) => setTopology(val || "square")}
             />
-          </div>
 
-          <Button
-            size="md"
-            className={styles.startButton}
-            onClick={handleStart}
-            loading={isLoading}
-          >
-            Start Game
-          </Button>
+            <SimpleGrid cols={2} spacing="xs">
+              <Select
+                label="Player 1 (Green)"
+                data={[...PLAYER_MENU_OPTIONS]}
+                value={toPlayerMenuValue(playerSettings[1])}
+                onChange={(value) => updatePlayerSelection(1, value)}
+                allowDeselect={false}
+              />
+              <Select
+                label="Player 2 (Blue)"
+                data={[...PLAYER_MENU_OPTIONS]}
+                value={toPlayerMenuValue(playerSettings[2])}
+                onChange={(value) => updatePlayerSelection(2, value)}
+                allowDeselect={false}
+              />
+            </SimpleGrid>
 
-          <Button size="md" className={styles.loadButton} onClick={() => setLoadOpened(true)}>
-            Load Game
-          </Button>
+            <Button
+              size="md"
+              className={styles.startButton}
+              onClick={handleStart}
+              loading={isLoading}
+            >
+              Start Game
+            </Button>
 
-          <SaveLoadModal opened={loadOpened} onClose={() => setLoadOpened(false)} mode="load" />
-        </div>
-      </div>
-    </main>
+            <Button size="md" className={styles.loadButton} onClick={() => setLoadOpened(true)}>
+              Load Game
+            </Button>
+
+            <SaveLoadModal opened={loadOpened} onClose={() => setLoadOpened(false)} mode="load" />
+          </Stack>
+        </Paper>
+      </Stack>
+    </Box>
   );
 };
