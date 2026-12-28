@@ -262,6 +262,7 @@ export const StrategyTab = () => {
         return (
           <Stack gap="md">
             {analysis && <Standing analysis={analysis} faction={board.faction} />}
+            <Regions regions={strategy.regions ?? []} faction={board.faction} />
             <Section
               title="攻める場所"
               action={
@@ -272,7 +273,6 @@ export const StrategyTab = () => {
               <Attack attack={attack} faction={board.faction} />
             </Section>
             {analysis && <Threats analysis={analysis} board={board} />}
-            <Regions regions={strategy.regions ?? []} faction={board.faction} />
             <Section
               title="取りたい拠点"
               action={captures.length > 0 && <LayerSwitch layer="take" section="取りたい拠点" />}

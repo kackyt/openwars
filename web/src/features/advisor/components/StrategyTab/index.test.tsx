@@ -93,11 +93,11 @@ describe("StrategyTab", () => {
       }),
     );
 
-  it("形勢判断を一番上に出す", async () => {
-    await open();
-    const [first, second] = screen.getAllByRole("heading");
-    expect(first).toHaveTextContent("形勢判断");
-    expect(second).toHaveTextContent("攻める場所");
+  it("形勢判断と地域別の戦力比を、続けて一番上に出す", async () => {
+    const at = { x: 3, y: 7 };
+    await open({ ...real, regions: [{ at, cells: [at], own: 1, enemy: 1, featured: true }] });
+    const titles = screen.getAllByRole("heading").map((heading) => heading.textContent);
+    expect(titles.slice(0, 3)).toEqual(["形勢判断", "地域別の戦力比", "攻める場所"]);
   });
 
   it("総合評価は、優勢な側の段だけを点灯し、点数は出さない", async () => {
