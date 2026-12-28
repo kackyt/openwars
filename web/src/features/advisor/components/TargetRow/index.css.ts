@@ -25,4 +25,7 @@ export const button = style({
   },
 });
 
+/** 絵の幅だけ下げて、本文の左端にそろえる */
+export const footerCell = style({ gridColumn: "1 / -1", padding: "0 8px 7px 48px" });
+
 export const text = style({ flex: 1, minWidth: 0 });

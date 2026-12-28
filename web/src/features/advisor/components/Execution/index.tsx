@@ -18,13 +18,15 @@ interface ExecuteButtonProps {
   move: ProposedMove;
   /** 手を見たときの盤面。変わっていたら押せない */
   revision: number;
-  /** 並んだ手を区別する名前。省くと「実行する」とだけ読む */
-  label?: string;
-  size?: string;
+  /** 並んだ手を区別する名前 */
+  label: string;
 }
 
-/** 手を 1 つ実行するボタンコンポーネント。手番を終える手には出しません。 */
-export const ExecuteButton = ({ move, revision, label, size = "sm" }: ExecuteButtonProps) => {
+/**
+ * 手を 1 つ実行するボタンコンポーネント
+ * どの手を打つのかが分かるように、手の表記のすぐ下に置きます。手番を終える手には出しません。
+ */
+export const ExecuteButton = ({ move, revision, label }: ExecuteButtonProps) => {
   const askable = useGameStore(canAsk);
   const isCurrent = useAdvisorStore((state) => state.revision === revision);
   const isAnswered = useAdvisorStore((state) => state.boardVersion !== null);
@@ -32,11 +34,15 @@ export const ExecuteButton = ({ move, revision, label, size = "sm" }: ExecuteBut
   if (move.kind === "end_turn") return null;
   return (
     <Button
-      size={size}
-      aria-label={label && `${label}を実行する`}
+      size="compact-xs"
+      variant="light"
+      aria-label={`${label}を実行する`}
       title={isCurrent ? undefined : "盤面が変わったので実行できません"}
       disabled={!askable || !isCurrent || !isAnswered}
-      onClick={() => void execute(move, revision)}
+      onClick={({ detail }) => {
+        // 打つと次の手が同じ場所に並ぶ。ダブルクリックの 2 回目で、その手まで打たない
+        if (detail <= 1) void execute(move, revision);
+      }}
     >
       実行する
     </Button>
@@ -49,7 +55,7 @@ export const DelegateButton = () => {
   const delegate = useExecutionStore((state) => state.delegate);
   return (
     <Button
-      size="sm"
+      size="compact-sm"
       variant="default"
       title="おすすめの手を、手番終了の直前まで続けて打ちます"
       disabled={!askable}

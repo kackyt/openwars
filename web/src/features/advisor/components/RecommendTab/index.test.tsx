@@ -19,9 +19,11 @@ const [first, second] = smallMap.candidates;
 describe("RecommendTab", () => {
   let engine: FakeEngine;
   const advisor = () => useAdvisorStore.getState();
-  /** 表記で始まる行。右端に結果が続くので、前方一致で探す */
+  /** 手を選ぶ行のボタン。同じ行の実行のボタンは除く */
   const row = (label: string) =>
-    screen.getByRole("button", { name: (name) => name.includes(label) });
+    screen.getByRole("button", {
+      name: (name) => name.includes(label) && !name.endsWith("を実行する"),
+    });
 
   beforeEach(async () => {
     resetAdvisor();
@@ -67,6 +69,15 @@ describe("RecommendTab", () => {
     return rows.map((item) => within(item).getAllByRole("cell")[index].textContent);
   };
 
+  /** 候補の表に並んだ手の表記。同じ列にある実行のボタンは除く */
+  const moves = () => {
+    const table = within(screen.getByRole("table", { name: "候補" }));
+    return table
+      .getAllByRole("button")
+      .filter((button) => button.hasAttribute("aria-pressed"))
+      .map(({ textContent }) => textContent);
+  };
+
   it("評価の列に、並んだ候補で合計 100 に分けた値を出す", () => {
     showScores([306958, 306291, 294825, 294425, 294425]);
     expect(column("評価")).toEqual(["50", "48", "2", "0", "0"]);
@@ -76,7 +87,7 @@ describe("RecommendTab", () => {
 
   it("作戦で決めた手でも、採点のあるほかの手は、その中で合計 100 に分けて並べる", () => {
     showScores([null, 306958, 306291, 294825]);
-    expect(column("行動")).toEqual(smallMap.candidates.slice(0, 4).map(({ label }) => label));
+    expect(moves()).toEqual(smallMap.candidates.slice(0, 4).map(({ label }) => label));
     expect(column("評価")).toEqual(["作戦", "51", "49", "0"]);
   });
 
@@ -129,7 +140,7 @@ describe("RecommendTab", () => {
 
   it("採点で比べた候補は、すべて並べる", () => {
     showScores([5, 4, 3, 2, 1]);
-    expect(column("行動")).toEqual(smallMap.candidates.map(({ label }) => label));
+    expect(moves()).toEqual(smallMap.candidates.map(({ label }) => label));
   });
 
   it("行に触れるとその手を示し、離すと戻り、押すと選んだままにする", async () => {
@@ -183,18 +194,49 @@ describe("RecommendTab", () => {
   });
 
   const executed = () => engine.advisorExecute.mock.calls.map(([request]) => request);
-  const executeButton = () => screen.getByRole("button", { name: "実行する" });
+  const executeButton = ({ label } = first) =>
+    screen.getByRole("button", { name: `${label}を実行する` });
   const delegateButton = () => screen.queryByRole("button", { name: "この手番は任せる" });
 
-  it("「実行する」で、表示している手を打つ。候補を選ぶと、その手を打つ", async () => {
-    fireEvent.click(executeButton());
+  it("候補の行の「実行する」で、選んでいる手によらず、その行の手を打つ", async () => {
+    act(() => advisor().pin({ kind: "move", move: first.move }));
+    fireEvent.click(executeButton(second));
     await act(settle);
-    expect(executed()).toEqual([{ move: first.move, board_version: FIRST_VERSION }]);
+    expect(executed()).toEqual([{ move: second.move, board_version: FIRST_VERSION }]);
+  });
 
-    act(() => advisor().pin({ kind: "move", move: second.move }));
+  it("実行のボタンは手の行だけに置く。押しても、行の選択と比較の印は変わらない", async () => {
+    const table = screen.getByRole("table", { name: "候補" });
+    const buttons = screen.getAllByRole("button", { name: /を実行する$/ });
+    const others = screen.getByRole("list", { name: "ほかにできる攻撃と占領" });
+    for (const button of buttons) {
+      expect(table.contains(button) || others.contains(button)).toBe(true);
+    }
     fireEvent.click(executeButton());
+    expect(advisor().pinned).toBeNull();
+    expect(advisor().compareList).toEqual([]);
     await act(settle);
-    expect(executed()[1]).toMatchObject({ move: second.move });
+  });
+
+  it("ほかにできる攻撃と占領も、その行から実行できる", async () => {
+    const list = screen.getByRole("list", { name: "ほかにできる攻撃と占領" });
+    const [button] = within(list).getAllByRole("button", { name: /を実行する$/ });
+    const { kills, captures } = smallMap.analysis;
+    const target = [...kills, ...captures].find(
+      ({ label }) => button.getAttribute("aria-label") === `${label}を実行する`,
+    );
+    fireEvent.click(button);
+    await act(settle);
+    expect(executed()).toEqual([{ move: target?.move, board_version: FIRST_VERSION }]);
+  });
+
+  it("ダブルクリックの 2 回目では、次に並んだ手を打たない", async () => {
+    fireEvent.click(executeButton(), { detail: 1 });
+    await act(settle);
+    expect(executeButton()).toBeEnabled();
+    fireEvent.click(executeButton(), { detail: 2 });
+    await act(settle);
+    expect(executed()).toHaveLength(1);
   });
 
   it("比べた手も、表から実行できる", async () => {
@@ -202,7 +244,8 @@ describe("RecommendTab", () => {
       fireEvent.click(screen.getByRole("checkbox", { name: `${label}を比べる` }));
     }
     await act(settle);
-    fireEvent.click(screen.getByRole("button", { name: `${second.label}を実行する` }));
+    const table = within(screen.getByRole("table", { name: "手の比較" }));
+    fireEvent.click(table.getByRole("button", { name: `${second.label}を実行する` }));
     await act(settle);
     expect(executed()).toEqual([{ move: second.move, board_version: FIRST_VERSION }]);
   });
@@ -222,7 +265,8 @@ describe("RecommendTab", () => {
         },
       }),
     );
-    expect(screen.queryByRole("button", { name: "実行する" })).toBeNull();
+    const table = within(screen.getByRole("table", { name: "候補" }));
+    expect(table.queryByRole("button", { name: /を実行する$/ })).toBeNull();
     expect(delegateButton()).toBeNull();
   });
 

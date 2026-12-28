@@ -5,6 +5,7 @@ import { type BoardView, hpText } from "../../overlay/model";
 import { scoreShares } from "../../shares";
 import { useAdvisorStore } from "../../store/advisorStore";
 import type { Candidate, MoveFacts } from "../../types";
+import { DelegateButton, ExecuteButton } from "../Execution";
 import { mark } from "../parts.css";
 import { Section } from "../Section";
 import * as css from "./index.css";
@@ -45,11 +46,13 @@ interface CandidateTableProps {
 /**
  * 候補の表コンポーネント
  * おすすめを先頭に、評価と結果を列で見比べます。行に触れるとその手をマップに示し、押すと選びます。
+ * 実行のボタンは手の表記の下に置き、右端の比較の印と押し間違えないように離します。
  */
 export const CandidateTable = ({ candidates, board }: CandidateTableProps) => {
   const selected = useSelectedMove();
   const pin = useAdvisorStore((state) => state.pin);
   const hover = useAdvisorStore((state) => state.hover);
+  const revision = useAdvisorStore((state) => state.revision);
   // 採点せずに選ばれた手には点数がない。補わずに、残りの手だけで分ける
   const scored = candidates.filter(({ score }) => score != null);
   const shares = scoreShares(scored.map(({ score }) => score ?? 0));
@@ -58,7 +61,11 @@ export const CandidateTable = ({ candidates, board }: CandidateTableProps) => {
   const hasResult = candidates.some(({ facts }) => resultOf(facts));
 
   return (
-    <Section title="候補">
+    <Section
+      title="候補"
+      // おすすめが手番の終了なら、任せる手が残っていない
+      action={candidates[0]?.move.kind !== "end_turn" && <DelegateButton />}
+    >
       <Table aria-label="候補" verticalSpacing={7} horizontalSpacing={5} className={css.table}>
         <Table.Thead>
           <Table.Tr>
@@ -100,6 +107,9 @@ export const CandidateTable = ({ candidates, board }: CandidateTableProps) => {
                   >
                     {label}
                   </button>
+                  <div className={css.execute}>
+                    <ExecuteButton move={move} revision={revision} label={label} />
+                  </div>
                 </Table.Td>
                 <Table.Td>
                   {share !== undefined ? (

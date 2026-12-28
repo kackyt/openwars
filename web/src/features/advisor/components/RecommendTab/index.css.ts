@@ -77,6 +77,9 @@ export const move = style({
 /** 行全体に広げたボタンより手前に置き、別に操作できるようにする */
 export const above = style({ position: "relative", zIndex: 1 });
 
+/** 手の表記の下の、実行のボタン。ボタンの外を押したときは、行を選ぶ */
+export const execute = style([above, { width: "fit-content", marginTop: "5px" }]);
+
 export const ratingValue = style({
   display: "block",
   fontSize: "18px",

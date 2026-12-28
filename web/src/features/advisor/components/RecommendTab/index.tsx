@@ -1,4 +1,4 @@
-import { Group, Stack, Text, Title } from "@mantine/core";
+import { Stack, Text, Title } from "@mantine/core";
 import { useEffect, useRef } from "react";
 import { useBoardView, useSelectedMove } from "../../hooks";
 import { KILL_TEXT } from "../../labels";
@@ -9,7 +9,7 @@ import { useExecutionStore } from "../../store/executionStore";
 import type { BoardAnalysis, Candidate } from "../../types";
 import { AnswerView } from "../AnswerView";
 import { CompareTable } from "../CompareTable";
-import { DelegateButton, DelegationLog, ExecuteButton, ExecutionError } from "../Execution";
+import { DelegationLog, ExecuteButton, ExecutionError } from "../Execution";
 import { MoveDetail } from "../MoveDetail";
 import { list } from "../parts.css";
 import { Section } from "../Section";
@@ -18,11 +18,10 @@ import { CandidateTable } from "./CandidateTable";
 import * as css from "./index.css";
 import { CompareBox, MoveIcon, PlanFlag } from "./parts";
 
-/** 選んでいる手の、結果と理由と、実行のボタン */
+/** 選んでいる手の、結果と理由 */
 const SelectedMove = ({ candidates, board }: { candidates: Candidate[]; board: BoardView }) => {
   const selected = useSelectedMove();
   const analysis = useAdvisorStore((state) => state.analysis.value);
-  const revision = useAdvisorStore((state) => state.revision);
   if (!selected) return null;
   const candidate = candidates.find(({ move }) => sameMove(move, selected.move));
   const opportunities = [...(analysis?.kills ?? []), ...(analysis?.captures ?? [])];
@@ -55,11 +54,6 @@ const SelectedMove = ({ candidates, board }: { candidates: Candidate[]; board: B
           <Text size="sm">{reason.summary}</Text>
         </div>
       )}
-      <Group gap="xs">
-        <ExecuteButton move={selected.move} revision={revision} />
-        {/* おすすめが手番の終了なら、任せる手が残っていない */}
-        {candidates[0]?.move.kind !== "end_turn" && <DelegateButton />}
-      </Group>
     </Stack>
   );
 };
@@ -67,6 +61,7 @@ const SelectedMove = ({ candidates, board }: { candidates: Candidate[]; board: B
 /** 候補にない、撃破できる攻撃と、できる占領 */
 const Opportunities = ({ analysis, candidates, board }: OpportunitiesProps) => {
   const pinned = useAdvisorStore((state) => state.pinned);
+  const revision = useAdvisorStore((state) => state.revision);
   const others = [...analysis.kills, ...analysis.captures].filter(
     ({ move }) => !candidates.some((candidate) => sameMove(candidate.move, move)),
   );
@@ -86,6 +81,7 @@ const Opportunities = ({ analysis, candidates, board }: OpportunitiesProps) => {
               </Text>
             }
             action={<CompareBox move={move} label={label} />}
+            footer={<ExecuteButton move={move} revision={revision} label={label} />}
           >
             <Text span size="sm">
               {label}
@@ -127,7 +123,7 @@ const Comparison = () => {
       moves={comparison.value}
       // 答えは、選んだ手と同じ順に並ぶ
       renderAction={({ label }, i) => (
-        <ExecuteButton move={compareList[i]} revision={revision} label={label} size="compact-xs" />
+        <ExecuteButton move={compareList[i]} revision={revision} label={label} />
       )}
     />
   );

@@ -63,7 +63,6 @@ const ComparedMoveAction = ({ turn, move }: { turn: ChatTurn; move: ComparedMove
       move={known.move}
       revision={turn.boardChanged ? OLD_BOARD : known.revision}
       label={move.label}
-      size="compact-xs"
     />
   );
 };
