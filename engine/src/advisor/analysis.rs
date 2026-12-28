@@ -341,19 +341,22 @@ fn property_threats(world: &World, own: PlayerId) -> Vec<PropertyThreatView> {
     views
 }
 
-/// この手番に撃破しうる攻撃（敵ごとに 1 手）と、できる占領（拠点ごとに 1 手）。
-fn opportunities(world: &mut World, own: PlayerId) -> (Vec<Opportunity>, Vec<Opportunity>) {
+/// 動ける部隊と、この手番に止まれるマス。
+#[derive(Clone, Copy)]
+pub(super) struct Stop {
+    pub(super) unit: Entity,
+    pub(super) at: GridPosition,
+    /// 動かずにここにいるか。間接攻撃は、動いた手番には撃てない
+    pub(super) still: bool,
+}
+
+/// 行動していない部隊が止まれるマスを、すべて挙げる。部隊の位置（行・列）の順。盤面は変えない。
+pub(super) fn stops(world: &mut World, own: PlayerId) -> Vec<Stop> {
     // 部隊のいるマス。自分のいるマスのほかには止まれない
     let occupied: HashSet<(usize, usize)> = world
         .query_filtered::<&GridPosition, (With<Faction>, Without<Transporting>)>()
         .iter(world)
         .map(|at| (at.x, at.y))
-        .collect();
-    let capturable: HashSet<(usize, usize)> = world
-        .query::<(&GridPosition, &Property)>()
-        .iter(world)
-        .filter(|(_, p)| p.owner_id != Some(own) && p.max_capture_points > 0)
-        .map(|(at, _)| (at.x, at.y))
         .collect();
     let mut units: Vec<(GridPosition, Entity)> = world
         .query_filtered::<
@@ -367,47 +370,67 @@ fn opportunities(world: &mut World, own: PlayerId) -> (Vec<Opportunity>, Vec<Opp
     // 同じよさの手は、部隊の位置（行・列）が先のものを選ぶ
     units.sort_unstable_by_key(|(at, _)| (at.y, at.x));
 
+    let mut stops = Vec::new();
+    for (from, unit) in units {
+        let has_moved = world.get::<HasMoved>(unit).is_some_and(|m| m.0);
+        for (x, y) in movement::reachable_tiles_for(world, unit) {
+            let at = GridPosition { x, y };
+            if at == from || !occupied.contains(&(x, y)) {
+                stops.push(Stop {
+                    unit,
+                    at,
+                    still: !has_moved && at == from,
+                });
+            }
+        }
+    }
+    stops
+}
+
+/// この手番に撃破しうる攻撃（敵ごとに 1 手）と、できる占領（拠点ごとに 1 手）。
+fn opportunities(world: &mut World, own: PlayerId) -> (Vec<Opportunity>, Vec<Opportunity>) {
+    let capturable: HashSet<(usize, usize)> = world
+        .query::<(&GridPosition, &Property)>()
+        .iter(world)
+        .filter(|(_, p)| p.owner_id != Some(own) && p.max_capture_points > 0)
+        .map(|(at, _)| (at.x, at.y))
+        .collect();
+
     let mut kills: HashMap<Entity, (KillKey, ProposedMove)> = HashMap::default();
     let mut captures: HashMap<(usize, usize), (u32, ProposedMove)> = HashMap::default();
-    for (from, entity) in units {
-        let unit = UnitKey(entity);
-        let has_moved = world.get::<HasMoved>(entity).is_some_and(|m| m.0);
-        let can_capture = world
-            .get::<UnitStats>(entity)
-            .is_some_and(|stats| stats.can_capture);
-        for (x, y) in movement::reachable_tiles_for(world, entity) {
-            let at = GridPosition { x, y };
-            if at != from && occupied.contains(&(x, y)) {
+    for Stop { unit, at, still } in stops(world, own) {
+        let to = Cell::from(at);
+        for target in combat::get_attackable_targets_at(world, unit, at, still) {
+            let Some(combat) = combat_facts(world, unit, to, target) else {
+                continue;
+            };
+            if combat.kill == KillChance::Impossible {
                 continue;
             }
-            let to = Cell { x, y };
-            let still = !has_moved && at == from;
-            for target in combat::get_attackable_targets_at(world, entity, at, still) {
-                let Some(combat) = combat_facts(world, entity, to, target) else {
-                    continue;
+            let key = kill_key(&combat);
+            if kills.get(&target).is_none_or(|(best, _)| key > *best) {
+                let mv = ProposedMove::Attack {
+                    unit: UnitKey(unit),
+                    to,
+                    target: UnitKey(target),
                 };
-                if combat.kill == KillChance::Impossible {
-                    continue;
-                }
-                let key = kill_key(&combat);
-                if kills.get(&target).is_none_or(|(best, _)| key > *best) {
-                    let target_key = UnitKey(target);
-                    let mv = ProposedMove::Attack {
-                        unit,
-                        to,
-                        target: target_key,
-                    };
-                    kills.insert(target, (key, mv));
-                }
+                kills.insert(target, (key, mv));
             }
-            if can_capture
-                && capturable.contains(&(x, y))
-                && let Some(capture) = capture_facts(world, entity, to)
+        }
+        let can_capture = world
+            .get::<UnitStats>(unit)
+            .is_some_and(|stats| stats.can_capture);
+        if can_capture
+            && capturable.contains(&(at.x, at.y))
+            && let Some(capture) = capture_facts(world, unit, to)
+        {
+            let turns = capture.turns_to_complete;
+            if captures
+                .get(&(at.y, at.x))
+                .is_none_or(|(best, _)| turns < *best)
             {
-                let turns = capture.turns_to_complete;
-                if captures.get(&(y, x)).is_none_or(|(best, _)| turns < *best) {
-                    captures.insert((y, x), (turns, ProposedMove::Capture { unit, to }));
-                }
+                let unit = UnitKey(unit);
+                captures.insert((at.y, at.x), (turns, ProposedMove::Capture { unit, to }));
             }
         }
     }

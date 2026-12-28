@@ -17,8 +17,6 @@ export interface OverlayModel {
   boxes: { cell: Cell; tone: Tone; dashed?: boolean; fill?: number; strong?: boolean }[];
   /** 攻撃が届く範囲。level は届く敵の数の段階 */
   areas: { level: 1 | 2 | 3; cells: Cell[]; style: "outline" | "fill" }[];
-  /** 進む向きを示す太い帯 */
-  bands: { from: Cell; to: Cell }[];
   arrows: { from: Cell; to: Cell; tone: Tone; dotted?: boolean; head?: boolean }[];
   /** 動いた先や、作る部隊の絵。bubble は施設からの吹き出しにする */
   ghosts: { sprite: { unitType: string; faction: string }; cell: Cell; bubble?: boolean }[];
@@ -31,7 +29,6 @@ export const EMPTY_OVERLAY: OverlayModel = {
   litUnits: null,
   boxes: [],
   areas: [],
-  bands: [],
   arrows: [],
   ghosts: [],
   badges: [],
@@ -65,14 +62,13 @@ export const mergeOverlays = (base: OverlayModel, extra: OverlayModel): OverlayM
   litUnits: base.litUnits && extra.litUnits ? union(base.litUnits, extra.litUnits) : base.litUnits,
   boxes: union(base.boxes, extra.boxes),
   areas: union(base.areas, extra.areas),
-  bands: union(base.bands, extra.bands),
   arrows: union(base.arrows, extra.arrows),
   ghosts: union(base.ghosts, extra.ghosts),
   badges: union(base.badges, extra.badges),
   labels: union(base.labels, extra.labels),
 });
 
-/** 見せたいマス。攻撃が届く範囲と帯は広いので含めません。 */
+/** 見せたいマス。攻撃が届く範囲は広いので含めません。 */
 export const overlayCells = (overlay: OverlayModel): Cell[] => {
   const cells = [
     ...overlay.boxes.map(({ cell }) => cell),

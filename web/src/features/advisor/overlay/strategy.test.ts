@@ -17,12 +17,14 @@ const planOf = <T>(planned: Planned<T>): T => {
 
 const { strategy } = islandMap;
 const board = boardOf(islandMap);
+/** 攻める場所のほかの印だけを見る */
+const QUIET: Strategy = { ...strategy, attack: { status: "done" } };
 const captures = planOf(strategy.captures);
 const first = threatenedBy(islandMap, 3);
 const draw = (
   shown: Parameters<typeof strategyOverlay>[1] = null,
   layers = ALL_LAYERS,
-  plan: Strategy = strategy,
+  plan: Strategy = QUIET,
 ) => strategyOverlay(plan, shown, layers, board);
 
 describe("strategyOverlay", () => {
@@ -30,7 +32,7 @@ describe("strategyOverlay", () => {
     const at = { x: 4, y: 3 };
     const cells = [at, { x: 7, y: 4 }];
     const overlay = draw({ kind: "region", at }, ALL_LAYERS, {
-      ...strategy,
+      ...QUIET,
       regions: [{ at, cells, own: 1000, enemy: 500, featured: true }],
     });
     expect(overlay.boxes.map(({ cell }) => cell)).toEqual(cells);
@@ -50,7 +52,7 @@ describe("strategyOverlay", () => {
   });
 
   it("守る拠点に、盾と、敵の占領完了までの手番数を付ける", () => {
-    const plan: Strategy = { ...strategy, defenses: { status: "planned", value: [first] } };
+    const plan: Strategy = { ...QUIET, defenses: { status: "planned", value: [first] } };
     const overlay = draw(null, ALL_LAYERS, plan);
     expect(overlay.badges).toContainEqual({
       cell: first.at,
@@ -68,15 +70,52 @@ describe("strategyOverlay", () => {
     expect(draw().ghosts.filter(({ bubble }) => bubble)).toHaveLength(now.length);
   });
 
-  it("首都へ進む向きを、自軍の首都からの帯で示す", () => {
-    const home = islandMap.properties.find(
-      ({ type, owner }) => type === "capital" && owner === FACTION_GREEN,
-    );
-    const { capital } = planOf(strategy.victory);
-    expect(draw().bands).toEqual([{ from: { x: home?.x, y: home?.y }, to: capital }]);
+  it("攻める場所は、選ばなくても狙う敵を囲む。部隊からの矢印は出さない", () => {
+    const [walker] = islandMap.units.filter(({ faction }) => faction === FACTION_GREEN);
+    const enemy = islandMap.units.find(({ faction }) => faction !== FACTION_GREEN);
+    if (!enemy) throw new Error("敵がいない");
+    const at = { x: enemy.x, y: enemy.y };
+    const plan: Strategy = {
+      ...strategy,
+      attack: {
+        status: "strike",
+        value: {
+          at,
+          landmark: null,
+          radius: 3,
+          strikes: [{ unit: walker.id, unit_type: walker.type, to: at, target: enemy.id }],
+          targets: [{ unit: enemy.id, unit_type: enemy.type, at, defeated: false }],
+          dealt: 1000,
+          received: 0,
+          own: 1000,
+          enemy: 1000,
+          prize: null,
+        },
+      },
+    };
+    const overlay = draw(null, ALL_LAYERS, plan);
+    expect(overlay.arrows).toEqual([]);
+    expect(overlay.boxes).toContainEqual(expect.objectContaining({ cell: at, tone: "danger" }));
+    expect(overlay.badges).toContainEqual(expect.objectContaining({ cell: at, text: "攻" }));
+    const hidden = draw(null, { ...ALL_LAYERS, attack: false }, plan);
+    expect(hidden.badges).not.toContainEqual(expect.objectContaining({ text: "攻" }));
   });
 
-  it("最初は、部隊からの線を出さない", () => {
+  it("攻撃が届く敵がいなければ、次に向かう拠点に印を付ける", () => {
+    const at = { x: 1, y: 2 };
+    const value = { at, terrain: "都市", reason: null };
+    const overlay = draw(null, ALL_LAYERS, {
+      ...strategy,
+      attack: { status: "advance", value },
+    });
+    expect(overlay.badges).toContainEqual(expect.objectContaining({ cell: at, text: "次" }));
+    expect(overlay.boxes).toContainEqual(expect.objectContaining({ cell: at, tone: "danger" }));
+    // 勧める拠点がなければ、印も出さない
+    const nowhere: Strategy = { ...strategy, attack: { status: "advance", value: null } };
+    expect(draw(null, ALL_LAYERS, nowhere)).toEqual(draw());
+  });
+
+  it("取る拠点と守る拠点からの線は、触れるまで出さない", () => {
     expect(draw().arrows).toEqual([]);
   });
 
@@ -92,7 +131,7 @@ describe("strategyOverlay", () => {
     // もう拠点の上にいる部隊には、線を引かない
     const at = { x: arrived.x, y: arrived.y };
     const aimed = { ...target, at, units: [unitOf(walker), unitOf(arrived)] };
-    const plan: Strategy = { ...strategy, captures: { status: "planned", value: [aimed] } };
+    const plan: Strategy = { ...QUIET, captures: { status: "planned", value: [aimed] } };
     const { arrows, boxes } = draw({ kind: "capture", at }, ALL_LAYERS, plan);
     expect(arrows.map(({ from, to }) => [from, to])).toEqual([[{ x: walker.x, y: walker.y }, at]]);
     expect(boxes).toContainEqual(expect.objectContaining({ cell: at, strong: true }));
@@ -102,7 +141,7 @@ describe("strategyOverlay", () => {
     const enemy = islandMap.units.find(({ faction }) => faction === "blue");
     if (!enemy) throw new Error("敵がいない");
     const plan: Strategy = {
-      ...strategy,
+      ...QUIET,
       defenses: {
         status: "planned",
         value: [{ ...first, enemy: { turns: 2, unit: enemy.id } }],
@@ -132,13 +171,13 @@ describe("strategyOverlay", () => {
     expect(count(noTake, "shield")).toBe(count(all, "shield"));
     expect(count(draw(null, { ...ALL_LAYERS, hold: false }), "shield")).toBe(0);
     expect(draw(null, { ...ALL_LAYERS, make: false }).ghosts).toEqual([]);
-    expect(draw(null, { ...ALL_LAYERS, advance: false }).bands).toEqual([]);
   });
 
   it("計画がなくても描ける", () => {
     const none = { status: "none", note: "計画なし" } as const;
     const empty: Strategy = {
-      ...strategy,
+      ...QUIET,
+      attack: { status: "done" },
       victory: none,
       operations: none,
       captures: none,
@@ -147,6 +186,5 @@ describe("strategyOverlay", () => {
     };
     const overlay = draw(null, ALL_LAYERS, empty);
     expect(overlayCells(overlay)).toEqual([]);
-    expect(overlay.bands).toEqual([]);
   });
 });

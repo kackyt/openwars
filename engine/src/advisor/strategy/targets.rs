@@ -117,15 +117,14 @@ pub(super) struct Targets {
 }
 
 /// `produced` は、この手番の生産の判断を終えた盤面。生産が目当てにしている拠点を読む。
-pub(super) fn find(plan: &Plan, produced: &World) -> Targets {
+pub(super) fn find(plan: &Plan, sites: &ProductionRange, produced: &World) -> Targets {
     let times = CaptureTimes::observe(plan);
-    let sites = ProductionRange::observe(plan);
     let production = produced
         .get_resource::<ProductionTraceDiagnostics>()
         .and_then(|traces| traces.plan_for_turn(plan.player, plan.turn));
     Targets {
-        captures: key_captures(plan, &times, &sites, production),
-        defenses: key_defenses(plan, &sites),
+        captures: key_captures(plan, &times, sites, production),
+        defenses: key_defenses(plan, sites),
         assignments: assignments(plan),
     }
 }
@@ -253,7 +252,7 @@ fn assignments(plan: &Plan) -> Vec<Assignment> {
 }
 
 /// 拠点の持ち主が自軍と敵の間で変わると、戦局の何が動くか。
-struct Stakes {
+pub(super) struct Stakes {
     /// 勝敗が決まる
     decides: bool,
     /// 敵が部隊を作れる施設の増減。中立の拠点なら、敵に取られたときに増える分
@@ -275,7 +274,7 @@ struct SiteChange {
 }
 
 impl Stakes {
-    fn of(plan: &Plan, sites: &ProductionRange, at: GridPosition) -> Self {
+    pub(super) fn of(plan: &Plan, sites: &ProductionRange, at: GridPosition) -> Self {
         let property = plan.property(at);
         let owner = property.and_then(|property| property.owner_id);
         Self {
@@ -289,7 +288,7 @@ impl Stakes {
     }
 
     /// 大きいほど戦局が大きく動く。V4 が占領役を割り当てる段の順に、敵の生産、自軍の生産、収入。
-    fn rank(&self) -> (bool, bool, bool, bool, u32) {
+    pub(super) fn rank(&self) -> (bool, bool, bool, bool, u32) {
         let unlocks = |site: &Option<SiteChange>| {
             site.as_ref()
                 .is_some_and(|change| change.only_for.is_some())
@@ -304,78 +303,48 @@ impl Stakes {
     }
 
     /// 自軍が取ると、何が有利になるか。
-    fn gains(&self) -> Vec<String> {
+    ///
+    /// 収入の増減と首都の勝ち負けは、ルールから分かるので書かない。部隊を作れるかどうかは首都からの
+    /// 距離で決まり、マップを見ただけでは分からないので書く。
+    pub(super) fn gains(&self) -> Vec<String> {
         if self.decides {
-            return vec!["占領すると勝ちになります".to_owned()];
+            return Vec::new();
         }
         let mut lines = Vec::new();
         if let Some(SiteChange { count, only_for }) = &self.enemy_site {
             lines.push(match (self.owned, only_for) {
-                (true, Some(units)) => format!("敵が{units}を作れなくなります"),
-                (true, None) => {
-                    format!("敵の生産施設が {count} から {} に減ります", count - 1)
-                }
-                (false, Some(units)) => {
-                    format!("敵が{units}を作れるようになるのを防げます")
-                }
-                (false, None) => "敵の生産施設が増えるのを防げます".to_owned(),
+                (true, Some(units)) => format!("敵が{units}を作れなくなる"),
+                (true, None) => format!("敵の生産施設 {count}→{}", count - 1),
+                (false, Some(units)) => format!("敵に{units}を作らせない"),
+                (false, None) => "敵の生産施設を増やさない".to_owned(),
             });
         }
         if let Some(SiteChange { count, only_for }) = &self.own_site {
             lines.push(match only_for {
-                Some(units) => format!("{units}を作れるようになります"),
-                None => format!("自軍の生産施設が {count} から {} に増えます", count + 1),
-            });
-        }
-        if self.income > 0 {
-            lines.push(if self.owned {
-                format!(
-                    "収入が {0} 増え、敵の収入が {0} 減ります",
-                    gold(self.income)
-                )
-            } else {
-                format!("収入が {} 増えます", gold(self.income))
+                Some(units) => format!("{units}を作れるようになる"),
+                None => format!("自軍の生産施設 {count}→{}", count + 1),
             });
         }
         lines
     }
 
-    /// 敵に取られると、何が不利になるか。
+    /// 敵に取られると、何が不利になるか。書かないものは `gains` と同じ。
     fn losses(&self) -> Vec<String> {
         if self.decides {
-            return vec!["取られると負けになります".to_owned()];
+            return Vec::new();
         }
         let mut lines = Vec::new();
         if let Some(SiteChange { count, only_for }) = &self.own_site {
             lines.push(match only_for {
-                Some(units) => format!("{units}を作れなくなります"),
-                None => format!("自軍の生産施設が {count} から {} に減ります", count - 1),
+                Some(units) => format!("{units}を作れなくなる"),
+                None => format!("自軍の生産施設 {count}→{}", count - 1),
             });
         }
         if self.enemy_site.is_some() {
-            lines.push("敵の生産施設が増えます".to_owned());
-        }
-        if self.income > 0 {
-            lines.push(format!(
-                "収入が {0} 減り、敵の収入が {0} 増えます",
-                gold(self.income)
-            ));
+            lines.push("敵の生産施設が増える".to_owned());
         }
         lines
     }
-}
-
-/// 金額を、3 桁ごとに区切って書く。
-fn gold(amount: u32) -> String {
-    let digits = amount.to_string();
-    let mut text = String::new();
-    for (index, digit) in digits.chars().enumerate() {
-        if index > 0 && (digits.len() - index).is_multiple_of(3) {
-            text.push(',');
-        }
-        text.push(digit);
-    }
-    text + "G"
 }
 
 /// 両軍の占領完了の見込み。どちらも早い順。
@@ -423,13 +392,13 @@ impl From<&CaptureForecast> for CaptureTime {
 }
 
 /// 部隊を作れる施設の範囲。首都から決まった距離の施設でだけ部隊を作れる。
-struct ProductionRange {
+pub(super) struct ProductionRange {
     own_capitals: Vec<GridPosition>,
     enemy_capitals: Vec<GridPosition>,
 }
 
 impl ProductionRange {
-    fn observe(plan: &Plan) -> Self {
+    pub(super) fn observe(plan: &Plan) -> Self {
         let capitals = |own: bool| {
             plan.properties
                 .iter()
@@ -687,21 +656,4 @@ pub(super) fn hold_line(plan: &Plan) -> Option<HoldLineView> {
         cells: list(cells),
         needed: list(needed),
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::gold;
-
-    #[test]
-    fn gold_is_grouped_by_three_digits() {
-        for (amount, text) in [
-            (0, "0G"),
-            (500, "500G"),
-            (4000, "4,000G"),
-            (1234567, "1,234,567G"),
-        ] {
-            assert_eq!(gold(amount), text);
-        }
-    }
 }

@@ -9,8 +9,8 @@ use advisor_game::{
     active, flat_board, follow_proposal, play, session, session_of, unit_at, unit_of,
 };
 use bevy_ecs::prelude::*;
-use engine::advisor::moves::{Cell, ProposedMove};
-use engine::advisor::{AdvisorError, PurchaseBasis, Region, Strategy};
+use engine::advisor::moves::{Cell, ProposedMove, validate};
+use engine::advisor::{AdvisorError, AttackAdvice, PurchaseBasis, Region, Strategy};
 use engine::ai::ai_version::AiVersion;
 use engine::components::{
     ActionCompleted, Faction, GridPosition, HasMoved, Health, PlayerId, Property, Transporting,
@@ -470,7 +470,6 @@ fn only_a_few_important_properties_are_listed_with_their_stakes() {
         let taking = strategy.captures.value().map_or(&[][..], Vec::as_slice);
         assert!(taking.len() <= 3, "{taking:?}");
         for target in taking {
-            assert!(!target.reasons.is_empty(), "{target:?}");
             // 敵が乗っていても重要なら挙げ、先に倒す相手を伝える
             let defender = enemies.get(&(target.at.x, target.at.y));
             let held_by = target.held_by.as_ref().map(|unit| &unit.unit_type.0);
@@ -478,11 +477,17 @@ fn only_a_few_important_properties_are_listed_with_their_stakes() {
         }
         let holding = strategy.defenses.value().map_or(&[][..], Vec::as_slice);
         assert!(holding.len() <= 3, "{holding:?}");
-        assert!(
-            holding
-                .iter()
-                .all(|t| !t.reasons.is_empty() && t.attackers > 0)
-        );
+        assert!(holding.iter().all(|t| t.attackers > 0));
+        // 収入の増減や首都の勝ち負けのように、ルールから分かることは理由に書かない
+        let reasons = taking.iter().flat_map(|t| &t.reasons);
+        for reason in reasons.chain(holding.iter().flat_map(|t| &t.reasons)) {
+            assert!(
+                !["収入", "勝ち", "負け"]
+                    .iter()
+                    .any(|word| reason.contains(word)),
+                "{reason}"
+            );
+        }
         captures += taking.len();
         defenses += holding.len();
     }
@@ -512,14 +517,11 @@ fn properties_that_unlock_new_units_come_first() {
     let first = captures.iter().find(|t| t.at != capital).unwrap();
     assert_eq!(first.at, Cell { x: 3, y: 2 }, "{captures:#?}");
     let reasons = first.reasons.join("・");
-    assert!(
-        reasons.contains("航空機を作れるようになります"),
-        "{reasons}"
-    );
+    assert!(reasons.contains("航空機を作れるようになる"), "{reasons}");
     let far = captures.iter().find(|t| t.at == Cell { x: 6, y: 5 });
     if let Some(far) = far {
-        // 首都から離れた空港では部隊を作れないので、収入だけが理由になる
-        assert!(!far.reasons.join("").contains("作れる"), "{far:?}");
+        // 首都から離れた空港では部隊を作れないので、書くことがない
+        assert!(far.reasons.is_empty(), "{far:?}");
     }
 }
 
@@ -547,10 +549,7 @@ fn an_important_property_is_listed_even_if_an_enemy_holds_it() {
         UnitType::Infantry
     );
     let first = &airport.reasons[0];
-    assert!(
-        first.contains("敵が航空機を作れるようになるのを防"),
-        "{first}"
-    );
+    assert!(first.contains("敵に航空機を作らせない"), "{first}");
 }
 
 /// 敵の占領役が何体いても、道をふさがれている拠点は守る拠点に挙げない。
@@ -935,4 +934,94 @@ fn route_advice_does_not_invent_a_second_front() {
     let routes = ask(&mut mountains).unwrap().routes;
     assert_eq!(routes.len(), 2);
     assert!(routes.iter().all(|route| route.landmark == "進路の要所"));
+}
+
+/// 攻める場所を試す、首都だけを置いた平地。
+fn attack_board() -> World {
+    let (mut world, _) = flat_board();
+    for (x, y, owner) in [(0, 0, P1), (11, 11, P2)] {
+        let capital = Property::new(Terrain::Capital, Some(owner), 400);
+        world.spawn((GridPosition { x, y }, capital));
+    }
+    world
+}
+
+/// 攻撃が届く敵のうち、いちばん減らせる所を 1 か所だけ答える。
+#[test]
+fn the_place_to_attack_is_where_most_damage_is_done() {
+    let mut world = attack_board();
+    world.spawn((
+        GridPosition { x: 8, y: 3 },
+        Property::new(Terrain::City, Some(P2), 200),
+    ));
+    // 右上では戦車 2 両が自走砲に、左下では歩兵 1 部隊が歩兵に届く
+    unit_of(&mut world, 1, (5, 1), UnitType::Tank);
+    unit_of(&mut world, 1, (5, 3), UnitType::Tank);
+    unit_of(&mut world, 2, (8, 2), UnitType::Artillery);
+    unit_of(&mut world, 1, (1, 9), UnitType::Infantry);
+    unit_of(&mut world, 2, (3, 9), UnitType::Infantry);
+    let mut game = session_of(&mut world);
+    let strategy = check(&mut game);
+    let plan = strategy.attack.strike().expect("攻める場所がない");
+    assert_eq!(plan.at, Cell { x: 8, y: 2 });
+    let landmark = plan.landmark.expect("目印の拠点がない");
+    assert_eq!(
+        (landmark.at, landmark.terrain),
+        (Cell { x: 8, y: 3 }, "都市")
+    );
+    assert_eq!(plan.prize.as_ref().unwrap().at, Cell { x: 8, y: 3 });
+    let target = unit_at(&game, (8, 2));
+    assert!(plan.targets.iter().any(|t| t.unit == target));
+    assert!(plan.strikes.iter().all(|strike| strike.target == target));
+    assert!(plan.dealt > 0 && plan.enemy > 0);
+}
+
+/// 挙げた攻撃は、どれもそのまま実行できる。
+#[test]
+fn every_listed_strike_is_legal() {
+    for map in ["map_1", "map_42"] {
+        let mut game = v4_game(map, 1);
+        advance_to(&mut game, 6);
+        let strategy = ask(&mut game).unwrap();
+        let plan = strategy.attack.strike().expect("攻める場所がない").clone();
+        let mut units = BTreeSet::new();
+        let mut cells = BTreeSet::new();
+        for strike in &plan.strikes {
+            let mv = ProposedMove::Attack {
+                unit: strike.unit,
+                to: strike.to,
+                target: strike.target,
+            };
+            validate(game.world_mut(), &mv).unwrap_or_else(|e| panic!("{map}: {mv:?}: {e}"));
+            // 1 部隊は 1 回だけ攻撃し、同じマスには 1 部隊しか止まらない
+            assert!(units.insert(strike.unit.0));
+            assert!(cells.insert((strike.to.x, strike.to.y)));
+        }
+    }
+}
+
+/// 攻撃が届く敵がいなければ次に向かう拠点を、動ける部隊がいなければ終わったことを答える。
+#[test]
+fn without_a_reachable_enemy_the_next_base_is_shown() {
+    let board = |city: bool, acted: bool| {
+        let mut world = attack_board();
+        if city {
+            world.spawn((
+                GridPosition { x: 4, y: 2 },
+                Property::new(Terrain::City, None, 200),
+            ));
+        }
+        let infantry = unit_of(&mut world, 1, (1, 1), UnitType::Infantry);
+        unit_of(&mut world, 2, (10, 10), UnitType::Infantry);
+        world.get_mut::<ActionCompleted>(infantry).unwrap().0 = acted;
+        check(&mut session_of(&mut world)).attack
+    };
+    let AttackAdvice::Advance { value: Some(next) } = board(true, false) else {
+        panic!("次に向かう拠点がない");
+    };
+    assert_eq!(next.at, Cell { x: 4, y: 2 });
+    // 残りが敵の首都だけなら、無理に首都を勧めない
+    let nowhere = AttackAdvice::Advance { value: None };
+    assert_eq!(board(false, false), nowhere);
+    assert_eq!(board(true, true), AttackAdvice::Done);
 }

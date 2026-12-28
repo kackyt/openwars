@@ -50,10 +50,10 @@ pub use json::MoveRequest;
 pub use proposal::Proposal;
 pub use reason::{DecisionReason, MissionReason, OperationReason, ProductionReason};
 pub use strategy::{
-    AssignedForce, AssignedUnit, Assignment, CaptureTarget, CaptureTime, DefenseTarget,
-    HoldLineView, Holder, LaterPurchase, OperationRef, OperationView, PlanChanges, Planned,
-    ProductionPlan, Purchase, Region, Retargeted, RouteView, Saving, Shortfall, Strategy,
-    UnfilledNeed, VictoryPlan,
+    AssignedForce, AssignedUnit, Assignment, AttackAdvice, AttackPlan, AttackTarget, CaptureTarget,
+    CaptureTime, DefenseTarget, HoldLineView, Holder, Landmark, LaterPurchase, OperationRef,
+    OperationView, PlanChanges, Planned, Prize, ProductionPlan, Purchase, Region, Retargeted,
+    RouteView, Saving, Shortfall, Strategy, Strike, UnfilledNeed, VictoryPlan,
 };
 pub use trial::PurchaseBasis;
 
