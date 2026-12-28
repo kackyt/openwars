@@ -108,7 +108,10 @@ describe("moveOverlay", () => {
   });
 
   it("降車は、運ぶ部隊の移動と、降ろすマスを出す", () => {
-    const [carrier, cargo] = smallMap.units;
+    const [carrier, ...others] = smallMap.units;
+    // 搭載中の部隊は、盤面の一覧には出ない
+    const cargo = { id: "900", type: "mech" };
+    const units = [{ ...carrier, is_loaded: true, cargo: [cargo] }, ...others];
     const overlay = moveOverlay(
       {
         kind: "drop",
@@ -118,14 +121,14 @@ describe("moveOverlay", () => {
         drop_to: { x: 0, y: 2 },
       },
       null,
-      board,
+      { ...board, units },
     );
     expect(overlay.arrows[overlay.arrows.length - 1]).toMatchObject({
       from: { x: 0, y: 1 },
       to: { x: 0, y: 2 },
     });
     expect(overlay.ghosts[overlay.ghosts.length - 1]).toMatchObject({
-      sprite: { unitType: cargo.type },
+      sprite: { unitType: "mech", faction: carrier.faction },
       cell: { x: 0, y: 2 },
     });
   });

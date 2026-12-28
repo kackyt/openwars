@@ -22,6 +22,22 @@ fn parse_unit(id: &str) -> Option<Entity> {
     Entity::try_from_bits(id.parse().ok()?).ok()
 }
 
+/// 積み荷の一覧。搭載中の部隊は盤面の部隊一覧に出ないので、兵種も添える。
+fn cargo_json(world: &World, passengers: &[Entity]) -> String {
+    let rows: Vec<String> = passengers
+        .iter()
+        .filter_map(|passenger| {
+            let stats = world.get::<UnitStats>(*passenger)?;
+            let unit_type = format!("{:?}", stats.unit_type).to_lowercase();
+            Some(format!(
+                r#"{{"id": "{}", "type": "{unit_type}"}}"#,
+                passenger.to_bits()
+            ))
+        })
+        .collect();
+    format!("[{}]", rows.join(","))
+}
+
 #[wasm_bindgen]
 pub struct WasmEngine {
     session: GameSession,
@@ -176,7 +192,7 @@ impl WasmEngine {
             x: usize,
             y: usize,
             hp: u32,
-            is_loaded: bool,
+            passengers: Vec<Entity>,
             is_exhausted: bool,
             has_moved: bool,
             fuel_curr: u32,
@@ -228,7 +244,7 @@ impl WasmEngine {
                 } else {
                     10
                 };
-                let is_loaded = cargo_opt.is_some_and(|c| !c.loaded.is_empty());
+                let passengers = cargo_opt.map_or_else(Vec::new, |c| c.loaded.clone());
 
                 let fuel_curr = fuel_opt.map_or(stats.max_fuel, |f| f.current);
                 let fuel_max = stats.max_fuel;
@@ -243,7 +259,7 @@ impl WasmEngine {
                     x: pos.x,
                     y: pos.y,
                     hp,
-                    is_loaded,
+                    passengers,
                     is_exhausted,
                     has_moved,
                     fuel_curr,
@@ -294,14 +310,15 @@ impl WasmEngine {
             let unit_type_str = format!("{:?}", u.unit_type).to_lowercase();
 
             let unit_json = format!(
-                r#"{{"id": "{}", "type": "{}", "faction": "{}", "x": {}, "y": {}, "hp": {}, "is_loaded": {}, "is_exhausted": {}, "has_moved": {}, "fuel": {{"current": {}, "max": {}}}, "weapons": {}}}"#,
+                r#"{{"id": "{}", "type": "{}", "faction": "{}", "x": {}, "y": {}, "hp": {}, "is_loaded": {}, "cargo": {}, "is_exhausted": {}, "has_moved": {}, "fuel": {{"current": {}, "max": {}}}, "weapons": {}}}"#,
                 u.id,
                 unit_type_str,
                 u.faction_str,
                 u.x,
                 u.y,
                 u.hp,
-                u.is_loaded,
+                !u.passengers.is_empty(),
+                cargo_json(self.session.world(), &u.passengers),
                 u.is_exhausted,
                 u.has_moved,
                 u.fuel_curr,
@@ -721,21 +738,7 @@ impl WasmEngine {
                 .unwrap_or_default()
         };
 
-        let mut result = Vec::new();
-        for passenger in passengers {
-            let mut q_stats = self.session.world_mut().query::<&UnitStats>();
-            if let Ok(stats) = q_stats.get(self.session.world(), passenger) {
-                let unit_type_str = format!("{:?}", stats.unit_type).to_lowercase();
-                result.push(format!(
-                    r#"{{"id": "{}", "type": "{}"}}"#,
-                    passenger.to_bits(),
-                    unit_type_str
-                ));
-            }
-        }
-
-        let json = format!("[{}]", result.join(","));
-        JsValue::from_str(&json)
+        JsValue::from_str(&cargo_json(self.session.world(), &passengers))
     }
 
     /// 指定された輸送ユニットから指定された積載ユニットを降車させることが可能なマス一覧を返します。

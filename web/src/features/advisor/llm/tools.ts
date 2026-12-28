@@ -203,7 +203,7 @@ const compareTool = async (worker: Remote<EngineWorker>, args: Record<string, un
   return outcome(comparison, { comparison, moves: Object.fromEntries(named) });
 };
 
-/** 手番の軍の資金、今作れる部隊、輸送部隊の積み荷を集めます。 */
+/** 手番の軍の資金と、今作れる部隊を集めます。 */
 const situationOf = async (worker: Remote<EngineWorker>, game: GameState): Promise<Situation> => {
   const board = boardOf(game);
   const production = new Map<string, Situation["production"][number]>();
@@ -216,17 +216,10 @@ const situationOf = async (worker: Remote<EngineWorker>, game: GameState): Promi
     group.sites.push(`${x},${y}`);
     production.set(key, group);
   }
-  const cargo: Situation["cargo"] = {};
-  for (const unit of board.units) {
-    if (unit.faction !== board.faction || unit.is_loaded) continue;
-    const loaded = await worker.getLoadedUnits(unit.id);
-    if (loaded.length > 0) cargo[unit.id] = loaded.map(({ id }) => id);
-  }
   return {
     turn: game.turnInfo?.turn ?? 0,
     funds: game.turnInfo?.funds ?? 0,
     production: [...production.values()],
-    cargo,
   };
 };
 
