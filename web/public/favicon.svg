@@ -1,10 +1,25 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" shape-rendering="crispEdges">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
   <title>OpenWars</title>
-  <path fill="#08152b" d="M2 0h12v1h1v1h1v12h-1v1h-1v1H2v-1H1v-1H0V2h1V1h1z"/>
-  <path fill="#ffbe31" d="M4 4h6v1h1v3H3V5h1zM2 8h10v1h1v1H1V9h1z"/>
-  <path fill="#fff5ad" d="M5 3h4v1H5zM4 4h6v1H4zM2 8h10v1H2z"/>
-  <path fill="#ff8818" d="M3 7h8v1H3zM1 9h12v1H1z"/>
-  <path fill="#eaf7ff" d="M10 5h5v1h-5zM14 6h1v1h-1zM2 10h10v1h1v1h-1v1H2v-1H1v-1h1z"/>
-  <path fill="#91b9d7" d="M2 12h10v1H2z"/>
-  <path fill="#08152b" d="M3 11h2v1H3zM6 11h2v1H6zM9 11h2v1H9z"/>
+  <defs>
+    <linearGradient id="steel" x2="0" y2="1">
+      <stop stop-color="#fff"/><stop offset=".5" stop-color="#fffce3"/>
+      <stop offset=".51" stop-color="#a0c6df"/><stop offset="1" stop-color="#edfaff"/>
+    </linearGradient>
+    <linearGradient id="gold" x2="0" y2="1">
+      <stop stop-color="#fffaae"/><stop offset=".5" stop-color="#ffdf42"/>
+      <stop offset=".51" stop-color="#ffa31a"/><stop offset="1" stop-color="#ff7516"/>
+    </linearGradient>
+    <path id="o" fill="url(#steel)" fill-rule="evenodd"
+      d="M0 12L12 0H54L66 12V72L54 84H12L0 72ZM21 19V65H45V19Z"/>
+    <path id="w" fill="url(#gold)"
+      d="M0 0H19L23 44L34 17H47L57 44L62 0H80L69 72H50L40 47L30 72H11Z"/>
+  </defs>
+  <g transform="translate(15 5) skewX(-6)" stroke="#08152b" stroke-width="9" stroke-linejoin="bevel" paint-order="stroke">
+    <use href="#o" y="7"/>
+    <use href="#o" y="4" stroke="#38506b"/>
+    <use href="#o"/>
+    <use href="#w" x="33" y="46"/>
+    <use href="#w" x="33" y="43" stroke="#85401c"/>
+    <use href="#w" x="33" y="39"/>
+  </g>
 </svg>
