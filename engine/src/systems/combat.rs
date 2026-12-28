@@ -90,6 +90,27 @@ pub fn get_expected_damage(
     .unwrap_or(0)
 }
 
+/// 選んだ武器での攻撃の、HP によらない部分。攻撃側の HP を変えて何度も計算するときに使います。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct AttackProfile {
+    pub base_damage: u32,
+    /// 防御側の地形による補正
+    pub defense_bonus: u32,
+    pub is_counter: bool,
+}
+
+impl AttackProfile {
+    /// 攻撃側の HP が `attacker_hp` のときのダメージ（乱数補正を除く）。
+    pub fn damage(&self, attacker_hp: u32) -> u32 {
+        calculate_damage_formula(
+            self.base_damage,
+            attacker_hp,
+            self.defense_bonus,
+            self.is_counter,
+        )
+    }
+}
+
 /// get_expected_damage の詳細版。算出されたダメージに加え、選択された武器情報も返します。
 /// 戻り値: Some((算出ダメージ, (武器スロット, 基礎ダメージ, 間接攻撃か))) または None
 #[allow(clippy::too_many_arguments)]
@@ -104,6 +125,32 @@ pub fn get_detailed_expected_damage(
     damage_chart: &DamageChart,
     is_counter: bool,
 ) -> Option<(u32, (u32, u32, bool))> {
+    let (profile, weapon) = select_attack(
+        attacker_stats,
+        attacker_ammo,
+        defender_stats,
+        defense_bonus,
+        dist,
+        master_data,
+        damage_chart,
+        is_counter,
+    )?;
+    Some((profile.damage(attacker_hp), weapon))
+}
+
+/// 射程と残弾数から武器を選び、その攻撃の HP によらない部分と、武器の情報を返します。
+/// 武器の情報は (武器スロット, 基礎ダメージ, 間接攻撃か) です。
+#[allow(clippy::too_many_arguments)]
+pub fn select_attack(
+    attacker_stats: &UnitStats,
+    attacker_ammo: (u32, u32),
+    defender_stats: &UnitStats,
+    defense_bonus: u32,
+    dist: u32,
+    master_data: &MasterDataRegistry,
+    damage_chart: &DamageChart,
+    is_counter: bool,
+) -> Option<(AttackProfile, (u32, u32, bool))> {
     let weapon = select_weapon(
         attacker_ammo.0,
         attacker_ammo.1,
@@ -125,13 +172,17 @@ pub fn get_detailed_expected_damage(
     };
 
     // 航空ユニットは地形の防御効果を受けない。
-    let effective_defense = if defender_stats.movement_type == crate::resources::MovementType::Air {
+    let defense_bonus = if defender_stats.movement_type == crate::resources::MovementType::Air {
         0
     } else {
         defense_bonus
     };
-    let damage = calculate_damage_formula(base_damage, attacker_hp, effective_defense, is_counter);
-    Some((damage, (slot, registry_base_damage, is_indirect)))
+    let profile = AttackProfile {
+        base_damage,
+        defense_bonus,
+        is_counter,
+    };
+    Some((profile, (slot, registry_base_damage, is_indirect)))
 }
 
 pub fn can_attack(
