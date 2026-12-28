@@ -10,7 +10,7 @@ use bevy_ecs::prelude::*;
 use serde::Serialize;
 
 use super::super::analysis::{self, Stop};
-use super::super::facts::combat_facts;
+use super::super::facts::{Counter, combat_with_counter};
 use super::super::moves::{Cell, UnitKey, UnitTypeKey};
 use super::Plan;
 use super::targets::{CaptureTarget, ProductionRange, Stakes};
@@ -114,8 +114,8 @@ pub(super) struct Attack {
     target: Entity,
     /// 与えるダメージの期待値
     damage: u32,
-    /// 攻撃できるマスと、そこで受ける反撃の損害（G）。反撃の小さい順
-    from: Vec<(u32, Cell)>,
+    /// 攻撃できるマスと、そこで受ける反撃。反撃の小さい順
+    from: Vec<(Option<Counter>, Cell)>,
 }
 
 /// 動ける部隊が今すぐできる攻撃を、部隊と敵の位置（行・列）の順にすべて挙げる。盤面は変えない。
@@ -123,7 +123,7 @@ pub(super) fn available(world: &mut World, player: PlayerId) -> Vec<Attack> {
     let mut found: HashMap<(Entity, Entity), Attack> = HashMap::default();
     for Stop { unit, at, still } in analysis::stops(world, player) {
         for target in combat::get_attackable_targets_at(world, unit, at, still) {
-            let Some(facts) = combat_facts(world, unit, at.into(), target) else {
+            let Some((facts, counter)) = combat_with_counter(world, unit, at.into(), target) else {
                 continue;
             };
             let damage = facts.enemy.before.raw - facts.enemy.after_expected.raw;
@@ -139,15 +139,17 @@ pub(super) fn available(world: &mut World, player: PlayerId) -> Vec<Attack> {
                 attack.from.clear();
             }
             if damage == attack.damage {
-                attack.from.push((facts.received_value, at.into()));
+                attack.from.push((counter, at.into()));
             }
         }
     }
     let mut attacks: Vec<_> = found.into_values().collect();
     for attack in &mut attacks {
-        attack
-            .from
-            .sort_unstable_by_key(|(received, at)| (*received, at.y, at.x));
+        // 部隊の HP で頭打ちにする前のダメージで比べる。どこでも全滅するなら、守りの固いマスを選ぶ
+        attack.from.sort_unstable_by_key(|(counter, at)| {
+            let damage = counter.map_or(0, |counter| counter.profile.damage(MAX_HP));
+            (damage, at.y, at.x)
+        });
     }
     let position = |unit: Entity| world.get::<GridPosition>(unit).map(|at| (at.y, at.x));
     attacks.sort_unstable_by_key(|attack| (position(attack.unit), position(attack.target)));
@@ -209,7 +211,7 @@ struct Next<'a> {
 /// `foes` だけを相手に、敵をいちばん減らせる攻撃から順に割り当てる。
 ///
 /// 1 部隊は 1 回だけ攻撃し、同じマスには 1 部隊しか止まれない。先に削った敵は、残りの HP までしか
-/// 減らせず、反撃もその分だけ弱まる。
+/// 減らせず、反撃も残りの HP で計算する。
 fn assign<'a>(attacks: &'a [Attack], foes: &[&Foe]) -> Assault<'a> {
     let mut hp: HashMap<Entity, (&Foe, u32)> =
         foes.iter().map(|foe| (foe.unit, (*foe, foe.hp))).collect();
@@ -223,13 +225,13 @@ fn assign<'a>(attacks: &'a [Attack], foes: &[&Foe]) -> Assault<'a> {
         let next = pool
             .iter()
             .filter_map(|&attack| {
-                let (received, to) = *attack.from.iter().find(|(_, to)| !taken.contains(to))?;
+                let (counter, to) = attack.from.iter().find(|(_, to)| !taken.contains(to))?;
                 let (foe, left) = hp[&attack.target];
                 Some(Next {
                     attack,
-                    to,
+                    to: *to,
                     dealt: foe.cost * attack.damage.min(left) / MAX_HP,
-                    received: received * left / foe.hp.max(1),
+                    received: counter.map_or(0, |counter| counter.received_value(left)),
                 })
             })
             .filter(|next| next.dealt > 0)
@@ -429,6 +431,7 @@ fn place(plan: &Plan, attacks: &[Attack], sites: &ProductionRange) -> Option<Att
 mod tests {
     use super::*;
     use crate::resources::UnitType;
+    use crate::systems::combat::AttackProfile;
 
     fn foe(unit: u32, hp: u32, cost: u32) -> Foe {
         Foe {
@@ -440,7 +443,8 @@ mod tests {
         }
     }
 
-    /// `from` は、受ける反撃の損害と、攻撃するマスの x。
+    /// `from` は、反撃の基礎ダメージ（0 なら反撃なし）と、攻撃するマスの x。
+    /// 攻撃する部隊は HP 100、費用 1,000G とする。
     fn attack(unit: u32, target: u32, damage: u32, from: &[(u32, usize)]) -> Attack {
         Attack {
             unit: Entity::from_raw(unit),
@@ -448,7 +452,21 @@ mod tests {
             damage,
             from: from
                 .iter()
-                .map(|(received, x)| (*received, Cell { x: *x, y: 0 }))
+                .map(|(base_damage, x)| {
+                    let counter = (*base_damage > 0).then_some(Counter {
+                        profile: AttackProfile {
+                            base_damage: *base_damage,
+                            defense_bonus: 0,
+                            is_counter: true,
+                        },
+                        health: Health {
+                            current: 100,
+                            max: 100,
+                        },
+                        cost: 1000,
+                    });
+                    (counter, Cell { x: *x, y: 0 })
+                })
                 .collect(),
         }
     }
@@ -487,7 +505,7 @@ mod tests {
         assert_eq!(pairs(&assign(&narrow, &foes.each_ref())), [(1, 10, 1)]);
         let wide = [
             attack(1, 10, 30, &[(0, 1)]),
-            attack(2, 10, 30, &[(0, 1), (100, 2)]),
+            attack(2, 10, 30, &[(0, 1), (10, 2)]),
         ];
         assert_eq!(
             pairs(&assign(&wide, &foes.each_ref())),
@@ -499,11 +517,9 @@ mod tests {
     #[test]
     fn a_weakened_target_strikes_back_less() {
         let foes = [foe(10, 100, 1000)];
-        let attacks = [
-            attack(1, 10, 60, &[(500, 1)]),
-            attack(2, 10, 30, &[(500, 2)]),
-        ];
+        let attacks = [attack(1, 10, 60, &[(50, 1)]), attack(2, 10, 30, &[(50, 2)])];
         let assault = assign(&attacks, &foes.each_ref());
-        assert_eq!(assault.received, 500 + 200);
+        // 反撃は (50 × 敵の HP + 100) / 100 で、乱数の期待値の 5 を足す。敵の HP は 100 から 40 になる
+        assert_eq!(assault.received, 10 * (51 + 5) + 10 * (21 + 5));
     }
 }

@@ -13,7 +13,7 @@ use crate::components::{Ammo, Damagable, Faction, GridPosition, Health, Property
 use crate::resources::master_data::MasterDataRegistry;
 use crate::resources::{DamageChart, Map, MovementType, Players, UnitRegistry};
 use crate::session::active_player;
-use crate::systems::combat;
+use crate::systems::combat::{self, AttackProfile};
 
 /// 乱数の上乗せの最大値（`GameRng::next_bonus`）。
 const MAX_BONUS: u32 = 10;
@@ -64,9 +64,9 @@ impl HpChange {
     }
 
     /// 失う HP の期待値を G に直す。
-    fn expected_loss_value(&self, health: Health, stats: &UnitStats) -> u32 {
+    fn expected_loss_value(&self, health: Health, cost: u32) -> u32 {
         let lost = self.before.raw - self.after_expected.raw;
-        (stats.cost * lost).checked_div(health.max).unwrap_or(0)
+        (cost * lost).checked_div(health.max).unwrap_or(0)
     }
 }
 
@@ -159,7 +159,7 @@ pub(crate) fn facts(world: &mut World, mv: &ProposedMove) -> Result<MoveFacts, I
     };
     let (combat, attacked) = match mv {
         ProposedMove::Attack { target, .. } => {
-            let (combat, attacked) =
+            let (combat, attacked, _) =
                 exchange(world, unit, to, target.0).ok_or(IllegalMove::OutOfAttackRange)?;
             (Some(combat), Some(attacked))
         }
@@ -204,6 +204,23 @@ fn terrain_bonus(world: &World, at: GridPosition) -> u32 {
     }
 }
 
+/// 相手の反撃。相手の HP が変わったときの損害を、ゲームと同じ式で計算し直すのに使う。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) struct Counter {
+    pub(super) profile: AttackProfile,
+    /// 反撃を受ける部隊の HP と費用
+    pub(super) health: Health,
+    pub(super) cost: u32,
+}
+
+impl Counter {
+    /// 相手の HP が `enemy_hp` のときに受ける、損害の期待値（G）。
+    pub(super) fn received_value(&self, enemy_hp: u32) -> u32 {
+        let damage = Some(self.profile.damage(enemy_hp)).filter(|damage| *damage > 0);
+        HpChange::after_hit(self.health.current, damage).expected_loss_value(self.health, self.cost)
+    }
+}
+
 /// `unit` が `from` から `target` を攻撃した結果。武器が届かなければ None。
 pub(super) fn combat_facts(
     world: &World,
@@ -211,16 +228,26 @@ pub(super) fn combat_facts(
     from: Cell,
     target: Entity,
 ) -> Option<CombatFacts> {
-    exchange(world, unit, from, target).map(|(combat, _)| combat)
+    exchange(world, unit, from, target).map(|(combat, ..)| combat)
 }
 
-/// 戦闘の結果と、戦闘後の相手の見込み。
+/// `combat_facts` に、相手の反撃を添えたもの。反撃がなければ None を添える。
+pub(super) fn combat_with_counter(
+    world: &World,
+    unit: Entity,
+    from: Cell,
+    target: Entity,
+) -> Option<(CombatFacts, Option<Counter>)> {
+    exchange(world, unit, from, target).map(|(combat, _, counter)| (combat, counter))
+}
+
+/// 戦闘の結果、戦闘後の相手の見込み、相手の反撃。
 fn exchange(
     world: &World,
     unit: Entity,
     from: Cell,
     target: Entity,
-) -> Option<(CombatFacts, AttackedEnemy)> {
+) -> Option<(CombatFacts, AttackedEnemy, Option<Counter>)> {
     let master = world.get_resource::<MasterDataRegistry>()?;
     let chart = world.get_resource::<DamageChart>()?;
     let side = |entity: Entity| {
@@ -254,9 +281,8 @@ fn exchange(
     // 反撃は同時に解決されるので、攻撃を受ける前の相手の HP で計算する
     let counter = (!indirect)
         .then(|| {
-            combat::get_detailed_expected_damage(
+            combat::select_attack(
                 enemy_stats,
-                enemy_hp.current,
                 enemy_ammo,
                 own_stats,
                 terrain_bonus(world, from.position()),
@@ -267,8 +293,8 @@ fn exchange(
             )
         })
         .flatten()
-        .filter(|(damage, _)| *damage > 0);
-    let counter_damage = counter.map(|(damage, _)| damage);
+        .filter(|(profile, _)| profile.damage(enemy_hp.current) > 0);
+    let counter_damage = counter.map(|(profile, _)| profile.damage(enemy_hp.current));
     // 反撃も、使った武器の弾を 1 発減らす
     let ammo = match counter {
         Some((_, (1, ..))) => (enemy_ammo.0.saturating_sub(1), enemy_ammo.1),
@@ -296,12 +322,17 @@ fn exchange(
             (false, Some(_)) => CounterStatus::Received,
             (false, None) => CounterStatus::CannotCounter,
         },
-        dealt_value: enemy.expected_loss_value(enemy_hp, enemy_stats),
-        received_value: own.expected_loss_value(own_hp, own_stats),
+        dealt_value: enemy.expected_loss_value(enemy_hp, enemy_stats.cost),
+        received_value: own.expected_loss_value(own_hp, own_stats.cost),
         enemy,
         own,
     };
-    Some((combat, attacked))
+    let counter = counter.map(|(profile, _)| Counter {
+        profile,
+        health: own_hp,
+        cost: own_stats.cost,
+    });
+    Some((combat, attacked, counter))
 }
 
 /// 占領か修復の進み。`systems::property::capture_property_system` と同じく、表示用 HP × 10 だけ進む。

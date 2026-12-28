@@ -14,9 +14,13 @@ use engine::components::{
     UnitStats,
 };
 use engine::events::ProduceUnitCommand;
-use engine::resources::{GameOverCondition, GameRng, MatchState, Players, Terrain, UnitType};
+use engine::resources::master_data::MasterDataRegistry;
+use engine::resources::{
+    DamageChart, GameOverCondition, GameRng, MatchState, Players, Terrain, UnitType,
+};
 use engine::session::GameSession;
 use engine::session::command::GameCommand;
+use engine::systems::combat;
 
 const P1: PlayerId = PlayerId(1);
 const P2: PlayerId = PlayerId(2);
@@ -969,6 +973,43 @@ fn the_place_to_attack_is_where_most_damage_is_done() {
     assert!(plan.targets.iter().any(|t| t.unit == target));
     assert!(plan.strikes.iter().all(|strike| strike.target == target));
     assert!(plan.dealt > 0 && plan.enemy > 0);
+}
+
+/// 先に削った敵の反撃は、敵の残り HP で計算し直してから、受ける部隊の HP で頭打ちにする。
+/// 傷ついた部隊は、敵を半分まで削った後でも、反撃で全滅しうる。
+#[test]
+fn a_damaged_attacker_can_still_lose_everything_to_a_weakened_target() {
+    const LEFT: u32 = 10;
+    let mut world = attack_board();
+    unit_of(&mut world, 1, (5, 1), UnitType::Tank);
+    let damaged = unit_of(&mut world, 1, (5, 3), UnitType::Tank);
+    world.get_mut::<Health>(damaged).unwrap().current = LEFT;
+    let target = unit_of(&mut world, 2, (8, 2), UnitType::Tank);
+
+    // ゲームのダメージ計算で、敵の HP から損害の期待値を求める。乱数の期待値は +5
+    let stats = world.get::<UnitStats>(target).unwrap().clone();
+    let master = world.resource::<MasterDataRegistry>();
+    let hit = |attacker_hp: u32, counter: bool| {
+        5 + combat::get_expected_damage(
+            &stats,
+            attacker_hp,
+            (stats.max_ammo1, stats.max_ammo2),
+            &stats,
+            master.get_terrain_defense_bonus(Terrain::Plains),
+            1,
+            master,
+            world.resource::<DamageChart>(),
+            counter,
+        )
+    };
+    let left = 100 - hit(100, false);
+    assert!(left > 0 && hit(left, true) >= LEFT, "敵の残り HP {left}");
+    let expected = stats.cost * hit(100, true) / 100 + stats.cost * LEFT / 100;
+
+    let strategy = check(&mut session_of(&mut world));
+    let plan = strategy.attack.strike().expect("攻める場所がない");
+    assert_eq!(plan.strikes.len(), 2, "{plan:?}");
+    assert_eq!(plan.received, expected, "{plan:?}");
 }
 
 /// 挙げた攻撃は、どれもそのまま実行できる。
