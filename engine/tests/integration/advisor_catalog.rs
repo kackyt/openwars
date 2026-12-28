@@ -1,9 +1,6 @@
 //! 兵種の性能と相性の問い合わせ。
 
-#[path = "support/advisor_game.rs"]
-mod advisor_game;
-
-use advisor_game::flat_board;
+use crate::advisor_game::flat_board;
 use engine::advisor::unit_catalog_json;
 use serde_json::{Value, json};
 

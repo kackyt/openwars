@@ -1,7 +1,7 @@
 //! 生産の固定（調査用）。`ForcedProduction` を置いた側は、AI 自身の生産判断の代わりに、
 //! 指定した購入（対局ログの購入など）だけを手番の終わり（部隊を動かし終えた後）に出す。
 //!
-//! 分岐シミュレーション（`engine/tests/branch_sim.rs`）で、人間とAIの生産の差を除いて
+//! 分岐シミュレーション（`engine/examples/branch_sim.rs`）で、人間とAIの生産の差を除いて
 //! 部隊の動かし方だけを比べるために使う。置かなければ何も変わらない。
 
 use crate::collections::HashSet;

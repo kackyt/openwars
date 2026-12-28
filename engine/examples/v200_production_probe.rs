@@ -1,4 +1,4 @@
-//! 調査用（ignored・未コミット）: 対局ログのラウンド `PROBE_FROM - 1` の終わりの盤面から、
+//! 調査用: 対局ログのラウンド `PROBE_FROM - 1` の終わりの盤面から、
 //! P1（V200）の手番だけを進め、生産した部隊数を数える。
 //!
 //! 盤面の置き方は `branch_sim.rs` と同じ（弾薬・燃料は満タン）。
@@ -6,8 +6,8 @@
 //! （首都近くへの侵入が V200 の生産に効くかを見るための切除実験）。
 //!
 //! 出力: 標準出力に `PROBE {"log":..., "from":..., "produced":[[x,y,"兵種"],...]}`
-#[path = "branch_sim.rs"]
-mod branch_sim;
+#[path = "support/branch_fixture.rs"]
+mod branch_fixture;
 
 use bevy_ecs::prelude::*;
 use engine::ai::ai_version::{AiVersion, PlayerAiSettings};
@@ -21,9 +21,7 @@ fn env_u32(name: &str) -> Option<u32> {
     std::env::var(name).ok().and_then(|v| v.parse().ok())
 }
 
-#[test]
-#[ignore]
-fn v200_production_probe() {
+fn main() {
     let path = std::env::var("PROBE_LOG").expect("PROBE_LOG");
     let from = env_u32("PROBE_FROM").expect("PROBE_FROM");
     let remove_within = env_u32("PROBE_REMOVE_P2_WITHIN");
@@ -61,8 +59,8 @@ fn v200_production_probe() {
         else {
             continue;
         };
-        branch_sim::place_snapshot(&mut world, &md, snapshot, &mut entities);
-        branch_sim::place_funds(&mut world, &metrics, round);
+        branch_fixture::place_snapshot(&mut world, &md, snapshot, &mut entities);
+        branch_fixture::place_funds(&mut world, &metrics, round);
         {
             let last = world.resource::<Players>().0.len() - 1;
             let mut state = world.resource_mut::<MatchState>();
@@ -81,8 +79,8 @@ fn v200_production_probe() {
             }
         }
     }
-    branch_sim::place_snapshot(&mut world, &md, start, &mut entities);
-    branch_sim::place_funds(&mut world, &metrics, from - 1);
+    branch_fixture::place_snapshot(&mut world, &md, start, &mut entities);
+    branch_fixture::place_funds(&mut world, &metrics, from - 1);
 
     // 切除実験: P1 首都から距離 k 以内の P2 部隊を取り除く
     if let Some(k) = remove_within {

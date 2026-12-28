@@ -1,9 +1,8 @@
 //! 盤面分析の検証。
 
-#[path = "support/advisor_game.rs"]
-mod advisor_game;
-
-use advisor_game::{active, flat_board, follow_proposal, play, session, session_of, unit_of};
+use crate::advisor_game::{
+    active, flat_board, follow_proposal, play, session, session_of, unit_at, unit_of,
+};
 use engine::advisor::moves::{Cell, ProposedMove, validate};
 use engine::advisor::{BoardAnalysis, KillChance};
 use engine::ai::ai_version::AiVersion;
@@ -124,10 +123,7 @@ fn a_certain_kill_is_preferred() {
     let kills = analyze(&mut game).kills;
     assert_eq!(kills.len(), 1);
     assert_eq!(kills[0].kill, Some(KillChance::Certain));
-    assert_eq!(
-        kills[0].mv.actor(),
-        Some(advisor_game::unit_at(&game, (6, 5)).0)
-    );
+    assert_eq!(kills[0].mv.actor(), Some(unit_at(&game, (6, 5)).0));
 }
 
 #[test]
@@ -182,7 +178,7 @@ fn scene_10_offers_distinct_legal_retreats_out_of_enemy_range() {
     use std::collections::BTreeSet;
 
     let save =
-        include_str!("../../docs/07-project-management/plans/advisor-sidebar-34/scenes/10.sav");
+        include_str!("../../../docs/07-project-management/plans/advisor-sidebar-34/scenes/10.sav");
     let mut game =
         GameSession::from_save(save.trim(), &MasterDataRegistry::load().unwrap()).unwrap();
     let analysis = analyze(&mut game);

@@ -1,11 +1,8 @@
 //! 戦略（勝ち筋、取る拠点、守る拠点、生産の計画、前の手番からの変化）の検証。
 
-#[path = "support/advisor_game.rs"]
-mod advisor_game;
-
 use std::collections::{BTreeMap, BTreeSet};
 
-use advisor_game::{
+use crate::advisor_game::{
     active, flat_board, follow_proposal, play, session, session_of, unit_at, unit_of,
 };
 use bevy_ecs::prelude::*;
@@ -890,10 +887,10 @@ fn route_advice_uses_both_bridges_and_current_forces() {
     let master = engine::resources::master_data::MasterDataRegistry::load().unwrap();
     for save in [
         include_str!(
-            "../../docs/07-project-management/plans/advisor-sidebar-34/scenes/map20-turn4.sav"
+            "../../../docs/07-project-management/plans/advisor-sidebar-34/scenes/map20-turn4.sav"
         ),
         include_str!(
-            "../../docs/07-project-management/plans/advisor-sidebar-34/scenes/map20-turn8.sav"
+            "../../../docs/07-project-management/plans/advisor-sidebar-34/scenes/map20-turn8.sav"
         ),
     ] {
         let mut game = GameSession::from_save(save.trim(), &master).unwrap();

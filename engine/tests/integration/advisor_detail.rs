@@ -1,12 +1,9 @@
 //! 詳しい理由（比べた手と決め手）の検証。
 
-#[path = "support/advisor_game.rs"]
-mod advisor_game;
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
 
-use advisor_game::{active, follow_proposal, play, session};
+use crate::advisor_game::{active, follow_proposal, play, session};
 use engine::advisor::moves::ProposedMove;
 use engine::advisor::{ComparedOption, DecidedBy, DetailReason, Proposal};
 use engine::ai::ai_version::AiVersion;

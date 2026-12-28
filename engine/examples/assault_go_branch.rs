@@ -1,4 +1,4 @@
-//! 調査用（ignored）: 対局ログの途中の盤面から、決着か最終手番まで両軍のAIで対局を進める。
+//! 調査用: 対局ログの途中の盤面から、決着か最終手番まで両軍のAIで対局を進める。
 //!
 //! 攻勢（GO）処理の効果を、GOが出た局面から再開して通常勝利へ持ち込めるかで確かめる。
 //! 同じ局面から `OPENWARS_ASSAULT_GO` の有無で走らせ、結果を比べる。
@@ -8,7 +8,7 @@
 //! 3. 決着か `BRANCH_MAX_TURN` 手番の終了までの結果と、各ラウンドの要約を `BRANCH_OUT` に書く。
 //!
 //! 弾薬・燃料はログに無いので満タンで置く。
-#[path = "branch_sim.rs"]
+#[path = "support/branch_fixture.rs"]
 mod branch_fixture;
 
 use bevy_ecs::prelude::*;
@@ -406,9 +406,7 @@ fn front_push_order(
     best.map(|(_, order)| order)
 }
 
-#[test]
-#[ignore]
-fn assault_go_branch() {
+fn main() {
     let path = std::env::var("BRANCH_LOG").expect("BRANCH_LOG");
     let from = env_u32("BRANCH_FROM", 10);
     let warmup = env_u32("BRANCH_WARMUP", 3);

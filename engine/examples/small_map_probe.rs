@@ -83,9 +83,7 @@ fn run(map: &str, seed: u64, p1: AiVersion, p2: AiVersion, turns: u32) -> Vec<St
     trace
 }
 
-#[test]
-#[ignore]
-fn small_map_probe() {
+fn main() {
     let out: PathBuf = std::env::var_os("OPENWARS_PROBE_OUT")
         .expect("OPENWARS_PROBE_OUT")
         .into();
