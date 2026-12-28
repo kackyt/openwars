@@ -4,7 +4,7 @@ import { useAdvisorStore } from "../../store/advisorStore";
 import { smallMap, threatenedBy } from "../../testing/fixtures";
 import { type FakeEngine, resetAdvisor, settle, showScene } from "../../testing/game";
 import { show } from "../../testing/render";
-import type { AttackPlan, ProductionPlan, Strategy } from "../../types";
+import type { AttackPlan, BoardAnalysis, ProductionPlan, Strategy } from "../../types";
 import { StrategyTab } from ".";
 import { sidesOf } from "./RatioBar";
 
@@ -39,7 +39,8 @@ const production: ProductionPlan = {
 describe("StrategyTab", () => {
   let engine: FakeEngine;
   const advisor = () => useAdvisorStore.getState();
-  const open = async (strategy: Strategy = real) => {
+  const open = async (strategy: Strategy = real, analysis: BoardAnalysis = smallMap.analysis) => {
+    engine.advisorAnalyze.mockResolvedValue({ analysis });
     engine.advisorStrategy.mockResolvedValue({ strategy });
     advisor().setTab("strategy");
     advisor().setOpen(true);
@@ -397,7 +398,13 @@ describe("StrategyTab", () => {
       defenses: { status: "planned", value: [threatenedBy(smallMap, 3)] },
       production: { status: "planned", value: production },
     });
-    const sections = ["攻める場所", "取りたい拠点", "守りたい拠点", "この手番に作るとよい部隊"];
+    const sections = [
+      "攻める場所",
+      "危ない部隊",
+      "取りたい拠点",
+      "守りたい拠点",
+      "この手番に作るとよい部隊",
+    ];
     for (const name of sections) {
       const section = screen.getByRole("heading", { name }).closest("section");
       if (!section) throw new Error(`欄がない: ${name}`);
@@ -409,6 +416,7 @@ describe("StrategyTab", () => {
     expect(take).not.toBeChecked();
     expect(advisor().strategyLayers).toEqual({
       attack: true,
+      threat: true,
       take: false,
       hold: true,
       make: true,
@@ -416,13 +424,57 @@ describe("StrategyTab", () => {
   });
 
   it("マップに出すものがない欄には、スイッチを置かない", async () => {
-    await open({
-      ...real,
-      attack: { status: "done" },
-      captures: none,
-      defenses: none,
-      production: none,
-    });
+    await open(
+      {
+        ...real,
+        attack: { status: "done" },
+        captures: none,
+        defenses: none,
+        production: none,
+      },
+      { ...smallMap.analysis, unit_threats: [], threat_cells: [] },
+    );
     expect(screen.queryAllByRole("switch")).toEqual([]);
+  });
+
+  describe("危ない部隊", () => {
+    const { analysis } = smallMap;
+    const lost = analysis.unit_threats.filter(({ predicted_loss }) => predicted_loss);
+    const safe = analysis.unit_threats.filter(({ predicted_loss }) => !predicted_loss);
+    const more = () => screen.getByRole("button", { name: /倒されにくい部隊も見る/ });
+
+    it("倒されそうな部隊だけを並べ、倒されにくい部隊は開いたときだけ後ろに足す", async () => {
+      await open();
+      expect(rowsOf("危ない部隊")).toHaveLength(lost.length);
+      expect(more()).toHaveTextContent(`（${safe.length}）`);
+      fireEvent.click(more());
+      expect(rowsOf("危ない部隊")).toHaveLength(lost.length + safe.length);
+      fireEvent.click(screen.getByRole("button", { name: "倒されそうな部隊だけに戻す" }));
+      expect(rowsOf("危ない部隊")).toHaveLength(lost.length);
+    });
+
+    it("行に、倒すのに必要な敵の数と、一番痛い 1 発の HP を出す", async () => {
+      await open();
+      const [row] = rowsOf("危ない部隊");
+      expect(row).toHaveTextContent(`敵 ${lost[0].attackers_to_kill} 部隊で倒される`);
+      expect(row).toHaveTextContent(`HP ${lost[0].hardest_hit.before.display} →`);
+    });
+
+    it("倒されそうな部隊がなければ、そう書く。全員でも倒せない部隊は、そのとおりに書く", async () => {
+      const tough = { ...safe[0], attackers_to_kill: null };
+      await open(real, { ...analysis, unit_threats: [tough] });
+      expect(screen.getByText("倒されそうな部隊はありません。")).toBeInTheDocument();
+      fireEvent.click(more());
+      expect(rowsOf("危ない部隊")[0]).toHaveTextContent("全部に攻撃されても残る");
+    });
+
+    it("行を押すと部隊を選ぶ。選んだ部隊は、たたんでも残る", async () => {
+      await open();
+      fireEvent.click(more());
+      fireEvent.click(within(rowsOf("危ない部隊")[lost.length]).getByRole("button"));
+      expect(advisor().pinned).toEqual({ kind: "unit", id: safe[0].unit });
+      fireEvent.click(screen.getByRole("button", { name: "倒されそうな部隊だけに戻す" }));
+      expect(rowsOf("危ない部隊")).toHaveLength(lost.length + 1);
+    });
   });
 });

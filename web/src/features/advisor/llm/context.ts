@@ -12,7 +12,6 @@ import { toJson } from "./view";
 export const TAB_NAMES: Record<AdvisorTab, string> = {
   recommend: "おすすめ",
   strategy: "戦略",
-  threat: "脅威",
 };
 
 export interface QuestionContext {

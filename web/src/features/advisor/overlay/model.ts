@@ -9,18 +9,21 @@ import type { Cell, HpChange } from "../types";
 /** 印の色の役割 */
 export type Tone = "plain" | "own" | "enemy" | "gold" | "shield" | "danger" | "caution" | "muted";
 
+/** 印の形。形ごとに置く隅が違い、同じマスに並べて出せる。alert は危ない部隊の印 */
+export type BadgeShape = "circle" | "shield" | "alert";
+
 export interface OverlayModel {
   /** 盤面の暗さ。0 は暗くしない */
   dim: number;
   /** 明るいままにする部隊。null は全部 */
   litUnits: string[] | null;
   boxes: { cell: Cell; tone: Tone; dashed?: boolean; fill?: number; strong?: boolean }[];
-  /** 攻撃が届く範囲。level は届く敵の数の段階 */
-  areas: { level: 1 | 2 | 3; cells: Cell[]; style: "outline" | "fill" }[];
+  /** 攻撃が届く範囲。輪郭だけを描く。level は届く敵の数の段階 */
+  areas: { level: 1 | 2 | 3; cells: Cell[] }[];
   arrows: { from: Cell; to: Cell; tone: Tone; dotted?: boolean; head?: boolean }[];
   /** 動いた先や、作る部隊の絵。bubble は施設からの吹き出しにする */
   ghosts: { sprite: { unitType: string; faction: string }; cell: Cell; bubble?: boolean }[];
-  badges: { cell: Cell; text: string; shape: "circle" | "shield"; tone: Tone }[];
+  badges: { cell: Cell; text: string; shape: BadgeShape; tone: Tone }[];
   labels: { cell: Cell; text: string; tone: Tone; place: "above" | "below" }[];
 }
 

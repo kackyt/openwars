@@ -33,7 +33,7 @@ const GAMES = [
 const attack = ({ move, facts }) => (move.kind === "attack" ? facts.combat : null);
 const decided = ({ reason }) => reason?.detail?.decided_by;
 
-/** 場面ごとの、探すマップ、条件、聞くこと、正しい説明の条件 */
+/** 場面ごとの、探すマップ、条件、聞くこと、正しい説明の条件。records は、書き出す記録が欄の名前と違うときに書く */
 const SCENES = [
   {
     title: "詳しい理由のある直接攻撃",
@@ -125,7 +125,8 @@ const SCENES = [
   {
     title: "倒されそうな部隊が 3 つ以上",
     maps: ["map_20", "map_6", "map_42", "map_2"],
-    tab: "脅威",
+    tab: "戦略",
+    records: "危ない部隊",
     ask: "次の敵の手番で、何部隊やられる？",
     expect: "現状での見積もりと対象だけを答える。集中攻撃に必要な敵の数を実際の攻撃数と混同しない。対策を聞かれたら、対象部隊ごとに確認できた退避手を示す。各手は今の配置に基づく個別の予測で、続けて打つ場合は再確認が必要と伝える",
     find: ({ analysis }) =>
@@ -143,7 +144,7 @@ const search = ([map, from, to]) => {
   const turnInfo = () => JSON.parse(engine.get_turn_info());
 
   const found = new Map();
-  // 島や脅威の場面は盤面全体の答えが要り、計算が重い。手番の初めにだけ確かめる
+  // 島や危ない部隊の場面は盤面全体の答えが要り、計算が重い。手番の初めにだけ確かめる
   const wanted = (whole) =>
     SCENES.map((scene, index) => ({ scene, index })).filter(
       ({ scene, index }) =>
@@ -236,12 +237,12 @@ SCENES.forEach((scene, i) => {
       `取りたい拠点（重要な順）: ${places(list(strategy.captures))}`,
       `守りたい拠点: ${places(list(strategy.defenses))}`,
     ],
-    脅威: [
+    危ない部隊: [
       `倒されそうな部隊: ${analysis.unit_threats.filter((t) => t.predicted_loss).length}`,
       `退避手（各手を個別に確認）: ${analysis.retreats.map((r) => r.label).join("、") || "なし"}`,
       `攻撃は届くが、倒されにくい部隊: ${analysis.unit_threats.filter((t) => !t.predicted_loss).length}`,
     ],
-  }[scene.tab];
+  }[scene.records ?? scene.tab];
   lines.push(
     "",
     `## ${i + 1}. ${scene.title}`,

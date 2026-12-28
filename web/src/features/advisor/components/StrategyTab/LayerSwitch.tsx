@@ -4,7 +4,13 @@ import { TONE_COLOR } from "../../overlay/tone";
 import { useAdvisorStore } from "../../store/advisorStore";
 
 /** マップの印の色。スイッチの色を合わせて、どの印のことか分かるようにする */
-const TONES = { attack: "danger", take: "gold", hold: "shield", make: "own" } as const;
+const TONES = {
+  attack: "danger",
+  threat: "caution",
+  take: "gold",
+  hold: "shield",
+  make: "own",
+} as const;
 
 interface LayerSwitchProps {
   layer: keyof StrategyLayers;

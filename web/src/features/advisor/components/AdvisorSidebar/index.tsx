@@ -7,13 +7,11 @@ import { startChatSync } from "../../store/chatStore";
 import { ChatPanel } from "../ChatPanel";
 import { RecommendTab } from "../RecommendTab";
 import { StrategyTab } from "../StrategyTab";
-import { ThreatTab } from "../ThreatTab";
 import { body, header, sidebar } from "./index.css";
 
 const TABS: { value: AdvisorTab; label: string }[] = [
   { value: "recommend", label: "おすすめ" },
   { value: "strategy", label: "戦略" },
-  { value: "threat", label: "脅威" },
 ];
 
 /** 文字を入力している最中か */
@@ -85,7 +83,7 @@ export const AdvisorToggle = () => {
 
 /**
  * 参謀本部のサイドバーコンポーネント
- * おすすめ、戦略、脅威の 3 つの欄を切り替えて表示します。
+ * おすすめと戦略の 2 つの欄を切り替えて表示します。
  * 閉じている間も、盤面の見張りと A キーの受け付けのために置いておきます。
  */
 export const AdvisorSidebar = () => {
@@ -122,7 +120,6 @@ export const AdvisorSidebar = () => {
       <div className={body}>
         {tab === "recommend" && <RecommendTab />}
         {tab === "strategy" && <StrategyTab />}
-        {tab === "threat" && <ThreatTab />}
       </div>
       <ChatPanel />
     </aside>

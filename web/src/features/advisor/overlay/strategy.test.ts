@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { FACTION_GREEN } from "../../../constants/mappings";
-import { islandMap, type Scene, threatenedBy } from "../testing/fixtures";
+import { islandMap, type Scene, smallMap, threatenedBy } from "../testing/fixtures";
 import type { CaptureTarget, Planned, Strategy } from "../types";
 import { type BoardView, overlayCells } from "./model";
 import { ALL_LAYERS, strategyOverlay } from "./strategy";
@@ -22,10 +22,10 @@ const QUIET: Strategy = { ...strategy, attack: { status: "done" } };
 const captures = planOf(strategy.captures);
 const first = threatenedBy(islandMap, 3);
 const draw = (
-  shown: Parameters<typeof strategyOverlay>[1] = null,
+  shown: Parameters<typeof strategyOverlay>[2] = null,
   layers = ALL_LAYERS,
   plan: Strategy = QUIET,
-) => strategyOverlay(plan, shown, layers, board);
+) => strategyOverlay(plan, null, shown, layers, board);
 
 describe("strategyOverlay", () => {
   it("選んだ地域はエンジンから届いた範囲だけを示す", () => {
@@ -155,10 +155,16 @@ describe("strategyOverlay", () => {
 
   it("盤面から消えた部隊の線は描かない", () => {
     const target = captures.find(({ units }) => units.length > 0) as CaptureTarget;
-    const overlay = strategyOverlay(strategy, { kind: "capture", at: target.at }, ALL_LAYERS, {
-      ...board,
-      units: [],
-    });
+    const overlay = strategyOverlay(
+      strategy,
+      null,
+      { kind: "capture", at: target.at },
+      ALL_LAYERS,
+      {
+        ...board,
+        units: [],
+      },
+    );
     expect(overlay.arrows).toEqual([]);
   });
 
@@ -171,6 +177,31 @@ describe("strategyOverlay", () => {
     expect(count(noTake, "shield")).toBe(count(all, "shield"));
     expect(count(draw(null, { ...ALL_LAYERS, hold: false }), "shield")).toBe(0);
     expect(draw(null, { ...ALL_LAYERS, make: false }).ghosts).toEqual([]);
+  });
+
+  it("危ない部隊の印を、ほかの戦略の印と一緒に出し、スイッチで消せる", () => {
+    const { analysis, strategy: plan } = smallMap;
+    const show = (layers = ALL_LAYERS) =>
+      strategyOverlay(plan, analysis, null, layers, boardOf(smallMap));
+    const alerts = ({ badges }: ReturnType<typeof show>) =>
+      badges.filter(({ shape }) => shape === "alert");
+    expect(alerts(show()).length).toBeGreaterThan(0);
+    expect(show().areas.length).toBeGreaterThan(0);
+    expect(show().badges).toContainEqual(expect.objectContaining({ tone: "gold" }));
+
+    const hidden = show({ ...ALL_LAYERS, threat: false });
+    expect(alerts(hidden)).toEqual([]);
+    expect(hidden.areas).toEqual([]);
+    expect(hidden.badges).toContainEqual(expect.objectContaining({ tone: "gold" }));
+  });
+
+  it("危ない部隊を選ぶと、その部隊と狙ってくる敵のほかを暗くする", () => {
+    const { analysis, strategy: plan } = smallMap;
+    const [threat] = analysis.unit_threats;
+    const target = { kind: "unit", id: threat.unit } as const;
+    const overlay = strategyOverlay(plan, analysis, target, ALL_LAYERS, boardOf(smallMap));
+    expect(overlay.litUnits).toEqual([threat.unit, ...threat.attackers]);
+    expect(overlay.arrows).toHaveLength(threat.attackers.length);
   });
 
   it("計画がなくても描ける", () => {

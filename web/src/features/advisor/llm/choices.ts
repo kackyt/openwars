@@ -12,7 +12,7 @@ export type Choice =
 
 const MIN_CHOICES = 2;
 const MAX_CHOICES = 4;
-const TABS: AdvisorTab[] = ["recommend", "strategy", "threat"];
+const TABS: AdvisorTab[] = ["recommend", "strategy"];
 
 const asText = (value: unknown) => (typeof value === "string" ? value.trim() : "");
 
@@ -103,7 +103,7 @@ export const defaultChoices = (tab: AdvisorTab, target: AdvisorTarget | null): C
       return [
         ask("なぜこの手？", "この手がおすすめなのはなぜですか？"),
         ask("ほかの候補との違いは？", "おすすめの手と、ほかの候補の違いを教えてください。"),
-        show("いま危ない部隊は？", "threat"),
+        show("いま危ない部隊は？", "strategy"),
       ];
     case "strategy":
       return [
@@ -112,13 +112,11 @@ export const defaultChoices = (tab: AdvisorTab, target: AdvisorTarget | null): C
           "この手番は、どこを攻めればよいですか？ 理由も教えてください。",
         ),
         ask("次に狙う拠点は？", "次に狙うとよい拠点と、その理由を教えてください。"),
-        ask("守りは足りている？", "自軍の拠点の守りは足りていますか？"),
+        ask(
+          "守りは足りている？",
+          "自軍の拠点の守りは足りていますか？ 次の敵手番で一番危ない部隊も教えてください。",
+        ),
         ask("この方針をどう思う？", "おすすめの方針への、あなたの見立てを聞かせてください。"),
-      ];
-    case "threat":
-      return [
-        ask("一番危ないのは？", "次の敵手番で、一番危ない部隊はどれですか？"),
-        show("ほかの候補を見せて", "recommend"),
       ];
   }
 };

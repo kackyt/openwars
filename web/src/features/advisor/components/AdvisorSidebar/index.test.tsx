@@ -37,12 +37,11 @@ describe("AdvisorSidebar", () => {
     expect(screen.queryByRole("complementary", { name: "参謀本部" })).toBeNull();
   });
 
-  it("3 つの欄を切り替えられる", async () => {
+  it("2 つの欄を切り替えられる", async () => {
     act(() => useAdvisorStore.getState().setOpen(true));
     await act(settle);
     for (const [name, tab] of [
       ["戦略", "strategy"],
-      ["脅威", "threat"],
       ["おすすめ", "recommend"],
     ]) {
       fireEvent.click(screen.getByRole("tab", { name }));

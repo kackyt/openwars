@@ -6,7 +6,7 @@ import type { Graphics } from "pixi.js";
 import { TILE_SIZE } from "../../../constants/rendering";
 import type { Point, Topology } from "../../../utils/camera";
 import type { Cell } from "../types";
-import type { OverlayModel } from "./model";
+import type { BadgeShape, OverlayModel } from "./model";
 import { cellCorner, outlineSegments } from "./outline";
 import { TONE_COLOR } from "./tone";
 
@@ -58,24 +58,12 @@ export const drawBoxes = (g: Graphics, boxes: OverlayModel["boxes"], topology: T
   }
 };
 
-/** 攻撃が届く範囲の、段階ごとの線の色と太さ、塗りの濃さ */
+/** 攻撃が届く範囲の、段階ごとの線の色と太さ */
 const AREA_LINE = { 1: 0xffd0a8, 2: 0xff9147, 3: 0xff2d1f };
 const AREA_WIDTH = { 1: 3, 2: 4, 3: 6 };
-const AREA_FILL_COLOR = 0xff2d1f;
-const AREA_ALPHA = { 1: 0.16, 2: 0.34, 3: 0.55 };
 
 export const drawAreas = (g: Graphics, areas: OverlayModel["areas"], topology: Topology) => {
-  for (const { level, cells, style } of areas) {
-    if (style === "fill") {
-      g.lineStyle(0);
-      g.beginFill(AREA_FILL_COLOR, AREA_ALPHA[level]);
-      for (const cell of cells) {
-        const { x, y } = cellCorner(cell, topology);
-        g.drawRect(x, y, TILE_SIZE, TILE_SIZE);
-      }
-      g.endFill();
-      continue;
-    }
+  for (const { level, cells } of areas) {
     g.lineStyle(AREA_WIDTH[level], AREA_LINE[level], 1);
     for (const { from, to } of outlineSegments(cells, topology)) {
       g.moveTo(from.x, from.y);
@@ -169,8 +157,14 @@ export const drawBadges = (g: Graphics, badges: OverlayModel["badges"], topology
   }
 };
 
-/** 印の中央。番号はセルの左上、盾は右上に置いて、同じセルでも重ならないようにします。 */
-export const badgeCenter = (cell: Cell, shape: "circle" | "shield", topology: Topology): Point => {
+/**
+ * 印の中央。番号はセルの左上、盾は右上、危ない部隊の印は左下に置いて、
+ * 同じセルでも重ならないようにします。
+ */
+export const badgeCenter = (cell: Cell, shape: BadgeShape, topology: Topology): Point => {
   const corner = cellCorner(cell, topology);
-  return { x: corner.x + (shape === "shield" ? TILE_SIZE - 6 : 6), y: corner.y + 6 };
+  return {
+    x: corner.x + (shape === "shield" ? TILE_SIZE - 6 : 6),
+    y: corner.y + (shape === "alert" ? TILE_SIZE - 6 : 6),
+  };
 };

@@ -5,6 +5,7 @@ import { useGameStore } from "../../../../store/gameStore";
 import { startAdvisorSync, useAdvisorStore } from "../../store/advisorStore";
 import { smallMap } from "../../testing/fixtures";
 import { type FakeEngine, resetAdvisor, settle, showScene } from "../../testing/game";
+import type { Strategy } from "../../types";
 
 // 見る範囲の動かし方だけを確かめる。jsdom では Pixi を描けない
 vi.mock("../../../../components/game/GameCanvas", () => ({ GameCanvas: () => null }));
@@ -18,6 +19,15 @@ describe("AdvisorBoard", () => {
   const revealCells = vi.fn();
   const advisor = () => useAdvisorStore.getState();
   const calm = { ...smallMap.analysis, unit_threats: [], threat_cells: [], property_threats: [] };
+
+  const none = { status: "none", note: "計画なし" } as const;
+  const quiet: Strategy = {
+    ...smallMap.strategy,
+    attack: { status: "done" },
+    captures: none,
+    defenses: none,
+    production: none,
+  };
 
   beforeEach(async () => {
     resetAdvisor();
@@ -39,11 +49,31 @@ describe("AdvisorBoard", () => {
     expect(focusCells).toHaveBeenCalledTimes(1);
   });
 
+  it("戦略の欄では、危ない部隊の答えも待ってから、見る範囲に含める", async () => {
+    let answer: (value: unknown) => void = () => {};
+    engine.advisorAnalyze.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          answer = resolve;
+        }),
+    );
+    act(() => useGameStore.setState({ unitData: [...smallMap.units] }));
+    act(() => advisor().setTab("strategy"));
+    await act(settle);
+    expect(focusCells).not.toHaveBeenCalled();
+    answer({ analysis: smallMap.analysis });
+    await act(settle);
+    expect(focusCells).toHaveBeenCalledTimes(1);
+    const lost = smallMap.analysis.unit_threats.filter(({ predicted_loss }) => predicted_loss);
+    expect(focusCells.mock.calls[0][0]).toEqual(expect.arrayContaining(lost.map(({ at }) => at)));
+  });
+
   it("印のない答えが来たら予約を捨て、何手番も後に突然動かさない", async () => {
+    engine.advisorStrategy.mockResolvedValue({ strategy: quiet });
     engine.advisorAnalyze.mockResolvedValue({ analysis: calm });
     act(() => useGameStore.setState({ unitData: [...smallMap.units] }));
     await act(settle);
-    act(() => advisor().setTab("threat"));
+    act(() => advisor().setTab("strategy"));
     await act(settle);
     expect(focusCells).not.toHaveBeenCalled();
 

@@ -83,7 +83,7 @@ describe("ChatPanel", () => {
   it("欄を切り替えても、閉じて開き直しても、会話が残る", async () => {
     answerWith("残る返答です。");
     await ask("？");
-    for (const name of ["戦略", "脅威", "おすすめ"]) {
+    for (const name of ["戦略", "おすすめ"]) {
       fireEvent.click(screen.getByRole("tab", { name }));
       await act(settle);
       expect(log()).toHaveTextContent("残る返答です。");
@@ -142,7 +142,7 @@ describe("ChatPanel", () => {
   it("返答の後は、LLM が出した選択肢を定型の代わりに出し、対象を変えると定型に戻す", async () => {
     const choices = [
       { kind: "question", label: "この先の危険は？" },
-      { kind: "show", label: "脅威を見る", tab: "threat" },
+      { kind: "show", label: "戦略を見る", tab: "strategy" },
     ];
     answerWith("説明です。", {
       toolCalls: [
@@ -158,7 +158,7 @@ describe("ChatPanel", () => {
       within(screen.getByRole("group", { name: "選択肢" }))
         .getAllByRole("button")
         .map((button) => button.textContent);
-    expect(options()).toEqual(["この先の危険は？", "脅威を見る"]);
+    expect(options()).toEqual(["この先の危険は？", "戦略を見る"]);
 
     act(() => advisor().pin({ kind: "unit", id: unit.id }));
     expect(options()).toContain("なぜ危ない？");

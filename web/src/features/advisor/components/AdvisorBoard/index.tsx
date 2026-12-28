@@ -34,10 +34,12 @@ export const AdvisorBoard = ({ reserved }: AdvisorBoardProps) => {
     // 移動先や標的を選んでいる間に盤面を動かすと、違うマスを押させてしまう。操作が終わるまで待つ
     if (!cameraRequest || operating) return;
     const isReply = cameraRequest === "reply";
+    // 戦略の欄は 2 つの答えを重ねる。先に届いた方だけに合わせると、危ない部隊が見る範囲から漏れる
+    if (!isReply && !answered) return;
     const cells = overlayCells(isReply ? reply : overlay);
     if (cells.length === 0) {
       // 見せるものがなければ、予約を残さない。残すと、何手番も後に突然動く
-      if (isReply || answered) clearCameraRequest();
+      clearCameraRequest();
       return;
     }
     if (cameraRequest === "focus") focusCells(cells);

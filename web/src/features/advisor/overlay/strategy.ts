@@ -1,11 +1,12 @@
 /**
  * @file strategy.ts
- * @description 戦略（攻める、取る、守る、作る）をマップに示す印。
+ * @description 戦略（攻める、危ない部隊、取る、守る、作る）をマップに示す印。
  */
 import { sameCell } from "../moves";
 import type { AdvisorTarget } from "../store/advisorStore";
-import type { AssignedUnit, CaptureTime, Cell, Planned, Strategy } from "../types";
+import type { AssignedUnit, BoardAnalysis, CaptureTime, Cell, Planned, Strategy } from "../types";
 import { type BoardView, EMPTY_OVERLAY, mergeOverlays, type OverlayModel, unitCell } from "./model";
+import { threatOverlay } from "./threat";
 
 const DIM = 0.3;
 const BASE_FILL = 0.28;
@@ -13,12 +14,19 @@ const BASE_FILL = 0.28;
 /** マップに出す種類 */
 export interface StrategyLayers {
   attack: boolean;
+  threat: boolean;
   take: boolean;
   hold: boolean;
   make: boolean;
 }
 
-export const ALL_LAYERS: StrategyLayers = { attack: true, take: true, hold: true, make: true };
+export const ALL_LAYERS: StrategyLayers = {
+  attack: true,
+  threat: true,
+  take: true,
+  hold: true,
+  make: true,
+};
 
 const listOf = <T>(planned: Planned<T[]>): T[] =>
   planned.status === "planned" ? planned.value : [];
@@ -120,6 +128,8 @@ const attackOverlay = ({ attack }: Strategy): OverlayModel => {
 
 export const strategyOverlay = (
   strategy: Strategy,
+  /** 危ない部隊の元になる盤面分析。まだ届いていなければ null */
+  analysis: BoardAnalysis | null,
   shown: AdvisorTarget | null,
   layers: StrategyLayers,
   board: BoardView,
@@ -140,10 +150,12 @@ export const strategyOverlay = (
       };
   }
   const touched = (kind: "capture" | "defense") => (shown?.kind === kind ? shown.at : null);
+  // 選んだ部隊のほかを暗くする指定（litUnits）は、先に置いたものが残る
+  const threats = layers.threat && analysis ? threatOverlay(analysis, shown, board) : EMPTY_OVERLAY;
   return [
     layers.take ? takeOverlay(strategy, touched("capture"), board) : EMPTY_OVERLAY,
     layers.hold ? holdOverlay(strategy, touched("defense"), board) : EMPTY_OVERLAY,
     layers.make ? makeOverlay(strategy, board) : EMPTY_OVERLAY,
     layers.attack ? attackOverlay(strategy) : EMPTY_OVERLAY,
-  ].reduce(mergeOverlays, { ...EMPTY_OVERLAY, dim: DIM });
+  ].reduce(mergeOverlays, { ...threats, dim: DIM });
 };

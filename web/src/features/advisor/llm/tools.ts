@@ -126,7 +126,7 @@ export const TOOLS: ToolDefinition[] = [
             label: { type: "string", description: "ボタンに出す 20 字以内の文" },
             prompt: { type: "string", description: "question で、送る質問の全文" },
             move_ids: { type: "array", items: { type: "string" } },
-            tab: { type: "string", enum: ["recommend", "strategy", "threat"] },
+            tab: { type: "string", enum: ["recommend", "strategy"] },
             move_id: { type: "string", description: "show で、選んで見せる候補" },
           },
           required: ["kind", "label"],

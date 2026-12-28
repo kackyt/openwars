@@ -22,6 +22,7 @@ import * as css from "./index.css";
 import { LayerSwitch } from "./LayerSwitch";
 import { Regions } from "./Regions";
 import { Standing } from "./Standing";
+import { Threats } from "./Threats";
 
 interface BaseRowProps {
   kind: "capture" | "defense";
@@ -269,6 +270,7 @@ export const StrategyTab = () => {
             >
               <Attack attack={attack} faction={board.faction} />
             </Section>
+            {analysis && <Threats analysis={analysis} board={board} />}
             {analysis && <Standing analysis={analysis} faction={board.faction} />}
             <Regions regions={strategy.regions ?? []} faction={board.faction} />
             <Section

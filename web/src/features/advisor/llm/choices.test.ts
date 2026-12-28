@@ -14,14 +14,18 @@ describe("acceptChoices", () => {
       { kind: "question", label: "危険は？", prompt: "この手の危険は？" },
       { kind: "compare", label: "2 つを比べる", move_ids: ["3:0", "3:1"] },
       { kind: "show", label: "候補を見る", tab: "recommend", move_id: "3:1" },
-      { kind: "show", label: "脅威を見る", tab: "threat" },
+      { kind: "show", label: "戦略を見る", tab: "strategy" },
     ]);
     expect(choices).toEqual([
       { kind: "question", label: "危険は？", prompt: "この手の危険は？" },
       { kind: "compare", label: "2 つを比べる", moveIds: ["3:0", "3:1"] },
       { kind: "show", label: "候補を見る", tab: "recommend", moveId: "3:1" },
-      { kind: "show", label: "脅威を見る", tab: "threat", moveId: null },
+      { kind: "show", label: "戦略を見る", tab: "strategy", moveId: null },
     ]);
+  });
+
+  it("なくなった欄や、知らない欄を見せる選択肢は捨てる", () => {
+    expect(accept([{ kind: "show", label: "脅威を見る", tab: "threat" }])).toEqual(fallback);
   });
 
   it("質問の本文がなければ、表示する文で尋ねる", () => {
@@ -76,7 +80,7 @@ describe("defaultChoices", () => {
       { kind: "defense", at: { x: 1, y: 1 } },
       { kind: "unit", id: "1" },
     ] as const;
-    for (const tab of ["recommend", "strategy", "threat"] as const) {
+    for (const tab of ["recommend", "strategy"] as const) {
       for (const target of targets) {
         const labels = defaultChoices(tab, target).map(({ label }) => label);
         expect(labels.length).toBeGreaterThanOrEqual(2);
@@ -99,7 +103,7 @@ describe("defaultChoices", () => {
       { kind: "capture", at: { x: 1, y: 1 } },
       { kind: "move", move: { kind: "end_turn" } },
     ] as const;
-    const all = (["recommend", "strategy", "threat"] as const).flatMap((tab) =>
+    const all = (["recommend", "strategy"] as const).flatMap((tab) =>
       targets.map((target) => defaultChoices(tab, target)),
     );
     expect(JSON.stringify(all)).not.toMatch(/V4/);

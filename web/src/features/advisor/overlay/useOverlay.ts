@@ -13,7 +13,6 @@ import { EMPTY_OVERLAY, mergeOverlays, type OverlayModel } from "./model";
 import { recommendOverlay } from "./recommend";
 import { refsOverlay } from "./refs";
 import { strategyOverlay } from "./strategy";
-import { threatOverlay } from "./threat";
 
 /** 返答が触れた場所に付ける印。サイドバーを閉じている間は付けない */
 export const useReplyOverlay = (): OverlayModel => {
@@ -52,7 +51,6 @@ const useTabOverlay = (): OverlayModel => {
   const moveFacts = useAdvisorStore((state) => state.moveFacts);
   const strategy = useAdvisorStore((state) => state.strategy.value);
   const analysis = useAdvisorStore((state) => state.analysis.value);
-  const threatStyle = useAdvisorStore((state) => state.threatStyle);
   const layers = useAdvisorStore((state) => state.strategyLayers);
   // 部隊を操作している間は、移動範囲の色が見えるように暗くしない
   const operating = useGameStore((state) => state.interactionState !== "idle");
@@ -62,10 +60,9 @@ const useTabOverlay = (): OverlayModel => {
     if (!open) return EMPTY_OVERLAY;
     const overlay = ((): OverlayModel => {
       if (tab === "strategy") {
-        return strategy ? strategyOverlay(strategy, target, layers, board) : EMPTY_OVERLAY;
-      }
-      if (tab === "threat") {
-        return analysis ? threatOverlay(analysis, target, threatStyle, board) : EMPTY_OVERLAY;
+        return strategy
+          ? strategyOverlay(strategy, analysis, target, layers, board)
+          : EMPTY_OVERLAY;
       }
       if (!candidates) return EMPTY_OVERLAY;
       const shown =
@@ -75,17 +72,5 @@ const useTabOverlay = (): OverlayModel => {
       return recommendOverlay(candidates, shown, board);
     })();
     return operating ? { ...overlay, dim: 0, litUnits: null } : overlay;
-  }, [
-    open,
-    tab,
-    target,
-    candidates,
-    moveFacts,
-    strategy,
-    layers,
-    analysis,
-    threatStyle,
-    operating,
-    board,
-  ]);
+  }, [open, tab, target, candidates, moveFacts, strategy, layers, analysis, operating, board]);
 };

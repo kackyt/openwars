@@ -11,7 +11,6 @@ import { queryAnalysis, queryCandidates, queryCompare, queryStrategy } from "../
 import type { Ref } from "../llm/reply";
 import { moveKey, sameCell, sameMove } from "../moves";
 import { ALL_LAYERS, type StrategyLayers } from "../overlay/strategy";
-import type { ThreatStyle } from "../overlay/threat";
 import type {
   BoardAnalysis,
   Candidate,
@@ -29,7 +28,7 @@ const MAX_CHAT_RATIO = 0.7;
 /** 一度に比べられる手の数。エンジンの上限と同じ */
 const MAX_COMPARED = 4;
 
-export type AdvisorTab = "recommend" | "strategy" | "threat";
+export type AdvisorTab = "recommend" | "strategy";
 
 /** 一覧で触れているか選んだもの */
 export type AdvisorTarget =
@@ -77,7 +76,6 @@ interface AdvisorState extends BoardBound {
   cameraRequest: "focus" | "reveal" | "reply" | null;
   /** 戦略の欄で、マップに出す種類 */
   strategyLayers: StrategyLayers;
-  threatStyle: ThreatStyle;
   /** 最後の返答が触れた部隊、拠点、手。見ている欄の表示に重ねる */
   replyRefs: Ref[];
   /** 触れている札。触れている間は、これだけを重ねる */
@@ -95,7 +93,6 @@ interface AdvisorState extends BoardBound {
   rememberFacts: (moves: ProposedMove[], answers: ComparedMove[]) => void;
   clearCameraRequest: () => void;
   toggleStrategyLayer: (layer: keyof StrategyLayers) => void;
-  setThreatStyle: (style: ThreatStyle) => void;
   showRefs: (refs: Ref[]) => void;
   touchRef: (ref: Ref | null) => void;
   setChatFolded: (folded: boolean) => void;
@@ -130,7 +127,6 @@ const QUERIES: {
 const NEEDS: Record<AdvisorTab, (keyof Answers)[]> = {
   recommend: ["candidates", "analysis"],
   strategy: ["strategy", "analysis"],
-  threat: ["analysis"],
 };
 
 /** 人間の手番で、決着していないか。操作の途中でもよい */
@@ -174,11 +170,7 @@ const stillThere = (target: AdvisorTarget, state: Answers): boolean => {
       const { value: strategy } = state.strategy;
       if (!strategy) return true;
       const planned = target.kind === "capture" ? strategy.captures : strategy.defenses;
-      const listed: { at: Cell }[] = [
-        ...(planned.status === "planned" ? planned.value : []),
-        // 脅威の欄の一覧は、戦略でなく盤面分析から作っている
-        ...(target.kind === "defense" ? (state.analysis.value?.property_threats ?? []) : []),
-      ];
+      const listed: { at: Cell }[] = planned.status === "planned" ? planned.value : [];
       return listed.some(({ at }) => sameCell(at, target.at));
     }
   }
@@ -235,7 +227,6 @@ export const useAdvisorStore = create<AdvisorState>((set, get) => {
     revision: 0,
     cameraRequest: null,
     strategyLayers: ALL_LAYERS,
-    threatStyle: "outline",
     replyRefs: [],
     touchedRef: null,
     chatFolded: false,
@@ -291,8 +282,6 @@ export const useAdvisorStore = create<AdvisorState>((set, get) => {
       })),
 
     clearCameraRequest: () => set({ cameraRequest: null }),
-
-    setThreatStyle: (threatStyle) => set({ threatStyle }),
 
     showRefs: (replyRefs) =>
       set((state) => ({

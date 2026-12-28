@@ -93,7 +93,7 @@ describe("chatStore", () => {
   it("選んでいる拠点や部隊を、ID を付けて添える", async () => {
     answerWith({ text: "はい" });
     const [unit] = smallMap.units;
-    useAdvisorStore.getState().setTab("threat");
+    useAdvisorStore.getState().setTab("strategy");
     useAdvisorStore.getState().pin({ kind: "unit", id: unit.id });
     await chat().send("なぜ危ない？");
     expect(last().contextLabel).toContain(`(${unit.x},${unit.y})`);
@@ -145,12 +145,12 @@ describe("chatStore", () => {
   it("本文と選択肢だけの返答なら、もう一度呼ばない", async () => {
     const choices = [
       { kind: "question", label: "危険は？", prompt: "危険は？" },
-      { kind: "show", label: "脅威を見る", tab: "threat" },
+      { kind: "show", label: "戦略を見る", tab: "strategy" },
     ];
     answerWith({ text: "説明です。", toolCalls: [call("offer_choices", { choices })] });
     await chat().send("？");
     expect(requests()).toHaveLength(1);
-    expect(last().choices.map(({ label }) => label)).toEqual(["危険は？", "脅威を見る"]);
+    expect(last().choices.map(({ label }) => label)).toEqual(["危険は？", "戦略を見る"]);
   });
 
   it("本文がないまま選択肢だけ出したら、説明を求める", async () => {
@@ -234,7 +234,7 @@ describe("chatStore", () => {
       moves: [{ ...smallMap.comparison[0], move_id: "9:9", label: "自分の案" }],
     });
     answerWith({ toolCalls: [call("compare_moves", { moves: [move] })] }, { text: "比べました。" });
-    useAdvisorStore.getState().setTab("threat");
+    useAdvisorStore.getState().setTab("strategy");
     changeBoard();
     await settle();
     await chat().send("？");
@@ -364,9 +364,10 @@ describe("chatStore", () => {
     advisor.pin({ kind: "unit", id: smallMap.units[0].id });
     changeBoard();
     await settle();
-    await chat().choose({ kind: "show", label: "脅威を見る", tab: "threat", moveId: null });
+    advisor.setTab("recommend");
+    await chat().choose({ kind: "show", label: "戦略を見る", tab: "strategy", moveId: null });
     await settle();
-    expect(useAdvisorStore.getState().tab).toBe("threat");
+    expect(useAdvisorStore.getState().tab).toBe("strategy");
     expect(streamChat).not.toHaveBeenCalled();
   });
 
@@ -374,7 +375,7 @@ describe("chatStore", () => {
     const [, second] = smallMap.candidates;
     answerWith({ toolCalls: [call("get_candidates")] }, { text: "候補です。" });
     await chat().send("？");
-    useAdvisorStore.getState().setTab("threat");
+    useAdvisorStore.getState().setTab("strategy");
     await chat().choose({
       kind: "show",
       label: "候補 2",

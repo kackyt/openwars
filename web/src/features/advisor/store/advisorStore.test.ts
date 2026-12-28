@@ -117,12 +117,12 @@ describe("advisorStore", () => {
   it("閉じて開き直すと、欄と選んでいた対象が戻る", async () => {
     const target = { kind: "unit", id: smallMap.units[0].id } as const;
     advisor().setOpen(true);
-    advisor().setTab("threat");
+    advisor().setTab("strategy");
     advisor().pin(target);
     advisor().setOpen(false);
     advisor().setOpen(true);
     await settle();
-    expect(advisor().tab).toBe("threat");
+    expect(advisor().tab).toBe("strategy");
     expect(advisor().pinned).toEqual(target);
   });
 
@@ -260,7 +260,7 @@ describe("advisorStore", () => {
 
     it.each([
       ["盤面が変わる", () => changeBoard()],
-      ["欄を切り替える", () => advisor().setTab("threat")],
+      ["欄を切り替える", () => advisor().setTab("strategy")],
       ["別の対象を選ぶ", () => advisor().pin({ kind: "unit", id: smallMap.units[1].id })],
     ])("%sと消える", (_, change) => {
       advisor().showRefs([ref]);
