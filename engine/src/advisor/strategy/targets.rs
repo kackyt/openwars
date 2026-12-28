@@ -134,7 +134,7 @@ pub(super) fn find(plan: &Plan, sites: &ProductionRange, produced: &World) -> Ta
 /// 順は V4 が占領役を割り当てるときと同じく、敵の生産拠点、自軍の首都の近くの生産拠点を先にする。
 /// 残りは収入の差が大きく開く順。同じ重さなら、敵が乗っていない拠点、敵の首都に近い拠点を先にする。
 /// V4 は敵が乗っている拠点を、この手番の占領からは外す。だが重要な拠点なら倒してでも取りたいので、
-/// ここでは外さず、乗っている敵を添える。
+/// ここでは外さず、乗っている敵を添える。敵の首都は挙げない。
 fn key_captures(
     plan: &Plan,
     times: &CaptureTimes,
@@ -168,6 +168,7 @@ fn key_captures(
         });
         sent
     };
+    chosen.retain(|at| plan.is_worth_naming(*at));
     chosen.truncate(SHOWN);
     chosen
         .into_iter()
@@ -304,12 +305,9 @@ impl Stakes {
 
     /// 自軍が取ると、何が有利になるか。
     ///
-    /// 収入の増減と首都の勝ち負けは、ルールから分かるので書かない。部隊を作れるかどうかは首都からの
-    /// 距離で決まり、マップを見ただけでは分からないので書く。
+    /// 収入の増減は、ルールから分かるので書かない。部隊を作れるかどうかは首都からの距離で決まり、
+    /// マップを見ただけでは分からないので書く。
     pub(super) fn gains(&self) -> Vec<String> {
-        if self.decides {
-            return Vec::new();
-        }
         let mut lines = Vec::new();
         if let Some(SiteChange { count, only_for }) = &self.enemy_site {
             lines.push(match (self.owned, only_for) {
@@ -328,7 +326,7 @@ impl Stakes {
         lines
     }
 
-    /// 敵に取られると、何が不利になるか。書かないものは `gains` と同じ。
+    /// 敵に取られると、何が不利になるか。収入の増減と、首都を取られたときの負けは書かない。
     fn losses(&self) -> Vec<String> {
         if self.decides {
             return Vec::new();
