@@ -1,8 +1,7 @@
 /**
  * @file strategy.ts
- * @description 戦略（取る、守る、作る、進む）をマップに示す印。
+ * @description 戦略（攻める、取る、守る、作る）をマップに示す印。
  */
-import { TERRAIN_CAPITAL } from "../../../constants/mappings";
 import { sameCell } from "../moves";
 import type { AdvisorTarget } from "../store/advisorStore";
 import type { AssignedUnit, CaptureTime, Cell, Planned, Strategy } from "../types";
@@ -13,13 +12,13 @@ const BASE_FILL = 0.28;
 
 /** マップに出す種類 */
 export interface StrategyLayers {
+  attack: boolean;
   take: boolean;
   hold: boolean;
   make: boolean;
-  advance: boolean;
 }
 
-export const ALL_LAYERS: StrategyLayers = { take: true, hold: true, make: true, advance: true };
+export const ALL_LAYERS: StrategyLayers = { attack: true, take: true, hold: true, make: true };
 
 const listOf = <T>(planned: Planned<T[]>): T[] =>
   planned.status === "planned" ? planned.value : [];
@@ -102,17 +101,20 @@ const makeOverlay = (strategy: Strategy, board: BoardView): OverlayModel => {
   };
 };
 
-const advanceOverlay = (strategy: Strategy, board: BoardView): OverlayModel => {
-  const capital = strategy.victory.status === "planned" ? strategy.victory.value.capital : null;
-  if (!capital) return EMPTY_OVERLAY;
-  // エンジンは進む道を返さないので、首都どうしを結んで向きだけを示す
-  const home = board.properties.find(
-    ({ type, owner }) => type === TERRAIN_CAPITAL && owner === board.faction,
-  );
+/**
+ * 攻める場所。選ばなくても分かるように、狙う敵を最初から囲む。攻撃が届く敵がいなければ、
+ * 次に向かう拠点を示す。部隊からの矢印は、数が多くて見づらいので出さない。
+ */
+const attackOverlay = ({ attack }: Strategy): OverlayModel => {
+  if (attack.status === "done" || !attack.value) return EMPTY_OVERLAY;
+  const strike = attack.status === "strike";
+  const cells = strike ? attack.value.targets.map(({ at }) => at) : [attack.value.at];
   return {
     ...EMPTY_OVERLAY,
-    boxes: [{ cell: capital, tone: "danger", strong: true }],
-    bands: home ? [{ from: { x: home.x, y: home.y }, to: capital }] : [],
+    boxes: cells.map((cell) => ({ cell, tone: "danger", fill: BASE_FILL, strong: true })),
+    badges: [
+      { cell: attack.value.at, text: strike ? "攻" : "次", shape: "circle", tone: "danger" },
+    ],
   };
 };
 
@@ -139,9 +141,9 @@ export const strategyOverlay = (
   }
   const touched = (kind: "capture" | "defense") => (shown?.kind === kind ? shown.at : null);
   return [
-    layers.advance ? advanceOverlay(strategy, board) : EMPTY_OVERLAY,
     layers.take ? takeOverlay(strategy, touched("capture"), board) : EMPTY_OVERLAY,
     layers.hold ? holdOverlay(strategy, touched("defense"), board) : EMPTY_OVERLAY,
     layers.make ? makeOverlay(strategy, board) : EMPTY_OVERLAY,
+    layers.attack ? attackOverlay(strategy) : EMPTY_OVERLAY,
   ].reduce(mergeOverlays, { ...EMPTY_OVERLAY, dim: DIM });
 };

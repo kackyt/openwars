@@ -4,7 +4,7 @@ import { useAdvisorStore } from "../../store/advisorStore";
 import { smallMap, threatenedBy } from "../../testing/fixtures";
 import { type FakeEngine, resetAdvisor, settle, showScene } from "../../testing/game";
 import { show } from "../../testing/render";
-import type { ProductionPlan, Strategy } from "../../types";
+import type { AttackPlan, ProductionPlan, Strategy } from "../../types";
 import { StrategyTab } from ".";
 import { sidesOf } from "./RatioBar";
 
@@ -158,22 +158,95 @@ describe("StrategyTab", () => {
     expect(rows).toHaveLength(captures.value.length);
     captures.value.forEach(({ at, reasons }, i) => {
       expect(rows[i]).toHaveTextContent(new RegExp(`^${i + 1}.*\\(${at.x},${at.y}\\)`));
-      expect(reasons.length).toBeGreaterThan(0);
       for (const reason of reasons) expect(rows[i]).toHaveTextContent(reason);
     });
   });
 
-  it("AI の事情の説明は、勝ち方に添えない", async () => {
-    const { victory } = real;
-    if (victory.status !== "planned") throw new Error();
-    await open({
-      ...real,
-      victory: {
-        status: "planned",
-        value: { ...victory.value, blocked: "攻める日程が、まだ立っていません" },
+  const at = { x: 3, y: 5 };
+  const strikeAt = (over: Partial<AttackPlan> = {}): Strategy => ({
+    ...real,
+    attack: {
+      status: "strike",
+      value: {
+        at,
+        landmark: { at: { x: 3, y: 6 }, terrain: "工場" },
+        radius: 3,
+        strikes: [
+          { unit: "1", unit_type: "infantry", to: { x: 3, y: 7 }, target: "9" },
+          { unit: "2", unit_type: "rockets", to: { x: 2, y: 8 }, target: "9" },
+          { unit: "3", unit_type: "infantry", to: { x: 4, y: 6 }, target: "8" },
+        ],
+        targets: [
+          { unit: "9", unit_type: "recon", at, defeated: true },
+          { unit: "8", unit_type: "infantry", at: { x: 4, y: 5 }, defeated: false },
+        ],
+        dealt: 5000,
+        received: 1200,
+        own: 9000,
+        enemy: 6000,
+        prize: {
+          at: { x: 3, y: 6 },
+          terrain: "工場",
+          reason: "敵の生産施設 5→4",
+        },
+        ...over,
       },
-    });
-    expect(text()).not.toContain("日程");
+    },
+  });
+
+  it("攻める場所は、選ばなくても、場所と攻撃する部隊と狙う敵を 1 か所だけ答える", async () => {
+    await open(strikeAt());
+    expect(screen.getByRole("heading", { name: "攻める場所" })).toBeInTheDocument();
+    expect(text()).toContain("工場 (3,6) の周り");
+    expect(rowsOf("攻撃する部隊").map((row) => row.textContent)).toEqual([
+      "軽歩兵 ×2",
+      "ロケットランチャー ×1",
+    ]);
+    expect(rowsOf("狙う敵")).toHaveLength(2);
+    expect(text()).toContain("与える損害最大 5,000G（1 部隊を撃破）");
+    expect(text()).toContain("反撃の損害約 1,200G");
+    expect(text()).toContain("次の狙い工場 (3,6)敵の生産施設 5→4");
+    expect(screen.getByRole("img", { name: "自軍 60 : 敵軍 40" })).toBeInTheDocument();
+    expect(text()).not.toContain("割に合わない");
+    expect(advisor().pinned).toBeNull();
+  });
+
+  it("反撃の損害の方が大きければ、割に合わないと書く", async () => {
+    await open(strikeAt({ received: 6000 }));
+    expect(text()).toContain("反撃の損害約 6,000G（割に合わない）");
+    resetAdvisor();
+    engine = showScene(smallMap);
+    await open(strikeAt({ received: 0 }));
+    expect(text()).toContain("反撃の損害なし");
+  });
+
+  it("収入の増減や勝ち負けのように、ルールから分かることは書かない", async () => {
+    // 首都やただの都市のように、書くことがない拠点もある
+    await open(strikeAt({ prize: { at: { x: 1, y: 1 }, terrain: "都市", reason: null } }));
+    expect(text()).toContain("次の狙い都市 (1,1)");
+    expect(text()).not.toMatch(/収入が|勝ちになり|負けになり|先に倒す必要/);
+  });
+
+  it("攻撃が届く敵がいなければ次に向かう拠点を、動ける部隊がなければそのことを書く", async () => {
+    const value = { at, terrain: "空港", reason: "航空機を作れるようになる" };
+    await open({ ...real, attack: { status: "advance", value } });
+    expect(text()).toContain("攻撃が届く敵はいません。");
+    expect(text()).toContain("空港 (3,5) へ進む");
+    expect(text()).toContain("航空機を作れるようになる");
+    resetAdvisor();
+    engine = showScene(smallMap);
+    await open({ ...real, attack: { status: "advance", value: null } });
+    expect(text()).toContain("攻撃が届く敵はいません。");
+    expect(text()).not.toContain("へ進む");
+    resetAdvisor();
+    engine = showScene(smallMap);
+    await open({ ...real, attack: { status: "done" } });
+    expect(text()).toContain("動ける部隊はもういません。");
+  });
+
+  it("首都を占領するか全滅させるかの話はしない", async () => {
+    await open();
+    expect(text()).not.toMatch(/勝ち方|目指しましょう|全滅/);
   });
 
   it("敵が乗っている拠点には、先に倒す敵を書く", async () => {
@@ -184,7 +257,7 @@ describe("StrategyTab", () => {
     const free = { ...target, at: { x: 0, y: 0 }, held_by: null };
     await open({ ...real, captures: { status: "planned", value: [held, free] } });
     const rows = rowsOf("取りたい拠点");
-    expect(rows[0]).toHaveTextContent("敵のロケットランチャーがいます。先に倒す必要があります");
+    expect(rows[0]).toHaveTextContent("敵のロケットランチャーがいる");
     expect(rows[1]).not.toHaveTextContent("先に倒す");
   });
 
@@ -194,7 +267,7 @@ describe("StrategyTab", () => {
     const [row] = rowsOf("守りたい拠点");
     for (const reason of target.reasons) expect(row).toHaveTextContent(reason);
     expect(row).toHaveTextContent("約 3 手番");
-    expect(row).toHaveTextContent("敵の歩兵 2 部隊が向かっています");
+    expect(row).toHaveTextContent("敵の歩兵 2 部隊が接近中");
   });
 
   it("取る所も守る所もなければ、そう書く", async () => {
@@ -203,8 +276,8 @@ describe("StrategyTab", () => {
       captures: none,
       defenses: none,
     });
-    expect(screen.getByText("今は、すぐに取りに行ける拠点はありません。")).toBeInTheDocument();
-    expect(screen.getByText("今のところ、敵に取られそうな拠点はありません。")).toBeInTheDocument();
+    expect(screen.getByText("すぐに取りに行ける拠点はありません。")).toBeInTheDocument();
+    expect(screen.getByText("敵に取られそうな拠点はありません。")).toBeInTheDocument();
   });
 
   /** 「作るとよい部隊」の表の、本体の行 */
@@ -322,10 +395,10 @@ describe("StrategyTab", () => {
     await open();
     fireEvent.click(screen.getByRole("button", { name: "取る", pressed: true }));
     expect(advisor().strategyLayers).toEqual({
+      attack: true,
       take: false,
       hold: true,
       make: true,
-      advance: true,
     });
   });
 });

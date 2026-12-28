@@ -107,6 +107,10 @@ export const defaultChoices = (tab: AdvisorTab, target: AdvisorTarget | null): C
       ];
     case "strategy":
       return [
+        ask(
+          "どこを攻めればいい？",
+          "この手番は、どこを攻めればよいですか？ 理由も教えてください。",
+        ),
         ask("次に狙う拠点は？", "次に狙うとよい拠点と、その理由を教えてください。"),
         ask("守りは足りている？", "自軍の拠点の守りは足りていますか？"),
         ask("この方針をどう思う？", "おすすめの方針への、あなたの見立てを聞かせてください。"),

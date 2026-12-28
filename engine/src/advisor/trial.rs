@@ -70,6 +70,11 @@ impl TrialBoard {
         &self.world
     }
 
+    /// 規則の検索には `&mut World` が要る。使い捨ての盤面なので、対局も控えの盤面も変わらない。
+    pub(super) fn world_mut(&mut self) -> &mut World {
+        &mut self.world
+    }
+
     /// この手番にこれから買う部隊を、買う順に求める。`next` は V4 の今の提案。
     ///
     /// 提案が生産か手番の終了なら、部隊は動き終わっているので、V4 が実際に選ぶ購入と一致する。

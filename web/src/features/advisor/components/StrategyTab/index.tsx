@@ -12,26 +12,22 @@ import type {
   DefenseTarget,
   LaterPurchase,
   ProductionPlan,
-  VictoryPlan,
 } from "../../types";
 import { AnswerView } from "../AnswerView";
 import { PropertyIcon, UnitIcon } from "../icons";
 import { list, mark } from "../parts.css";
 import { Section } from "../Section";
 import { TargetRow } from "../TargetRow";
+import { Attack } from "./Attack";
 import * as css from "./index.css";
 import { Regions } from "./Regions";
 import { Standing } from "./Standing";
 
-const Victory = ({ victory }: { victory: VictoryPlan }) => (
-  <Text size="sm">{victory.route}を目指しましょう。</Text>
-);
-
 const LAYERS: { key: keyof StrategyLayers; label: string }[] = [
+  { key: "attack", label: "攻める" },
   { key: "take", label: "取る" },
   { key: "hold", label: "守る" },
   { key: "make", label: "作る" },
-  { key: "advance", label: "進む" },
 ];
 
 /** マップに出す種類の切り替え */
@@ -62,7 +58,7 @@ interface BaseRowProps {
   board: BoardView;
   badge?: ReactNode;
   result: ReactNode;
-  /** 持ち主が変わると何が起きるか。大きいものから */
+  /** 持ち主が変わると何が起きるか。大きいものから。ルールから分かることは含まない */
   stakes: string[];
   /** 向かっている部隊など、補足 */
   note?: string;
@@ -86,7 +82,7 @@ const BaseRow = ({ kind, at, terrain, board, badge, result, stakes, note }: Base
       <Text span size="sm">
         {terrain} {formatCell(at)}
       </Text>
-      <span className={css.stake}>{stakes[0]}</span>
+      {stakes.length > 0 && <span className={css.stake}>{stakes[0]}</span>}
       {[...stakes.slice(1), ...(note ? [note] : [])].map((line) => (
         <span key={line} className={css.stakeNote}>
           {line}
@@ -113,11 +109,7 @@ const CaptureRow = ({ target, number, board }: CaptureRowProps) => (
     board={board}
     badge={<span className={mark.gold}>{number}</span>}
     stakes={target.reasons}
-    note={
-      target.held_by
-        ? `敵の${unitName(target.held_by.unit_type)}がいます。先に倒す必要があります`
-        : undefined
-    }
+    note={target.held_by ? `敵の${unitName(target.held_by.unit_type)}がいる` : undefined}
     result={target.own && turnsText(target.own.turns)}
   />
 );
@@ -130,7 +122,7 @@ const DefenseRow = ({ target, board }: { target: DefenseTarget; board: BoardView
     board={board}
     badge={<span className={mark.shield}>{target.enemy.turns}</span>}
     stakes={target.reasons}
-    note={target.attackers > 1 ? `敵の歩兵 ${target.attackers} 部隊が向かっています` : undefined}
+    note={target.attackers > 1 ? `敵の歩兵 ${target.attackers} 部隊が接近中` : undefined}
     result={turnsText(target.enemy.turns)}
   />
 );
@@ -291,58 +283,46 @@ export const StrategyTab = () => {
   return (
     <AnswerView answer={answer}>
       {(strategy) => {
-        const { victory, production, hold_line: holdLine } = strategy;
+        const { attack, production, hold_line: holdLine } = strategy;
         const captures = strategy.captures.status === "planned" ? strategy.captures.value : [];
         const defenses = strategy.defenses.status === "planned" ? strategy.defenses.value : [];
         return (
           <Stack gap="md">
+            <Section title="攻める場所">
+              <Attack attack={attack} faction={board.faction} />
+            </Section>
             {analysis && <Standing analysis={analysis} faction={board.faction} />}
             <Regions regions={strategy.regions ?? []} faction={board.faction} />
-            {victory.status === "planned" && (
-              <Section title="勝ち方">
-                <Victory victory={victory.value} />
-              </Section>
-            )}
             <LayerToggles />
             <Section title="取りたい拠点">
               {captures.length === 0 ? (
                 <Text size="sm" c="dimmed">
-                  今は、すぐに取りに行ける拠点はありません。
+                  すぐに取りに行ける拠点はありません。
                 </Text>
               ) : (
-                <>
-                  <Text size="xs" c="dimmed">
-                    歩兵を向かわせたい中で、取ると特に有利になる拠点です。
-                  </Text>
-                  <ul className={list} aria-label="取りたい拠点">
-                    {captures.map((target, i) => (
-                      <CaptureRow
-                        key={formatCell(target.at)}
-                        target={target}
-                        number={i + 1}
-                        board={board}
-                      />
-                    ))}
-                  </ul>
-                </>
+                <ul className={list} aria-label="取りたい拠点">
+                  {captures.map((target, i) => (
+                    <CaptureRow
+                      key={formatCell(target.at)}
+                      target={target}
+                      number={i + 1}
+                      board={board}
+                    />
+                  ))}
+                </ul>
               )}
             </Section>
             <Section title="守りたい拠点">
               {defenses.length === 0 ? (
                 <Text size="sm" c="dimmed">
-                  今のところ、敵に取られそうな拠点はありません。
+                  敵に取られそうな拠点はありません。
                 </Text>
               ) : (
-                <>
-                  <Text size="xs" c="dimmed">
-                    敵の歩兵が次に取りに来る拠点です。
-                  </Text>
-                  <ul className={list} aria-label="守りたい拠点">
-                    {defenses.map((target) => (
-                      <DefenseRow key={formatCell(target.at)} target={target} board={board} />
-                    ))}
-                  </ul>
-                </>
+                <ul className={list} aria-label="守りたい拠点">
+                  {defenses.map((target) => (
+                    <DefenseRow key={formatCell(target.at)} target={target} board={board} />
+                  ))}
+                </ul>
               )}
               {holdLine.status === "planned" && holdLine.value.needed.length > 0 && (
                 <Text size="xs">
@@ -356,9 +336,6 @@ export const StrategyTab = () => {
                 <Production production={production.value} board={board} />
               </Section>
             )}
-            <Text size="xs" c="dimmed">
-              手番の数は、今の盤面から見た見込みです。
-            </Text>
           </Stack>
         );
       }}

@@ -3,6 +3,7 @@
 //! V4 の計画にあるものと、計画にはないが盤面から言えるもの（`other_…`）を分けて返す。
 //! 記録がない項目は、空にせず「計画なし」と返す。
 
+mod attack;
 mod operations;
 mod purchases;
 mod routes;
@@ -25,6 +26,7 @@ use crate::ai::v4::victory_roadmap::{StrategicOperation, VictoryRoadmap, Victory
 use crate::components::{GridPosition, PlayerId, Property};
 use crate::resources::MatchState;
 
+pub use attack::{AttackAdvice, AttackPlan, AttackTarget, Landmark, Prize, Strike};
 pub use operations::{
     AssignedForce, OperationRef, OperationView, PlanChanges, Retargeted, Shortfall, VictoryPlan,
 };
@@ -38,10 +40,11 @@ pub use targets::{
 const NO_PLAN: &str = "計画なし";
 
 /// 前提。画面と LLM の両方に伝える。
-const ASSUMPTIONS: [&str; 4] = [
+const ASSUMPTIONS: [&str; 5] = [
     "V4 の計画は手番ごとに見直されます。手番数は今の見込みです",
     "占領完了までの手番数は、自軍は今の手番、敵は次の敵の手番を 1 と数えます。今の盤面の部隊が動かないものとし、輸送中の部隊は考えていません",
     "captures と defenses は特に重要な拠点だけです。V4 が部隊を向かわせているほかの拠点は assignments にあります",
+    "attack は、まだ動いていない部隊がこの手番に攻撃できる敵だけを見て、敵をいちばん減らせる 1 か所です。dealt は全員で攻撃したときの見込みで、乱数で変わります。次の敵手番の反撃は考えていません",
     "regions の own と enemy は、at の周辺にいる部隊の費用 × HP の合計です。地域どうしは重なるので足し合わせられません。勝率ではなく、相性、地形、増援は考えていません",
 ];
 const FINAL_PURCHASES: &str =
@@ -127,6 +130,8 @@ pub struct Strategy {
     pub regions: Vec<Region>,
     /// 首都へ向かう進路が複数ある場合だけ返す。
     pub routes: Vec<RouteView>,
+    /// どこを攻めればよいか。1 か所だけ答える
+    pub attack: AttackAdvice,
     pub victory: Planned<VictoryPlan>,
     /// 島や前線ごとの作戦。拠点の一覧からは `operation` の番号で引く
     pub operations: Planned<Vec<OperationView>>,
@@ -235,8 +240,11 @@ pub(super) fn build(
 ) -> Strategy {
     let plan = Plan::read(board, player);
     let mut trial = TrialBoard::copy_of(board);
+    // 購入の見込みを求めると盤面が進むので、その前に調べる
+    let attacks = attack::available(trial.world_mut(), player);
     let (basis, bought) = trial.purchases(player, next);
-    let targets = targets::find(&plan, trial.world());
+    let sites = targets::ProductionRange::observe(&plan);
+    let targets = targets::find(&plan, &sites, trial.world());
     let mut assumptions = ASSUMPTIONS.to_vec();
     assumptions.push(match basis {
         PurchaseBasis::Final => FINAL_PURCHASES,
@@ -245,6 +253,7 @@ pub(super) fn build(
     Strategy {
         regions: regions(board, player),
         routes: routes::views(&plan),
+        attack: attack::advise(&plan, &attacks, &sites, &targets.captures),
         victory: Planned::from_option(operations::victory(&plan)),
         operations: Planned::from_list(operations::views(&plan, previous, &targets.captures)),
         captures: Planned::from_list(targets.captures),

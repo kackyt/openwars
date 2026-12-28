@@ -63,7 +63,7 @@ impl<'de> Deserialize<'de> for UnitTypeKey {
 }
 
 /// マップ上のマス。
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
 pub struct Cell {
     pub x: usize,
     pub y: usize,

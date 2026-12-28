@@ -300,6 +300,41 @@ export interface VictoryPlan {
   blocked: string | null;
 }
 
+/** これから取りに行く拠点 */
+export interface Prize {
+  at: Cell;
+  terrain: string;
+  /** 取ると何が有利になるか。ルールから分かることしかなければ null */
+  reason: string | null;
+}
+
+/** どこを攻めればよいか。strike は攻める場所、advance は攻撃が届く敵がいないときに向かう拠点（なければ null） */
+export type AttackAdvice =
+  | { status: "strike"; value: AttackPlan }
+  | { status: "advance"; value: Prize | null }
+  | { status: "done" };
+
+/** この手番に攻める場所 */
+export interface AttackPlan {
+  /** 中心にいる敵のマス */
+  at: Cell;
+  /** 呼び名に使う、近くの拠点 */
+  landmark: { at: Cell; terrain: string } | null;
+  radius: number;
+  /** だれが、どこから、どの敵を攻撃するか */
+  strikes: { unit: string; unit_type: string; to: Cell; target: string }[];
+  /** 攻撃する敵。defeated は、全員で攻撃すると倒せる見込みか */
+  targets: { unit: string; unit_type: string; at: Cell; defeated: boolean }[];
+  /** 与える損害と、反撃で受ける損害の見込み（G） */
+  dealt: number;
+  received: number;
+  /** 範囲にいる部隊（自軍は攻撃に加わる部隊も含む）の、費用 × HP の合計（G） */
+  own: number;
+  enemy: number;
+  /** ここで敵を減らすと取りに行ける拠点 */
+  prize: Prize | null;
+}
+
 export interface Shortfall {
   transport_slots: number;
   transport: string | null;
@@ -394,6 +429,8 @@ export interface Strategy {
   routes?: RouteView[];
   /** 地域に対応する前にビルドした WASM の答えには、ない */
   regions?: Region[];
+  /** どこを攻めればよいか。1 か所だけ答える */
+  attack: AttackAdvice;
   victory: Planned<VictoryPlan>;
   operations: Planned<OperationView[]>;
   /** 取ると特に有利になる拠点。重要な順に 3 か所まで */

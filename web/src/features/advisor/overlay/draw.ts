@@ -84,32 +84,6 @@ export const drawAreas = (g: Graphics, areas: OverlayModel["areas"], topology: T
   }
 };
 
-export const drawBands = (g: Graphics, bands: OverlayModel["bands"], topology: Topology) => {
-  for (const { from, to } of bands) {
-    const [a, b] = [cellCenter(from, topology), cellCenter(to, topology)];
-    const length = Math.hypot(b.x - a.x, b.y - a.y);
-    if (length === 0) continue;
-    const [ux, uy] = [(b.x - a.x) / length, (b.y - a.y) / length];
-    const [half, headHalf, head] = [15, 34, Math.min(48, length)];
-    const at = (along: number, side: number) => [
-      a.x + ux * along - uy * side,
-      a.y + uy * along + ux * side,
-    ];
-    g.lineStyle(0);
-    g.beginFill(0xffffff, 0.24);
-    g.drawPolygon([
-      ...at(0, -half),
-      ...at(length - head, -half),
-      ...at(length - head, -headHalf),
-      ...at(length, 0),
-      ...at(length - head, headHalf),
-      ...at(length - head, half),
-      ...at(0, half),
-    ]);
-    g.endFill();
-  }
-};
-
 export const drawArrows = (g: Graphics, arrows: OverlayModel["arrows"], topology: Topology) => {
   for (const { from, to, tone, dotted, head } of arrows) {
     const [a, center] = [cellCenter(from, topology), cellCenter(to, topology)];

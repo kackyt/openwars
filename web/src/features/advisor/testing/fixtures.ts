@@ -34,10 +34,7 @@ export const threatenedBy = (scene: Scene, turns: number): DefenseTarget => {
     at: { x: home.x, y: home.y },
     terrain: "都市",
     operation: null,
-    reasons: [
-      "部隊を作れる施設が 5 から 4 に減ります",
-      "収入が 1,000G 減り、敵の収入が 1,000G 増えます",
-    ],
+    reasons: ["自軍の生産施設 5→4", "敵の生産施設が増える"],
     units: [],
     enemy: { turns, unit: enemy.id },
     attackers: 2,

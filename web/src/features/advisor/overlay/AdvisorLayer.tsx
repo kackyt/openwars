@@ -5,15 +5,7 @@ import { UNIT_IMAGE_MAP } from "../../../constants/mappings";
 import { TILE_SIZE } from "../../../constants/rendering";
 import { useCameraStore } from "../../../store/cameraStore";
 import { mapPixelSize } from "../../../utils/camera";
-import {
-  badgeCenter,
-  cellCenter,
-  drawAreas,
-  drawArrows,
-  drawBadges,
-  drawBands,
-  drawBoxes,
-} from "./draw";
+import { badgeCenter, cellCenter, drawAreas, drawArrows, drawBadges, drawBoxes } from "./draw";
 import type { OverlayModel, Tone } from "./model";
 import { cellCorner } from "./outline";
 import { INK_COLOR, TONE_COLOR } from "./tone";
@@ -49,11 +41,11 @@ interface LayerProps {
   overlay: OverlayModel;
 }
 
-/** 部隊の下に重ねる印。盤面の暗さ、範囲、帯、マスの枠 */
+/** 部隊の下に重ねる印。盤面の暗さ、範囲、マスの枠 */
 export const AdvisorUnderlay = ({ overlay }: LayerProps) => {
   const map = useCameraStore((state) => state.map);
   const { columns, rows, topology } = map;
-  const { dim, areas, bands, boxes } = overlay;
+  const { dim, areas, boxes } = overlay;
 
   return (
     <Graphics
@@ -67,10 +59,9 @@ export const AdvisorUnderlay = ({ overlay }: LayerProps) => {
             g.endFill();
           }
           drawAreas(g, areas, topology);
-          drawBands(g, bands, topology);
           drawBoxes(g, boxes, topology);
         },
-        [dim, areas, bands, boxes, columns, rows, topology],
+        [dim, areas, boxes, columns, rows, topology],
       )}
     />
   );
