@@ -1,18 +1,23 @@
 import { Title } from "@mantine/core";
 import type { ReactNode } from "react";
-import { sectionTitle } from "./parts.css";
+import { sectionHeader, sectionTitle } from "./parts.css";
 
 interface SectionProps {
   title: string;
+  /** 見出しの右端に置く操作 */
+  action?: ReactNode;
   children: ReactNode;
 }
 
 /** 見出しの付いた、欄の中のまとまり。 */
-export const Section = ({ title, children }: SectionProps) => (
+export const Section = ({ title, action, children }: SectionProps) => (
   <section>
-    <Title order={4} className={sectionTitle}>
-      {title}
-    </Title>
+    <div className={sectionHeader}>
+      <Title order={4} className={sectionTitle}>
+        {title}
+      </Title>
+      {action}
+    </div>
     {children}
   </section>
 );
