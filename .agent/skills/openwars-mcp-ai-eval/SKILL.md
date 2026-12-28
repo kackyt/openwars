@@ -44,7 +44,7 @@ python scripts/eval_matchup.py --mode batch --map map_3 --p1 V3 --p2 V1 --games 
 
 60ターンのスイープを回す前に、**問題の起きている局面だけで修正の効果をA/B比較する**ための道具。
 対局ログ（スイープの `games/<変種>/<条件>/seed<N>.json`）の途中の盤面を読み込み、両軍のAIで数ラウンドだけ対局を進める。
-中身は ignored テスト `engine/tests/branch_sim.rs` で、`run_branch_sim.py` がそれを release ビルドして seed ごとに並列起動する（`mcp-server` は使わない）。
+中身は Rust の実行プログラム `engine/examples/branch_sim.rs` で、`run_branch_sim.py` がそれを release ビルドして seed ごとに並列起動する（`mcp-server` は使わない）。
 
 ```bash
 # 変更後のコードで、10ラウンド目から8ラウンド分進める（--player 側がV4、相手はV200）
@@ -61,8 +61,8 @@ python scripts/compare_branch_sim.py --rounds 13,17 \
 ```
 
 - 手順: ログの `from-warmup-1`〜`from-2` ラウンドの盤面で対象AIの判断だけを再現して記憶（作戦の割り当てなど）を温め、`from-1` ラウンドの終わりの盤面と資金を置いて、エンジンの手番開始処理から両軍で `--turns` ラウンド進める。
-- 変更前（before）は、変更前のコミットの作業ツリー（`git worktree`）で同じコマンドを回す。テストバイナリを固定したいときは `--bin` で渡す。
-- 出力 `<out-dir>/seed<N>.json` の `results[0].strategic_history` は対局ログと同じ形式。`seed<N>.log` はテストの出力。
+- 変更前（before）は、変更前のコミットの作業ツリー（`git worktree`）で同じコマンドを回す。実行ファイルを固定したいときは `--bin` で渡す。
+- 出力 `<out-dir>/seed<N>.json` の `results[0].strategic_history` は対局ログと同じ形式。`seed<N>.log` は実行時の出力。
 - `compare_branch_sim.py` の指標: `pN_props`（拠点数）、`pN_value`（戦力 = 価格×HP%の合計）、`pN_<領域>`（`--region 名前:x範囲,y範囲` 内の戦力。範囲は `a-b` / `a-` / `-b` / `*`）、`<名前>`（`--cities` の拠点のうち `--player` 側が持つ数）。
 - **忠実度の注意（相対比較にだけ使う）**:
   - 弾薬・燃料はログに無いので満タンで置く。輸送中の部隊は輸送車に積んだ状態で置く。

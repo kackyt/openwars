@@ -1,9 +1,6 @@
 //! 控えの盤面（`engine::advisor`）が対局と一致し続けることの検証。
 
-#[path = "support/advisor_game.rs"]
-mod advisor_game;
-
-use advisor_game::{has_acted_and_loaded_units, loaded_mid_turn, session};
+use crate::advisor_game::{has_acted_and_loaded_units, loaded_mid_turn, session};
 use engine::advisor::{AdvisorError, BoardVersion};
 use engine::ai::ai_version::AiVersion;
 use engine::components::Health;

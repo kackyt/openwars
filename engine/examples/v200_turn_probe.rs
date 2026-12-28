@@ -1,4 +1,4 @@
-//! 調査用（ignored）: 対局ログ（`sweep_rec.py` の出力）のラウンド `from - 1` の終わりの盤面から、
+//! 調査用: 対局ログ（`sweep_rec.py` の出力）のラウンド `from - 1` の終わりの盤面から、
 //! P1（V200）の手番だけを進め、手番後の盤面を出す。V200 が手番をまたいで持ち越す状態（部隊ごとの
 //! 目標座標・部隊の記録順・生産戦略など）が、敵の手番の結果をどれだけ変えるかを測るためのもの。
 //!
@@ -10,8 +10,8 @@
 //!
 //! 出力: 1 件ごとに標準出力へ `PROBE {"job":..., "p1":[[ログのid|null, x, y, hp, 兵種]...],
 //! "p2":[[ログのid, x, y, hp]...], "commands":[...]}`。
-#[path = "branch_sim.rs"]
-mod branch_sim;
+#[path = "support/branch_fixture.rs"]
+mod branch_fixture;
 
 use bevy_ecs::prelude::*;
 use engine::ai::ai_version::{AiVersion, PlayerAiSettings};
@@ -81,12 +81,12 @@ fn run_job(md: &MasterDataRegistry, job: &serde_json::Value) -> serde_json::Valu
         let Some(board) = snapshot(round) else {
             continue;
         };
-        branch_sim::place_snapshot(&mut world, md, board, &mut entities);
-        branch_sim::place_funds(&mut world, &metrics, round);
+        branch_fixture::place_snapshot(&mut world, md, board, &mut entities);
+        branch_fixture::place_funds(&mut world, &metrics, round);
         play_p1_turn(&mut world, &mut schedule, round);
     }
-    branch_sim::place_snapshot(&mut world, md, snapshot(from - 1).unwrap(), &mut entities);
-    branch_sim::place_funds(&mut world, &metrics, from - 1);
+    branch_fixture::place_snapshot(&mut world, md, snapshot(from - 1).unwrap(), &mut entities);
+    branch_fixture::place_funds(&mut world, &metrics, from - 1);
     let commands = play_p1_turn(&mut world, &mut schedule, from - 1);
 
     // 手番後の盤面（ログの id に戻す。手番中に生産した部隊は id なし）
@@ -121,9 +121,7 @@ fn run_job(md: &MasterDataRegistry, job: &serde_json::Value) -> serde_json::Valu
     serde_json::json!({"job": job, "p1": p1, "p2": p2, "commands": commands})
 }
 
-#[test]
-#[ignore]
-fn v200_turn_probe() {
+fn main() {
     let jobs: Vec<serde_json::Value> = serde_json::from_str(
         &std::fs::read_to_string(std::env::var("PROBE_JOBS").expect("PROBE_JOBS")).unwrap(),
     )

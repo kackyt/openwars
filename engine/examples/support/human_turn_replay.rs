@@ -1,4 +1,4 @@
-//! 調査用（ignored）: 人間戦の P2 手番開始盤面に、人間がその手番に出した命令を同じ順で与え、
+//! 調査用: 人間戦の P2 手番開始盤面に、人間がその手番に出した命令を同じ順で与え、
 //! 乱数（seed）だけを替えたときに人間の手の成果がどれだけ再現するかを測る。
 //!
 //! 入力: `PROBE_LOG`（`human_p2start.py` の出力）、`HUMAN_LOG`（人間戦の生ログ JSONL）、
@@ -133,9 +133,7 @@ fn base_damage(world: &World, actor: Entity, from: (usize, usize), target: Entit
     )
 }
 
-#[test]
-#[ignore = "PROBE_LOG と HUMAN_LOG を指定"]
-fn human_turn_replay() {
+pub(super) fn run() {
     let path = std::env::var("PROBE_LOG").expect("PROBE_LOG");
     let human = std::env::var("HUMAN_LOG").expect("HUMAN_LOG");
     let turn = super::env_u32("PROBE_TURN", 12);

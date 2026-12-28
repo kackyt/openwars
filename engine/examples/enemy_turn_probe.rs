@@ -1,4 +1,4 @@
-//! 調査用（ignored）: 人間戦の P2 手番開始の盤面から、P2 の1手番（V4 または人間の命令の再生）と、
+//! 調査用: 人間戦の P2 手番開始の盤面から、P2 の1手番（V4 または人間の命令の再生）と、
 //! 続く敵（V200）の1手番を指させる。1手番比較では測れない「次の敵手番での損耗・入り込み」を比べる。
 //!
 //! V200 は手番をまたいで部隊ごとの目標座標・行動順・生産戦略を持ち越し、温めないと入り込みを少なく
@@ -18,8 +18,8 @@
 //! "after_p1": [...], "properties_after_p1": [[x, y, 所有者]...], "p1_commands": [...],
 //! "p1_trace": [{"command", "changed": [HP か位置が変わった部隊]}...],
 //! "rounds": [{"after_p2": [...], "after_p1": [...]}...]}`（`rounds` は `extra_rounds` の各回の盤面）。
-#[path = "branch_sim.rs"]
-mod branch_sim;
+#[path = "support/branch_fixture.rs"]
+mod branch_fixture;
 
 use bevy_ecs::prelude::*;
 use engine::ai::ai_version::{AiVersion, PlayerAiSettings};
@@ -51,11 +51,11 @@ fn place_board(
     };
     // 部隊を置く順（＝ Entity の番号）を `order` で並べ替える（V4 の判断は番号に依存する。「続き15」）
     let snapshot = match order {
-        Some(order) => branch_sim::shuffled_units(snapshot, order),
+        Some(order) => branch_fixture::shuffled_units(snapshot, order),
         None => snapshot.clone(),
     };
-    branch_sim::place_snapshot(world, md, &snapshot, entities);
-    branch_sim::place_funds(world, result["metrics"].as_array().unwrap(), turn);
+    branch_fixture::place_snapshot(world, md, &snapshot, entities);
+    branch_fixture::place_funds(world, result["metrics"].as_array().unwrap(), turn);
     let index = world
         .resource::<Players>()
         .0
@@ -420,9 +420,7 @@ fn run_job(
     result
 }
 
-#[test]
-#[ignore]
-fn enemy_turn_probe() {
+fn main() {
     let read = |name: &str| -> serde_json::Value {
         serde_json::from_str(&std::fs::read_to_string(std::env::var(name).expect(name)).unwrap())
             .unwrap()

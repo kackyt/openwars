@@ -1,9 +1,8 @@
 //! V4 の手を実行せずに提案として取り出すことの検証。
 
-#[path = "support/advisor_game.rs"]
-mod advisor_game;
-
-use advisor_game::{active, follow_proposal, loaded_mid_turn, play, session, step_ai_recorded};
+use crate::advisor_game::{
+    active, follow_proposal, loaded_mid_turn, play, session, step_ai_recorded,
+};
 use bevy_ecs::prelude::*;
 use engine::advisor::moves::{Cell, ProposedMove, UnitKey, validate};
 use engine::advisor::{AdvisorError, Proposal};

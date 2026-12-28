@@ -35,7 +35,7 @@ python -X utf8 scripts/run_matchup_sweep.py --variant "base=$before" --variant "
 
 ## 途中局面を比較する
 
-`run_branch_sim.py` は `mcp-server` ではなく `engine/tests/branch_sim.rs` を使う。各版で `cargo test --release -p engine --test branch_sim --no-run` が表示したテスト実行ファイルを `bins` 配下に別名で保存する。`logs` は元対局の条件ディレクトリ。両枝に**同じログ**・同じ条件を渡す。
+`run_branch_sim.py` は `mcp-server` ではなく `engine/examples/branch_sim.rs` を使う。各版で `cargo build --release -p engine --features ai-probes --example branch_sim` で作った `target/release/examples/branch_sim`（Windows は `.exe` 付き）を `bins` 配下に別名で保存する。`logs` は元対局の条件ディレクトリ。両枝に**同じログ**・同じ条件を渡す。
 
 ```bash
 for side in before after; do

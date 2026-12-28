@@ -28,3 +28,43 @@ rayon = "1.10"
 
 [dev-dependencies]
 anyhow = "1.0"
+
+# cargo test は通常 examples もビルドするため、手動調査時だけ有効にする。
+[features]
+ai-probes = []
+
+[[example]]
+name = "assault_decision_scenarios"
+required-features = ["ai-probes"]
+
+[[example]]
+name = "assault_go_branch"
+required-features = ["ai-probes"]
+
+[[example]]
+name = "assault_probe_scenarios"
+required-features = ["ai-probes"]
+
+[[example]]
+name = "branch_sim"
+required-features = ["ai-probes"]
+
+[[example]]
+name = "enemy_turn_probe"
+required-features = ["ai-probes"]
+
+[[example]]
+name = "small_map_probe"
+required-features = ["ai-probes"]
+
+[[example]]
+name = "v200_production_probe"
+required-features = ["ai-probes"]
+
+[[example]]
+name = "v200_turn_probe"
+required-features = ["ai-probes"]
+
+[[example]]
+name = "v4_turn_probe"
+required-features = ["ai-probes"]

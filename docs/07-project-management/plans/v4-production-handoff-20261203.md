@@ -423,7 +423,7 @@ python -X utf8 scripts/map42_analysis/eval_production_branches.py \
   4. **残りの資金の行き先を既存の直接戦闘フェーズに任せた**: 装甲車が増えるとわかっていて、そのままにした。
 - **直したこと**:
   - `scripts/map42_analysis/human_p2end.py`: 人間が移動・攻撃を終えて生産する直前の盤面を作る。次の P1 手番開始時の盤面から、その手番に P2 が生産した部隊を除き、資金は P2 手番開始時の値にする。
-  - `engine/tests/v4_turn_probe.rs` に `PROBE_EXHAUST=1` を追加: P2 の部隊をすべて行動済みにして、生産だけを指させる。
+  - `engine/examples/v4_turn_probe.rs` に `PROBE_EXHAUST=1` を追加: P2 の部隊をすべて行動済みにして、生産だけを指させる。
   - 役割スイッチ（既定オフ）の中身:
     - 歩兵の目標に、これまでの手番の始めの歩兵数の最大を加えた。敵が減っても前線の頭数を下げない。
     - 直接戦闘フェーズでは、歩兵の不足を採点より先に最安の歩兵で埋める。
