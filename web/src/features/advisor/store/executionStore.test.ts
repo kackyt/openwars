@@ -146,6 +146,34 @@ describe("executionStore", () => {
       await wait(MIN_STEP_MS);
     });
 
+    it("間を置かない設定なら、待たずに打ち終える", async () => {
+      recommend(first, second);
+      execution().setPaced(false);
+      void execution().delegate();
+      await wait(10);
+      expect(executed()).toHaveLength(2);
+      expect(execution()).toMatchObject({ running: null, outcome: "done" });
+    });
+
+    it("間を置かなくても、途中で止められる", async () => {
+      recommend(first, second);
+      execution().setPaced(false);
+      const stopWatching = useExecutionStore.subscribe(({ log }) => {
+        if (log.length === 1) setTimeout(() => execution().stop(), 0);
+      });
+      void execution().delegate();
+      await wait(10);
+      stopWatching();
+      expect(executed()).toHaveLength(1);
+      expect(execution().outcome).toBe("stopped");
+    });
+
+    it("間を置くかの設定だけを保存する", () => {
+      execution().setPaced(false);
+      const saved = JSON.parse(localStorage.getItem("openwars_advisor_execution") ?? "{}");
+      expect(saved.state).toEqual({ isPaced: false });
+    });
+
     it("倒された部隊を、敵と自軍に分けて記録する", async () => {
       const own = smallMap.units.find(({ faction }) => faction === "green");
       const enemy = smallMap.units.find(({ faction }) => faction === "blue");

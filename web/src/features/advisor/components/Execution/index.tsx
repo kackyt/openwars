@@ -1,4 +1,4 @@
-import { Button, Group, Loader, Paper, Stack, Text } from "@mantine/core";
+import { Button, Group, Loader, Paper, Stack, Switch, Text } from "@mantine/core";
 import { useEffect, useRef } from "react";
 import { useGameStore } from "../../../../store/gameStore";
 import { useBoardView } from "../../hooks";
@@ -13,6 +13,9 @@ import { UnitIcon } from "../icons";
 import { mark } from "../parts.css";
 import { Section } from "../Section";
 import * as css from "./index.css";
+
+/** 盤面を動かすボタンの見た目 */
+const buttonLook = { size: "compact-xs", variant: "light" } as const;
 
 interface ExecuteButtonProps {
   move: ProposedMove;
@@ -34,8 +37,7 @@ export const ExecuteButton = ({ move, revision, label }: ExecuteButtonProps) => 
   if (move.kind === "end_turn") return null;
   return (
     <Button
-      size="compact-xs"
-      variant="light"
+      {...buttonLook}
       aria-label={`${label}を実行する`}
       title={isCurrent ? undefined : "盤面が変わったので実行できません"}
       disabled={!askable || !isCurrent || !isAnswered}
@@ -50,13 +52,12 @@ export const ExecuteButton = ({ move, revision, label }: ExecuteButtonProps) => 
 };
 
 /** 手番の残りを任せるボタンコンポーネント。 */
-export const DelegateButton = () => {
+const DelegateButton = () => {
   const askable = useGameStore(canAsk);
   const delegate = useExecutionStore((state) => state.delegate);
   return (
     <Button
-      size="compact-sm"
-      variant="default"
+      {...buttonLook}
       title="おすすめの手を、手番終了の直前まで続けて打ちます"
       disabled={!askable}
       onClick={() => void delegate()}
@@ -65,6 +66,29 @@ export const DelegateButton = () => {
     </Button>
   );
 };
+
+/** 任せたときに、1 手ごとに間を置くかのスイッチコンポーネント。 */
+const PaceSwitch = () => {
+  const isPaced = useExecutionStore((state) => state.isPaced);
+  const setPaced = useExecutionStore((state) => state.setPaced);
+  return (
+    <Switch
+      size="xs"
+      label="間を置く"
+      title="1 手ごとに少し待ち、動きを追えるようにします"
+      checked={isPaced}
+      onChange={({ currentTarget }) => setPaced(currentTarget.checked)}
+    />
+  );
+};
+
+/** 手番の残りを任せる操作コンポーネント。 */
+export const DelegateControls = () => (
+  <Group gap="sm" wrap="nowrap">
+    <PaceSwitch />
+    <DelegateButton />
+  </Group>
+);
 
 /**
  * 任せている間に、盤面の上に出すコンポーネント

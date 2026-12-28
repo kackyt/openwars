@@ -5,6 +5,7 @@
  */
 import type { Remote } from "comlink";
 import { create } from "zustand";
+import { persist } from "zustand/middleware";
 import { MAX_AI_ACTION_LOOPS, useGameStore } from "../../../store/gameStore";
 import type { UnitData } from "../../../types/game";
 import type { EngineWorker } from "../../../worker/engineWorker";
@@ -13,7 +14,7 @@ import { unitLabel } from "../labels";
 import type { ProposedMove } from "../types";
 import { canAsk, useAdvisorStore } from "./advisorStore";
 
-/** 任せたときの、1 手の間隔の下限 (ms)。これより速いと、手を目で追えず、途中で止められない */
+/** 間を置いて任せるときの、1 手の間隔の下限 (ms)。これより速いと、手を目で追えず、途中で止められない */
 export const MIN_STEP_MS = 300;
 
 /** 任せて打った手 */
@@ -40,6 +41,8 @@ interface ExecutionState {
   outcome: DelegationOutcome | null;
   /** 実行できなかった理由。盤面が変わると消す */
   message: string | null;
+  /** 任せたときに、1 手ごとに間を置くか。このブラウザに保存する */
+  isPaced: boolean;
 
   /** `revision` の盤面で見た手を 1 つ実行する */
   execute: (move: ProposedMove, revision: number) => Promise<void>;
@@ -47,6 +50,8 @@ interface ExecutionState {
   delegate: () => Promise<void>;
   /** 任せるのをやめる。打っている途中の手は終わらせる */
   stop: () => void;
+  /** 間を置くかを切り替える。任せている途中なら、次の手から効く */
+  setPaced: (isPaced: boolean) => void;
 }
 
 type Result = Partial<Pick<ExecutionState, "outcome" | "message">>;
@@ -81,79 +86,89 @@ const describe = (move: ProposedMove, destroyed: string[], unitsBefore: UnitData
   };
 };
 
-export const useExecutionStore = create<ExecutionState>((set, get) => {
-  /** 盤面の操作を止めて `task` を行い、終わったら戻します。`isCurrent` は、同じ対局が続いているか */
-  const run = async (
-    mode: NonNullable<ExecutionState["running"]>,
-    task: (worker: Remote<EngineWorker>, isCurrent: () => boolean) => Promise<Result>,
-  ) => {
-    const game = useGameStore.getState();
-    if (!game.engineWorker || !canAsk(game)) return;
-    const isCurrent = () => useGameStore.getState().gameEpoch === game.gameEpoch;
+export const useExecutionStore = create<ExecutionState>()(
+  persist(
+    (set, get) => {
+      /** 盤面の操作を止めて `task` を行い、終わったら戻します。`isCurrent` は、同じ対局が続いているか */
+      const run = async (
+        mode: NonNullable<ExecutionState["running"]>,
+        task: (worker: Remote<EngineWorker>, isCurrent: () => boolean) => Promise<Result>,
+      ) => {
+        const game = useGameStore.getState();
+        if (!game.engineWorker || !canAsk(game)) return;
+        const isCurrent = () => useGameStore.getState().gameEpoch === game.gameEpoch;
 
-    useGameStore.setState({ interactionState: "advisor_acting" });
-    set({ running: mode, stopping: false, outcome: null, message: null });
-    let result: Result;
-    try {
-      result = await task(game.engineWorker, isCurrent);
-    } catch (error) {
-      // 画面が古くて断られたのかもしれないので、盤面に合わせ直してから理由を出す
-      if (isCurrent()) await useGameStore.getState().syncGameState();
-      const message = error instanceof Error ? error.message : String(error);
-      result = { message, outcome: mode === "delegation" ? "failed" : null };
-    }
-    set({ running: null, stopping: false, ...(isCurrent() ? result : cleared) });
-    if (isCurrent()) useGameStore.setState({ interactionState: "idle" });
-  };
-
-  return {
-    running: null,
-    stopping: false,
-    ...cleared,
-
-    execute: async (move, revision) => {
-      const { revision: current, boardVersion } = useAdvisorStore.getState();
-      // 前の盤面で見た手は打たない。手番を終えるのは End Turn だけ
-      if (revision !== current || boardVersion === null || move.kind === "end_turn") return;
-      await run("single", async (worker) => {
-        await perform(worker, move, boardVersion);
-        return {};
-      });
-    },
-
-    delegate: () =>
-      run("delegation", async (worker, isCurrent) => {
-        for (let count = 0; count < MAX_AI_ACTION_LOOPS; count++) {
-          const startedAt = performance.now();
-          const { value, version } = await queryCandidates(worker, 1);
-          if (!isCurrent()) return {};
-          if (get().stopping) return { outcome: "stopped" };
-          const [first] = value;
-          if (!first || first.move.kind === "end_turn") return { outcome: "done" };
-
-          const unitsBefore = useGameStore.getState().unitData;
-          const destroyed = await perform(worker, first.move, version);
-          if (!isCurrent()) return {};
-          const entry: DelegatedMove = {
-            label: first.label,
-            reason: first.reason?.summary ?? "",
-            ...describe(first.move, destroyed, unitsBefore),
-          };
-          set(({ log }) => ({ log: [...log, entry] }));
-          if (useGameStore.getState().gameOver) return { outcome: "done" };
-
-          await pause(Math.max(0, MIN_STEP_MS - (performance.now() - startedAt)));
-          if (!isCurrent()) return {};
-          if (get().stopping) return { outcome: "stopped" };
+        useGameStore.setState({ interactionState: "advisor_acting" });
+        set({ running: mode, stopping: false, outcome: null, message: null });
+        let result: Result;
+        try {
+          result = await task(game.engineWorker, isCurrent);
+        } catch (error) {
+          // 画面が古くて断られたのかもしれないので、盤面に合わせ直してから理由を出す
+          if (isCurrent()) await useGameStore.getState().syncGameState();
+          const message = error instanceof Error ? error.message : String(error);
+          result = { message, outcome: mode === "delegation" ? "failed" : null };
         }
-        return { outcome: "limit" };
-      }),
+        set({ running: null, stopping: false, ...(isCurrent() ? result : cleared) });
+        if (isCurrent()) useGameStore.setState({ interactionState: "idle" });
+      };
 
-    stop: () => {
-      if (get().running === "delegation") set({ stopping: true });
+      return {
+        running: null,
+        stopping: false,
+        ...cleared,
+        isPaced: true,
+
+        execute: async (move, revision) => {
+          const { revision: current, boardVersion } = useAdvisorStore.getState();
+          // 前の盤面で見た手は打たない。手番を終えるのは End Turn だけ
+          if (revision !== current || boardVersion === null || move.kind === "end_turn") return;
+          await run("single", async (worker) => {
+            await perform(worker, move, boardVersion);
+            return {};
+          });
+        },
+
+        delegate: () =>
+          run("delegation", async (worker, isCurrent) => {
+            for (let count = 0; count < MAX_AI_ACTION_LOOPS; count++) {
+              const startedAt = performance.now();
+              const { value, version } = await queryCandidates(worker, 1);
+              if (!isCurrent()) return {};
+              if (get().stopping) return { outcome: "stopped" };
+              const [first] = value;
+              if (!first || first.move.kind === "end_turn") return { outcome: "done" };
+
+              const unitsBefore = useGameStore.getState().unitData;
+              const destroyed = await perform(worker, first.move, version);
+              if (!isCurrent()) return {};
+              const entry: DelegatedMove = {
+                label: first.label,
+                reason: first.reason?.summary ?? "",
+                ...describe(first.move, destroyed, unitsBefore),
+              };
+              set(({ log }) => ({ log: [...log, entry] }));
+              if (useGameStore.getState().gameOver) return { outcome: "done" };
+
+              // 間を置かないときも一度は譲り、画面の描き直しと「止める」を受け付ける
+              const step = get().isPaced ? MIN_STEP_MS : 0;
+              await pause(Math.max(0, step - (performance.now() - startedAt)));
+              if (!isCurrent()) return {};
+              if (get().stopping) return { outcome: "stopped" };
+            }
+            return { outcome: "limit" };
+          }),
+
+        stop: () => {
+          if (get().running === "delegation") set({ stopping: true });
+        },
+
+        setPaced: (isPaced) => set({ isPaced }),
+      };
     },
-  };
-});
+    { name: "openwars_advisor_execution", partialize: ({ isPaced }) => ({ isPaced }) },
+  ),
+);
 
 /** 盤面と手番を見張り、古くなった記録を消します。戻り値は、見張りをやめる関数です。 */
 export const startExecutionSync = (): (() => void) => {

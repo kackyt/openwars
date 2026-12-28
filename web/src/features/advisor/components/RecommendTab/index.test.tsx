@@ -270,6 +270,14 @@ describe("RecommendTab", () => {
     expect(delegateButton()).toBeNull();
   });
 
+  it("任せたときに間を置くかを、スイッチで切り替える", () => {
+    const pace = screen.getByRole("switch", { name: "間を置く" });
+    expect(pace).toBeChecked();
+    fireEvent.click(pace);
+    expect(useExecutionStore.getState().isPaced).toBe(false);
+    expect(pace).not.toBeChecked();
+  });
+
   it("実行を断られたら、理由を出す", async () => {
     engine.advisorExecute.mockResolvedValueOnce({
       error: { code: "stale_board", message: "盤面が変わりました。もう一度聞いてください" },

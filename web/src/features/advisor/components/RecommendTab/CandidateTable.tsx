@@ -5,7 +5,7 @@ import { type BoardView, hpText } from "../../overlay/model";
 import { scoreShares } from "../../shares";
 import { useAdvisorStore } from "../../store/advisorStore";
 import type { Candidate, MoveFacts } from "../../types";
-import { DelegateButton, ExecuteButton } from "../Execution";
+import { DelegateControls, ExecuteButton } from "../Execution";
 import { mark } from "../parts.css";
 import { Section } from "../Section";
 import * as css from "./index.css";
@@ -64,7 +64,7 @@ export const CandidateTable = ({ candidates, board }: CandidateTableProps) => {
     <Section
       title="候補"
       // おすすめが手番の終了なら、任せる手が残っていない
-      action={candidates[0]?.move.kind !== "end_turn" && <DelegateButton />}
+      action={candidates[0]?.move.kind !== "end_turn" && <DelegateControls />}
     >
       <Table aria-label="候補" verticalSpacing={7} horizontalSpacing={5} className={css.table}>
         <Table.Thead>
