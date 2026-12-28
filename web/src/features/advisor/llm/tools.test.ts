@@ -256,7 +256,7 @@ describe("LLM に渡す tool", () => {
       { move_id: first.move_id },
       { kind: "wait", unit: "4294967333", to: { x: 1, y: 2 } },
     ]);
-    expect(comparison).toEqual(smallMap.comparison);
+    expect(comparison).toEqual(smallMap.comparison.slice(0, 2));
     expect(second.move_id).not.toBe(first.move_id);
   });
 

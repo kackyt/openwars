@@ -12,6 +12,7 @@ const wasmMocks = vi.hoisted(() => ({
   advisorAnalyze: vi.fn(() => '{"analysis":{}}'),
   advisorStrategy: vi.fn(() => '{"strategy":{}}'),
   advisorCandidates: vi.fn((limit: number) => JSON.stringify({ candidates: [], limit })),
+  advisorExecute: vi.fn((requestJson: string) => `{"destroyed":[],"request":${requestJson}}`),
   advisorCompare: vi.fn((movesJson: string) => `{"moves":${movesJson}}`),
 }));
 
@@ -48,6 +49,10 @@ vi.mock("../wasm/engine.js", () => ({
 
     advisor_candidates(limit: number) {
       return wasmMocks.advisorCandidates(limit);
+    }
+
+    advisor_execute(requestJson: string) {
+      return wasmMocks.advisorExecute(requestJson);
     }
 
     advisor_compare(movesJson: string) {
@@ -120,7 +125,7 @@ describe("EngineWorker supply API", () => {
 });
 
 describe("EngineWorker advisor queries", () => {
-  it("助言の 4 つの問い合わせを WASM へ渡し、JSON を読んで返す", async () => {
+  it("助言の問い合わせと実行を WASM へ渡し、JSON を読んで返す", async () => {
     const worker = new EngineWorker();
     await worker.init("map_1", "hex", { 1: "V4", 2: "V4" });
 
@@ -133,5 +138,8 @@ describe("EngineWorker advisor queries", () => {
       { kind: "wait" as const, unit: "4294967330", to: { x: 1, y: 2 } },
     ];
     expect(await worker.advisorCompare(moves)).toEqual({ moves });
+
+    const request = { move: moves[1], board_version: 3 };
+    expect(await worker.advisorExecute(request)).toEqual({ destroyed: [], request });
   });
 });

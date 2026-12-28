@@ -1,6 +1,6 @@
 /**
  * @file api.ts
- * @description Worker の中のエンジンに、助言を問い合わせます。
+ * @description Worker の中のエンジンに、助言を問い合わせ、許可された手を実行させます。
  */
 import type { Remote } from "comlink";
 import type { EngineWorker } from "../../worker/engineWorker";
@@ -10,6 +10,7 @@ import type {
   Candidate,
   ComparedMove,
   MoveInput,
+  ProposedMove,
   Strategy,
 } from "./types";
 
@@ -27,14 +28,20 @@ export class AdvisorQueryError extends Error {
   }
 }
 
-/** 答えから `key` の中身を取り出します。断られたら AdvisorQueryError を投げます。 */
-const unwrap = <T>(answer: unknown, key: string): T => {
+/** エンジンの答えと、そのときの盤面の版。版は、答えにある手を実行するときに要る */
+export interface Answered<T> {
+  value: T;
+  version: number;
+}
+
+/** 答えから `key` の中身と版を取り出します。断られたら AdvisorQueryError を投げます。 */
+const unwrap = <T>(answer: unknown, key: string): Answered<T> => {
   const { error, ...rest } = answer as {
     error?: { code: AdvisorErrorCode; message: string };
     [key: string]: unknown;
   };
   if (error) throw new AdvisorQueryError(error.code, error.message);
-  return rest[key] as T;
+  return { value: rest[key] as T, version: rest.board_version as number };
 };
 
 /** 手番の軍から見た今の盤面の分析。 */
@@ -52,11 +59,26 @@ export const queryStrategy = async (worker: Remote<EngineWorker>) =>
 export const queryCandidates = async (
   worker: Remote<EngineWorker>,
   limit: number = DEFAULT_CANDIDATES,
-) =>
-  unwrap<Candidate[]>(await worker.advisorCandidates(limit), "candidates").filter(
-    ({ rank, score }) => rank === 1 || score != null,
+): Promise<Answered<Candidate[]>> => {
+  const { value, version } = unwrap<Candidate[]>(
+    await worker.advisorCandidates(limit),
+    "candidates",
   );
+  return { value: value.filter(({ rank, score }) => rank === 1 || score != null), version };
+};
 
 /** 1〜4 手を、同じ項目で並べて比べます。 */
 export const queryCompare = async (worker: Remote<EngineWorker>, moves: MoveInput[]) =>
   unwrap<ComparedMove[]>(await worker.advisorCompare(moves), "moves");
+
+/**
+ * `version` の盤面で見た手を実行し、撃破された部隊の ID を返します。
+ * 盤面が変わっていたら、エンジンは何も動かさずに断ります。
+ */
+export const executeMove = async (
+  worker: Remote<EngineWorker>,
+  move: ProposedMove,
+  version: number,
+): Promise<string[]> =>
+  unwrap<string[]>(await worker.advisorExecute({ move, board_version: version }), "destroyed")
+    .value;

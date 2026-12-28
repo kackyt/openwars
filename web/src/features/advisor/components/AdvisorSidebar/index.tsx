@@ -4,6 +4,7 @@ import { TILE_SIZE } from "../../../../constants/rendering";
 import { useReservedSpace } from "../../layout";
 import { type AdvisorTab, startAdvisorSync, useAdvisorStore } from "../../store/advisorStore";
 import { startChatSync } from "../../store/chatStore";
+import { startExecutionSync } from "../../store/executionStore";
 import { ChatPanel } from "../ChatPanel";
 import { RecommendTab } from "../RecommendTab";
 import { StrategyTab } from "../StrategyTab";
@@ -95,6 +96,7 @@ export const AdvisorSidebar = () => {
   const { bottom } = useReservedSpace();
   useEffect(startAdvisorSync, []);
   useEffect(startChatSync, []);
+  useEffect(startExecutionSync, []);
   useToggleKey();
 
   if (!open) return null;

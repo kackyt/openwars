@@ -1,12 +1,15 @@
-import { Stack, Text, Title } from "@mantine/core";
+import { Group, Stack, Text, Title } from "@mantine/core";
+import { useEffect, useRef } from "react";
 import { useBoardView, useSelectedMove } from "../../hooks";
 import { KILL_TEXT } from "../../labels";
 import { sameMove } from "../../moves";
 import type { BoardView } from "../../overlay/model";
 import { useAdvisorStore } from "../../store/advisorStore";
+import { useExecutionStore } from "../../store/executionStore";
 import type { BoardAnalysis, Candidate } from "../../types";
 import { AnswerView } from "../AnswerView";
 import { CompareTable } from "../CompareTable";
+import { DelegateButton, DelegationLog, ExecuteButton, ExecutionError } from "../Execution";
 import { MoveDetail } from "../MoveDetail";
 import { list } from "../parts.css";
 import { Section } from "../Section";
@@ -15,10 +18,11 @@ import { CandidateTable } from "./CandidateTable";
 import * as css from "./index.css";
 import { CompareBox, MoveIcon, PlanFlag } from "./parts";
 
-/** 選んでいる手の、結果と理由 */
+/** 選んでいる手の、結果と理由と、実行のボタン */
 const SelectedMove = ({ candidates, board }: { candidates: Candidate[]; board: BoardView }) => {
   const selected = useSelectedMove();
   const analysis = useAdvisorStore((state) => state.analysis.value);
+  const revision = useAdvisorStore((state) => state.revision);
   if (!selected) return null;
   const candidate = candidates.find(({ move }) => sameMove(move, selected.move));
   const opportunities = [...(analysis?.kills ?? []), ...(analysis?.captures ?? [])];
@@ -51,6 +55,11 @@ const SelectedMove = ({ candidates, board }: { candidates: Candidate[]; board: B
           <Text size="sm">{reason.summary}</Text>
         </div>
       )}
+      <Group gap="xs">
+        <ExecuteButton move={selected.move} revision={revision} />
+        {/* おすすめが手番の終了なら、任せる手が残っていない */}
+        {candidates[0]?.move.kind !== "end_turn" && <DelegateButton />}
+      </Group>
     </Stack>
   );
 };
@@ -96,6 +105,8 @@ interface OpportunitiesProps {
 
 const Comparison = () => {
   const comparison = useAdvisorStore((state) => state.comparison);
+  const compareList = useAdvisorStore((state) => state.compareList);
+  const revision = useAdvisorStore((state) => state.revision);
   if (comparison.status === "idle") {
     return (
       <Text size="xs" c="dimmed">
@@ -110,28 +121,56 @@ const Comparison = () => {
       </Text>
     );
   }
-  return comparison.value ? <CompareTable moves={comparison.value} /> : null;
+  if (!comparison.value) return null;
+  return (
+    <CompareTable
+      moves={comparison.value}
+      // 答えは、選んだ手と同じ順に並ぶ
+      renderAction={({ label }, i) => (
+        <ExecuteButton move={compareList[i]} revision={revision} label={label} size="compact-xs" />
+      )}
+    />
+  );
 };
 
 /**
  * おすすめの欄コンポーネント
- * おすすめの手と理由、ほかの候補、手の比較を出します。LLM は使いません。
+ * おすすめの手と理由、ほかの候補、手の比較、任せて打った手を出します。LLM は使いません。
  */
 export const RecommendTab = () => {
   const answer = useAdvisorStore((state) => state.candidates);
   const analysis = useAdvisorStore((state) => state.analysis.value);
   const board = useBoardView();
+  const delegating = useExecutionStore((state) => state.running === "delegation");
+  const isFinished = useExecutionStore((state) => state.outcome === "done");
+  const top = useRef<HTMLDivElement>(null);
+  const wasDelegating = useRef(delegating);
 
+  // 任せている間は一覧の末尾を追っている。終わったら、結果か次の手を出す先頭へ戻す
+  useEffect(() => {
+    if (wasDelegating.current && !delegating) top.current?.scrollIntoView?.();
+    wasDelegating.current = delegating;
+  }, [delegating]);
+
+  if (delegating) return <DelegationLog />;
   return (
-    <AnswerView answer={answer}>
-      {(candidates) => (
-        <Stack gap="md">
-          <SelectedMove candidates={candidates} board={board} />
-          <CandidateTable candidates={candidates} board={board} />
-          <Comparison />
-          {analysis && <Opportunities analysis={analysis} candidates={candidates} board={board} />}
-        </Stack>
-      )}
-    </AnswerView>
+    <Stack gap="md" ref={top}>
+      <ExecutionError />
+      {/* 打ち終えたら任せた手を、途中で止めたら次の手を、先に見せる */}
+      {isFinished && <DelegationLog />}
+      <AnswerView answer={answer}>
+        {(candidates) => (
+          <Stack gap="md">
+            <SelectedMove candidates={candidates} board={board} />
+            <CandidateTable candidates={candidates} board={board} />
+            <Comparison />
+            {analysis && (
+              <Opportunities analysis={analysis} candidates={candidates} board={board} />
+            )}
+          </Stack>
+        )}
+      </AnswerView>
+      {!isFinished && <DelegationLog />}
+    </Stack>
   );
 };

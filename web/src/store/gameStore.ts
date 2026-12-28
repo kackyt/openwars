@@ -48,6 +48,7 @@
  *
  *    ※ AIターン時は、一時的に interactionState: "ai_thinking" となり、
  *       すべてのプレイヤー入力が無視されます。
+ *       参謀本部から手を実行している間も同じで、interactionState: "advisor_acting" となります。
  */
 
 import * as Comlink from "comlink";
@@ -64,8 +65,8 @@ import type { EngineWorker } from "../worker/engineWorker";
 
 export type { PropertyData, TurnInfo, UnitData } from "../types/game";
 
-/** AIの思考ターンで無限ループに陥らないための最大ループ回数ガード */
-const MAX_AI_ACTION_LOOPS = 100;
+/** AIに手番を任せたとき、無限ループに陥らないための最大ループ回数ガード。参謀に任せるときも使う */
+export const MAX_AI_ACTION_LOOPS = 100;
 
 export interface ActionMenuState {
   x: number;
@@ -115,7 +116,8 @@ export interface GameState {
     | "produce_menu"
     | "drop_unit_selection"
     | "drop_target_selection"
-    | "ai_thinking";
+    | "ai_thinking"
+    | "advisor_acting";
   selectedUnitId: string | null;
   reachableCells: { x: number; y: number }[];
   // 攻撃・補給で共用する選択可能な対象ユニット一覧
@@ -176,6 +178,10 @@ export interface GameState {
     }[]
   >;
 }
+
+/** AI が考えているか参謀が手を実行していて、プレイヤーの盤面の操作を受け付けない間か */
+export const isInputLocked = ({ interactionState }: GameState): boolean =>
+  interactionState === "ai_thinking" || interactionState === "advisor_acting";
 
 export const useGameStore = create<GameState>((set, get) => ({
   appState: "menu",
@@ -314,6 +320,7 @@ export const useGameStore = create<GameState>((set, get) => ({
       if (!(await engineWorker.canUnitMove(unitId))) {
         // 再移動不可の場合は、engine が返す現在地でのアクションだけを表示する
         const actions = await engineWorker.getAvailableActions(unitId, unit.x, unit.y);
+        if (isInputLocked(get())) return;
         if (actions && actions.length > 0) {
           set({
             interactionState: "action_menu",
@@ -329,6 +336,8 @@ export const useGameStore = create<GameState>((set, get) => ({
       }
 
       const cells = await engineWorker.getReachableCells(unitId);
+      // 答えを待つ間に参謀が手を実行し始めていたら、操作に入らない。入ると盤面のロックが外れる
+      if (isInputLocked(get())) return;
       set({
         interactionState: "unit_selected",
         selectedUnitId: unitId,
@@ -502,6 +511,7 @@ export const useGameStore = create<GameState>((set, get) => ({
 
       // 所有者・地形・占有・生産範囲などは engine が返す生産可能一覧に集約する
       const units = await engineWorker.getProducibleUnits(x, y);
+      if (isInputLocked(get())) return;
       if (units && units.length > 0) {
         const menuX = screenX !== undefined ? screenX : x;
         const menuY = screenY !== undefined ? screenY : y;

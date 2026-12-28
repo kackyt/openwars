@@ -2,7 +2,7 @@ import type { Remote } from "comlink";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createDefaultPlayerSettings } from "../types/player";
 import type { EngineWorker } from "../worker/engineWorker";
-import { useGameStore } from "./gameStore";
+import { type UnitData, useGameStore } from "./gameStore";
 
 const asEngineWorker = (worker: Partial<EngineWorker>): Remote<EngineWorker> =>
   worker as unknown as Remote<EngineWorker>;
@@ -59,6 +59,36 @@ describe("gameStore", () => {
       useGameStore.setState({ interactionState: "action_menu", syncGameState });
       useGameStore.getState().cancelInteraction();
       expect(syncGameState).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("参謀が手を実行している間", () => {
+    it("先に押していた部隊や施設の答えが届いても、操作に入らない", async () => {
+      const lock = async () => {
+        useGameStore.setState({ interactionState: "advisor_acting" });
+      };
+      const engineWorker = asEngineWorker({
+        isUnitSelectable: async () => true,
+        canUnitMove: async () => true,
+        getReachableCells: async () => {
+          await lock();
+          return [{ x: 1, y: 1 }];
+        },
+        getProducibleUnits: async () => {
+          await lock();
+          return [{ type: "infantry", name: "軽歩兵", cost: 1000 }];
+        },
+      });
+      const [unit] = [{ id: "unit-1", x: 0, y: 0 }] as UnitData[];
+      useGameStore.setState({ engineWorker, unitData: [unit] });
+      await useGameStore.getState().selectUnit(unit.id);
+      expect(useGameStore.getState().interactionState).toBe("advisor_acting");
+      expect(useGameStore.getState().reachableCells).toEqual([]);
+
+      useGameStore.setState({ interactionState: "idle" });
+      await useGameStore.getState().openProduceMenu(0, 0);
+      expect(useGameStore.getState().interactionState).toBe("advisor_acting");
+      expect(useGameStore.getState().produceMenu).toBeNull();
     });
   });
 

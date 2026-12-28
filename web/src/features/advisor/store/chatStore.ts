@@ -48,6 +48,10 @@ const withRevision = (
 ): Record<string, KnownMove> =>
   Object.fromEntries(Object.entries(moves).map(([id, move]) => [id, { ...move, revision }]));
 
+/** 会話に出てきた手を、番号から引きます。番号は、その盤面でしか使えません。 */
+export const findKnownMove = (turns: ChatTurn[], moveId: string): KnownMove | undefined =>
+  turns.map(({ moves }) => moves[moveId]).find(Boolean);
+
 const joinText = (before: string, after: string) =>
   before && after ? `${before}\n\n${after}` : before + after;
 
@@ -231,9 +235,7 @@ export const useChatStore = create<ChatState>((set, get) => {
 
     choose: async (choice) => {
       const known = (moveId: string): KnownMove | undefined => {
-        const move = get()
-          .turns.map(({ moves }) => moves[moveId])
-          .find(Boolean);
+        const move = findKnownMove(get().turns, moveId);
         // 手の番号は、その盤面でしか使えない
         return move?.revision === currentRevision() ? move : undefined;
       };

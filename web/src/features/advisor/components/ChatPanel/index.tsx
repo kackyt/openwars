@@ -1,10 +1,11 @@
 import { ActionIcon, Button, CloseButton, Group, Text, Textarea } from "@mantine/core";
 import { type KeyboardEvent, type PointerEvent, useEffect, useRef, useState } from "react";
 import { useGameStore } from "../../../../store/gameStore";
-import { defaultChoices } from "../../llm/choices";
+import { defaultChoices, summaryChoice } from "../../llm/choices";
 import { questionContext } from "../../llm/context";
 import { canAsk, useAdvisorStore } from "../../store/advisorStore";
 import { useChatStore } from "../../store/chatStore";
+import { useExecutionStore } from "../../store/executionStore";
 import { isConfigured, useLlmSettings } from "../../store/llmSettingsStore";
 import { LlmSettingsModal } from "../LlmSettingsModal";
 import { content, handle, log, panel } from "./index.css";
@@ -84,8 +85,16 @@ const QuestionForm = () => {
   );
   const tab = useAdvisorStore((state) => state.tab);
   const pinned = useAdvisorStore((state) => state.pinned);
+  const log = useExecutionStore((state) => state.log);
+  const outcome = useExecutionStore((state) => state.outcome);
   const askable = useGameStore(canAsk);
   const canSend = askable && !streaming;
+  // 任せている途中は、まだまとめられない
+  const summary = outcome && summaryChoice(log, outcome);
+  const choices = [
+    ...(summary ? [summary] : []),
+    ...(offered.length > 0 ? offered : defaultChoices(tab, pinned)),
+  ];
 
   const submit = () => {
     if (!canSend || !draft.trim()) return;
@@ -97,7 +106,7 @@ const QuestionForm = () => {
     <>
       <QuestionTarget />
       <Group gap={6} role="group" aria-label="選択肢">
-        {(offered.length > 0 ? offered : defaultChoices(tab, pinned)).map((choice) => (
+        {choices.map((choice) => (
           <Button
             key={choice.label}
             size="compact-xs"

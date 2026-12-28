@@ -3,6 +3,7 @@
  * @description 会話の選択肢。LLM が出したものの検証と、エンジンの情報から出す定型のもの。
  */
 import type { AdvisorTab, AdvisorTarget } from "../store/advisorStore";
+import type { DelegatedMove, DelegationOutcome } from "../store/executionStore";
 
 export type Choice =
   | { kind: "question"; label: string; prompt: string }
@@ -119,4 +120,25 @@ export const defaultChoices = (tab: AdvisorTab, target: AdvisorTarget | null): C
         ask("この方針をどう思う？", "おすすめの方針への、あなたの見立てを聞かせてください。"),
       ];
   }
+};
+
+/** 任せて打った手を総括させる選択肢。押されたときだけ LLM を呼ぶ */
+export const summaryChoice = (
+  log: DelegatedMove[],
+  outcome: DelegationOutcome | null,
+): Choice | null => {
+  if (log.length === 0) return null;
+  const lines = log.map(({ label, reason, destroyed: { enemies, own } }, i) => {
+    const results = [
+      ...(enemies.length > 0 ? [`敵の ${enemies.join("、")} を撃破`] : []),
+      ...(own.length > 0 ? [`自軍の ${own.join("、")} を失った`] : []),
+    ];
+    return `${i + 1}. ${label}（${[reason, ...results].filter(Boolean).join(" ")}）`;
+  });
+  const ending = outcome === "done" ? "" : "\n手番の途中で止めたので、まだ打てる手が残っています。";
+  return ask(
+    "この手番をまとめて",
+    `この手番に任せて、次の順に打ちました。\n${lines.join("\n")}${ending}\n` +
+      "何をねらった手番だったかをまとめ、次の敵手番で気を付けることを教えてください。",
+  );
 };

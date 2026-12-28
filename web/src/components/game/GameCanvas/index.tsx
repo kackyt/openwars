@@ -10,7 +10,7 @@ import {
 } from "../../../constants/rendering";
 import { useWindowSize } from "../../../hooks/useWindowSize";
 import { useCameraStore } from "../../../store/cameraStore";
-import { useGameStore } from "../../../store/gameStore";
+import { isInputLocked, useGameStore } from "../../../store/gameStore";
 import { globalToGrid, menuPosition, type Point, type Size } from "../../../utils/camera";
 import { listenWheel, MapGestures } from "../../../utils/mapGestures";
 import { CursorLayer } from "../CursorLayer";
@@ -154,10 +154,8 @@ export const GameCanvas = (props: GameCanvasProps) => {
     // メニューは、押したマスの所に、画面からはみ出さないように開く
     const positionOf = (menu: Size) => menuPosition(gridX, gridY, camera, topology, viewport, menu);
 
-    // AI思考中は一切のプレイヤー入力を無視
-    if (interactionState === "ai_thinking") {
-      return;
-    }
+    // AI思考中と、参謀が手を実行している間は、一切のプレイヤー入力を無視
+    if (isInputLocked(useGameStore.getState())) return;
 
     // インタラクションの状態マシン
     if (interactionState === "idle") {

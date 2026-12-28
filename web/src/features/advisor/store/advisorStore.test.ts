@@ -185,7 +185,7 @@ describe("advisorStore", () => {
       advisor().toggleCompare(second);
       await settle();
       expect(engine.advisorCompare).toHaveBeenCalledWith([first, second]);
-      expect(advisor().comparison.value).toEqual(smallMap.comparison);
+      expect(advisor().comparison.value).toEqual(smallMap.comparison.slice(0, 2));
 
       advisor().toggleCompare(first);
       expect(advisor().compareList).toEqual([second]);

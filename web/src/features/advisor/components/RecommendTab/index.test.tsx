@@ -2,14 +2,22 @@ import { act, fireEvent, screen, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it } from "vitest";
 import { useGameStore } from "../../../../store/gameStore";
 import { useAdvisorStore } from "../../store/advisorStore";
+import { type DelegatedMove, useExecutionStore } from "../../store/executionStore";
 import { smallMap } from "../../testing/fixtures";
-import { resetAdvisor, settle, showScene } from "../../testing/game";
+import {
+  type FakeEngine,
+  FIRST_VERSION,
+  resetAdvisor,
+  settle,
+  showScene,
+} from "../../testing/game";
 import { show } from "../../testing/render";
 import { RecommendTab } from ".";
 
 const [first, second] = smallMap.candidates;
 
 describe("RecommendTab", () => {
+  let engine: FakeEngine;
   const advisor = () => useAdvisorStore.getState();
   /** 表記で始まる行。右端に結果が続くので、前方一致で探す */
   const row = (label: string) =>
@@ -17,7 +25,7 @@ describe("RecommendTab", () => {
 
   beforeEach(async () => {
     resetAdvisor();
-    showScene(smallMap);
+    engine = showScene(smallMap);
     advisor().setOpen(true);
     await settle();
     await show(<RecommendTab />);
@@ -172,5 +180,79 @@ describe("RecommendTab", () => {
     const rows = within(list).getAllByRole("listitem");
     expect(rows.length).toBeGreaterThan(0);
     expect(rows.length).toBeLessThanOrEqual(kills.length + captures.length);
+  });
+
+  const executed = () => engine.advisorExecute.mock.calls.map(([request]) => request);
+  const executeButton = () => screen.getByRole("button", { name: "実行する" });
+  const delegateButton = () => screen.queryByRole("button", { name: "この手番は任せる" });
+
+  it("「実行する」で、表示している手を打つ。候補を選ぶと、その手を打つ", async () => {
+    fireEvent.click(executeButton());
+    await act(settle);
+    expect(executed()).toEqual([{ move: first.move, board_version: FIRST_VERSION }]);
+
+    act(() => advisor().pin({ kind: "move", move: second.move }));
+    fireEvent.click(executeButton());
+    await act(settle);
+    expect(executed()[1]).toMatchObject({ move: second.move });
+  });
+
+  it("比べた手も、表から実行できる", async () => {
+    for (const { label } of [first, second]) {
+      fireEvent.click(screen.getByRole("checkbox", { name: `${label}を比べる` }));
+    }
+    await act(settle);
+    fireEvent.click(screen.getByRole("button", { name: `${second.label}を実行する` }));
+    await act(settle);
+    expect(executed()).toEqual([{ move: second.move, board_version: FIRST_VERSION }]);
+  });
+
+  it("部隊を操作している途中は、実行も任せるのもできない", () => {
+    act(() => useGameStore.setState({ interactionState: "unit_selected" }));
+    expect(executeButton()).toBeDisabled();
+    expect(delegateButton()).toBeDisabled();
+  });
+
+  it("おすすめが手番の終了なら、実行のボタンを出さない", () => {
+    act(() =>
+      useAdvisorStore.setState({
+        candidates: {
+          ...advisor().candidates,
+          value: [{ ...first, label: "ターン終了", move: { kind: "end_turn" } }],
+        },
+      }),
+    );
+    expect(screen.queryByRole("button", { name: "実行する" })).toBeNull();
+    expect(delegateButton()).toBeNull();
+  });
+
+  it("実行を断られたら、理由を出す", async () => {
+    engine.advisorExecute.mockResolvedValueOnce({
+      error: { code: "stale_board", message: "盤面が変わりました。もう一度聞いてください" },
+    });
+    fireEvent.click(executeButton());
+    await act(settle);
+    expect(screen.getByRole("alert")).toHaveTextContent("盤面が変わりました");
+  });
+
+  it("任せて打った手を、理由と撃破した部隊を添えて並べる", () => {
+    const move: DelegatedMove = {
+      label: first.label,
+      reason: "標的を減らします",
+      unitType: "infantry",
+      destroyed: { enemies: ["軽歩兵 (5,7)"], own: [] },
+    };
+    act(() => useExecutionStore.setState({ running: "delegation", log: [move] }));
+    const [item] = within(screen.getByRole("list", { name: "任せた手" })).getAllByRole("listitem");
+    expect(item).toHaveTextContent(first.label);
+    expect(item).toHaveTextContent("標的を減らします");
+    expect(item).toHaveTextContent("撃破: 軽歩兵 (5,7)");
+    expect(screen.getByRole("status")).toHaveTextContent("次の手を考えています…");
+    // 打っている間は、次の手の候補を出さない
+    expect(screen.queryByRole("table", { name: "候補" })).toBeNull();
+
+    act(() => useExecutionStore.setState({ running: null, outcome: "done" }));
+    expect(screen.getByRole("status")).toHaveTextContent("End Turn");
+    expect(screen.getByRole("list", { name: "任せた手" })).toBeInTheDocument();
   });
 });
