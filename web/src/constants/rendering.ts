@@ -85,9 +85,6 @@ export const DROP_MENU_Z_INDEX = 100;
 /** 降車メニューの最小横幅 (px) */
 export const DROP_MENU_MIN_WIDTH = 200;
 
-/** メインメニューの上部マージン (px) */
-export const MAIN_MENU_MARGIN_TOP = 100;
-
 /** ターンインジケーターのカラーサンプルサイズ (px) */
 export const COLOR_SWATCH_SIZE = 14;
 
