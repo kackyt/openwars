@@ -347,7 +347,7 @@ export class EngineWorker {
     return JSON.parse(jsonStr as string);
   }
 
-  // 助言の問い合わせ。対局の盤面は変わらない。
+  // 助言。advisorExecute のほかは問い合わせだけで、対局の盤面は変わらない。
   // 断られた理由（error）も答えのまま返す。例外は Worker の境目で型を失うため、画面側で例外に直す。
 
   /** 手番の軍から見た今の盤面の分析を取得します。 */
@@ -378,6 +378,16 @@ export class EngineWorker {
   async advisorCompare(moves: unknown[]): Promise<unknown> {
     if (!this.engine) throw new Error("Engine not initialized");
     return JSON.parse(this.engine.advisor_compare(JSON.stringify(moves)));
+  }
+
+  /**
+   * 手を実行します。盤面の版が違うか、合法でなければ、何も動かさずに断ります。
+   * 呼ぶのは、プレイヤーが実行を許可したときだけです。
+   * @param request 手と、その手を見たときの盤面の版。形はエンジンが確かめる
+   */
+  async advisorExecute(request: unknown): Promise<unknown> {
+    if (!this.engine) throw new Error("Engine not initialized");
+    return JSON.parse(this.engine.advisor_execute(JSON.stringify(request)));
   }
 
   /**

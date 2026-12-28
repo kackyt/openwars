@@ -1,12 +1,15 @@
 import { Stack, Text, Title } from "@mantine/core";
+import { useEffect, useRef } from "react";
 import { useSelectedMove, useShownAnswers } from "../../hooks";
 import { KILL_TEXT } from "../../labels";
 import { sameMove } from "../../moves";
 import type { BoardView } from "../../overlay/model";
 import { useAdvisorStore } from "../../store/advisorStore";
+import { useExecutionStore } from "../../store/executionStore";
 import type { BoardAnalysis, Candidate } from "../../types";
 import { AnswerView } from "../AnswerView";
 import { CompareTable } from "../CompareTable";
+import { DelegationLog, ExecuteButton, ExecutionError } from "../Execution";
 import { MoveDetail } from "../MoveDetail";
 import { list } from "../parts.css";
 import { Section } from "../Section";
@@ -58,6 +61,7 @@ const SelectedMove = ({ candidates, board }: { candidates: Candidate[]; board: B
 /** 候補にない、撃破できる攻撃と、できる占領 */
 const Opportunities = ({ analysis, candidates, board }: OpportunitiesProps) => {
   const pinned = useAdvisorStore((state) => state.pinned);
+  const revision = useAdvisorStore((state) => state.revision);
   const others = [...analysis.kills, ...analysis.captures].filter(
     ({ move }) => !candidates.some((candidate) => sameMove(candidate.move, move)),
   );
@@ -77,6 +81,7 @@ const Opportunities = ({ analysis, candidates, board }: OpportunitiesProps) => {
               </Text>
             }
             action={<CompareBox move={move} label={label} />}
+            footer={<ExecuteButton move={move} revision={revision} label={label} />}
           >
             <Text span size="sm">
               {label}
@@ -96,6 +101,8 @@ interface OpportunitiesProps {
 
 const Comparison = () => {
   const comparison = useAdvisorStore((state) => state.comparison);
+  const compareList = useAdvisorStore((state) => state.compareList);
+  const revision = useAdvisorStore((state) => state.revision);
   if (comparison.status === "idle") {
     return (
       <Text size="xs" c="dimmed">
@@ -110,27 +117,55 @@ const Comparison = () => {
       </Text>
     );
   }
-  return comparison.value ? <CompareTable moves={comparison.value} /> : null;
+  if (!comparison.value) return null;
+  return (
+    <CompareTable
+      moves={comparison.value}
+      // 答えは、選んだ手と同じ順に並ぶ
+      renderAction={({ label }, i) => (
+        <ExecuteButton move={compareList[i]} revision={revision} label={label} />
+      )}
+    />
+  );
 };
 
 /**
  * おすすめの欄コンポーネント
- * おすすめの手と理由、ほかの候補、手の比較を出します。LLM は使いません。
+ * おすすめの手と理由、ほかの候補、手の比較、任せて打った手を出します。LLM は使いません。
  */
 export const RecommendTab = () => {
   const { candidates: answer, analysis: opportunities, board, stale } = useShownAnswers();
   const { value: analysis } = opportunities;
+  const delegating = useExecutionStore((state) => state.running === "delegation");
+  const isFinished = useExecutionStore((state) => state.outcome === "done");
+  const top = useRef<HTMLDivElement>(null);
+  const wasDelegating = useRef(delegating);
 
+  // 任せている間は一覧の末尾を追っている。終わったら、結果か次の手を出す先頭へ戻す
+  useEffect(() => {
+    if (wasDelegating.current && !delegating) top.current?.scrollIntoView?.();
+    wasDelegating.current = delegating;
+  }, [delegating]);
+
+  if (delegating) return <DelegationLog />;
   return (
-    <AnswerView answer={answer} stale={stale}>
-      {(candidates) => (
-        <Stack gap="md">
-          <SelectedMove candidates={candidates} board={board} />
-          <CandidateTable candidates={candidates} board={board} />
-          <Comparison />
-          {analysis && <Opportunities analysis={analysis} candidates={candidates} board={board} />}
-        </Stack>
-      )}
-    </AnswerView>
+    <Stack gap="md" ref={top}>
+      <ExecutionError />
+      {/* 打ち終えたら任せた手を、途中で止めたら次の手を、先に見せる */}
+      {isFinished && <DelegationLog />}
+      <AnswerView answer={answer} stale={stale}>
+        {(candidates) => (
+          <Stack gap="md">
+            <SelectedMove candidates={candidates} board={board} />
+            <CandidateTable candidates={candidates} board={board} />
+            <Comparison />
+            {analysis && (
+              <Opportunities analysis={analysis} candidates={candidates} board={board} />
+            )}
+          </Stack>
+        )}
+      </AnswerView>
+      {!isFinished && <DelegationLog />}
+    </Stack>
   );
 };

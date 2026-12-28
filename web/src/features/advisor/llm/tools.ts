@@ -182,7 +182,7 @@ const namedMoves = (moves: (NamedMove & { move_id: string })[]) =>
   Object.fromEntries(moves.map(({ move_id, move, label }) => [move_id, { move, label }]));
 
 const candidatesTool = async (worker: Remote<EngineWorker>) => {
-  const candidates = await queryCandidates(worker);
+  const { value: candidates } = await queryCandidates(worker);
   return outcome(candidates.map(candidateForLlm), { moves: namedMoves(candidates) });
 };
 
@@ -192,13 +192,17 @@ const compareTool = async (worker: Remote<EngineWorker>, args: Record<string, un
   if (moves.length === 0 || moves.length < inputs.length) {
     return failure("invalid_request", "moves に、比べる手を 1〜4 個書いてください");
   }
-  const comparison = await queryCompare(worker, moves);
-  // 答えは依頼と同じ順に並ぶ。番号で渡した手は、前の答えで覚えている
+  const { value: comparison } = await queryCompare(worker, moves);
+  // 番号で渡した手は、前の答えで覚えている。質問に添えた画面の手だけは、画面の候補から引く
+  const onScreen = useAdvisorStore.getState().candidates.value ?? [];
+  // 答えは依頼と同じ順に並ぶ
   const named = comparison.flatMap(({ move_id, label }, i) => {
     const input = moves[i];
-    return move_id && input && !("move_id" in input)
-      ? [[move_id, { move: input, label }] as const]
-      : [];
+    const move =
+      input && "move_id" in input
+        ? onScreen.find((candidate) => candidate.move_id === input.move_id)?.move
+        : input;
+    return move_id && move ? [[move_id, { move, label }] as const] : [];
   });
   return outcome(comparison, { comparison, moves: Object.fromEntries(named) });
 };
@@ -224,7 +228,11 @@ const situationOf = async (worker: Remote<EngineWorker>, game: GameState): Promi
 };
 
 const analysisOf = async (worker: Remote<EngineWorker>, game: GameState) =>
-  analysisForLlm(await queryAnalysis(worker), boardOf(game), await situationOf(worker, game));
+  analysisForLlm(
+    (await queryAnalysis(worker)).value,
+    boardOf(game),
+    await situationOf(worker, game),
+  );
 
 /** LLM が呼んだ tool を実行します。失敗しても例外にせず、LLM が読める理由を返します。 */
 export const runTool = async (name: string, argumentsText: string): Promise<ToolOutcome> => {
@@ -247,7 +255,7 @@ export const runTool = async (name: string, argumentsText: string): Promise<Tool
       case "compare_moves":
         return await compareTool(engineWorker, args);
       case "get_strategy":
-        return outcome(strategyForLlm(await queryStrategy(engineWorker)));
+        return outcome(strategyForLlm((await queryStrategy(engineWorker)).value));
       case "get_unit_info":
         return outcome(await engineWorker.advisorUnits(args));
       default:
@@ -276,7 +284,7 @@ export const boardSnapshot = async (): Promise<ToolOutcome | null> => {
   if (!isSameBoard()) return null;
   const analysis = await analysisOf(engineWorker, game);
   if (!isSameBoard()) return null;
-  const strategy = strategyForLlm(await queryStrategy(engineWorker));
+  const strategy = strategyForLlm((await queryStrategy(engineWorker)).value);
   if (!isSameBoard()) return null;
   // 兵種を調べる tool がないので、盤面にある兵種と作れる兵種の性能を添える
   const types = [

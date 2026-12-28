@@ -3,8 +3,14 @@ import { useGameStore } from "../../../../store/gameStore";
 import type { ChatTurn } from "../../llm/conversation";
 import { parseReply, type Ref, type ReplyBlock } from "../../llm/reply";
 import { useAdvisorStore } from "../../store/advisorStore";
+import { findKnownMove, useChatStore } from "../../store/chatStore";
+import type { ComparedMove } from "../../types";
 import { CompareTable } from "../CompareTable";
+import { ExecuteButton } from "../Execution";
 import { chips, messages } from "./index.css";
+
+/** どの盤面とも一致しない番号 */
+const OLD_BOARD = -1;
 
 /** 返答の中の部隊、拠点、手の札。触れている間、マップでそれだけを示します。 */
 const Chip = ({ target, label }: { target: Ref; label: string }) => {
@@ -43,6 +49,21 @@ const Block = ({ block }: { block: ReplyBlock }) => {
       </Text>
       {segments}
     </div>
+  );
+};
+
+/** 比べた手を実行するボタン。返答の途中で盤面が変わった手は、押せないままにします。 */
+const ComparedMoveAction = ({ turn, move }: { turn: ChatTurn; move: ComparedMove }) => {
+  const known = useChatStore(({ turns }) =>
+    move.move_id ? findKnownMove(turns, move.move_id) : undefined,
+  );
+  if (!known) return null;
+  return (
+    <ExecuteButton
+      move={known.move}
+      revision={turn.boardChanged ? OLD_BOARD : known.revision}
+      label={move.label}
+    />
   );
 };
 
@@ -97,7 +118,14 @@ export const Reply = ({ turn }: ReplyProps) => {
         </Text>
       )}
       {!streaming && (
-        <Stack gap={6}>{turn.comparison && <CompareTable moves={turn.comparison} />}</Stack>
+        <Stack gap={6}>
+          {turn.comparison && (
+            <CompareTable
+              moves={turn.comparison}
+              renderAction={(move) => <ComparedMoveAction turn={turn} move={move} />}
+            />
+          )}
+        </Stack>
       )}
     </article>
   );

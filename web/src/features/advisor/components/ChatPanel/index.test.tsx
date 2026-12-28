@@ -3,9 +3,16 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useGameStore } from "../../../../store/gameStore";
 import type { ChatRequest, ChatResult } from "../../llm/client";
 import { useAdvisorStore } from "../../store/advisorStore";
+import { useExecutionStore } from "../../store/executionStore";
 import { useLlmSettings } from "../../store/llmSettingsStore";
 import { smallMap } from "../../testing/fixtures";
-import { resetAdvisor, settle, showScene } from "../../testing/game";
+import {
+  type FakeEngine,
+  FIRST_VERSION,
+  resetAdvisor,
+  settle,
+  showScene,
+} from "../../testing/game";
 import { show } from "../../testing/render";
 
 const streamChat = vi.hoisted(() => vi.fn());
@@ -27,6 +34,7 @@ const answerWith = (text: string, extra: Partial<ChatResult> = {}) =>
   });
 
 describe("ChatPanel", () => {
+  let engine: FakeEngine;
   const advisor = () => useAdvisorStore.getState();
   const input = () => screen.getByRole<HTMLTextAreaElement>("textbox", { name: "質問" });
   const log = () => screen.getByRole("log", { name: "会話" });
@@ -45,7 +53,7 @@ describe("ChatPanel", () => {
     useLlmSettings
       .getState()
       .update({ baseUrl: "https://llm.example/v1", apiKey: "sk", model: "m", toolSupport: true });
-    showScene(smallMap);
+    engine = showScene(smallMap);
     advisor().setOpen(true);
     await show(<AdvisorSidebar />);
   });
@@ -269,5 +277,72 @@ describe("ChatPanel", () => {
       }),
     );
     expect(screen.getByRole("button", { name: "送信" })).toBeDisabled();
+  });
+
+  /** LLM が、質問に添えたおすすめの手の番号と、プレイヤーの案を比べて答える */
+  const compareOwnMove = async () => {
+    const moves = [{ move_id: first.move_id }, smallMap.candidates[1].move];
+    streamChat
+      .mockImplementationOnce(async () => ({
+        text: "",
+        toolCalls: [
+          {
+            id: "1",
+            type: "function",
+            function: { name: "compare_moves", arguments: JSON.stringify({ moves }) },
+          },
+        ],
+        totalTokens: null,
+      }))
+      .mockImplementation(async () => ({ text: "比べました。", toolCalls: [], totalTokens: null }));
+    await ask("軽歩兵で攻撃するのと比べて");
+  };
+  const ownMoveButton = () =>
+    within(log()).getByRole("button", { name: `${smallMap.candidates[1].label}を実行する` });
+
+  it("返答だけでは盤面を動かさず、比べた自分の手のボタンを押すと打つ", async () => {
+    await compareOwnMove();
+    expect(engine.advisorExecute).not.toHaveBeenCalled();
+    fireEvent.click(ownMoveButton());
+    await act(settle);
+    expect(engine.advisorExecute.mock.calls).toEqual([
+      [{ move: smallMap.candidates[1].move, board_version: FIRST_VERSION }],
+    ]);
+  });
+
+  it("盤面が変わったら、前の返答で比べた手は実行できない", async () => {
+    await compareOwnMove();
+    expect(ownMoveButton()).toBeEnabled();
+    expect(within(log()).getByRole("button", { name: `${first.label}を実行する` })).toBeEnabled();
+    act(() => useGameStore.setState({ unitData: [...smallMap.units] }));
+    await act(settle);
+    expect(ownMoveButton()).toBeDisabled();
+  });
+
+  it("任せた手番が終わると総括の選択肢を出し、押されたときだけ LLM を呼ぶ", async () => {
+    const summary = () => screen.queryByRole("button", { name: "この手番をまとめて" });
+    expect(summary()).toBeNull();
+    const move = {
+      label: first.label,
+      reason: "標的を減らします",
+      unitType: "infantry",
+      destroyed: { enemies: ["軽歩兵 (5,7)"], own: [] },
+    };
+    act(() => useExecutionStore.setState({ running: "delegation", log: [move] }));
+    expect(summary()).toBeNull();
+    act(() => useExecutionStore.setState({ running: null, outcome: "done" }));
+    expect(summary()).toBeEnabled();
+    expect(streamChat).not.toHaveBeenCalled();
+
+    answerWith("まとめです。");
+    fireEvent.click(summary() as HTMLElement);
+    await act(settle);
+    expect(streamChat).toHaveBeenCalledTimes(1);
+    const [, { messages }] = streamChat.mock.calls[0];
+    const question = messages[messages.length - 1].content;
+    expect(question).toContain(`1. ${first.label}`);
+    expect(question).toContain("標的を減らします");
+    expect(question).toContain("敵の 軽歩兵 (5,7) を撃破");
+    expect(log()).toHaveTextContent("まとめです。");
   });
 });

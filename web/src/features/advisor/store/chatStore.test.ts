@@ -171,7 +171,7 @@ describe("chatStore", () => {
       { text: "比べました。" },
     );
     await chat().send("比べて");
-    expect(last().comparison).toEqual(smallMap.comparison);
+    expect(last().comparison).toEqual(smallMap.comparison.slice(0, 1));
     expect(last().moves[first.move_id]).toMatchObject({ move: first.move, label: first.label });
   });
 

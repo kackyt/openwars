@@ -1,6 +1,6 @@
 import { Button, Group, Loader, Stack, Text } from "@mantine/core";
 import type { MouseEvent, ReactNode } from "react";
-import { type GameState, useGameStore } from "../../../store/gameStore";
+import { type GameState, isInputLocked, useGameStore } from "../../../store/gameStore";
 import { canAsk, canQueryEngine, type Loadable, useAdvisorStore } from "../store/advisorStore";
 import { content } from "./AnswerView.css";
 
@@ -8,6 +8,7 @@ import { content } from "./AnswerView.css";
 const waitingReason = (game: GameState): string => {
   if (game.gameOver) return "対局が終わりました。";
   if (!canQueryEngine(game)) return "自分の手番になると表示します。";
+  if (isInputLocked(game)) return "手を打ち終えると表示します。";
   return "部隊の操作が終わると表示します。";
 };
 

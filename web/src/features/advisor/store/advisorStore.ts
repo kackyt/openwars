@@ -7,7 +7,7 @@ import { create } from "zustand";
 import { type GameState, useGameStore } from "../../../store/gameStore";
 import { isAiPhase } from "../../../types/player";
 import type { EngineWorker } from "../../../worker/engineWorker";
-import { queryAnalysis, queryCandidates, queryCompare, queryStrategy } from "../api";
+import { type Answered, queryAnalysis, queryCandidates, queryCompare, queryStrategy } from "../api";
 import type { Ref } from "../llm/reply";
 import { moveKey, sameCell, sameMove } from "../moves";
 import { type BoardView, boardOf } from "../overlay/model";
@@ -63,6 +63,8 @@ interface KeptAnswers extends AnswerSet {
 
 /** 盤面が変わると捨てるもの */
 interface BoardBound extends AnswerSet {
+  /** 答えを求めたときの、エンジンの盤面の版。手の実行に添える。答えがまだなければ null */
+  boardVersion: number | null;
   /** 比べるために選んだ手 */
   compareList: ProposedMove[];
   comparison: Loadable<ComparedMove[]>;
@@ -120,6 +122,7 @@ const forNewBoard = (): BoardBound => ({
   compareList: [],
   comparison: idle(),
   moveFacts: {},
+  boardVersion: null,
 });
 
 /** 返答の強調は、盤面、欄、選んだ対象のどれかが変わったら消す */
@@ -128,7 +131,9 @@ const noRefs = { replyRefs: [], touchedRef: null };
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
 const QUERIES: {
-  [K in keyof Answers]: (worker: Remote<EngineWorker>) => Promise<NonNullable<Answers[K]["value"]>>;
+  [K in keyof Answers]: (
+    worker: Remote<EngineWorker>,
+  ) => Promise<Answered<NonNullable<Answers[K]["value"]>>>;
 } = {
   candidates: (worker) => queryCandidates(worker),
   analysis: queryAnalysis,
@@ -209,8 +214,11 @@ const answersToKeep = (
   const sameTurn =
     game.turnInfo?.turn === previous.turnInfo?.turn &&
     game.turnInfo?.phase === previous.turnInfo?.phase;
-  // すぐに求め直せるときだけ残す。敵の手番や操作の途中では、古い助言が長く残る
-  if (!state.open || !sameTurn || !canAsk(game)) return null;
+  // すぐに求め直せるときだけ残す。敵の手番や操作の途中、任せている間は、古い助言が長く残る。
+  // 参謀本部から 1 手だけ打ったときは、画面を合わせ終えるとすぐに求め直す
+  const asksSoon =
+    canAsk(game) || (canQueryEngine(game) && game.interactionState === "advisor_acting");
+  if (!state.open || !sameTurn || !asksSoon) return null;
   // 続けて手を打ち、答えが届く前にまた変わったら、いま出しているものを残す
   if (!coversTab(state, state.tab)) return state.kept;
   const { candidates, analysis, strategy, moveFacts } = state;
@@ -218,19 +226,30 @@ const answersToKeep = (
 };
 
 export const useAdvisorStore = create<AdvisorState>((set, get) => {
+  /**
+   * 今の盤面の答えの版を覚えます。最初の答えの版を残すので、
+   * 画面に出した後でエンジンの盤面だけが進んでいたら、実行はエンジンに断られます。
+   */
+  const noteVersion = (version: number) =>
+    set(({ boardVersion }) => ({ boardVersion: boardVersion ?? version }));
+
   const load = async <K extends keyof Answers>(key: K, worker: Remote<EngineWorker>) => {
     const { revision } = get();
     // TypeScript は、計算したキーと値の対応を Partial<AdvisorState> として確かめられない
     const put = (answer: Loadable<unknown>) => set({ [key]: answer } as Partial<AdvisorState>);
     put({ status: "loading", value: null, message: null });
     let answer: Loadable<unknown>;
+    let version: number | null = null;
     try {
-      answer = { status: "ready", value: await QUERIES[key](worker), message: null };
+      const answered = await QUERIES[key](worker);
+      version = answered.version;
+      answer = { status: "ready", value: answered.value, message: null };
     } catch (error) {
       answer = { status: "error", value: null, message: messageOf(error) };
     }
     // 待っている間に盤面が変わっていたら、前の盤面の答えなので捨てる
     if (get().revision !== revision) return;
+    if (version !== null) noteVersion(version);
     put(answer);
     if (key === "candidates") {
       const known = get().candidates.value ?? [];
@@ -252,8 +271,9 @@ export const useAdvisorStore = create<AdvisorState>((set, get) => {
     const { engineWorker } = useGameStore.getState();
     const { revision } = get();
     if (!engineWorker) return null;
-    const answers = await queryCompare(engineWorker, moves);
+    const { value: answers, version } = await queryCompare(engineWorker, moves);
     if (get().revision !== revision) return null;
+    noteVersion(version);
     get().rememberFacts(moves, answers);
     return answers;
   };

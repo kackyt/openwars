@@ -14,6 +14,7 @@ import { ZoomControls } from "./components/ui/ZoomControls";
 import { FACTION_BLUE, FACTION_GREEN, TERRAIN_CAPITAL } from "./constants/mappings";
 import { AdvisorBoard } from "./features/advisor/components/AdvisorBoard";
 import { AdvisorSidebar, AdvisorToggle } from "./features/advisor/components/AdvisorSidebar";
+import { DelegationControl } from "./features/advisor/components/Execution";
 import { useReservedSpace } from "./features/advisor/layout";
 import { useGameStore } from "./store/gameStore";
 
@@ -122,8 +123,12 @@ function App() {
                 onSaveClick={() => setSaveModalOpened(true)}
                 onLoadClick={() => setLoadModalOpened(true)}
                 isAiThinking={interactionState === "ai_thinking"}
+                isAdvisorActing={["advisor_acting", "advisor_delegating"].includes(
+                  interactionState,
+                )}
               />
               <AdvisorToggle />
+              <DelegationControl />
             </div>
           )}
           <AdvisorSidebar />

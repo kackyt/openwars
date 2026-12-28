@@ -113,6 +113,16 @@ describe("advisorStore", () => {
       expect(kept()).toBeNull();
     });
 
+    it("参謀本部から 1 手だけ打ったときも残す", async () => {
+      await open();
+      useGameStore.setState({ interactionState: "advisor_acting" });
+      changeBoard();
+      expect(kept()?.strategy.value).toEqual(smallMap.strategy);
+      useGameStore.setState({ interactionState: "idle" });
+      await settle();
+      expect(kept()).toBeNull();
+    });
+
     it("答えが届く前に続けて手を打っても、残したままにする", async () => {
       await open();
       changeBoard();
@@ -132,6 +142,7 @@ describe("advisorStore", () => {
     it.each([
       ["手番が移る", { turnInfo: { turn: 5, phase: "P2", funds: 0 } }],
       ["次のターンになる", { turnInfo: { ...smallMap.turnInfo, turn: 99 } }],
+      ["手番を任せている間に盤面が変わる", { interactionState: "advisor_delegating" as const }],
       ["操作の途中で盤面が変わる", { interactionState: "drop_unit_selection" as const }],
       ["決着する", { gameOver: { winner: 1 } }],
       ["別の対局になる", { gameEpoch: 99 }],
@@ -261,7 +272,7 @@ describe("advisorStore", () => {
       advisor().toggleCompare(second);
       await settle();
       expect(engine.advisorCompare).toHaveBeenCalledWith([first, second]);
-      expect(advisor().comparison.value).toEqual(smallMap.comparison);
+      expect(advisor().comparison.value).toEqual(smallMap.comparison.slice(0, 2));
 
       advisor().toggleCompare(first);
       expect(advisor().compareList).toEqual([second]);

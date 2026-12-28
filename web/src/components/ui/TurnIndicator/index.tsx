@@ -11,6 +11,8 @@ interface TurnIndicatorProps {
   onSaveClick: () => void;
   onLoadClick: () => void;
   isAiThinking: boolean;
+  /** 参謀本部から手を実行している間か。手番は、プレイヤーのまま */
+  isAdvisorActing: boolean;
 }
 
 /**
@@ -26,9 +28,12 @@ export const TurnIndicator = ({
   onSaveClick,
   onLoadClick,
   isAiThinking,
+  isAdvisorActing,
 }: TurnIndicatorProps) => {
   const isP1 = phase === PHASE_P1;
   const isP2 = phase === PHASE_P2;
+
+  const isLocked = isAiThinking || isAdvisorActing;
 
   const phaseText = isAiThinking
     ? "AI思考中..."
@@ -74,7 +79,7 @@ export const TurnIndicator = ({
               color="blue"
               variant="subtle"
               onClick={onSaveClick}
-              disabled={isAiThinking}
+              disabled={isLocked}
             >
               セーブ
             </Button>
@@ -83,17 +88,11 @@ export const TurnIndicator = ({
               color="green"
               variant="subtle"
               onClick={onLoadClick}
-              disabled={isAiThinking}
+              disabled={isLocked}
             >
               ロード
             </Button>
-            <Button
-              size="xs"
-              color="red"
-              variant="light"
-              onClick={onEndTurn}
-              disabled={isAiThinking}
-            >
+            <Button size="xs" color="red" variant="light" onClick={onEndTurn} disabled={isLocked}>
               End Turn
             </Button>
           </Group>

@@ -6,6 +6,8 @@ import type { ComparedMove, MoveFacts } from "../../types";
 
 interface CompareTableProps {
   moves: ComparedMove[];
+  /** 合法な手の列の下に置く操作 */
+  renderAction?: (move: ComparedMove, index: number) => ReactNode;
 }
 
 /** 比べる項目。値がなければ null。estimate は、次の敵手番の見積もり */
@@ -56,12 +58,12 @@ const ROWS: { name: string; estimate?: boolean; of: (facts: MoveFacts) => ReactN
  * 手の比較の表コンポーネント
  * 手を列に並べ、同じ項目で比べます。どの手にも関係のない項目は出しません。
  */
-export const CompareTable = ({ moves }: CompareTableProps) => {
+export const CompareTable = ({ moves, renderAction }: CompareTableProps) => {
   const rows = ROWS.map((row) => ({
     ...row,
     values: moves.map(({ facts }) => facts && row.of(facts)),
   })).filter(({ values }) => values.some((value) => value !== null));
-  const rowCount = rows.length + 1;
+  const rowCount = rows.length + (renderAction ? 2 : 1);
 
   /** 合法でない手は、すべての行の代わりに理由を 1 つ出す */
   const reasonCell = (move: ComparedMove, i: number) => (
@@ -116,6 +118,17 @@ export const CompareTable = ({ moves }: CompareTableProps) => {
               })}
             </Table.Tr>
           ))}
+          {renderAction && (
+            <Table.Tr>
+              <Table.Td />
+              {moves.map((move, i) =>
+                move.facts ? (
+                  // biome-ignore lint/suspicious/noArrayIndexKey: 列の並びは変わらない
+                  <Table.Td key={`${i}-${move.label}`}>{renderAction(move, i)}</Table.Td>
+                ) : null,
+              )}
+            </Table.Tr>
+          )}
         </Table.Tbody>
       </Table>
     </ScrollArea>
