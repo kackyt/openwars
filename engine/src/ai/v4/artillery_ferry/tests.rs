@@ -307,8 +307,15 @@ fn truck_next_to_an_engaged_gun_stays_instead_of_fetching_another() {
     spawn(&mut world, 1, UnitType::Artillery, 14, 0);
     spawn(&mut world, 2, UnitType::HeavySpGun, 2, 0);
 
-    let (entity, command) = decide(&mut world).unwrap();
-    assert_eq!(entity, truck);
+    // 後方の砲台が自分で歩く手とどちらが先に決まるかは問わない
+    let mut decided = HashSet::default();
+    let command = loop {
+        let (entity, command) = decide_artillery_ferry(&mut world, PlayerId(1), &decided).unwrap();
+        if entity == truck {
+            break command;
+        }
+        assert!(decided.insert(entity), "同じ部隊の手を 2 度決めた");
+    };
     assert!(matches!(
         command,
         AiCommand::Wait { target_pos } if target_pos == GridPosition { x: 9, y: 0 }
@@ -585,10 +592,10 @@ fn loaded_truck_resupplies_tank_along_its_delivery_route() {
     world.insert_resource(crate::resources::Players(vec![
         crate::resources::Player::new(1, "P1".into()),
     ]));
-    world.insert_resource(Events::<crate::events::MoveUnitCommand>::default());
-    world.insert_resource(Events::<crate::events::UnitMovedEvent>::default());
-    world.insert_resource(Events::<crate::events::SupplyUnitCommand>::default());
-    world.insert_resource(Events::<crate::events::UnitSuppliedEvent>::default());
+    world.insert_resource(Messages::<crate::events::MoveUnitCommand>::default());
+    world.insert_resource(Messages::<crate::events::UnitMovedEvent>::default());
+    world.insert_resource(Messages::<crate::events::SupplyUnitCommand>::default());
+    world.insert_resource(Messages::<crate::events::UnitSuppliedEvent>::default());
     crate::ai::runtime::issue::execute_ai_command(&mut world, truck, command);
     let mut schedule = Schedule::default();
     schedule.add_systems(

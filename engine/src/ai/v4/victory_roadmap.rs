@@ -10,6 +10,7 @@ use crate::ai::v4::deployment::V4DeploymentRegistry;
 use crate::ai::v4::operation::OperationKind;
 use crate::ai::v4::plan_revision::{ActiveCombatPlanSummary, PlanId, V4RollingPlanRegistry};
 use crate::collections::{HashMap, HashSet};
+use crate::components::EntityId;
 use crate::components::{
     CargoCapacity, Faction, GridPosition, Health, PlayerId, Property, Transporting, UnitStats,
 };
@@ -372,7 +373,7 @@ impl VictoryRoadmapRegistry {
                     entity: Some(entity),
                     detail: format!(
                         "replanned Entity {} from blocked step to {:?}",
-                        entity.to_bits(),
+                        entity.id_bits(),
                         step
                     ),
                 };
@@ -500,7 +501,7 @@ impl VictoryRoadmapRegistry {
         let detail = format!(
             "planned {:?} for Entity {} at turn {} was not completed: {}",
             pending.step,
-            entity.to_bits(),
+            entity.id_bits(),
             pending.planned_turn,
             reason
         );
@@ -937,7 +938,7 @@ impl VictoryRoadmapRegistry {
             detail: format!(
                 "assigned {:?} Entity {} was destroyed",
                 binding.role,
-                entity.to_bits()
+                entity.id_bits()
             ),
         };
         if let Some(operation) = self.operations.get_mut(&binding.operation_id) {
@@ -956,8 +957,8 @@ impl VictoryRoadmapRegistry {
                     related_entity: Some(entity),
                     detail: format!(
                         "cargo Entity {} was lost with transport Entity {}",
-                        cargo_entity.to_bits(),
-                        entity.to_bits()
+                        cargo_entity.id_bits(),
+                        entity.id_bits()
                     ),
                 };
                 if let Some(operation) = self.operations.get_mut(&binding.operation_id) {
@@ -994,7 +995,7 @@ impl VictoryRoadmapRegistry {
             operation.phase = OperationPhase::Blocked;
             operation.blocked_reason = Some(BlockedReason::LeftIsland(format!(
                 "Entity {} moved to island {} outside operation island {}",
-                entity.to_bits(),
+                entity.id_bits(),
                 destination_island.map_or(usize::MAX, |island| island.0),
                 operation.island_id.0
             )));
@@ -1175,7 +1176,7 @@ fn diagnose_operation_execution(
                 detail: format!(
                     "previously assigned {:?} Entity {} no longer exists",
                     role,
-                    entity.to_bits()
+                    entity.id_bits()
                 ),
             });
         } else if !current_entities.contains(entity)
@@ -1189,7 +1190,7 @@ fn diagnose_operation_execution(
                 detail: format!(
                     "live {:?} Entity {} disappeared from the operation assignment",
                     role,
-                    entity.to_bits()
+                    entity.id_bits()
                 ),
             });
         }
@@ -1222,7 +1223,7 @@ fn diagnose_operation_execution(
                 related_entity: None,
                 detail: format!(
                     "capture Entity {} is alive but has no transport for island {}",
-                    entity.to_bits(),
+                    entity.id_bits(),
                     assignment.island_id.0
                 ),
             });
@@ -1282,7 +1283,7 @@ fn diagnose_operation_execution(
     issues.sort_by_key(|issue| {
         (
             format!("{:?}", issue.kind),
-            issue.entity.map_or(u64::MAX, Entity::to_bits),
+            issue.entity.map_or(u64::MAX, Entity::id_bits),
         )
     });
     issues.dedup_by(|left, right| {
@@ -1359,7 +1360,7 @@ fn diagnose_operation_recoveries(
                         entity: Some(entity),
                         detail: format!(
                             "restored Entity {} to island {} operation",
-                            entity.to_bits(),
+                            entity.id_bits(),
                             assignment.island_id.0
                         ),
                     })
@@ -1380,7 +1381,7 @@ fn diagnose_operation_recoveries(
                     entity: Some(entity),
                     detail: format!(
                         "assigned transport to capture Entity {} for island {}",
-                        entity.to_bits(),
+                        entity.id_bits(),
                         assignment.island_id.0
                     ),
                 })
@@ -1427,7 +1428,7 @@ fn diagnose_operation_recoveries(
         (
             format!("{:?}", recovery.kind),
             format!("{:?}", recovery.cause),
-            recovery.entity.map_or(u64::MAX, Entity::to_bits),
+            recovery.entity.map_or(u64::MAX, Entity::id_bits),
         )
     });
     recoveries.dedup_by(|left, right| {
@@ -1660,7 +1661,7 @@ fn estimate_full_objective_completion(
             .ok_or_else(|| {
                 no_transport(format!(
                     "capture Entity {} has no transport",
-                    entity.to_bits()
+                    entity.id_bits()
                 ))
             })?;
         let transport_position =
@@ -1670,13 +1671,13 @@ fn estimate_full_objective_completion(
                 .ok_or_else(|| {
                     no_transport(format!(
                         "transport Entity {} has no position",
-                        transport.to_bits()
+                        transport.id_bits()
                     ))
                 })?;
         let transport_stats = world.get::<UnitStats>(transport).ok_or_else(|| {
             no_transport(format!(
                 "transport Entity {} has no stats",
-                transport.to_bits()
+                transport.id_bits()
             ))
         })?;
         let pickup = squad
@@ -1689,7 +1690,7 @@ fn estimate_full_objective_completion(
             let cargo_position = current_position.ok_or_else(|| {
                 no_transport(format!(
                     "capture Entity {} has no pickup position",
-                    entity.to_bits()
+                    entity.id_bits()
                 ))
             })?;
             let cargo_eta = route
@@ -1697,7 +1698,7 @@ fn estimate_full_objective_completion(
                 .ok_or_else(|| {
                     no_transport(format!(
                         "capture Entity {} cannot reach pickup",
-                        entity.to_bits()
+                        entity.id_bits()
                     ))
                 })?;
             let transport_eta = route
@@ -1705,7 +1706,7 @@ fn estimate_full_objective_completion(
                 .ok_or_else(|| {
                     no_transport(format!(
                         "transport Entity {} cannot reach pickup",
-                        transport.to_bits()
+                        transport.id_bits()
                     ))
                 })?;
             ready = cargo_eta.max(transport_eta).saturating_add(1);
@@ -1716,7 +1717,7 @@ fn estimate_full_objective_completion(
             .ok_or_else(|| {
                 no_transport(format!(
                     "transport Entity {} cannot reach drop",
-                    transport.to_bits()
+                    transport.id_bits()
                 ))
             })?;
         ready = ready.saturating_add(transit).saturating_add(1);
@@ -2231,15 +2232,15 @@ pub(crate) fn reconcile_campaign_roadmap(
 pub fn audit_victory_roadmap_system(
     match_state: Res<MatchState>,
     island_map: Option<Res<IslandMap>>,
-    mut moved: EventReader<UnitMovedEvent>,
-    mut attacked: EventReader<UnitAttackedEvent>,
-    mut loaded: EventReader<UnitLoadedEvent>,
-    mut unloaded: EventReader<UnitUnloadedEvent>,
-    mut capture_progressed: EventReader<PropertyCaptureProgressedEvent>,
-    mut captured: EventReader<PropertyCapturedEvent>,
-    mut supplied: EventReader<UnitSuppliedEvent>,
-    mut waited: EventReader<UnitWaitedEvent>,
-    mut destroyed: EventReader<UnitDestroyedEvent>,
+    mut moved: MessageReader<UnitMovedEvent>,
+    mut attacked: MessageReader<UnitAttackedEvent>,
+    mut loaded: MessageReader<UnitLoadedEvent>,
+    mut unloaded: MessageReader<UnitUnloadedEvent>,
+    mut capture_progressed: MessageReader<PropertyCaptureProgressedEvent>,
+    mut captured: MessageReader<PropertyCapturedEvent>,
+    mut supplied: MessageReader<UnitSuppliedEvent>,
+    mut waited: MessageReader<UnitWaitedEvent>,
+    mut destroyed: MessageReader<UnitDestroyedEvent>,
     mut registry: ResMut<VictoryRoadmapRegistry>,
     campaign_execution: Option<
         ResMut<crate::ai::v4::campaign_execution::V4CampaignExecutionRegistry>,
@@ -2417,8 +2418,8 @@ mod tests {
     #[test]
     fn planned_step_counts_only_a_matching_result_event() {
         let player = PlayerId(1);
-        let entity = Entity::from_raw(42);
-        let target = Entity::from_raw(84);
+        let entity = crate::components::entity_from_index(42);
+        let target = crate::components::entity_from_index(84);
         let mut registry = VictoryRoadmapRegistry::default();
         let operation = operation_with_entity(
             &mut registry,
@@ -2441,7 +2442,7 @@ mod tests {
             3,
             CampaignStepKind::Attack,
             None,
-            Some(Entity::from_raw(85)),
+            Some(crate::components::entity_from_index(85)),
         ));
         assert_eq!(registry.operations[&operation].execution.attacks, 0);
         assert!(registry.complete_planned_step(
@@ -2459,7 +2460,7 @@ mod tests {
     #[test]
     fn missing_result_event_becomes_step_blocked_and_replan_is_actual_command() {
         let player = PlayerId(1);
-        let entity = Entity::from_raw(42);
+        let entity = crate::components::entity_from_index(42);
         let mut registry = VictoryRoadmapRegistry::default();
         let operation = operation_with_entity(
             &mut registry,
@@ -2739,7 +2740,7 @@ mod tests {
     #[test]
     fn roadmap_binding_moves_entity_out_of_previous_operation_atomically() {
         let player = PlayerId(1);
-        let entity = Entity::from_raw(42);
+        let entity = crate::components::entity_from_index(42);
         let assignment = |island_id: IslandId| IslandCampaignAssignment {
             island_id,
             decision: IslandCampaignDecision::Expand,
@@ -2879,7 +2880,7 @@ mod tests {
     fn issue_detection_is_not_counted_as_replanning_until_recovery_occurs() {
         let player = PlayerId(1);
         let island = IslandId(2);
-        let entity = Entity::from_raw(42);
+        let entity = crate::components::entity_from_index(42);
         let assignment = IslandCampaignAssignment {
             island_id: island,
             decision: IslandCampaignDecision::Expand,
@@ -3221,8 +3222,8 @@ mod tests {
     fn destroyed_transport_classifies_carrier_and_loaded_cargo_separately() {
         let player = PlayerId(2);
         let island = IslandId(3);
-        let transport = Entity::from_raw(40);
-        let cargo = Entity::from_raw(41);
+        let transport = crate::components::entity_from_index(40);
+        let cargo = crate::components::entity_from_index(41);
         let assignment = IslandCampaignAssignment {
             island_id: island,
             decision: IslandCampaignDecision::Expand,

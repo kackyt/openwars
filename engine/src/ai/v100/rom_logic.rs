@@ -663,8 +663,8 @@ mod tests {
     fn pickup_eligibility_follows_unit_record_lifetime() {
         let mut state = RomAiState::default();
         let player = PlayerId(1);
-        let first = Entity::from_raw(1);
-        let second = Entity::from_raw(2);
+        let first = crate::components::entity_from_index(1);
+        let second = crate::components::entity_from_index(2);
 
         state.observe_units(player, [first]);
         assert_eq!(

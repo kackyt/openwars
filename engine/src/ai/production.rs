@@ -2757,7 +2757,7 @@ mod additional_tests {
                 .contains_key(&player_id.0)
         );
 
-        world.send_event(affordable_commands[0].clone());
+        world.write_message(affordable_commands[0].clone());
         schedule.run(&mut world);
         let follow_up = decide_production(&mut world, player_id);
         assert!(
@@ -4484,7 +4484,10 @@ mod additional_tests {
         let unit_registry = world.get_resource::<UnitRegistry>().unwrap().clone();
 
         // 状況設定: 敵が遠くにいて、強力なユニットが欲しい状態
-        let entities: Vec<Entity> = world.query::<Entity>().iter(&world).collect();
+        let entities: Vec<Entity> = world
+            .query_filtered::<Entity, With<crate::components::GridPosition>>()
+            .iter(&world)
+            .collect();
         for e in entities {
             world.despawn(e);
         }
@@ -4566,7 +4569,10 @@ mod additional_tests {
         let p1 = PlayerId(1);
 
         // 1. 全ユニットをクリア
-        let entities: Vec<Entity> = world.query::<Entity>().iter(&world).collect();
+        let entities: Vec<Entity> = world
+            .query_filtered::<Entity, With<crate::components::GridPosition>>()
+            .iter(&world)
+            .collect();
         for e in entities {
             world.despawn(e);
         }
@@ -4700,7 +4706,10 @@ mod additional_tests {
         }
 
         // 状況設定: 敵が「戦闘ヘリ(Bcopters)」を大量に出している
-        let entities: Vec<Entity> = world.query::<Entity>().iter(&world).collect();
+        let entities: Vec<Entity> = world
+            .query_filtered::<Entity, With<crate::components::GridPosition>>()
+            .iter(&world)
+            .collect();
         for e in entities {
             world.despawn(e);
         }
@@ -4792,7 +4801,10 @@ mod additional_tests {
         }
 
         // 全エンティティをクリアして初期マップ状態をシミュレート
-        let entities: Vec<Entity> = world.query::<Entity>().iter(&world).collect();
+        let entities: Vec<Entity> = world
+            .query_filtered::<Entity, With<crate::components::GridPosition>>()
+            .iter(&world)
+            .collect();
         for e in entities {
             world.despawn(e);
         }

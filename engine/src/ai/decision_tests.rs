@@ -548,7 +548,10 @@ mod tests {
         let master_data = crate::resources::master_data::MasterDataRegistry::load().unwrap();
         let (mut world, _) =
             crate::setup::initialize_world_from_master_data(&master_data, "map_1").unwrap();
-        let entities: Vec<Entity> = world.query::<Entity>().iter(&world).collect();
+        let entities: Vec<Entity> = world
+            .query_filtered::<Entity, With<crate::components::GridPosition>>()
+            .iter(&world)
+            .collect();
         for entity in entities {
             world.despawn(entity);
         }
@@ -1276,7 +1279,7 @@ mod tests {
                     current: 100,
                     max: 100,
                 },
-                crate::components::Transporting(Entity::from_raw(0)),
+                crate::components::Transporting(crate::components::entity_from_index(0)),
             ))
             .id();
 
@@ -1659,7 +1662,10 @@ mod tests {
         let p1 = PlayerId(1);
 
         // 1. 全ユニットをクリア
-        let entities: Vec<Entity> = world.query::<Entity>().iter(&world).collect();
+        let entities: Vec<Entity> = world
+            .query_filtered::<Entity, With<crate::components::GridPosition>>()
+            .iter(&world)
+            .collect();
         for e in entities {
             world.despawn(e);
         }
@@ -1885,9 +1891,9 @@ mod tests {
             .unwrap();
 
         // 必要なイベントリソースを登録
-        world.insert_resource(Events::<crate::events::MoveUnitCommand>::default());
-        world.insert_resource(Events::<crate::events::WaitUnitCommand>::default());
-        world.insert_resource(Events::<crate::events::NextPhaseCommand>::default());
+        world.insert_resource(Messages::<crate::events::MoveUnitCommand>::default());
+        world.insert_resource(Messages::<crate::events::WaitUnitCommand>::default());
+        world.insert_resource(Messages::<crate::events::NextPhaseCommand>::default());
 
         let p1 = PlayerId(1);
         let mut ai_settings = crate::ai::ai_version::PlayerAiSettings::new();
@@ -1972,9 +1978,9 @@ mod tests {
 
         // イベントが送られていることを確認
         let move_events = world
-            .get_resource::<Events<crate::events::MoveUnitCommand>>()
+            .get_resource::<Messages<crate::events::MoveUnitCommand>>()
             .unwrap();
-        let mut reader = move_events.get_reader();
+        let mut reader = move_events.get_cursor();
         let sent_move = reader.read(move_events).next();
         assert!(sent_move.is_some());
         let move_cmd = sent_move.unwrap();
@@ -2184,7 +2190,7 @@ mod tests {
                     current: 100,
                     max: 100,
                 },
-                crate::components::Transporting(Entity::from_raw(0)),
+                crate::components::Transporting(crate::components::entity_from_index(0)),
             ))
             .id();
         let loaded_transport = world
@@ -2338,8 +2344,8 @@ mod tests {
             let mut world = setup_v3_test_world(5, version);
             let map = world.resource::<Map>().clone();
             world.insert_resource(crate::ai::islands::IslandMap::analyze(&map));
-            world.insert_resource(Events::<crate::events::WaitUnitCommand>::default());
-            world.insert_resource(Events::<crate::events::MoveUnitCommand>::default());
+            world.insert_resource(Messages::<crate::events::WaitUnitCommand>::default());
+            world.insert_resource(Messages::<crate::events::MoveUnitCommand>::default());
             let player_a = PlayerId(1);
             let player_b = PlayerId(2);
             let property_a = GridPosition { x: 1, y: 0 };
@@ -2909,8 +2915,8 @@ mod tests {
 
             // ターンだけの状態は破棄し、配備・作戦の永続台帳は共通の型で保持する。
             world
-                .resource_mut::<Events<crate::events::NextPhaseCommand>>()
-                .send(crate::events::NextPhaseCommand);
+                .resource_mut::<Messages<crate::events::NextPhaseCommand>>()
+                .write(crate::events::NextPhaseCommand);
             schedule.run(&mut world);
             assert!(
                 !world.contains_resource::<crate::ai::planning::decision::AdoptedTurnPortfolio>()

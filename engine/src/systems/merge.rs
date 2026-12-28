@@ -1,3 +1,4 @@
+use crate::resources::board_entities::BoardCommands;
 use bevy_ecs::prelude::*;
 
 use crate::components::*;
@@ -55,11 +56,13 @@ pub fn get_mergable_targets_at(
 }
 
 #[allow(clippy::type_complexity)]
+#[allow(clippy::too_many_arguments)]
 pub fn merge_unit_system(
     mut commands: Commands,
-    mut merge_events: EventReader<MergeUnitCommand>,
-    mut merged_events: EventWriter<UnitMergedEvent>,
-    mut destroyed_events: EventWriter<UnitDestroyedEvent>,
+    mut board: BoardCommands,
+    mut merge_events: MessageReader<MergeUnitCommand>,
+    mut merged_events: MessageWriter<UnitMergedEvent>,
+    mut destroyed_events: MessageWriter<UnitDestroyedEvent>,
     mut q_units: Query<(
         Entity,
         &mut Health,
@@ -137,15 +140,15 @@ pub fn merge_unit_system(
 
             t_action.0 = true;
 
-            commands.entity(s_entity).despawn();
+            board.despawn(s_entity);
 
-            merged_events.send(UnitMergedEvent {
+            merged_events.write(UnitMergedEvent {
                 source_entity: s_entity,
                 target_entity: t_entity,
                 refunded_funds: 0, // refund logic removed per spec update
             });
 
-            destroyed_events.send(UnitDestroyedEvent { entity: s_entity });
+            destroyed_events.write(UnitDestroyedEvent { entity: s_entity });
 
             // 合流確定時に移動履歴を削除
             commands.remove_resource::<PendingMove>();
@@ -170,9 +173,9 @@ mod tests {
         };
         world.insert_resource(ms);
 
-        world.insert_resource(Events::<MergeUnitCommand>::default());
-        world.insert_resource(Events::<UnitMergedEvent>::default());
-        world.insert_resource(Events::<UnitDestroyedEvent>::default());
+        world.insert_resource(Messages::<MergeUnitCommand>::default());
+        world.insert_resource(Messages::<UnitMergedEvent>::default());
+        world.insert_resource(Messages::<UnitDestroyedEvent>::default());
 
         let inf_stats = UnitStats {
             ammo1_cost: 0,
@@ -241,7 +244,7 @@ mod tests {
             ))
             .id();
 
-        world.send_event(MergeUnitCommand {
+        world.write_message(MergeUnitCommand {
             source_entity,
             target_entity,
         });
@@ -267,7 +270,7 @@ mod tests {
         assert!(t_action.0);
 
         // Check events
-        let merged_events = world.resource::<Events<UnitMergedEvent>>();
+        let merged_events = world.resource::<Messages<UnitMergedEvent>>();
         let mut reader1 = merged_events.get_cursor();
         let events1: Vec<_> = reader1.read(merged_events).collect();
         assert_eq!(events1.len(), 1);
@@ -275,7 +278,7 @@ mod tests {
         assert_eq!(events1[0].target_entity, target_entity);
         assert_eq!(events1[0].refunded_funds, 0);
 
-        let destroyed_events = world.resource::<Events<UnitDestroyedEvent>>();
+        let destroyed_events = world.resource::<Messages<UnitDestroyedEvent>>();
         let mut reader2 = destroyed_events.get_cursor();
         let events2: Vec<_> = reader2.read(destroyed_events).collect();
         assert_eq!(events2.len(), 1);
@@ -291,9 +294,9 @@ mod tests {
             ..Default::default()
         };
         world.insert_resource(ms);
-        world.insert_resource(Events::<MergeUnitCommand>::default());
-        world.insert_resource(Events::<UnitMergedEvent>::default());
-        world.insert_resource(Events::<UnitDestroyedEvent>::default());
+        world.insert_resource(Messages::<MergeUnitCommand>::default());
+        world.insert_resource(Messages::<UnitMergedEvent>::default());
+        world.insert_resource(Messages::<UnitDestroyedEvent>::default());
 
         let apc_stats = UnitStats {
             unit_type: UnitType::SupplyTruck,
@@ -423,7 +426,7 @@ mod tests {
         );
 
         // 4. システム実行時にも載荷ユニットの合流はスキップされ、歩兵が孤立しないこと
-        world.send_event(MergeUnitCommand {
+        world.write_message(MergeUnitCommand {
             source_entity: apc_a,
             target_entity: apc_b,
         });

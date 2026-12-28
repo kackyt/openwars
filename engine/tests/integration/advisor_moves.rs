@@ -4,6 +4,7 @@ use crate::advisor_game::{flat_board, session, unit_of};
 use bevy_ecs::prelude::*;
 use engine::advisor::moves::{Cell, IllegalMove, ProposedMove, UnitKey, UnitTypeKey, validate};
 use engine::ai::ai_version::AiVersion;
+use engine::components::EntityId;
 use engine::components::{
     ActionCompleted, CargoCapacity, GridPosition, HasMoved, PlayerId, Property, Transporting,
 };
@@ -26,8 +27,8 @@ fn key(entity: Entity) -> UnitKey {
 /// 9 種類の手すべて。
 fn every_kind() -> Vec<ProposedMove> {
     let (unit, other, to) = (
-        key(Entity::from_raw(1)),
-        key(Entity::from_raw(2)),
+        key(engine::components::entity_from_index(1)),
+        key(engine::components::entity_from_index(2)),
         cell(3, 4),
     );
     vec![
@@ -82,12 +83,12 @@ fn commands_round_trip_for_every_kind() {
 #[test]
 fn unrelated_command_sequences_are_not_a_move() {
     let wait = ProposedMove::Wait {
-        unit: key(Entity::from_raw(1)),
+        unit: key(engine::components::entity_from_index(1)),
         to: cell(0, 0),
     }
     .to_commands(P1);
     let other = ProposedMove::Wait {
-        unit: key(Entity::from_raw(2)),
+        unit: key(engine::components::entity_from_index(2)),
         to: cell(0, 0),
     }
     .to_commands(P1);
@@ -171,7 +172,7 @@ fn broken_requests_get_a_reason_instead_of_a_panic() {
         Property::new(Terrain::Capital, Some(P1), 200),
     ));
     world.resource_mut::<Players>().0[0].funds = 0;
-    let missing = key(Entity::from_raw(9999));
+    let missing = key(engine::components::entity_from_index(9999));
 
     let wait = |unit, to| ProposedMove::Wait { unit, to };
     let huge = cell(usize::MAX, usize::MAX);
@@ -313,9 +314,9 @@ fn cargo_can_be_dropped_on_the_tile_the_transport_left() {
 #[test]
 fn unit_keys_are_strings_in_json() {
     let mv = ProposedMove::Attack {
-        unit: key(Entity::from_bits(4294967399)),
+        unit: key(Entity::from_id_bits(4294967399).unwrap()),
         to: cell(1, 2),
-        target: key(Entity::from_raw(3)),
+        target: key(engine::components::entity_from_index(3)),
     };
     let json = serde_json::to_value(&mv).unwrap();
     assert_eq!(json["kind"], "attack");

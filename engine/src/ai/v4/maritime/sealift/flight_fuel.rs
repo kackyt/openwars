@@ -12,6 +12,7 @@
 //! 塞がれて間に合わないことが多く、輸送の遅れに見合わない。
 use super::*;
 use crate::ai::v4::air_return::outlook::ReturnOutlook;
+use crate::components::EntityId;
 
 /// 優先順のキーが最大の候補。同点なら先に挙げた候補（積荷の順）。
 fn best_option<'a>(options: impl Iterator<Item = &'a DropOption>) -> Option<&'a DropOption> {
@@ -153,7 +154,7 @@ impl SealiftContext {
                     .loadable_unit_types
                     .contains(&unit.stats.unit_type)
             })
-            .min_by_key(|unit| (distance_to(unit), unit.entity))?;
+            .min_by_key(|unit| (distance_to(unit), unit.entity.id_bits()))?;
         let cargo = vec![Cargo {
             entity: unit.entity,
             stats: unit.stats.clone(),

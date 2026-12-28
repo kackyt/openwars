@@ -188,7 +188,7 @@ fn run_ai_debug() -> Result<(), Box<dyn Error>> {
             for y in 0..buffer.area.height {
                 let mut line = String::with_capacity(buffer.area.width as usize);
                 for x in 0..buffer.area.width {
-                    line.push_str(buffer.get(x, y).symbol());
+                    line.push_str(buffer[(x, y)].symbol());
                 }
                 println!("{}", line.trim_end());
             }
@@ -212,9 +212,12 @@ fn run_app<B: Backend, E, D>(
 where
     E: FnMut(std::time::Duration) -> io::Result<Option<Event>>,
     D: FnMut(&Terminal<B>),
+    B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
 {
     loop {
-        terminal.draw(|f| ui::ui(f, app))?;
+        terminal
+            .draw(|f| ui::ui(f, app))
+            .map_err(io::Error::other)?;
         on_draw(terminal);
 
         if let Some(Event::Key(key)) = get_event(std::time::Duration::from_millis(50))?
@@ -232,7 +235,7 @@ where
             let mut popup_msg = None;
             if let (Some(world), Some(schedule)) = (&mut app.world, &mut app.schedule) {
                 use app::{InGameState, PlayerControlType};
-                use bevy_ecs::event::Events;
+                use bevy_ecs::message::Messages;
                 use engine::ai::execute_ai_turn;
                 use engine::events::{GameOverEvent, GamePhaseChangedEvent, UnitAttackedEvent};
                 use engine::resources::{GameOverCondition, MatchState, Players};
@@ -265,7 +268,7 @@ where
                 }
 
                 let attacked_evs = if let Some(mut events) =
-                    world.get_resource_mut::<Events<UnitAttackedEvent>>()
+                    world.get_resource_mut::<Messages<UnitAttackedEvent>>()
                 {
                     events.drain().collect::<Vec<_>>()
                 } else {
@@ -310,7 +313,7 @@ where
 
                 let mut phase_popup = None;
                 let phase_evs = if let Some(mut phase_events) =
-                    world.get_resource_mut::<Events<GamePhaseChangedEvent>>()
+                    world.get_resource_mut::<Messages<GamePhaseChangedEvent>>()
                 {
                     phase_events.drain().collect::<Vec<_>>()
                 } else {
@@ -335,7 +338,7 @@ where
                     app.ui_state.in_game_state = InGameState::Normal;
                 }
 
-                if let Some(events) = world.get_resource::<Events<GameOverEvent>>() {
+                if let Some(events) = world.get_resource::<Messages<GameOverEvent>>() {
                     let mut cursor = events.get_cursor();
                     if let Some(ev) = cursor.read(events).next() {
                         let condition = ev.condition.clone();
@@ -366,7 +369,7 @@ where
                 macro_rules! clear_events {
                     ($($t:ty),*) => {
                         $(
-                            if let Some(mut e) = world.get_resource_mut::<Events<$t>>() {
+                            if let Some(mut e) = world.get_resource_mut::<Messages<$t>>() {
                                 e.clear();
                             }
                         )*

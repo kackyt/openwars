@@ -4,6 +4,7 @@ use crate::advisor_game::{active, follow_proposal, play, session};
 use engine::advisor::moves::{IllegalMove, ProposedMove};
 use engine::advisor::{AdvisorError, BoardVersion, DEFAULT_CANDIDATES, MoveInput, MoveRequest};
 use engine::ai::ai_version::AiVersion;
+use engine::components::EntityId;
 use engine::components::{GridPosition, PlayerId, UnitStats};
 use engine::session::GameSession;
 use serde_json::{Value, json};
@@ -24,7 +25,7 @@ fn units(game: &GameSession) -> Vec<(u64, usize, usize)> {
         .filter(|e| e.contains::<UnitStats>())
         .map(|e| {
             let at = e.get::<GridPosition>().unwrap();
-            (e.id().to_bits(), at.x, at.y)
+            (e.id().id_bits(), at.x, at.y)
         })
         .collect();
     units.sort_unstable();
@@ -105,7 +106,7 @@ fn a_players_own_compared_move_can_be_executed() {
     let reachable = engine::systems::movement::reachable_tiles_for(game.world_mut(), own);
     let mut executed = false;
     for (x, y) in reachable {
-        let request = json!([{ "kind": "wait", "unit": own.to_bits().to_string(), "to": { "x": x, "y": y } }]);
+        let request = json!([{ "kind": "wait", "unit": own.id_bits().to_string(), "to": { "x": x, "y": y } }]);
         let (real, advisor) = game.advisor_mut();
         let compared = parse(&advisor.compare_json(real, &request.to_string()));
         let id = &compared["moves"][0]["move_id"];
@@ -117,7 +118,7 @@ fn a_players_own_compared_move_can_be_executed() {
         let request = MoveRequest::parse(&request.to_string()).unwrap();
         game.execute_move(&request.mv, request.board_version)
             .unwrap();
-        assert!(units(&game).contains(&(own.to_bits(), x, y)));
+        assert!(units(&game).contains(&(own.id_bits(), x, y)));
         executed = true;
         break;
     }

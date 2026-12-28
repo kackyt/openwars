@@ -100,27 +100,33 @@ fn handle_user_input(input: &str) -> Result<()> {
 
 ```rust
 // engine crate
-#[derive(Event)]
+#[derive(Message)]
 pub struct UnitMovedEvent {
     pub entity: Entity,
     pub from: GridPosition,
     pub to: GridPosition,
 }
 
-// engineのsystem内でEventWriterを用いて発行
-fn move_system(mut events: EventWriter<UnitMovedEvent>, ...) {
+// engineのsystem内でMessageWriterを用いて発行
+fn move_system(mut events: MessageWriter<UnitMovedEvent>, ...) {
     // ...
-    events.send(UnitMovedEvent { entity, from, to });
+    events.write(UnitMovedEvent { entity, from, to });
 }
 
 // cli crate
-// main loopでEventReaderを用いて購読し、アニメーション等を開始
-fn render_movement(mut events: EventReader<UnitMovedEvent>) {
+// main loopでMessageReaderを用いて購読し、アニメーション等を開始
+fn render_movement(mut events: MessageReader<UnitMovedEvent>) {
     for event in events.read() {
         // UI側の描画処理
     }
 }
 ```
+
+### 部隊の生成・削除と Entity の比較
+
+- 盤面の部隊は 必ず `BoardCommands`（system の中）か `spawn_on_board` を通して増減させる。`bevy_ecs` では Resource も Entity を使うので、`Commands::spawn` を直接使うと部隊の番号が Resource の増減で変わり、セーブデータや参謀の写し、AIの判断が再現しなくなる。
+- Entity の順序で同点を決めるときは `Entity` の `Ord` ではなく `EntityId::id_bits()` か `EntitySet` を使う。`Entity` の `Ord` は bevy の版によって向きが変わる。
+- 盤面をまとめて消すときは `Query<Entity>` で全件を取らず、`With<GridPosition>` などで部隊に絞る。絞らないと Resource まで消える。
 
 ## 4. UI 状態管理パターン（1フレーム遅延の考慮）
 

@@ -19,7 +19,10 @@ fn setup_test_world(map_name: &str) -> (World, Schedule, Entity) {
             .expect("Failed to initialize world");
 
     // 既存のユニットとプロパティをすべて削除して、クリーンな環境にする
-    let entities: Vec<Entity> = world.query::<Entity>().iter(&world).collect();
+    let entities: Vec<Entity> = world
+        .query_filtered::<Entity, With<engine::components::GridPosition>>()
+        .iter(&world)
+        .collect();
     for e in entities {
         if world.get::<GridPosition>(e).is_some() || world.get::<Property>(e).is_some() {
             world.despawn(e);

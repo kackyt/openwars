@@ -1,3 +1,4 @@
+pub mod board_entities;
 pub mod grid;
 pub mod master_data;
 pub use grid::{AdjacentTiles, GridGeometry, GridTopology, HexGrid, SquareGrid};

@@ -1,5 +1,9 @@
-use crate::components::{GridPosition, PlayerId, Property};
+use crate::components::{
+    ActionCompleted, Ammo, CargoCapacity, Faction, Fuel, GridPosition, HasMoved, Health, PlayerId,
+    Property, Transporting, UnitId, UnitStats,
+};
 use crate::events::*;
+use crate::resources::board_entities::{BoardEntities, spawn_on_board};
 use crate::resources::master_data::MasterDataRegistry;
 use crate::resources::*;
 use crate::systems::*;
@@ -9,6 +13,9 @@ use bevy_ecs::prelude::*;
 pub fn create_world() -> (World, Schedule) {
     let mut world = World::new();
     let mut schedule = Schedule::default();
+    // 部隊と拠点の番号は、ほかの Entity や Resource より先に確保する
+    BoardEntities::reserve(&mut world);
+    register_board_archetypes(&mut world);
 
     // Register resources
     world.init_resource::<crate::ai::runtime::state::AiActionCooldown>();
@@ -22,34 +29,34 @@ pub fn create_world() -> (World, Schedule) {
     world.init_resource::<CombatLedger>();
 
     // Register events
-    world.init_resource::<Events<ProduceUnitCommand>>();
+    world.init_resource::<Messages<ProduceUnitCommand>>();
     world.init_resource::<ProductionDiagnostic>();
     world.init_resource::<crate::resources::LandingLog>();
-    world.init_resource::<Events<MoveUnitCommand>>();
-    world.init_resource::<Events<AttackUnitCommand>>();
-    world.init_resource::<Events<CapturePropertyCommand>>();
-    world.init_resource::<Events<MergeUnitCommand>>();
-    world.init_resource::<Events<SupplyUnitCommand>>();
-    world.init_resource::<Events<LoadUnitCommand>>();
-    world.init_resource::<Events<UnloadUnitCommand>>();
-    world.init_resource::<Events<WaitUnitCommand>>();
-    world.init_resource::<Events<NextPhaseCommand>>();
-    world.init_resource::<Events<UndoMoveCommand>>();
+    world.init_resource::<Messages<MoveUnitCommand>>();
+    world.init_resource::<Messages<AttackUnitCommand>>();
+    world.init_resource::<Messages<CapturePropertyCommand>>();
+    world.init_resource::<Messages<MergeUnitCommand>>();
+    world.init_resource::<Messages<SupplyUnitCommand>>();
+    world.init_resource::<Messages<LoadUnitCommand>>();
+    world.init_resource::<Messages<UnloadUnitCommand>>();
+    world.init_resource::<Messages<WaitUnitCommand>>();
+    world.init_resource::<Messages<NextPhaseCommand>>();
+    world.init_resource::<Messages<UndoMoveCommand>>();
 
-    world.init_resource::<Events<UnitMovedEvent>>();
-    world.init_resource::<Events<UnitAttackedEvent>>();
-    world.init_resource::<Events<UnitDestroyedEvent>>();
-    world.init_resource::<Events<UnitMergedEvent>>();
-    world.init_resource::<Events<PropertyCapturedEvent>>();
-    world.init_resource::<Events<PropertyCaptureProgressedEvent>>();
-    world.init_resource::<Events<GamePhaseChangedEvent>>();
-    world.init_resource::<Events<GameOverEvent>>();
-    world.init_resource::<Events<UnitProducedEvent>>();
-    world.init_resource::<Events<UnitSuppliedEvent>>();
-    world.init_resource::<Events<UnitLoadedEvent>>();
-    world.init_resource::<Events<UnitUnloadedEvent>>();
-    world.init_resource::<Events<UnitWaitedEvent>>();
-    world.init_resource::<Events<AiActionEvaluatedEvent>>();
+    world.init_resource::<Messages<UnitMovedEvent>>();
+    world.init_resource::<Messages<UnitAttackedEvent>>();
+    world.init_resource::<Messages<UnitDestroyedEvent>>();
+    world.init_resource::<Messages<UnitMergedEvent>>();
+    world.init_resource::<Messages<PropertyCapturedEvent>>();
+    world.init_resource::<Messages<PropertyCaptureProgressedEvent>>();
+    world.init_resource::<Messages<GamePhaseChangedEvent>>();
+    world.init_resource::<Messages<GameOverEvent>>();
+    world.init_resource::<Messages<UnitProducedEvent>>();
+    world.init_resource::<Messages<UnitSuppliedEvent>>();
+    world.init_resource::<Messages<UnitLoadedEvent>>();
+    world.init_resource::<Messages<UnitUnloadedEvent>>();
+    world.init_resource::<Messages<UnitWaitedEvent>>();
+    world.init_resource::<Messages<AiActionEvaluatedEvent>>();
 
     // Add main game systems
     add_main_game_systems(&mut schedule);
@@ -62,44 +69,93 @@ pub fn create_world() -> (World, Schedule) {
     (world, schedule)
 }
 
+/// 部隊と拠点が取りうる部品の組（archetype）を、すべて先に作る。
+///
+/// クエリが部隊を調べる順番は archetype の番号で決まり、V4 の生産にはその順番で結果が変わる所が
+/// ある。`bevy_ecs` は Resource にも archetype の番号を使うので、盤面に部隊が出てから作ると、
+/// Resource を入れた時期によって順番が変わる。最初に作っておけば、セーブから復元した盤面でも、
+/// 助言が写した盤面でも、同じ順番になる。
+fn register_board_archetypes(world: &mut World) {
+    let at = GridPosition { x: 0, y: 0 };
+    let mut blank = world.spawn((at, Property::new(Terrain::Plains, None, 0)));
+    // 必須の部品に、付かないことがある 4 種類の部品を組み合わせた 16 通り
+    for parts in 0..16_u8 {
+        blank.clear();
+        blank.insert((
+            UnitId(uuid::Uuid::nil()),
+            Faction(PlayerId(0)),
+            at,
+            Health { current: 0, max: 0 },
+            UnitStats::default(),
+            HasMoved(false),
+            ActionCompleted(false),
+        ));
+        if parts & 1 != 0 {
+            blank.insert(Fuel { current: 0, max: 0 });
+        }
+        if parts & 2 != 0 {
+            blank.insert(Ammo {
+                ammo1: 0,
+                max_ammo1: 0,
+                ammo2: 0,
+                max_ammo2: 0,
+            });
+        }
+        if parts & 4 != 0 {
+            blank.insert(CargoCapacity {
+                max: 0,
+                loaded: Vec::new(),
+            });
+        }
+        if parts & 8 != 0 {
+            blank.insert(Transporting(Entity::PLACEHOLDER));
+        }
+    }
+    blank.despawn();
+}
+
 /// 全イベントバッファをフレーム末尾で回転させるシステム。
 /// 手動で Schedule を実行する場合、各ターンの末尾でこれを呼び出す必要があります。
 pub fn update_all_events(world: &mut World) {
-    world.resource_mut::<Events<ProduceUnitCommand>>().update();
-    world.resource_mut::<Events<MoveUnitCommand>>().update();
-    world.resource_mut::<Events<AttackUnitCommand>>().update();
     world
-        .resource_mut::<Events<CapturePropertyCommand>>()
+        .resource_mut::<Messages<ProduceUnitCommand>>()
         .update();
-    world.resource_mut::<Events<MergeUnitCommand>>().update();
-    world.resource_mut::<Events<SupplyUnitCommand>>().update();
-    world.resource_mut::<Events<LoadUnitCommand>>().update();
-    world.resource_mut::<Events<UnloadUnitCommand>>().update();
-    world.resource_mut::<Events<WaitUnitCommand>>().update();
-    world.resource_mut::<Events<NextPhaseCommand>>().update();
-    world.resource_mut::<Events<UndoMoveCommand>>().update();
+    world.resource_mut::<Messages<MoveUnitCommand>>().update();
+    world.resource_mut::<Messages<AttackUnitCommand>>().update();
+    world
+        .resource_mut::<Messages<CapturePropertyCommand>>()
+        .update();
+    world.resource_mut::<Messages<MergeUnitCommand>>().update();
+    world.resource_mut::<Messages<SupplyUnitCommand>>().update();
+    world.resource_mut::<Messages<LoadUnitCommand>>().update();
+    world.resource_mut::<Messages<UnloadUnitCommand>>().update();
+    world.resource_mut::<Messages<WaitUnitCommand>>().update();
+    world.resource_mut::<Messages<NextPhaseCommand>>().update();
+    world.resource_mut::<Messages<UndoMoveCommand>>().update();
 
-    world.resource_mut::<Events<UnitMovedEvent>>().update();
-    world.resource_mut::<Events<UnitAttackedEvent>>().update();
-    world.resource_mut::<Events<UnitDestroyedEvent>>().update();
-    world.resource_mut::<Events<UnitMergedEvent>>().update();
+    world.resource_mut::<Messages<UnitMovedEvent>>().update();
+    world.resource_mut::<Messages<UnitAttackedEvent>>().update();
     world
-        .resource_mut::<Events<PropertyCapturedEvent>>()
+        .resource_mut::<Messages<UnitDestroyedEvent>>()
+        .update();
+    world.resource_mut::<Messages<UnitMergedEvent>>().update();
+    world
+        .resource_mut::<Messages<PropertyCapturedEvent>>()
         .update();
     world
-        .resource_mut::<Events<PropertyCaptureProgressedEvent>>()
+        .resource_mut::<Messages<PropertyCaptureProgressedEvent>>()
         .update();
     world
-        .resource_mut::<Events<GamePhaseChangedEvent>>()
+        .resource_mut::<Messages<GamePhaseChangedEvent>>()
         .update();
-    world.resource_mut::<Events<GameOverEvent>>().update();
-    world.resource_mut::<Events<UnitProducedEvent>>().update();
-    world.resource_mut::<Events<UnitSuppliedEvent>>().update();
-    world.resource_mut::<Events<UnitLoadedEvent>>().update();
-    world.resource_mut::<Events<UnitUnloadedEvent>>().update();
-    world.resource_mut::<Events<UnitWaitedEvent>>().update();
+    world.resource_mut::<Messages<GameOverEvent>>().update();
+    world.resource_mut::<Messages<UnitProducedEvent>>().update();
+    world.resource_mut::<Messages<UnitSuppliedEvent>>().update();
+    world.resource_mut::<Messages<UnitLoadedEvent>>().update();
+    world.resource_mut::<Messages<UnitUnloadedEvent>>().update();
+    world.resource_mut::<Messages<UnitWaitedEvent>>().update();
     world
-        .resource_mut::<Events<AiActionEvaluatedEvent>>()
+        .resource_mut::<Messages<AiActionEvaluatedEvent>>()
         .update();
 }
 
@@ -204,10 +260,13 @@ pub fn initialize_world_from_master_data_with_topology(
                     } else {
                         Some(PlayerId(cell.player_id))
                     };
-                    world.spawn((
-                        GridPosition { x, y },
-                        Property::new(terrain, owner, durability),
-                    ));
+                    spawn_on_board(
+                        &mut world,
+                        (
+                            GridPosition { x, y },
+                            Property::new(terrain, owner, durability),
+                        ),
+                    );
                 }
             }
         }

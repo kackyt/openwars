@@ -554,8 +554,8 @@ pub fn find_path_a_star(
 #[allow(clippy::type_complexity)]
 #[allow(clippy::too_many_arguments)]
 pub fn move_unit_system(
-    mut event_reader: EventReader<MoveUnitCommand>,
-    mut moved_events: EventWriter<UnitMovedEvent>,
+    mut event_reader: MessageReader<MoveUnitCommand>,
+    mut moved_events: MessageWriter<UnitMovedEvent>,
     mut q_units: Query<(
         Entity,
         &mut GridPosition,
@@ -656,7 +656,7 @@ pub fn move_unit_system(
                 }
 
                 // Fire event
-                moved_events.send(UnitMovedEvent {
+                moved_events.write(UnitMovedEvent {
                     entity,
                     from,
                     to: *pos,
@@ -670,7 +670,7 @@ pub fn move_unit_system(
 /// 移動の取り消し（Undo）コマンドを処理します。
 pub fn undo_move_system(
     mut commands: Commands,
-    mut undo_events: EventReader<UndoMoveCommand>,
+    mut undo_events: MessageReader<UndoMoveCommand>,
     pending_move: Option<Res<PendingMove>>,
     mut q_units: Query<(&mut GridPosition, &mut Fuel, &mut HasMoved)>,
 ) {
@@ -770,11 +770,11 @@ mod tests {
         map.set_terrain(0, 0, Terrain::Road).unwrap();
         world.insert_resource(map);
         world.insert_resource(crate::resources::master_data::MasterDataRegistry::load().unwrap());
-        world.insert_resource(Events::<MoveUnitCommand>::default());
-        world.insert_resource(Events::<UnitMovedEvent>::default());
-        world.insert_resource(Events::<LoadUnitCommand>::default());
-        world.insert_resource(Events::<UnitLoadedEvent>::default());
-        world.insert_resource(Events::<MergeUnitCommand>::default());
+        world.insert_resource(Messages::<MoveUnitCommand>::default());
+        world.insert_resource(Messages::<UnitMovedEvent>::default());
+        world.insert_resource(Messages::<LoadUnitCommand>::default());
+        world.insert_resource(Messages::<UnitLoadedEvent>::default());
+        world.insert_resource(Messages::<MergeUnitCommand>::default());
 
         let entity = world
             .spawn((
@@ -793,7 +793,7 @@ mod tests {
             ))
             .id();
 
-        world.send_event(MoveUnitCommand {
+        world.write_message(MoveUnitCommand {
             unit_entity: entity,
             target_x: 2,
             target_y: 0,
@@ -828,8 +828,8 @@ mod tests {
         map.set_terrain(1, 0, Terrain::Mountain).unwrap();
         world.insert_resource(map);
         world.insert_resource(crate::resources::master_data::MasterDataRegistry::load().unwrap());
-        world.insert_resource(Events::<MoveUnitCommand>::default());
-        world.insert_resource(Events::<UnitMovedEvent>::default());
+        world.insert_resource(Messages::<MoveUnitCommand>::default());
+        world.insert_resource(Messages::<UnitMovedEvent>::default());
 
         let entity = world
             .spawn((
@@ -849,7 +849,7 @@ mod tests {
             .id();
 
         // 山(2) + 平地(1) = 移動力3。歩数は2だが燃料は3減る。
-        world.send_event(MoveUnitCommand {
+        world.write_message(MoveUnitCommand {
             unit_entity: entity,
             target_x: 2,
             target_y: 0,
@@ -861,7 +861,7 @@ mod tests {
 
         assert_eq!(world.get::<GridPosition>(entity).unwrap().x, 2);
         assert_eq!(world.get::<Fuel>(entity).unwrap().current, 7);
-        let events = world.resource::<Events<UnitMovedEvent>>();
+        let events = world.resource::<Messages<UnitMovedEvent>>();
         let mut cursor = events.get_cursor();
         let moved: Vec<_> = cursor.read(events).collect();
         assert_eq!(moved.len(), 1);
@@ -905,11 +905,11 @@ mod tests {
         ]));
         world.insert_resource(Map::new(5, 5, Terrain::Plains, GridTopology::Square));
         world.insert_resource(crate::resources::master_data::MasterDataRegistry::load().unwrap());
-        world.insert_resource(Events::<MoveUnitCommand>::default());
-        world.insert_resource(Events::<UnitMovedEvent>::default());
-        world.insert_resource(Events::<LoadUnitCommand>::default());
-        world.insert_resource(Events::<UnitLoadedEvent>::default());
-        world.insert_resource(Events::<MergeUnitCommand>::default());
+        world.insert_resource(Messages::<MoveUnitCommand>::default());
+        world.insert_resource(Messages::<UnitMovedEvent>::default());
+        world.insert_resource(Messages::<LoadUnitCommand>::default());
+        world.insert_resource(Messages::<UnitLoadedEvent>::default());
+        world.insert_resource(Messages::<MergeUnitCommand>::default());
 
         let entity = world
             .spawn((
@@ -928,7 +928,7 @@ mod tests {
             ))
             .id();
 
-        world.send_event(MoveUnitCommand {
+        world.write_message(MoveUnitCommand {
             unit_entity: entity,
             target_x: 2,
             target_y: 2,
@@ -956,8 +956,8 @@ mod tests {
         map.set_terrain(0, 0, Terrain::Airport).unwrap();
         world.insert_resource(map);
         world.insert_resource(crate::resources::master_data::MasterDataRegistry::load().unwrap());
-        world.insert_resource(Events::<crate::events::NextPhaseCommand>::default());
-        world.insert_resource(Events::<crate::events::GamePhaseChangedEvent>::default());
+        world.insert_resource(Messages::<crate::events::NextPhaseCommand>::default());
+        world.insert_resource(Messages::<crate::events::GamePhaseChangedEvent>::default());
 
         world.spawn((
             GridPosition { x: 0, y: 0 },
@@ -1015,7 +1015,7 @@ mod tests {
 
         let advance_day = |w: &mut World, s: &mut Schedule| {
             for _ in 0..2 {
-                w.send_event(crate::events::NextPhaseCommand);
+                w.write_message(crate::events::NextPhaseCommand);
                 s.run(w);
             }
         };
@@ -1047,11 +1047,11 @@ mod tests {
         let map = Map::new(10, 10, Terrain::Plains, GridTopology::Square);
         world.insert_resource(map);
         world.insert_resource(crate::resources::master_data::MasterDataRegistry::load().unwrap());
-        world.insert_resource(Events::<MoveUnitCommand>::default());
-        world.insert_resource(Events::<UnitMovedEvent>::default());
-        world.insert_resource(Events::<LoadUnitCommand>::default());
-        world.insert_resource(Events::<UnitLoadedEvent>::default());
-        world.insert_resource(Events::<MergeUnitCommand>::default());
+        world.insert_resource(Messages::<MoveUnitCommand>::default());
+        world.insert_resource(Messages::<UnitMovedEvent>::default());
+        world.insert_resource(Messages::<LoadUnitCommand>::default());
+        world.insert_resource(Messages::<UnitLoadedEvent>::default());
+        world.insert_resource(Messages::<MergeUnitCommand>::default());
 
         let transport_id = world
             .spawn((
@@ -1098,7 +1098,7 @@ mod tests {
             ..Default::default()
         });
 
-        world.send_event(MoveUnitCommand {
+        world.write_message(MoveUnitCommand {
             unit_entity: inf_entity,
             target_x: 5,
             target_y: 5,
@@ -1109,7 +1109,7 @@ mod tests {
         schedule.run(&mut world);
 
         // 手動で搭載コマンドを送信
-        world.send_event(LoadUnitCommand {
+        world.write_message(LoadUnitCommand {
             transport_entity: transport_id,
             unit_entity: inf_entity,
         });
@@ -1138,11 +1138,11 @@ mod tests {
         let map = Map::new(5, 5, Terrain::Plains, GridTopology::Square);
         world.insert_resource(map);
         world.insert_resource(crate::resources::master_data::MasterDataRegistry::load().unwrap());
-        world.insert_resource(Events::<MoveUnitCommand>::default());
-        world.insert_resource(Events::<UnitMovedEvent>::default());
-        world.insert_resource(Events::<LoadUnitCommand>::default());
-        world.insert_resource(Events::<UnitLoadedEvent>::default());
-        world.insert_resource(Events::<MergeUnitCommand>::default());
+        world.insert_resource(Messages::<MoveUnitCommand>::default());
+        world.insert_resource(Messages::<UnitMovedEvent>::default());
+        world.insert_resource(Messages::<LoadUnitCommand>::default());
+        world.insert_resource(Messages::<UnitLoadedEvent>::default());
+        world.insert_resource(Messages::<MergeUnitCommand>::default());
 
         let inf_stats = create_infantry_stats();
 
@@ -1175,7 +1175,7 @@ mod tests {
         ));
 
         // Move to (2, 0) through (1, 0)
-        world.send_event(MoveUnitCommand {
+        world.write_message(MoveUnitCommand {
             unit_entity: subject,
             target_x: 2,
             target_y: 0,
@@ -1204,11 +1204,11 @@ mod tests {
         }]));
         let map = Map::new(10, 10, Terrain::Plains, GridTopology::Square);
         world.insert_resource(map);
-        world.insert_resource(Events::<MoveUnitCommand>::default());
-        world.insert_resource(Events::<UnitMovedEvent>::default());
-        world.insert_resource(Events::<LoadUnitCommand>::default());
-        world.insert_resource(Events::<UnitLoadedEvent>::default());
-        world.insert_resource(Events::<MergeUnitCommand>::default());
+        world.insert_resource(Messages::<MoveUnitCommand>::default());
+        world.insert_resource(Messages::<UnitMovedEvent>::default());
+        world.insert_resource(Messages::<LoadUnitCommand>::default());
+        world.insert_resource(Messages::<UnitLoadedEvent>::default());
+        world.insert_resource(Messages::<MergeUnitCommand>::default());
         world.insert_resource(crate::resources::master_data::MasterDataRegistry::load().unwrap());
 
         let inf_stats = create_infantry_stats();
@@ -1244,7 +1244,7 @@ mod tests {
         ));
 
         // Try to move to (1, 0)
-        world.send_event(MoveUnitCommand {
+        world.write_message(MoveUnitCommand {
             unit_entity: subject,
             target_x: 1,
             target_y: 0,
@@ -1276,11 +1276,11 @@ mod tests {
         }]));
         let map = Map::new(10, 10, Terrain::Plains, GridTopology::Square);
         world.insert_resource(map);
-        world.insert_resource(Events::<MoveUnitCommand>::default());
-        world.insert_resource(Events::<UnitMovedEvent>::default());
-        world.insert_resource(Events::<LoadUnitCommand>::default());
-        world.insert_resource(Events::<UnitLoadedEvent>::default());
-        world.insert_resource(Events::<MergeUnitCommand>::default());
+        world.insert_resource(Messages::<MoveUnitCommand>::default());
+        world.insert_resource(Messages::<UnitMovedEvent>::default());
+        world.insert_resource(Messages::<LoadUnitCommand>::default());
+        world.insert_resource(Messages::<UnitLoadedEvent>::default());
+        world.insert_resource(Messages::<MergeUnitCommand>::default());
         world.insert_resource(crate::resources::master_data::MasterDataRegistry::load().unwrap());
 
         let inf_stats = create_infantry_stats();
@@ -1316,7 +1316,7 @@ mod tests {
         schedule.add_systems(move_unit_system);
 
         // Try to move to (1, 0) for merge
-        world.send_event(MoveUnitCommand {
+        world.write_message(MoveUnitCommand {
             unit_entity: subject,
             target_x: 1,
             target_y: 0,
@@ -1346,11 +1346,11 @@ mod tests {
         let map = Map::new(5, 5, Terrain::Plains, GridTopology::Square);
         world.insert_resource(map);
         world.insert_resource(crate::resources::master_data::MasterDataRegistry::load().unwrap());
-        world.insert_resource(Events::<MoveUnitCommand>::default());
-        world.insert_resource(Events::<UnitMovedEvent>::default());
-        world.insert_resource(Events::<LoadUnitCommand>::default());
-        world.insert_resource(Events::<UnitLoadedEvent>::default());
-        world.insert_resource(Events::<MergeUnitCommand>::default());
+        world.insert_resource(Messages::<MoveUnitCommand>::default());
+        world.insert_resource(Messages::<UnitMovedEvent>::default());
+        world.insert_resource(Messages::<LoadUnitCommand>::default());
+        world.insert_resource(Messages::<UnitLoadedEvent>::default());
+        world.insert_resource(Messages::<MergeUnitCommand>::default());
 
         let inf_stats = create_infantry_stats();
 
@@ -1396,7 +1396,7 @@ mod tests {
         ));
 
         // Try to move to (2, 0) through (1, 0)
-        world.send_event(MoveUnitCommand {
+        world.write_message(MoveUnitCommand {
             unit_entity: subject,
             target_x: 2,
             target_y: 0,
@@ -1451,16 +1451,16 @@ mod tests {
             .insert(UnitType::TransportHelicopter, create_transport_heli_stats());
         world.insert_resource(registry);
 
-        world.insert_resource(Events::<ProduceUnitCommand>::default());
-        world.insert_resource(Events::<UnitProducedEvent>::default());
-        world.insert_resource(Events::<MoveUnitCommand>::default());
-        world.insert_resource(Events::<UnitMovedEvent>::default());
-        world.insert_resource(Events::<LoadUnitCommand>::default());
-        world.insert_resource(Events::<UnitLoadedEvent>::default());
-        world.insert_resource(Events::<MergeUnitCommand>::default());
+        world.insert_resource(Messages::<ProduceUnitCommand>::default());
+        world.insert_resource(Messages::<UnitProducedEvent>::default());
+        world.insert_resource(Messages::<MoveUnitCommand>::default());
+        world.insert_resource(Messages::<UnitMovedEvent>::default());
+        world.insert_resource(Messages::<LoadUnitCommand>::default());
+        world.insert_resource(Messages::<UnitLoadedEvent>::default());
+        world.insert_resource(Messages::<MergeUnitCommand>::default());
 
         // 1. Produce a transport heli at (1, 1)
-        world.send_event(ProduceUnitCommand {
+        world.write_message(ProduceUnitCommand {
             player_id: PlayerId(1),
             target_x: 1,
             target_y: 1,
@@ -1474,7 +1474,7 @@ mod tests {
         // Verify it was produced and HAS CargoCapacity (the fix)
         let mut transport_query =
             world.query_filtered::<Entity, (With<GridPosition>, With<Faction>)>();
-        let transport_entity = transport_query.single(&world);
+        let transport_entity = transport_query.single(&world).unwrap();
         assert!(
             world.get::<CargoCapacity>(transport_entity).is_some(),
             "CargoCapacity should be present on produced transport"
@@ -1502,7 +1502,7 @@ mod tests {
             .unwrap()
             .0 = false;
 
-        world.send_event(MoveUnitCommand {
+        world.write_message(MoveUnitCommand {
             unit_entity: infantry_entity,
             target_x: 1,
             target_y: 1,
@@ -1517,7 +1517,7 @@ mod tests {
         assert_eq!(infantry_pos.x, 1, "Movement should succeed after fix");
         assert_eq!(infantry_pos.y, 1);
 
-        world.send_event(LoadUnitCommand {
+        world.write_message(LoadUnitCommand {
             transport_entity,
             unit_entity: infantry_entity,
         });
@@ -1547,12 +1547,12 @@ mod tests {
         }]));
         let map = Map::new(10, 10, Terrain::Plains, GridTopology::Square);
         world.insert_resource(map);
-        world.insert_resource(Events::<MoveUnitCommand>::default());
-        world.insert_resource(Events::<UndoMoveCommand>::default());
-        world.insert_resource(Events::<UnitMovedEvent>::default());
-        world.insert_resource(Events::<LoadUnitCommand>::default());
-        world.insert_resource(Events::<UnitLoadedEvent>::default());
-        world.insert_resource(Events::<MergeUnitCommand>::default());
+        world.insert_resource(Messages::<MoveUnitCommand>::default());
+        world.insert_resource(Messages::<UndoMoveCommand>::default());
+        world.insert_resource(Messages::<UnitMovedEvent>::default());
+        world.insert_resource(Messages::<LoadUnitCommand>::default());
+        world.insert_resource(Messages::<UnitLoadedEvent>::default());
+        world.insert_resource(Messages::<MergeUnitCommand>::default());
         world.insert_resource(crate::resources::master_data::MasterDataRegistry::load().unwrap());
 
         // ユニットのスポーン (位置: 1,1  燃料: 50)
@@ -1578,7 +1578,7 @@ mod tests {
         schedule.add_systems((move_unit_system, undo_move_system));
 
         // 1. 移動を実行 (1,1 -> 1,2)
-        world.send_event(MoveUnitCommand {
+        world.write_message(MoveUnitCommand {
             unit_entity,
             target_x: 1,
             target_y: 2,
@@ -1595,7 +1595,7 @@ mod tests {
         assert!(world.contains_resource::<PendingMove>()); // 履歴が記録されている
 
         // 2. 移動を取り消し
-        world.send_event(UndoMoveCommand);
+        world.write_message(UndoMoveCommand);
         schedule.run(&mut world);
 
         // 取り消し後の状態確認 (元の位置 1,1  燃料 50 に戻っている)

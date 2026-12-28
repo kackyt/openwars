@@ -1,5 +1,6 @@
 //! 命令の型と対局セッション（`engine::session`）の検証。
 
+use engine::components::EntityId;
 use std::collections::BTreeSet;
 
 use bevy_ecs::prelude::*;
@@ -27,7 +28,7 @@ fn unit_rows(world: &mut World) -> Vec<UnitRow> {
     let mut rows: Vec<UnitRow> = world
         .query::<(Entity, &GridPosition, &Health, &ActionCompleted)>()
         .iter(world)
-        .map(|(e, pos, hp, done)| (e.to_bits(), pos.x, pos.y, hp.current, done.0))
+        .map(|(e, pos, hp, done)| (e.id_bits(), pos.x, pos.y, hp.current, done.0))
         .collect();
     rows.sort_unstable();
     rows

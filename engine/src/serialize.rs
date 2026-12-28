@@ -1,10 +1,11 @@
 use crate::ai::{AiVersion, PlayerAiSettings, resolve_player_ai_version};
 use crate::collections::{HashMap, HashSet};
 use crate::components::*;
+use crate::resources::board_entities::spawn_on_board;
 use crate::resources::*;
 use base64::prelude::*;
 use bevy_ecs::prelude::*;
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use sha2::Sha256;
 use std::collections::BTreeMap;
 type HmacSha256 = Hmac<Sha256>;
@@ -516,13 +517,16 @@ pub fn import_save_data(
         let owner = prop.owner_id.map(PlayerId);
         let mut ecs_prop = Property::new(terrain, owner, prop.max_capture_points);
         ecs_prop.capture_points = prop.capture_points;
-        world.spawn((
-            GridPosition {
-                x: prop.x,
-                y: prop.y,
-            },
-            ecs_prop,
-        ));
+        spawn_on_board(
+            &mut world,
+            (
+                GridPosition {
+                    x: prop.x,
+                    y: prop.y,
+                },
+                ecs_prop,
+            ),
+        );
     }
 
     // ユニットエンティティの spawn と Uuid から Entity ID へのマッピングテーブル構築
@@ -542,7 +546,7 @@ pub fn import_save_data(
             })?
             .clone();
 
-        let mut cmd = world.spawn_empty();
+        let mut cmd = spawn_on_board(&mut world, ());
         let entity = cmd.id();
         uuid_to_entity.insert(u.id, entity);
 

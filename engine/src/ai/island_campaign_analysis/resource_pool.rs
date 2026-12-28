@@ -6,6 +6,7 @@ use super::{
     PlayerId, PropertySnapshot, TerrainConnectivity, TransportPhase, UnitSnapshot, UnitType,
     campaign_unit_type_rank, is_live_transport_phase, merge_campaign_assignment_sources,
 };
+use crate::components::EntityId;
 use crate::components::GridPosition;
 
 #[cfg(test)]
@@ -370,7 +371,7 @@ fn finalize_pool(
             unit.island_id.map(|island| island.0),
             unit.cost,
             campaign_unit_type_rank(unit.unit_type),
-            unit.entity.to_bits(),
+            unit.entity.id_bits(),
         )
     });
     CampaignResourcePool {

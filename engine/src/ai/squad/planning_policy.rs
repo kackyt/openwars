@@ -4,6 +4,7 @@ use super::{
     CapturePlanningContext, GridPosition, PlayerId, Property, SquadManager, Terrain, World,
     is_terrain_reachable,
 };
+use crate::components::EntityId;
 pub(super) fn adopt_portfolio(
     world: &mut World,
     player: PlayerId,
@@ -168,7 +169,7 @@ pub(super) fn select_nearest_capture_infantry(
                 context
                     .map
                     .distance(position.x, position.y, target.x, target.y),
-                entity.to_bits(),
+                entity.id_bits(),
             )
         })
         .map(|(index, _)| index)

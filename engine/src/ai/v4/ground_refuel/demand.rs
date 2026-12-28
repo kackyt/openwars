@@ -21,6 +21,7 @@ use crate::ai::squad::{MissionType, SquadManager};
 use crate::ai::v4::capital_route::model::{CapitalRouteExecutionPhase, CapitalRoutePathRegistry};
 use crate::ai::v4::maritime::threat::ThreatMap;
 use crate::collections::{HashMap, HashSet};
+use crate::components::EntityId;
 use crate::components::{GridPosition, PlayerId, UnitStats};
 use crate::resources::{DamageChart, Terrain, UnitType};
 use crate::systems::movement::{OccupantInfo, calculate_reachable_tile_costs_and_fuel};
@@ -631,7 +632,7 @@ pub(crate) fn evaluate_field_resupply(
         return FieldResupplyStatus {
             has_record: true,
             is_viable_and_on_time: false,
-            truck_id: Some(truck_entity.to_bits()),
+            truck_id: Some(truck_entity.id_bits()),
             est_arrival_turns: None,
             reason: "truck_missing_or_destroyed".to_owned(),
         };
@@ -640,7 +641,7 @@ pub(crate) fn evaluate_field_resupply(
         return FieldResupplyStatus {
             has_record: true,
             is_viable_and_on_time: false,
-            truck_id: Some(truck_entity.to_bits()),
+            truck_id: Some(truck_entity.id_bits()),
             est_arrival_turns: None,
             reason: "truck_disabled_or_empty".to_owned(),
         };
@@ -649,7 +650,7 @@ pub(crate) fn evaluate_field_resupply(
         return FieldResupplyStatus {
             has_record: true,
             is_viable_and_on_time: false,
-            truck_id: Some(truck_entity.to_bits()),
+            truck_id: Some(truck_entity.id_bits()),
             est_arrival_turns: None,
             reason: "truck_carrying_cargo".to_owned(),
         };
@@ -667,7 +668,7 @@ pub(crate) fn evaluate_field_resupply(
         FuelPathResult::Unreachable => FieldResupplyStatus {
             has_record: true,
             is_viable_and_on_time: false,
-            truck_id: Some(truck_entity.to_bits()),
+            truck_id: Some(truck_entity.id_bits()),
             est_arrival_turns: None,
             reason: "truck_path_unreachable".to_owned(),
         },
@@ -679,7 +680,7 @@ pub(crate) fn evaluate_field_resupply(
                 return FieldResupplyStatus {
                     has_record: true,
                     is_viable_and_on_time: false,
-                    truck_id: Some(truck_entity.to_bits()),
+                    truck_id: Some(truck_entity.id_bits()),
                     est_arrival_turns: Some(est_turns.0),
                     reason: "truck_insufficient_fuel".to_owned(),
                 };
@@ -688,7 +689,7 @@ pub(crate) fn evaluate_field_resupply(
             FieldResupplyStatus {
                 has_record: true,
                 is_viable_and_on_time: on_time,
-                truck_id: Some(truck_entity.to_bits()),
+                truck_id: Some(truck_entity.id_bits()),
                 est_arrival_turns: Some(est_turns.0),
                 reason: if on_time {
                     "viable_on_time".to_owned()
@@ -766,7 +767,7 @@ fn find_replacement_allies(
             replacements.push(other_entity);
         }
     }
-    replacements.sort_by_key(|e| e.to_bits());
+    replacements.sort_by_key(|e| e.id_bits());
     replacements
 }
 
@@ -903,7 +904,7 @@ fn evaluate_blockage(
                 _ => blocks_goal,
             };
             if delayed {
-                assessment.affected_allies.push(ally.entity.to_bits());
+                assessment.affected_allies.push(ally.entity.id_bits());
             }
         }
         assessment.affected_allies.sort_unstable();
@@ -1012,7 +1013,7 @@ pub(crate) fn evaluate_all_ground_units(
         );
         evaluations.push(eval);
     }
-    evaluations.sort_by_key(|e| e.entity.to_bits());
+    evaluations.sort_by_key(|e| e.entity.id_bits());
     evaluations
 }
 

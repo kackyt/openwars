@@ -45,9 +45,9 @@ pub fn get_capturable_property(world: &mut World, unit: Entity) -> Option<Entity
 
 #[allow(clippy::too_many_arguments)]
 pub fn capture_property_system(
-    mut capture_events: EventReader<CapturePropertyCommand>,
-    mut captured_events: EventWriter<PropertyCapturedEvent>,
-    mut capture_progressed_events: EventWriter<PropertyCaptureProgressedEvent>,
+    mut capture_events: MessageReader<CapturePropertyCommand>,
+    mut captured_events: MessageWriter<PropertyCapturedEvent>,
+    mut capture_progressed_events: MessageWriter<PropertyCaptureProgressedEvent>,
     mut q_units: Query<(
         Entity,
         &GridPosition,
@@ -111,7 +111,7 @@ pub fn capture_property_system(
                         prop.capture_points -= action_power;
                         remaining_capture_points = prop.capture_points;
                     }
-                    capture_progressed_events.send(PropertyCaptureProgressedEvent {
+                    capture_progressed_events.write(PropertyCaptureProgressedEvent {
                         unit: unit_entity,
                         x: pos.x,
                         y: pos.y,
@@ -126,7 +126,7 @@ pub fn capture_property_system(
         }
 
         if captured {
-            captured_events.send(PropertyCapturedEvent {
+            captured_events.write(PropertyCapturedEvent {
                 x: pos.x,
                 y: pos.y,
                 new_owner,
@@ -142,10 +142,10 @@ pub fn capture_property_system(
 pub fn victory_check_system(
     mut match_state: ResMut<MatchState>,
     players: Res<Players>,
-    mut game_over_events: EventWriter<GameOverEvent>,
-    mut property_captured_events: EventReader<PropertyCapturedEvent>,
-    mut unit_destroyed_events: EventReader<UnitDestroyedEvent>,
-    mut phase_changed_events: EventReader<GamePhaseChangedEvent>,
+    mut game_over_events: MessageWriter<GameOverEvent>,
+    mut property_captured_events: MessageReader<PropertyCapturedEvent>,
+    mut unit_destroyed_events: MessageReader<UnitDestroyedEvent>,
+    mut phase_changed_events: MessageReader<GamePhaseChangedEvent>,
     q_properties: Query<&Property>,
     q_units: Query<(&Faction, &Health)>,
 ) {
@@ -198,14 +198,14 @@ pub fn victory_check_system(
     // 生存しているプレイヤーが1人の場合は勝利
     if alive_players.len() == 1 {
         let condition = GameOverCondition::Winner(alive_players[0]);
-        game_over_events.send(GameOverEvent {
+        game_over_events.write(GameOverEvent {
             condition: condition.clone(),
         });
         match_state.game_over = Some(condition);
     } else if alive_players.is_empty() {
         // 全員全滅した場合は引き分け
         let condition = GameOverCondition::Draw;
-        game_over_events.send(GameOverEvent {
+        game_over_events.write(GameOverEvent {
             condition: condition.clone(),
         });
         match_state.game_over = Some(condition);
@@ -231,9 +231,9 @@ mod tests {
         ]));
 
         world.insert_resource(Map::new(5, 5, Terrain::Plains, GridTopology::Square));
-        world.insert_resource(Events::<CapturePropertyCommand>::default());
-        world.insert_resource(Events::<PropertyCapturedEvent>::default());
-        world.insert_resource(Events::<PropertyCaptureProgressedEvent>::default());
+        world.insert_resource(Messages::<CapturePropertyCommand>::default());
+        world.insert_resource(Messages::<PropertyCapturedEvent>::default());
+        world.insert_resource(Messages::<PropertyCaptureProgressedEvent>::default());
 
         let unit_entity = world
             .spawn((
@@ -289,7 +289,7 @@ mod tests {
             },
         )); // dummy unit for P2
 
-        world.send_event(CapturePropertyCommand { unit_entity });
+        world.write_message(CapturePropertyCommand { unit_entity });
 
         let mut schedule = Schedule::default();
         schedule.add_systems(capture_property_system);
@@ -308,7 +308,7 @@ mod tests {
 
         // Reset action and capture again
         world.get_mut::<ActionCompleted>(unit_entity).unwrap().0 = false;
-        world.send_event(CapturePropertyCommand { unit_entity });
+        world.write_message(CapturePropertyCommand { unit_entity });
         schedule.run(&mut world);
 
         let mut iter = query.iter(&world);
@@ -317,7 +317,7 @@ mod tests {
         assert_eq!(prop.capture_points, 200); // Reset after capture
         assert_eq!(prop.owner_id, Some(PlayerId(1)));
 
-        let events = world.resource::<Events<PropertyCapturedEvent>>();
+        let events = world.resource::<Messages<PropertyCapturedEvent>>();
         let mut cursor = events.get_cursor();
         let evs: Vec<_> = cursor.read(events).collect();
         assert_eq!(evs.len(), 1);
@@ -328,10 +328,10 @@ mod tests {
     #[test]
     fn test_victory_check_winner() {
         let mut world = World::new();
-        world.init_resource::<Events<PropertyCapturedEvent>>();
-        world.init_resource::<Events<UnitDestroyedEvent>>();
-        world.init_resource::<Events<GamePhaseChangedEvent>>();
-        world.init_resource::<Events<GameOverEvent>>();
+        world.init_resource::<Messages<PropertyCapturedEvent>>();
+        world.init_resource::<Messages<UnitDestroyedEvent>>();
+        world.init_resource::<Messages<GamePhaseChangedEvent>>();
+        world.init_resource::<Messages<GameOverEvent>>();
 
         let ms = MatchState {
             current_turn_number: TurnNumber(2),
@@ -363,7 +363,7 @@ mod tests {
 
         // P2 has no capital and no units -> gets eliminated
         // Trigger manually by sending an event
-        world.send_event(GamePhaseChangedEvent {
+        world.write_message(GamePhaseChangedEvent {
             active_player: PlayerId(1),
             new_phase: Phase::Main,
         });
@@ -379,10 +379,10 @@ mod tests {
     #[test]
     fn test_victory_check_draw() {
         let mut world = World::new();
-        world.init_resource::<Events<PropertyCapturedEvent>>();
-        world.init_resource::<Events<UnitDestroyedEvent>>();
-        world.init_resource::<Events<GamePhaseChangedEvent>>();
-        world.init_resource::<Events<GameOverEvent>>();
+        world.init_resource::<Messages<PropertyCapturedEvent>>();
+        world.init_resource::<Messages<UnitDestroyedEvent>>();
+        world.init_resource::<Messages<GamePhaseChangedEvent>>();
+        world.init_resource::<Messages<GameOverEvent>>();
 
         let ms = MatchState {
             current_turn_number: TurnNumber(2),
@@ -395,7 +395,7 @@ mod tests {
         ]));
 
         // No players have units or capitals, they all get eliminated -> Draw
-        world.send_event(GamePhaseChangedEvent {
+        world.write_message(GamePhaseChangedEvent {
             active_player: PlayerId(1),
             new_phase: Phase::Main,
         });
@@ -411,10 +411,10 @@ mod tests {
     #[test]
     fn test_victory_check_turn1_exception() {
         let mut world = World::new();
-        world.init_resource::<Events<PropertyCapturedEvent>>();
-        world.init_resource::<Events<UnitDestroyedEvent>>();
-        world.init_resource::<Events<GamePhaseChangedEvent>>();
-        world.init_resource::<Events<GameOverEvent>>();
+        world.init_resource::<Messages<PropertyCapturedEvent>>();
+        world.init_resource::<Messages<UnitDestroyedEvent>>();
+        world.init_resource::<Messages<GamePhaseChangedEvent>>();
+        world.init_resource::<Messages<GameOverEvent>>();
 
         let ms = MatchState {
             current_turn_number: TurnNumber(1), // Turn 1!
@@ -445,7 +445,7 @@ mod tests {
             },
         ));
         // No units for either player, but since it's turn 1 they shouldn't be annihilated yet!
-        world.send_event(GamePhaseChangedEvent {
+        world.write_message(GamePhaseChangedEvent {
             active_player: PlayerId(1),
             new_phase: Phase::Main,
         });
@@ -470,9 +470,9 @@ mod tests {
         world.insert_resource(Players(vec![Player::new(1, "P1".to_string())]));
 
         world.insert_resource(Map::new(5, 5, Terrain::Plains, GridTopology::Square));
-        world.init_resource::<Events<CapturePropertyCommand>>();
-        world.init_resource::<Events<PropertyCapturedEvent>>();
-        world.init_resource::<Events<PropertyCaptureProgressedEvent>>();
+        world.init_resource::<Messages<CapturePropertyCommand>>();
+        world.init_resource::<Messages<PropertyCapturedEvent>>();
+        world.init_resource::<Messages<PropertyCaptureProgressedEvent>>();
 
         let unit_entity = world
             .spawn((
@@ -500,7 +500,7 @@ mod tests {
             },
         ));
 
-        world.send_event(CapturePropertyCommand { unit_entity });
+        world.write_message(CapturePropertyCommand { unit_entity });
 
         let mut schedule = Schedule::default();
         schedule.add_systems(capture_property_system);

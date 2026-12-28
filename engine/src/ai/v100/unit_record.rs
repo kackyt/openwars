@@ -75,7 +75,7 @@ pub(crate) fn synchronize_unit_records(
         .filter(|(entity, _, _)| !by_entity.contains_key(entity))
         .map(|(entity, _, _)| *entity)
         .collect();
-    unbound.sort_by_key(|entity| entity.index());
+    unbound.sort_by_key(|entity| entity.index_u32());
     for entity in unbound {
         let next = state.next_by_player.entry(player_id).or_default();
         by_entity.insert(entity, *next);
@@ -101,7 +101,7 @@ pub(crate) fn record_order(world: &World, entity: Entity) -> u32 {
                 .find_map(|records| records.get(&entity))
         })
         .copied()
-        .unwrap_or_else(|| entity.index())
+        .unwrap_or_else(|| entity.index_u32())
 }
 
 #[cfg(test)]
@@ -126,8 +126,8 @@ mod tests {
         reserve_production_record(&mut world, &first_command);
         reserve_production_record(&mut world, &second_command);
 
-        let first_entity = Entity::from_raw(20);
-        let second_entity = Entity::from_raw(3);
+        let first_entity = crate::components::entity_from_index(20);
+        let second_entity = crate::components::entity_from_index(3);
         let orders = synchronize_unit_records(
             &mut world,
             PlayerId(1),

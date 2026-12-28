@@ -2,6 +2,7 @@
 //!
 //! 合法性は対局側の各 system が使う問い合わせ関数に任せ、ルールをここで書き直さない。
 
+use crate::components::EntityId;
 use bevy_ecs::prelude::*;
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -27,17 +28,16 @@ pub struct UnitKey(pub Entity);
 
 impl Serialize for UnitKey {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.collect_str(&self.0.to_bits())
+        serializer.collect_str(&self.0.id_bits())
     }
 }
 
 impl<'de> Deserialize<'de> for UnitKey {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let text = String::deserialize(deserializer)?;
-        // 外から来た値なので、panic する `Entity::from_bits` は使わない
         text.parse()
             .ok()
-            .and_then(|bits| Entity::try_from_bits(bits).ok())
+            .and_then(Entity::from_id_bits)
             .map(Self)
             .ok_or_else(|| D::Error::custom(format!("部隊の ID が不正です: {text}")))
     }

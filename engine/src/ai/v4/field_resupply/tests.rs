@@ -29,10 +29,10 @@ fn truck_resupplies_stranded_tank_without_a_gun() {
     world.insert_resource(crate::resources::Players(vec![
         crate::resources::Player::new(1, "P1".into()),
     ]));
-    world.insert_resource(Events::<crate::events::MoveUnitCommand>::default());
-    world.insert_resource(Events::<crate::events::UnitMovedEvent>::default());
-    world.insert_resource(Events::<crate::events::SupplyUnitCommand>::default());
-    world.insert_resource(Events::<crate::events::UnitSuppliedEvent>::default());
+    world.insert_resource(Messages::<crate::events::MoveUnitCommand>::default());
+    world.insert_resource(Messages::<crate::events::UnitMovedEvent>::default());
+    world.insert_resource(Messages::<crate::events::SupplyUnitCommand>::default());
+    world.insert_resource(Messages::<crate::events::UnitSuppliedEvent>::default());
     crate::ai::runtime::issue::execute_ai_command(
         &mut world,
         truck,

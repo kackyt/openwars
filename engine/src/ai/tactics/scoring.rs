@@ -960,9 +960,9 @@ pub(super) fn report_evaluated_action(
 ) {
     let mission_type = board.squads.mission_label(entity);
     if let Some(mut events) =
-        world.get_resource_mut::<Events<crate::events::AiActionEvaluatedEvent>>()
+        world.get_resource_mut::<Messages<crate::events::AiActionEvaluatedEvent>>()
     {
-        events.send(crate::events::AiActionEvaluatedEvent {
+        events.write(crate::events::AiActionEvaluatedEvent {
             entity,
             mission_type,
             action_type: format!("{:?}", command),

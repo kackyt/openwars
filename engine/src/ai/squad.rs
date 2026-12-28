@@ -2,15 +2,14 @@
 #![allow(clippy::needless_range_loop)]
 #![allow(clippy::manual_while_let_some)]
 #![allow(clippy::unnecessary_map_or)]
+use crate::ai::cluster::detect_enemy_clusters;
 #[cfg(test)]
 use crate::ai::operation_assignment::UnitOperationAssignment;
+use crate::ai::operation_assignment::{OperationOwner, OperationUnitRole, UnitOperationRegistry};
+pub(crate) use crate::ai::planning::assignment::squad_model::SquadOperationId;
 pub use crate::ai::planning::assignment::squad_model::{
     MissionPhase, MissionType, SquadId, SquadPlan, TransportPhase,
 };
-
-use crate::ai::cluster::detect_enemy_clusters;
-use crate::ai::operation_assignment::{OperationOwner, OperationUnitRole, UnitOperationRegistry};
-pub(crate) use crate::ai::planning::assignment::squad_model::SquadOperationId;
 use crate::ai::planning::assignment::{
     AssignmentProposal, CampaignClaim, CampaignClaimProposal, OperationLedger,
 };
@@ -26,6 +25,7 @@ use crate::ai::turn_distance::{
 };
 use crate::collections::{HashMap, HashSet};
 use crate::components::{Ammo, Faction, GridPosition, Health, PlayerId, Property, UnitStats};
+use crate::components::{EntityId, EntitySet};
 use crate::resources::{Map, Terrain, UnitType, master_data::MasterDataRegistry};
 use crate::systems::movement::calculate_reachable_tiles;
 use bevy_ecs::prelude::*;
@@ -273,7 +273,7 @@ fn select_nearest_compatible_cargo(
             distance,
             position.y,
             position.x,
-            entity.to_bits(),
+            entity.id_bits(),
         );
         if best.is_none_or(|(_, best_score)| score < best_score) {
             best = Some((index, score));
@@ -509,7 +509,7 @@ fn cargo_pickup_rank(
         transport_turns.max(cargo_turns),
         transport_turns.saturating_add(cargo_turns),
         cargo_distance,
-        cargo.to_bits(),
+        cargo.id_bits(),
     ))
 }
 
@@ -731,7 +731,7 @@ fn light_infantry_target_for_transport(
             Some((distance, position.y, position.x, entity.id(), position))
         })
         .collect();
-    targets.sort_by_key(|target| (target.0, target.1, target.2, target.3.to_bits()));
+    targets.sort_by_key(|target| (target.0, target.1, target.2, target.3.id_bits()));
     targets.first().map(|target| target.4)
 }
 
@@ -819,7 +819,7 @@ fn search_ready_campaign_transport_partition(
             let capture_rank = world
                 .get::<UnitStats>(*entity)
                 .map_or(1u8, |stats| if stats.can_capture { 0 } else { 1 });
-            (capture_rank, entity.to_bits())
+            (capture_rank, entity.id_bits())
         });
         let all_loaded = ordered_cargo
             .iter()
@@ -841,7 +841,7 @@ fn build_ready_campaign_transport_partitions(
     advanced_live_transports: &HashSet<Entity>,
 ) -> Option<Vec<CampaignTransportPartition>> {
     let mut transport_entities = assignment.transport_entities.clone();
-    transport_entities.sort_by_key(|entity| entity.to_bits());
+    transport_entities.sort_by_key(|entity| entity.id_bits());
     transport_entities.dedup();
     if transport_entities.is_empty() {
         return None;
@@ -866,7 +866,7 @@ fn build_ready_campaign_transport_partitions(
                 })
         })
         .collect();
-    requested_cargo.sort_by_key(|entity| entity.to_bits());
+    requested_cargo.sort_by_key(|entity| entity.id_bits());
     requested_cargo.dedup();
     if requested_cargo
         .iter()
@@ -882,7 +882,7 @@ fn build_ready_campaign_transport_partitions(
         let stats = world.get::<UnitStats>(transport)?.clone();
         let cargo_capacity = world.get::<crate::components::CargoCapacity>(transport)?;
         let mut loaded = cargo_capacity.loaded.clone();
-        loaded.sort_by_key(|entity| entity.to_bits());
+        loaded.sort_by_key(|entity| entity.id_bits());
         loaded.dedup();
         if loaded.len() > cargo_capacity.max as usize {
             return None;
@@ -949,7 +949,7 @@ fn build_ready_campaign_transport_partitions(
                 .count()
         });
         let capture_rank = cargo_stats.map_or(1u8, |stats| if stats.can_capture { 0 } else { 1 });
-        (compatible_count, capture_rank, cargo.to_bits())
+        (compatible_count, capture_rank, cargo.id_bits())
     });
     if remaining_cargo
         .iter()
@@ -1044,7 +1044,7 @@ fn reconcile_ready_forming_campaign_squad(
         OperationLedger::squad_list(manager).sort_by_id();
         return true;
     };
-    partitions.sort_by_key(|partition| partition.transport.to_bits());
+    partitions.sort_by_key(|partition| partition.transport.id_bits());
     let incorporated_cargo_by_transport: HashMap<_, HashSet<_>> = partitions
         .iter()
         .map(|partition| {
@@ -1332,10 +1332,10 @@ fn promote_partial_campaign_transport_wave(
         })
         .copied()
         .collect();
-    transports.sort_by_key(|entity| entity.to_bits());
+    transports.sort_by_key(|entity| entity.id_bits());
     transports.dedup();
     let mut remaining_cargo = forming.cargo_entities.clone();
-    remaining_cargo.sort_by_key(|entity| entity.to_bits());
+    remaining_cargo.sort_by_key(|entity| entity.id_bits());
     remaining_cargo.dedup();
     if transports.is_empty() || remaining_cargo.is_empty() {
         OperationLedger::squad_list(manager).insert(index, forming);
@@ -1448,7 +1448,7 @@ fn promote_partial_campaign_transport_wave(
         .filter(|transport| !launched_transports.contains(transport))
         .copied()
         .collect();
-    remaining_transports.sort_by_key(|entity| entity.to_bits());
+    remaining_transports.sort_by_key(|entity| entity.id_bits());
     if !remaining_transports.is_empty() || !remaining_cargo.is_empty() {
         let id = manager
             .create_owned_squad(MissionType::Transport, player_id)
@@ -1460,7 +1460,7 @@ fn promote_partial_campaign_transport_wave(
             let lead_transport = follow_up
                 .members
                 .iter()
-                .min_by_key(|entity| entity.to_bits())
+                .min_by_key(|entity| entity.id_bits())
                 .copied();
             OperationLedger::roster(follow_up).bind_transport(lead_transport);
             follow_up.plan_mut().target_island = forming.plan.target_island;
@@ -1594,7 +1594,7 @@ fn prepare_campaign_transport_assignment_with_connectivity(
             );
         }
     }
-    forming_cargo.sort_by_key(|entity| entity.to_bits());
+    forming_cargo.sort_by_key(|entity| entity.id_bits());
     forming_cargo.dedup();
 
     // 期限に遅れた既存cargoも、輸送役を再生産するまでReserveへ戻さない。
@@ -1619,7 +1619,7 @@ fn prepare_campaign_transport_assignment_with_connectivity(
                     .members
                     .iter()
                     .filter(|entity| assignment_transports.contains(entity))
-                    .min_by_key(|entity| entity.to_bits())
+                    .min_by_key(|entity| entity.id_bits())
                     .copied();
                 OperationLedger::roster(squad).bind_transport(lead_transport);
             }
@@ -1751,7 +1751,7 @@ fn capped_capture_reserve_responsibilities(
         *counts.entry(responsibility.target).or_default() += responsibility.members.len();
     }
     let mut members = remaining;
-    members.sort_by_key(|entity| entity.to_bits());
+    members.sort_by_key(|entity| entity.id_bits());
     let mut responsibilities = Vec::new();
     for member in members {
         let (Some(position), Some(stats)) = (
@@ -1831,7 +1831,7 @@ fn campaign_assignment_capture_responsibilities(
     }
 
     let mut remaining = members.to_vec();
-    remaining.sort_by_key(|entity| entity.to_bits());
+    remaining.sort_by_key(|entity| entity.id_bits());
     let mut responsibilities = Vec::new();
     for target in targets {
         let Some((index, _)) = remaining
@@ -1839,7 +1839,7 @@ fn campaign_assignment_capture_responsibilities(
             .enumerate()
             .filter_map(|(index, member)| {
                 campaign_member_distance_to_position(world, *member, target, connectivity)
-                    .map(|distance| (index, (distance, member.to_bits())))
+                    .map(|distance| (index, (distance, member.id_bits())))
             })
             .min_by_key(|(_, score)| *score)
         else {
@@ -2017,10 +2017,10 @@ fn campaign_combat_responsibilities(
             .then_some((entity.id(), target))
         })
         .collect();
-    enemies.sort_by_key(|(entity, target)| (target.y, target.x, entity.to_bits()));
+    enemies.sort_by_key(|(entity, target)| (target.y, target.x, entity.id_bits()));
 
     let mut remaining = members.to_vec();
-    remaining.sort_by_key(|entity| entity.to_bits());
+    remaining.sort_by_key(|entity| entity.id_bits());
     remaining.dedup();
     let mut responsibilities = Vec::new();
 
@@ -2060,7 +2060,7 @@ fn campaign_combat_responsibilities(
                 *total_distance,
                 target.y,
                 target.x,
-                enemy.to_bits(),
+                enemy.id_bits(),
             )
         });
         let (_, target, reachable, _) = candidates.remove(0);
@@ -2109,7 +2109,7 @@ fn campaign_combat_responsibilities(
                 *total_distance,
                 target.y,
                 target.x,
-                source.to_bits(),
+                source.id_bits(),
             )
         });
         let Some((source, target, reachable, _)) = hold_candidates.into_iter().next() else {
@@ -2146,7 +2146,7 @@ fn campaign_combat_responsibilities(
             responsibility
                 .members
                 .iter()
-                .map(|entity| entity.to_bits())
+                .map(|entity| entity.id_bits())
                 .min()
                 .unwrap_or(u64::MAX),
         )
@@ -2199,7 +2199,7 @@ pub(super) fn campaign_advance_responsibilities_with_limit(
         }
     }
     member_target_pairs
-        .sort_by_key(|(distance, index, member)| (*distance, *index, member.to_bits()));
+        .sort_by_key(|(distance, index, member)| (*distance, *index, member.id_bits()));
 
     let mut members_by_target: Vec<Vec<Entity>> = vec![Vec::new(); advance_targets.len()];
     let mut assigned = HashSet::default();
@@ -2281,7 +2281,7 @@ impl CampaignAssignmentScope<'_> {
         context.combat_entities = escorts.into_iter().collect();
         context
             .combat_entities
-            .sort_by_key(|entity| entity.to_bits());
+            .sort_by_key(|entity| entity.id_bits());
         synchronize_local_capture_departure(world, manager, player, &context, connectivity);
     }
 
@@ -2374,7 +2374,7 @@ fn assign_campaign_responsibilities_scoped(
     for responsibility in &mut responsibilities {
         responsibility
             .members
-            .sort_by_key(|entity| entity.to_bits());
+            .sort_by_key(|entity| entity.id_bits());
         responsibility.members.dedup();
     }
     responsibilities.retain(|responsibility| !responsibility.members.is_empty());
@@ -2600,7 +2600,7 @@ fn prepare_campaign_local_assignment_scoped(
                             ))
                 })
                 .collect();
-            combat.sort_by_key(|entity| entity.to_bits());
+            combat.sort_by_key(|entity| entity.id_bits());
             combat.dedup();
             // 防衛島では、敵へ届かない戦力を下の分岐で主要施設へ集結させる。
             let mut combat_responsibilities = campaign_combat_responsibilities(
@@ -3077,7 +3077,7 @@ fn local_capture_escort_candidates(
         .copied()
         .chain(additional)
         .collect::<Vec<_>>();
-    escorts.sort_unstable_by_key(|entity| entity.to_bits());
+    escorts.sort_unstable_by_key(|entity| entity.id_bits());
     escorts.dedup();
     escorts
 }
@@ -3133,7 +3133,7 @@ fn prepare_secure_local_captures(
                 Some((
                     stats.cost,
                     campaign_unit_type_rank(stats.unit_type),
-                    entity.to_bits(),
+                    entity.id_bits(),
                     entity,
                     target,
                 ))
@@ -3262,7 +3262,7 @@ fn apply_campaign_pauses(
                             .get::<crate::components::CargoCapacity>(transport)
                             .map(|capacity| capacity.loaded.clone())
                             .unwrap_or_default();
-                        loaded.sort_by_key(|entity| entity.to_bits());
+                        loaded.sort_by_key(|entity| entity.id_bits());
                         loaded.dedup();
                         if loaded.is_empty() {
                             // 未搭載の輸送役・待機unitはSquad所有から解放し、逆向きのPickupを作らない。
@@ -3380,7 +3380,7 @@ fn assign_explicit_reserve_squads(
             enemies.push((*position, stats.clone()));
         }
     }
-    units.sort_by_key(|(entity, _, _)| entity.to_bits());
+    units.sort_by_key(|(entity, _, _)| entity.id_bits());
 
     let mut owned_properties = Vec::new();
     let mut production_positions = HashSet::default();
@@ -3552,14 +3552,14 @@ fn assign_explicit_reserve_squads(
             .map(|s| s.id);
         let mut proposals = OperationLedger::proposals(manager);
         let id = if let Some(id) = reusable_id {
-            proposals.replace_members(id, BTreeSet::from([entity]));
+            proposals.replace_members(id, EntitySet::from([entity]));
             id
         } else {
             proposals
                 .create_owned(
                     MissionType::Reserve,
                     player_id,
-                    BTreeSet::from([entity]),
+                    EntitySet::from([entity]),
                     None,
                     Vec::new(),
                 )
@@ -3733,15 +3733,15 @@ fn reconnect_current_v4_operations(
         }
         assignment
             .transport_entities
-            .sort_by_key(|entity| entity.to_bits());
+            .sort_by_key(|entity| entity.id_bits());
         assignment.transport_entities.dedup();
         assignment
             .capture_entities
-            .sort_by_key(|entity| entity.to_bits());
+            .sort_by_key(|entity| entity.id_bits());
         assignment.capture_entities.dedup();
         assignment
             .combat_entities
-            .sort_by_key(|entity| entity.to_bits());
+            .sort_by_key(|entity| entity.id_bits());
         assignment.combat_entities.dedup();
     }
     // 現在bindingを失ったEntityを含む作戦だけを修復する。
@@ -4034,7 +4034,7 @@ fn reconnect_v4_operation_fixed_point(
         }
         let mut key = before
             .iter()
-            .map(|(e, reason)| (e.to_bits(), *reason))
+            .map(|(e, reason)| (e.id_bits(), *reason))
             .collect::<Vec<_>>();
         key.sort_unstable();
         // 同じ未所属集合への再訪は移管の循環であり、さらに再編しても解決しない。
@@ -4255,7 +4255,7 @@ fn handoff_delivered_cargo(
             let mut squad = proposals.create_owned(
                 MissionType::Capture,
                 player_id,
-                BTreeSet::from([cargo]),
+                EntitySet::from([cargo]),
                 None,
                 Vec::new(),
             );
@@ -4292,7 +4292,7 @@ fn handoff_delivered_cargo(
         let mut squad = proposals.create_owned(
             MissionType::Attack,
             player_id,
-            BTreeSet::from([cargo]),
+            EntitySet::from([cargo]),
             None,
             Vec::new(),
         );
@@ -4554,7 +4554,7 @@ fn update_transport_squad_phase(world: &mut World, squad: &mut SquadEdit<'_>) ->
         .get::<crate::components::CargoCapacity>(transport_entity)
         .map(|capacity| capacity.loaded.clone())
         .unwrap_or_default();
-    loaded.sort_by_key(|entity| entity.to_bits());
+    loaded.sort_by_key(|entity| entity.id_bits());
     loaded.dedup();
     // 実搭載・降車の物理状態を積荷bindingへ反映する（handoff前の唯一の同期点）。
     let mut roster = OperationLedger::roster(squad);
@@ -4658,7 +4658,10 @@ mod tests {
         let (mut world, _) =
             crate::setup::initialize_world_from_master_data(&master_data, "map_1").unwrap();
 
-        let entities: Vec<Entity> = world.query::<Entity>().iter(&world).collect();
+        let entities: Vec<Entity> = world
+            .query_filtered::<Entity, With<crate::components::GridPosition>>()
+            .iter(&world)
+            .collect();
         for e in entities {
             world.despawn(e);
         }
@@ -4835,7 +4838,7 @@ mod tests {
                     let mut capture = proposals.create_owned(
                         MissionType::Capture,
                         player,
-                        BTreeSet::from([current_capturer]),
+                        EntitySet::from([current_capturer]),
                         None,
                         vec![],
                     );
@@ -4844,7 +4847,7 @@ mod tests {
                     let mut attack = proposals.create_owned(
                         MissionType::Attack,
                         player,
-                        BTreeSet::from([attacker]),
+                        EntitySet::from([attacker]),
                         None,
                         vec![],
                     );
@@ -5041,7 +5044,7 @@ mod tests {
             let mut squad = proposals.create_owned(
                 MissionType::Capture,
                 player,
-                BTreeSet::from([entity]),
+                EntitySet::from([entity]),
                 None,
                 vec![],
             );
@@ -5244,7 +5247,7 @@ mod tests {
                 assert_eq!(format!("{:?}", by_id(other_id)), other_before);
                 assert_eq!(format!("{:?}", by_id(ownerless_id)), ownerless_before);
                 assert!(by_id(stale_id).members.is_empty());
-                assert_eq!(by_id(intended_id).members, BTreeSet::from([entity]));
+                assert_eq!(by_id(intended_id).members, EntitySet::from([entity]));
                 assert_eq!(
                     manager.solo_fallbacks,
                     if is_v4 {
@@ -5440,7 +5443,7 @@ mod tests {
             let mut squad = proposals.create_owned(
                 MissionType::Reserve,
                 player,
-                BTreeSet::from([entity]),
+                EntitySet::from([entity]),
                 None,
                 vec![],
             );
@@ -5489,7 +5492,7 @@ mod tests {
             let mut holder = proposals.create_owned(
                 MissionType::Reserve,
                 player,
-                BTreeSet::new(),
+                EntitySet::new(),
                 None,
                 vec![foreign],
             );
@@ -5889,7 +5892,10 @@ mod tests {
         let master_data = MasterDataRegistry::load().unwrap();
         let (mut world, _) =
             crate::setup::initialize_world_from_master_data(&master_data, "map_1").unwrap();
-        let entities: Vec<Entity> = world.query::<Entity>().iter(&world).collect();
+        let entities: Vec<Entity> = world
+            .query_filtered::<Entity, With<crate::components::GridPosition>>()
+            .iter(&world)
+            .collect();
         for entity in entities {
             world.despawn(entity);
         }
@@ -6046,7 +6052,10 @@ mod tests {
         let master_data = MasterDataRegistry::load().unwrap();
         let (mut world, _) =
             crate::setup::initialize_world_from_master_data(&master_data, "map_1").unwrap();
-        let entities: Vec<Entity> = world.query::<Entity>().iter(&world).collect();
+        let entities: Vec<Entity> = world
+            .query_filtered::<Entity, With<crate::components::GridPosition>>()
+            .iter(&world)
+            .collect();
         for entity in entities {
             world.despawn(entity);
         }
@@ -6181,7 +6190,10 @@ mod tests {
         let master_data = MasterDataRegistry::load().unwrap();
         let (mut world, _) =
             crate::setup::initialize_world_from_master_data(&master_data, "map_1").unwrap();
-        let entities: Vec<Entity> = world.query::<Entity>().iter(&world).collect();
+        let entities: Vec<Entity> = world
+            .query_filtered::<Entity, With<crate::components::GridPosition>>()
+            .iter(&world)
+            .collect();
         for entity in entities {
             world.despawn(entity);
         }
@@ -6403,7 +6415,7 @@ mod tests {
             let mut owned = Vec::new();
             for operation in &operations {
                 let transport = operation.transport_entity.unwrap();
-                assert_eq!(operation.members, BTreeSet::from([transport]));
+                assert_eq!(operation.members, EntitySet::from([transport]));
                 assert_eq!(
                     operation.plan.target,
                     Some(ready_assignment.target_position)
@@ -6463,7 +6475,10 @@ mod tests {
         let master_data = MasterDataRegistry::load().unwrap();
         let (mut world, _) =
             crate::setup::initialize_world_from_master_data(&master_data, "map_1").unwrap();
-        let entities: Vec<Entity> = world.query::<Entity>().iter(&world).collect();
+        let entities: Vec<Entity> = world
+            .query_filtered::<Entity, With<crate::components::GridPosition>>()
+            .iter(&world)
+            .collect();
         for entity in entities {
             world.despawn(entity);
         }
@@ -6700,7 +6715,7 @@ mod tests {
                 let transport = squad.transport_entity.unwrap();
                 let capacity = fixture.world.get::<CargoCapacity>(transport).unwrap();
                 let stats = fixture.world.get::<UnitStats>(transport).unwrap();
-                assert_eq!(squad.members, BTreeSet::from([transport]));
+                assert_eq!(squad.members, EntitySet::from([transport]));
                 assert!(squad.cargo_entities.len() <= capacity.max as usize);
                 assert!(squad.cargo_entities.iter().all(|cargo| {
                     fixture
@@ -6918,7 +6933,7 @@ mod tests {
                 "実搭載済みDropをTransitへ後退させない"
             );
             assert_eq!(lander.6, Some(drop_position));
-            assert_eq!(lander.2, BTreeSet::from([fixture.lander]));
+            assert_eq!(lander.2, EntitySet::from([fixture.lander]));
             assert_eq!(
                 lander.3.iter().copied().collect::<HashSet<_>>(),
                 HashSet::from_iter([fixture.cargo[2], fixture.cargo[3]])
@@ -7509,7 +7524,7 @@ mod tests {
             &[MissionType::Attack],
         );
         let proposed = manager.squads.iter().find(|s| s.id == original_id).unwrap();
-        assert_eq!(proposed.members, BTreeSet::from([first, second]));
+        assert_eq!(proposed.members, EntitySet::from([first, second]));
     }
 
     /// mixed・他playerの保護されたrosterから、自軍EntityをReserveへ横取りしない。
@@ -7674,7 +7689,7 @@ mod tests {
         OperationLedger::proposals(&mut manager).create_owned(
             MissionType::Reserve,
             player,
-            BTreeSet::from([transport]),
+            EntitySet::from([transport]),
             None,
             Vec::new(),
         );
@@ -9120,7 +9135,7 @@ mod tests {
         let island_map = crate::ai::islands::IslandMap::analyze(&map);
         let target = GridPosition { x: 2, y: 0 };
         let target_island = island_map.get_island_at(&target).unwrap().id;
-        let candidate_entity = Entity::from_raw(1);
+        let candidate_entity = crate::components::entity_from_index(1);
         let candidates = vec![(
             candidate_entity,
             GridPosition { x: 0, y: 0 },
@@ -9317,7 +9332,7 @@ mod tests {
             .expect("reachable Secure capture unit must own the local duty");
         assert_eq!(capture.plan.target_island, Some(island_id));
         assert_eq!(capture.plan.target, Some(neutral_city));
-        assert_eq!(capture.members, BTreeSet::from([reachable]));
+        assert_eq!(capture.members, EntitySet::from([reachable]));
         assert_eq!(
             manager
                 .squads
@@ -9340,7 +9355,7 @@ mod tests {
             .iter()
             .find(|squad| squad.id == legacy_id)
             .expect("legacy-local duty without campaign island must remain");
-        assert_eq!(legacy.members, BTreeSet::from([legacy_member]));
+        assert_eq!(legacy.members, EntitySet::from([legacy_member]));
         let snapshot: Vec<_> = manager
             .squads
             .iter()
@@ -9400,7 +9415,7 @@ mod tests {
             .id();
         let mut manager = SquadManager::new();
         let mut mixed = manager.create_squad(MissionType::Attack);
-        mixed.members = BTreeSet::from([member_a, member_b]).into();
+        mixed.members = EntitySet::from([member_a, member_b]).into();
         mixed.plan.target = Some(GridPosition { x: 3, y: 3 });
         mixed.plan.target_island = Some(crate::ai::islands::IslandId(0));
         mixed.plan.phase = MissionPhase::MovingToTarget;
@@ -9934,14 +9949,14 @@ mod tests {
             .find(|squad| squad.plan.mission_type == MissionType::Attack)
             .expect("reachable land member must receive an Attack duty");
         assert_eq!(attack.plan.target, Some(enemy_position));
-        assert_eq!(attack.members, BTreeSet::from([land_member]));
+        assert_eq!(attack.members, EntitySet::from([land_member]));
         let defense = manager
             .squads
             .iter()
             .find(|squad| squad.plan.mission_type == MissionType::Defense)
             .expect("unreachable ship member must receive a local Defense hold");
         assert_eq!(defense.plan.target, Some(ship_hold));
-        assert_eq!(defense.members, BTreeSet::from([ship_member]));
+        assert_eq!(defense.members, EntitySet::from([ship_member]));
         assert_eq!(
             manager
                 .squads
@@ -10064,7 +10079,7 @@ mod tests {
             .collect();
         targets.sort_by_key(|position| (position.y, position.x));
         assert_eq!(targets, vec![nearby_city, assigned_airport]);
-        let assigned_members: BTreeSet<_> = capture_squads
+        let assigned_members: EntitySet = capture_squads
             .iter()
             .flat_map(|squad| squad.members.iter().copied())
             .collect();
@@ -10173,7 +10188,7 @@ mod tests {
         assert_eq!(attack_squads[0].plan.target, Some(enemy_position));
         assert_eq!(
             attack_squads[0].members,
-            members.iter().copied().collect::<BTreeSet<_>>()
+            members.iter().copied().collect::<EntitySet>()
         );
         assert!(
             manager
@@ -10657,7 +10672,7 @@ mod tests {
             .iter()
             .find(|squad| squad.plan.mission_type == MissionType::Defense)
             .unwrap();
-        assert_eq!(defense.members, BTreeSet::from([reachable]));
+        assert_eq!(defense.members, EntitySet::from([reachable]));
         assert_eq!(defense.plan.target_island, Some(island_id));
         assert_eq!(defense.plan.target, Some(defended));
         assert_eq!(
@@ -10781,14 +10796,14 @@ mod tests {
             .iter()
             .find(|squad| squad.plan.mission_type == MissionType::Capture)
             .expect("脅威下でも未所有施設の占領任務を維持する");
-        assert_eq!(capture.members, BTreeSet::from([capturer]));
+        assert_eq!(capture.members, EntitySet::from([capturer]));
         assert_eq!(capture.plan.target, Some(neutral));
         let defense = manager
             .squads
             .iter()
             .find(|squad| squad.plan.mission_type == MissionType::Defense)
             .expect("占領要員とは別に防衛戦力を配置する");
-        assert_eq!(defense.members, BTreeSet::from([defender]));
+        assert_eq!(defense.members, EntitySet::from([defender]));
         assert_eq!(defense.plan.target, Some(defended));
         assert!(manager.squads.iter().all(|squad| {
             !(squad.members.contains(&capturer) && squad.members.contains(&defender))
@@ -11073,7 +11088,7 @@ mod tests {
             let mut squad = proposals.create_owned(
                 MissionType::Defense,
                 player,
-                std::collections::BTreeSet::from_iter([escort]),
+                EntitySet::from([escort]),
                 None,
                 Vec::new(),
             );

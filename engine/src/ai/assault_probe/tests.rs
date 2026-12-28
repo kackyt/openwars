@@ -36,7 +36,9 @@ fn unit(world: &mut World, player: PlayerId, kind: UnitType, x: usize, y: usize)
         ammo2: stats.max_ammo2,
         max_ammo2: stats.max_ammo2,
     };
-    let id = UnitId(uuid::Uuid::from_u128(world.entities().len() as u128 + 1000));
+    let id = UnitId(uuid::Uuid::from_u128(
+        world.entities().count_spawned() as u128 + 1000,
+    ));
     world
         .spawn((
             id,

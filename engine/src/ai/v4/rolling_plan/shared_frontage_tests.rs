@@ -43,7 +43,7 @@ fn input_with_shared_origins() -> RollingPlanInput {
     input.protected_units.clear();
     input.production_options.clear();
     input.enemies = vec![EnemyPlanUnit {
-        entity: Some(Entity::from_raw(90)),
+        entity: Some(crate::components::entity_from_index(90)),
         stats: stats(&master, UnitType::MdTank),
         position: GridPosition { x: 4, y: 1 },
         hp: 100,

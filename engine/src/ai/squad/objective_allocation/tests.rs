@@ -282,7 +282,10 @@ fn single_route_island_keeps_surplus_combat_for_capture_advance() {
         crate::ai::v4::capital_route::topology::same_land_route_fronts(&world, ENEMY, island);
     assert!(fronts.len() < 2, "map_25は進軍路が1本以下: {fronts:?}");
     let map = world.resource::<Map>().clone();
-    let members = vec![Entity::from_raw(1), Entity::from_raw(2)];
+    let members = vec![
+        crate::components::entity_from_index(1),
+        crate::components::entity_from_index(2),
+    ];
     let mut remaining = members.clone();
 
     let responsibilities =

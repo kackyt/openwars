@@ -15,6 +15,7 @@
 use crate::ai::islands::IslandId;
 use crate::ai::squad::{MissionPhase, MissionType, SquadId, SquadManager};
 use crate::collections::{HashMap, HashSet};
+use crate::components::EntityId;
 use crate::components::{
     ActionCompleted, Faction, GridPosition, HasMoved, PlayerId, Transporting, UnitStats,
 };
@@ -165,7 +166,7 @@ pub fn audit_idle_units(
             }
             entities.extend(squad.cargo_entities.iter().copied());
             entities.extend(squad.delivered_cargo.iter().copied());
-            entities.sort_by_key(|entity| entity.to_bits());
+            entities.sort_by_key(|entity| entity.id_bits());
             entities.dedup();
 
             for entity in &entities {
@@ -272,7 +273,7 @@ pub fn audit_idle_units(
         .collect();
 
     // トレース出力を再現可能にするため決定的に並べる。
-    records.sort_by_key(|record| record.entity.to_bits());
+    records.sort_by_key(|record| record.entity.id_bits());
     squads.sort_by_key(|digest| digest.squad_id.0);
 
     IdleAudit {
@@ -294,7 +295,10 @@ mod tests {
         let (mut world, _) =
             crate::setup::initialize_world_from_master_data(&master_data, "map_1").unwrap();
         // 既存ユニットを取り除き、テストで置いたユニットだけを母数にする。
-        let entities: Vec<Entity> = world.query::<Entity>().iter(&world).collect();
+        let entities: Vec<Entity> = world
+            .query_filtered::<Entity, With<crate::components::GridPosition>>()
+            .iter(&world)
+            .collect();
         for entity in entities {
             world.despawn(entity);
         }

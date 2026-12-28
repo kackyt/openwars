@@ -521,7 +521,7 @@ fn gun_and_screen_are_planned_together_before_transport() {
         ))
         .unwrap();
     scan.my_units.clear();
-    let guard_id = Entity::from_raw(42);
+    let guard_id = crate::components::entity_from_index(42);
     let assigned_purchase = |scan: &BoardScan, objective: Option<GridPosition>| {
         let mut assignments = HashMap::default();
         if objective.is_some() {

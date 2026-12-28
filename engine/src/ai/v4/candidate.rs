@@ -3,6 +3,7 @@
 use crate::ai::comparison::{Choice, Key, Rivals, Subject};
 use crate::ai::decision_record::note_purchase;
 use crate::ai::v4::*;
+use crate::components::EntityId;
 
 /// 標準は現在の責任対象へ一意に配分済みのSquad戦力を使う。小規模は従来のPlan契約を守る。
 pub(in crate::ai::v4) fn committed_entities_for_operation(
@@ -87,7 +88,7 @@ pub(in crate::ai::v4) fn planned_deployment(
                 attacks_to_destroy,
                 threat.position.x,
                 threat.position.y,
-                entity.to_bits(),
+                entity.id_bits(),
                 entity,
             ))
         })

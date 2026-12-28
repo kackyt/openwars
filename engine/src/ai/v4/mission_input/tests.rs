@@ -1,7 +1,7 @@
 use super::*;
 use crate::ai::operation_assignment::{OperationOwner, OperationUnitRole, UnitOperationAssignment};
 use crate::ai::planning::assignment::{LedgerKey, OperationLedger};
-use std::collections::BTreeSet;
+use crate::components::EntitySet;
 
 #[test]
 fn existing_force_uses_only_the_current_squad_binding() {
@@ -16,7 +16,7 @@ fn existing_force_uses_only_the_current_squad_binding() {
         let mut squad = proposals.create_owned(
             MissionType::Attack,
             player,
-            BTreeSet::from_iter([combat]),
+            EntitySet::from([combat]),
             None,
             Vec::new(),
         );
@@ -27,7 +27,7 @@ fn existing_force_uses_only_the_current_squad_binding() {
         let mut squad = proposals.create_owned(
             MissionType::Defense,
             player,
-            BTreeSet::from_iter([combat]),
+            EntitySet::from([combat]),
             None,
             Vec::new(),
         );
@@ -38,7 +38,7 @@ fn existing_force_uses_only_the_current_squad_binding() {
         .create_owned(
             MissionType::Capture,
             player,
-            BTreeSet::from_iter([capture]),
+            EntitySet::from([capture]),
             None,
             Vec::new(),
         )
@@ -110,7 +110,7 @@ fn route_operation_indirect_and_loaded_gun_report_route_key_point() {
         let mut squad = proposals.create_owned(
             MissionType::Defense,
             player,
-            BTreeSet::from_iter([indirect]),
+            EntitySet::from([indirect]),
             None,
             Vec::new(),
         );

@@ -160,8 +160,8 @@ pub fn get_suppliable_targets_at(
 
 #[allow(clippy::type_complexity)]
 pub fn supply_unit_system(
-    mut supply_events: EventReader<SupplyUnitCommand>,
-    mut supplied_writer: EventWriter<UnitSuppliedEvent>,
+    mut supply_events: MessageReader<SupplyUnitCommand>,
+    mut supplied_writer: MessageWriter<UnitSuppliedEvent>,
     mut query_units: Query<(
         Entity,
         &GridPosition,
@@ -270,7 +270,7 @@ pub fn supply_unit_system(
             }
 
             // 補給完了イベントを送出
-            supplied_writer.send(UnitSuppliedEvent {
+            supplied_writer.write(UnitSuppliedEvent {
                 supplier: event.supplier_entity,
                 target: event.target_entity,
             });
@@ -295,8 +295,8 @@ mod tests {
             Player::new(1, "P1".to_string()),
             Player::new(2, "P2".to_string()),
         ]));
-        world.insert_resource(Events::<SupplyUnitCommand>::default());
-        world.insert_resource(Events::<UnitSuppliedEvent>::default());
+        world.insert_resource(Messages::<SupplyUnitCommand>::default());
+        world.insert_resource(Messages::<UnitSuppliedEvent>::default());
         world
     }
 
@@ -394,7 +394,7 @@ mod tests {
                 max: 99,
             },
         });
-        world.send_event(SupplyUnitCommand {
+        world.write_message(SupplyUnitCommand {
             supplier_entity: supplier,
             target_entity: selected_target,
         });
@@ -440,11 +440,11 @@ mod tests {
                 max: 99,
             },
         });
-        world.send_event(SupplyUnitCommand {
+        world.write_message(SupplyUnitCommand {
             supplier_entity: supplier,
             target_entity: acted_target,
         });
-        world.send_event(SupplyUnitCommand {
+        world.write_message(SupplyUnitCommand {
             supplier_entity: supplier,
             target_entity: ineligible_target,
         });

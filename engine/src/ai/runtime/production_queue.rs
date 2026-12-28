@@ -95,8 +95,8 @@ pub(crate) fn issue_production_command(
     }
     if !audit_only {
         world
-            .get_resource_mut::<Events<crate::events::ProduceUnitCommand>>()?
-            .send(command);
+            .get_resource_mut::<Messages<crate::events::ProduceUnitCommand>>()?
+            .write(command);
     }
     // 命令を返すときだけ記録する（監査だけの案も、呼出側には手として返る）
     decision_record::note_global_layer(DecisionLayer::Production);

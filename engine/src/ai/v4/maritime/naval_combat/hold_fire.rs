@@ -14,6 +14,7 @@
 use super::NavalBoard;
 use crate::ai::context::board::BoardUnit;
 use crate::collections::{HashMap, HashSet};
+use crate::components::EntityId;
 use crate::resources::MovementType;
 use crate::systems::movement::{
     OccupantInfo, calculate_reachable_tile_costs, get_valid_movement_cost,
@@ -101,7 +102,12 @@ impl NavalBoard<'_> {
             .filter(|(unit, _)| !used.contains(&unit.entity))
             .filter_map(|(unit, cells)| self.attacker(unit, cells, enemy))
             .collect();
-        attackers.sort_by_key(|attacker| (std::cmp::Reverse(attacker.damage), attacker.entity));
+        attackers.sort_by_key(|attacker| {
+            (
+                std::cmp::Reverse(attacker.damage),
+                attacker.entity.id_bits(),
+            )
+        });
         let mut seats: HashMap<Cell, usize> = HashMap::default();
         let mut squad = Vec::new();
         let mut total = 0;

@@ -135,7 +135,10 @@ mod tests {
             player_id: player,
             island_id: IslandId(0),
         };
-        let [bound, detached] = [Entity::from_raw(1), Entity::from_raw(2)];
+        let [bound, detached] = [
+            crate::components::entity_from_index(1),
+            crate::components::entity_from_index(2),
+        ];
         let mut manager = SquadManager::default();
         let mut squad = manager.create_owned_squad(MissionType::Capture, player);
         squad.plan.target = Some(GridPosition { x: 3, y: 4 });

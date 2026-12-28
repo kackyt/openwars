@@ -8,6 +8,7 @@ use engine::advisor::{
     KillChance, MoveFacts, MoveId, MoveInput,
 };
 use engine::ai::ai_version::AiVersion;
+use engine::components::EntityId;
 use engine::components::{Ammo, GridPosition, Health, PlayerId, Property};
 use engine::resources::{MatchState, Terrain, UnitType};
 use engine::session::GameSession;
@@ -129,7 +130,7 @@ fn hp_is_reported_in_both_scales() {
 fn illegal_and_duplicate_moves_are_listed_with_reasons() {
     let (mut game, attack) = duel(UnitType::Infantry, UnitType::Infantry, (5, 6), 100);
     let to = Cell { x: 5, y: 5 };
-    let broken = UnitKey(Entity::try_from_bits(u64::from(u32::MAX - 1) | (1 << 32)).unwrap());
+    let broken = UnitKey(Entity::from_id_bits(u64::from(u32::MAX - 1) | (1 << 32)).unwrap());
     let moves = [
         ProposedMove::Wait { unit: broken, to },
         ProposedMove::Wait {

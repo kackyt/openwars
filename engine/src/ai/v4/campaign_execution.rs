@@ -465,7 +465,7 @@ mod tests {
         ] {
             let _guard = crate::ai::code_path::enter(path);
             let player = PlayerId(1);
-            let entity = Entity::from_raw(42);
+            let entity = crate::components::entity_from_index(42);
             let mut registry = V4CampaignExecutionRegistry::default();
             // 両経路とも同じ発注APIを使い、登録された予約の有無で受入を区別する。
             let intent = CampaignProductionIntent {
@@ -492,8 +492,8 @@ mod tests {
                 current_turn_number: crate::resources::TurnNumber(2),
                 ..Default::default()
             });
-            world.init_resource::<Events<UnitProducedEvent>>();
-            world.send_event(UnitProducedEvent {
+            world.init_resource::<Messages<UnitProducedEvent>>();
+            world.write_message(UnitProducedEvent {
                 player_id: player,
                 target_x: 4,
                 target_y: 5,
@@ -602,8 +602,8 @@ mod tests {
         }
         assert!(registry.records[0].forming_slot.is_none());
         assert!(registry.records[1].forming_slot.is_some());
-        let main_entity = Entity::from_raw(41);
-        let extended_entity = Entity::from_raw(42);
+        let main_entity = crate::components::entity_from_index(41);
+        let extended_entity = crate::components::entity_from_index(42);
         let mut world = World::new();
         world.insert_resource(registry);
         world.insert_resource(SquadManager::default());
@@ -611,14 +611,14 @@ mod tests {
             current_turn_number: crate::resources::TurnNumber(2),
             ..Default::default()
         });
-        world.init_resource::<Events<UnitProducedEvent>>();
+        world.init_resource::<Messages<UnitProducedEvent>>();
         let mut schedule = Schedule::default();
         schedule.add_systems(crate::ai::v4::production_events::reconcile_production_events_system);
         // Systemは経路やCodePathRegistryを参照しないことも確認する。
         let _guard = crate::ai::code_path::enter(crate::ai::code_path::CodePath::MainCompatible);
         for _ in 0..2 {
-            world.send_event(produced_capture(main_player, main_entity));
-            world.send_event(produced_capture(extended_player, extended_entity));
+            world.write_message(produced_capture(main_player, main_entity));
+            world.write_message(produced_capture(extended_player, extended_entity));
             schedule.run(&mut world);
             let registry = world.resource::<V4CampaignExecutionRegistry>();
             assert_eq!(registry.records[0].entity, Some(main_entity));
@@ -660,7 +660,7 @@ mod tests {
         assert_eq!(registry.records.len(), 1);
         let completed_slot = registry.records[0].forming_slot.expect("Bの予約");
         assert_ne!(cancelled_slot, completed_slot);
-        let entity = Entity::from_raw(42);
+        let entity = crate::components::entity_from_index(42);
         registry.assign_produced(&produced_capture(player, entity), 2);
         let mut manager = SquadManager::default();
         registry.resolve_produced_slot(entity, &mut manager);
@@ -715,7 +715,7 @@ mod tests {
                 &[capture_intent(player, IslandId(3))],
                 reservation,
             );
-            let entity = Entity::from_raw(42);
+            let entity = crate::components::entity_from_index(42);
             registry.assign_produced(&produced_capture(player, entity), 2);
             registry.replace_turn_intents(
                 player,
@@ -737,7 +737,7 @@ mod tests {
             );
             assert_eq!(registry.records[1].entity, None);
             // 本当の後続完成Eventは引き続き照合できる。
-            let next_entity = Entity::from_raw(43);
+            let next_entity = crate::components::entity_from_index(43);
             registry.assign_produced(&produced_capture(player, next_entity), 2);
             assert_eq!(
                 registry.records[1].status,
@@ -770,7 +770,7 @@ mod tests {
             CampaignFormingReservation::Deferred,
         );
         registry.mark_issued(player, 2, &command);
-        let entity = Entity::from_raw(42);
+        let entity = crate::components::entity_from_index(42);
         registry.assign_produced(
             &UnitProducedEvent {
                 player_id: player,
@@ -862,7 +862,7 @@ mod tests {
         };
         registry.append_turn_intents(player, 2, &[capture_intent.clone(), capture_intent]);
         registry.mark_issued(player, 2, &capture_command);
-        let entity = Entity::from_raw(42);
+        let entity = crate::components::entity_from_index(42);
         registry.assign_produced(
             &UnitProducedEvent {
                 player_id: player,

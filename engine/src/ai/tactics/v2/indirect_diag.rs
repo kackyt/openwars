@@ -8,6 +8,7 @@
 use crate::ai::command::AiCommand;
 use crate::ai::tactics::scoring::Rank;
 use crate::collections::HashMap;
+use crate::components::EntityId;
 use crate::components::{GridPosition, Health, UnitStats};
 use crate::resources::MatchState;
 use bevy_ecs::prelude::*;
@@ -51,11 +52,11 @@ pub(super) fn record(
         .map(|position| [position.x, position.y]);
     let entry = match outcome {
         Ok((priority, score)) => json!({
-            "target": target.to_bits(), "type": kind, "hp": hp, "at": at, "damage": damage,
+            "target": target.id_bits(), "type": kind, "hp": hp, "at": at, "damage": damage,
             "priority": format!("{priority:?}"), "score": score,
         }),
         Err(reason) => json!({
-            "target": target.to_bits(), "type": kind, "hp": hp, "at": at, "damage": damage,
+            "target": target.id_bits(), "type": kind, "hp": hp, "at": at, "damage": damage,
             "rejected": reason,
         }),
     };
@@ -79,7 +80,7 @@ pub(super) fn report(world: &World, chosen: Option<(Rank, Entity, &AiCommand)>) 
     let offers = OFFERS.with(|offers| offers.borrow().get(&entity).cloned().unwrap_or_default());
     let position = world.get::<GridPosition>(entity).copied();
     let (kind, target) = match command {
-        AiCommand::Attack { target_entity, .. } => ("Attack", Some(target_entity.to_bits())),
+        AiCommand::Attack { target_entity, .. } => ("Attack", Some(target_entity.id_bits())),
         AiCommand::Wait { target_pos } => {
             if Some(*target_pos) == position {
                 ("Stay", None)
@@ -93,7 +94,7 @@ pub(super) fn report(world: &World, chosen: Option<(Rank, Entity, &AiCommand)>) 
         "INDIRECT-CHOICE {}",
         json!({
             "turn": world.get_resource::<MatchState>().map(|m| m.current_turn_number.0),
-            "unit": entity.to_bits(),
+            "unit": entity.id_bits(),
             "unit_type": stats.unit_type.as_str(),
             "hp": world.get::<Health>(entity).map(|health| health.current),
             "at": position.map(|p| [p.x, p.y]),

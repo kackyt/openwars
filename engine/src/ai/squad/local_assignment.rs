@@ -6,6 +6,7 @@ use super::{
     SquadManager, TerrainConnectivity, World, cargo_is_landed_on_assignment_island,
     entity_can_self_deploy_to_assignment_with_connectivity,
 };
+use crate::components::EntityId;
 
 pub(super) fn prepare_campaign_local_assignment_with_connectivity(
     world: &World,
@@ -266,7 +267,7 @@ fn defense_combat_members(
                     ))
         })
         .collect();
-    combat.sort_by_key(|entity| entity.to_bits());
+    combat.sort_by_key(|entity| entity.id_bits());
     combat.dedup();
     combat
 }

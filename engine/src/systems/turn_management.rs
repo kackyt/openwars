@@ -1,4 +1,5 @@
 use crate::collections::{HashMap, HashSet};
+use crate::components::EntityId;
 use crate::components::*;
 use crate::events::*;
 use crate::resources::*;
@@ -88,7 +89,7 @@ fn run_daily_update_for_all(
 
 /// フェーズの進行、ターンの切り替え、拠点による資金増加と自動補給を管理します。
 pub fn next_phase_system(
-    mut next_phase_events: EventReader<NextPhaseCommand>,
+    mut next_phase_events: MessageReader<NextPhaseCommand>,
     mut commands: Commands,
 ) {
     for _ in next_phase_events.read() {
@@ -124,7 +125,7 @@ pub fn advance_next_phase(world: &mut World) {
         Res<Map>,
         Res<MasterDataRegistry>,
         Option<ResMut<ProductionDiagnostic>>,
-        EventWriter<GamePhaseChangedEvent>,
+        MessageWriter<GamePhaseChangedEvent>,
     )> = SystemState::new(world);
 
     let (
@@ -137,7 +138,9 @@ pub fn advance_next_phase(world: &mut World) {
         registry,
         mut diagnostic,
         mut phase_changed_events,
-    ) = system_state.get_mut(world);
+    ) = system_state
+        .get_mut(world)
+        .expect("手番の進行に要る Resource は盤面の初期化で登録済み");
 
     if match_state.game_over.is_some() {
         return;
@@ -192,7 +195,7 @@ pub fn advance_next_phase(world: &mut World) {
     );
 
     // 7. UIへ通知 (Mainフェーズ開始のみ通知)
-    phase_changed_events.send(GamePhaseChangedEvent {
+    phase_changed_events.write(GamePhaseChangedEvent {
         new_phase: Phase::Main,
         active_player: active_player_id,
     });
@@ -270,7 +273,7 @@ fn apply_carrier_cargo_service(world: &mut World, active_player_id: PlayerId) {
             .map(|(entity, _, _, _, cargo)| (entity, cargo.loaded.clone()))
             .collect()
     };
-    carriers.sort_by_key(|(entity, _)| entity.to_bits());
+    carriers.sort_by_key(|(entity, _)| entity.id_bits());
 
     let mut processed_cargo = HashSet::default();
     for (carrier, cargo_entities) in carriers {
@@ -450,8 +453,8 @@ fn apply_unit_resupply(
 /// ユニットの待機コマンドを処理します。
 #[allow(clippy::type_complexity)]
 pub fn wait_unit_system(
-    mut wait_events: EventReader<WaitUnitCommand>,
-    mut waited_writer: EventWriter<UnitWaitedEvent>,
+    mut wait_events: MessageReader<WaitUnitCommand>,
+    mut waited_writer: MessageWriter<UnitWaitedEvent>,
     mut q_units: ParamSet<(
         Query<(Entity, &GridPosition, &Faction, Option<&Transporting>)>,
         Query<(&Faction, &mut ActionCompleted)>,
@@ -504,7 +507,7 @@ pub fn wait_unit_system(
             }
             action_comp.0 = true;
             // ユニット待機完了イベントを送出
-            waited_writer.send(UnitWaitedEvent {
+            waited_writer.write(UnitWaitedEvent {
                 entity: ev.unit_entity,
             });
             // アクション確定時に移動履歴を削除
@@ -528,8 +531,8 @@ mod tests {
         ]));
         world.insert_resource(Map::new(5, 5, Terrain::Plains, GridTopology::Square));
         world.insert_resource(MasterDataRegistry::load().unwrap());
-        world.init_resource::<Events<NextPhaseCommand>>();
-        world.init_resource::<Events<GamePhaseChangedEvent>>();
+        world.init_resource::<Messages<NextPhaseCommand>>();
+        world.init_resource::<Messages<GamePhaseChangedEvent>>();
 
         schedule.add_systems(next_phase_system);
 
@@ -548,8 +551,8 @@ mod tests {
     #[test]
     fn wait_on_another_unit_rolls_back_the_illegal_move() {
         let (mut world, mut schedule) = setup_world();
-        world.init_resource::<Events<WaitUnitCommand>>();
-        world.init_resource::<Events<UnitWaitedEvent>>();
+        world.init_resource::<Messages<WaitUnitCommand>>();
+        world.init_resource::<Messages<UnitWaitedEvent>>();
         schedule.add_systems(wait_unit_system);
 
         let player = PlayerId(1);
@@ -578,7 +581,7 @@ mod tests {
                 max: 99,
             },
         });
-        world.send_event(WaitUnitCommand { unit_entity: cargo });
+        world.write_message(WaitUnitCommand { unit_entity: cargo });
 
         schedule.run(&mut world);
 
@@ -590,7 +593,7 @@ mod tests {
         assert!(!world.get::<HasMoved>(cargo).unwrap().0);
         assert!(!world.get::<ActionCompleted>(cargo).unwrap().0);
         assert!(world.get_resource::<PendingMove>().is_none());
-        assert!(world.resource::<Events<UnitWaitedEvent>>().is_empty());
+        assert!(world.resource::<Messages<UnitWaitedEvent>>().is_empty());
     }
 
     #[test]
@@ -605,7 +608,7 @@ mod tests {
         }
 
         // P1 -> P2
-        world.send_event(NextPhaseCommand);
+        world.write_message(NextPhaseCommand);
         schedule.run(&mut world);
         {
             let ms = world.resource::<MatchState>();
@@ -615,7 +618,7 @@ mod tests {
         }
 
         // P2 -> P1 (New Turn)
-        world.send_event(NextPhaseCommand);
+        world.write_message(NextPhaseCommand);
         schedule.run(&mut world);
         {
             let ms = world.resource::<MatchState>();
@@ -659,7 +662,7 @@ mod tests {
             .id();
 
         // Round 1: P1 -> P2 (NextPhaseCommand 1)
-        world.send_event(NextPhaseCommand);
+        world.write_message(NextPhaseCommand);
         schedule.run(&mut world);
         {
             let fuel = world.get::<Fuel>(bomber).unwrap();
@@ -670,7 +673,7 @@ mod tests {
         }
 
         // Round 1 ends: P2 -> P1 (NextPhaseCommand 2)
-        world.send_event(NextPhaseCommand);
+        world.write_message(NextPhaseCommand);
         schedule.run(&mut world);
         {
             let fuel = world.get::<Fuel>(bomber).unwrap();
@@ -681,9 +684,9 @@ mod tests {
         }
 
         // Round 2 ends: P2 -> P1 (NextPhaseCommand 4 total)
-        world.send_event(NextPhaseCommand); // P1 -> P2
+        world.write_message(NextPhaseCommand); // P1 -> P2
         schedule.run(&mut world);
-        world.send_event(NextPhaseCommand); // P2 -> P1
+        world.write_message(NextPhaseCommand); // P2 -> P1
         schedule.run(&mut world);
         {
             let fuel = world.get::<Fuel>(bomber).unwrap();
@@ -691,9 +694,9 @@ mod tests {
         }
 
         // Round 3 ends: P2 -> P1 (Crash)
-        world.send_event(NextPhaseCommand); // P1 -> P2
+        world.write_message(NextPhaseCommand); // P1 -> P2
         schedule.run(&mut world);
-        world.send_event(NextPhaseCommand); // P2 -> P1
+        world.write_message(NextPhaseCommand); // P2 -> P1
         schedule.run(&mut world);
         {
             let hp = world.get::<Health>(bomber).unwrap();
@@ -759,7 +762,7 @@ mod tests {
             .id();
 
         // P1 turn ends -> P2 turn starts
-        world.send_event(NextPhaseCommand);
+        world.write_message(NextPhaseCommand);
         schedule.run(&mut world);
 
         // BOTH units should be reset immediately
@@ -824,11 +827,11 @@ mod tests {
             .id();
 
         // Phase 1: P1 Main -> P2 Main
-        world.send_event(NextPhaseCommand);
+        world.write_message(NextPhaseCommand);
         schedule.run(&mut world);
 
         // Phase 2: P2 Main -> P1 Main (Resupply happens here)
-        world.send_event(NextPhaseCommand);
+        world.write_message(NextPhaseCommand);
         schedule.run(&mut world);
 
         // Expected costs:
@@ -870,7 +873,7 @@ mod tests {
         world.insert_resource(crate::ai::tactics::distance_cache::ActionDistanceCache::default());
 
         // ターン終了 -> P2へ
-        world.send_event(NextPhaseCommand);
+        world.write_message(NextPhaseCommand);
         schedule.run(&mut world);
 
         // クールダウンが削除されていることを確認
@@ -964,9 +967,9 @@ mod tests {
         let (_, cargo) = spawn_carrier_with_cargo(&mut world, 80, 10, 5_000);
 
         // P1 -> P2 -> P1 と進め、自軍ターン開始時のサービスを確認します。
-        world.send_event(NextPhaseCommand);
+        world.write_message(NextPhaseCommand);
         schedule.run(&mut world);
-        world.send_event(NextPhaseCommand);
+        world.write_message(NextPhaseCommand);
         schedule.run(&mut world);
 
         assert_eq!(world.get::<Health>(cargo).unwrap().current, 100);
@@ -1040,9 +1043,9 @@ mod tests {
         let (_, cargo) = spawn_carrier_with_cargo(&mut world, 100, 0, 0);
 
         // ラウンド切替時でも搭載中は墜落せず、空母が燃料を補給します。
-        world.send_event(NextPhaseCommand);
+        world.write_message(NextPhaseCommand);
         schedule.run(&mut world);
-        world.send_event(NextPhaseCommand);
+        world.write_message(NextPhaseCommand);
         schedule.run(&mut world);
 
         assert_eq!(world.get::<Health>(cargo).unwrap().current, 100);
@@ -1068,7 +1071,7 @@ mod tests {
         }
 
         // P1 -> P2 (P2のターン開始、収入が入る)
-        world.send_event(NextPhaseCommand);
+        world.write_message(NextPhaseCommand);
         schedule.run(&mut world);
 
         // 実装定数の誤変更を検出するため、仕様値 99,999 を明示的に検証する。
@@ -1133,7 +1136,7 @@ mod tests {
             .id();
 
         // P1 -> P2 (P2のターン開始: 収入10,000Gが入り105,000G -> 99,999Gになり、そこから補給費3,350Gが引かれる)
-        world.send_event(NextPhaseCommand);
+        world.write_message(NextPhaseCommand);
         schedule.run(&mut world);
 
         // 実装定数の誤変更を検出するため、99,999 - 3,350 = 96,649 を明示的に検証する。
@@ -1197,7 +1200,7 @@ mod tests {
 
     /// P1 -> P2 へ手番を進め、P2の手番開始の補給を実行する。
     fn start_p2_turn(world: &mut World, schedule: &mut Schedule) {
-        world.send_event(NextPhaseCommand);
+        world.write_message(NextPhaseCommand);
         schedule.run(world);
     }
 

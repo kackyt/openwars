@@ -29,6 +29,7 @@ use super::threat::ThreatMap;
 use crate::ai::command::AiCommand;
 use crate::ai::context::board::{BoardUnit, PlayerBoard};
 use crate::collections::{HashMap, HashSet};
+use crate::components::EntityId;
 use crate::components::{ActionCompleted, GridPosition, HasMoved, PlayerId, UnitStats};
 use crate::resources::{DamageChart, MovementType, Terrain, UnitType};
 use crate::systems::combat::get_expected_damage;
@@ -350,7 +351,7 @@ impl<'a> NavalBoard<'a> {
                 (distance, unit.entity)
             })
             .collect();
-        warships.sort_unstable();
+        warships.sort_unstable_by_key(|(distance, entity)| (*distance, entity.id_bits()));
         let count = self.loaded_landers.len().div_ceil(LANDERS_PER_ESCORT);
         warships
             .into_iter()

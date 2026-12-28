@@ -397,16 +397,19 @@ pub fn run_squad_beam_search(world: &mut World, perspective_player: PlayerId) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::components::EntitySet;
     use crate::components::*;
     use crate::resources::master_data::*;
     use crate::resources::*;
-    use std::collections::BTreeSet;
     fn setup_test_world() -> World {
         let master_data = MasterDataRegistry::load().unwrap();
         let (mut world, _) =
             crate::setup::initialize_world_from_master_data(&master_data, "map_1").unwrap();
 
-        let entities: Vec<Entity> = world.query::<Entity>().iter(&world).collect();
+        let entities: Vec<Entity> = world
+            .query_filtered::<Entity, With<crate::components::GridPosition>>()
+            .iter(&world)
+            .collect();
         for e in entities {
             world.despawn(e);
         }
@@ -554,7 +557,7 @@ mod tests {
             foreign.plan.phase,
             crate::ai::squad::MissionPhase::Executing
         );
-        assert_eq!(foreign.members, BTreeSet::from([unit_b]));
+        assert_eq!(foreign.members, EntitySet::from([unit_b]));
     }
 
     #[test]

@@ -22,6 +22,7 @@ use crate::ai::v4::{
     MissionType, MovementType, PlayerId, Property, SquadId, Transporting, UnitStats, UnitType,
     World, assignment, deployment, get_valid_movement_cost, operation, victory_roadmap,
 };
+use crate::components::EntityId;
 
 /// 狭路（Point Node）で敵と接触した際、飽和攻撃や交代用に上乗せする前衛枠数。
 const POINT_CONTESTED_OVERMATCH_SLOTS: usize = 2;
@@ -1824,7 +1825,7 @@ pub fn capital_route_diagnostics_for_player(
                 let target_progress = commitment
                     .and_then(|commitment| topology.from_home.get(&commitment.target).copied());
                 let diagnostic = serde_json::json!({
-                    "entity_id": entity.id().to_bits(),
+                    "entity_id": entity.id().id_bits(),
                     "unit_type": format!("{:?}", stats.unit_type),
                     "x": position.x,
                     "y": position.y,

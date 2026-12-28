@@ -243,7 +243,7 @@ fn existing_combat_sorties_are_committed_to_only_one_operation() {
             (UnitType::Bcopters, helicopter.clone()),
         ],
         my_units: vec![UnitSnapshot {
-            entity: Some(Entity::from_raw(900)),
+            entity: Some(crate::components::entity_from_index(900)),
             pos: pos(3, 1),
             stats: helicopter,
             hp: 100,
@@ -253,7 +253,7 @@ fn existing_combat_sorties_are_committed_to_only_one_operation() {
             .iter()
             .enumerate()
             .map(|(index, position)| UnitSnapshot {
-                entity: Some(Entity::from_raw(910 + index as u32)),
+                entity: Some(crate::components::entity_from_index(910 + index as u32)),
                 pos: *position,
                 stats: infantry.clone(),
                 hp: 100,
@@ -310,9 +310,9 @@ fn existing_combat_sorties_are_committed_to_only_one_operation() {
 
 #[test]
 fn current_mission_combat_is_not_filtered_by_purchase_plan() {
-    let own_entity = Entity::from_raw(900);
-    let foreign_entity = Entity::from_raw(901);
-    let legacy_entity = Entity::from_raw(902);
+    let own_entity = crate::components::entity_from_index(900);
+    let foreign_entity = crate::components::entity_from_index(901);
+    let legacy_entity = crate::components::entity_from_index(902);
     let own_plan = plan_revision::PlanId(7);
     let assignments = HashMap::from_iter(
         [
@@ -878,7 +878,7 @@ fn combat_plan_does_not_treat_purchase_price_as_destroyed_enemy_value() {
             .iter()
             .enumerate()
             .map(|(index, position)| UnitSnapshot {
-                entity: Some(Entity::from_raw(1_000 + index as u32)),
+                entity: Some(crate::components::entity_from_index(1_000 + index as u32)),
                 pos: *position,
                 stats: infantry.clone(),
                 hp: 100,
@@ -1111,7 +1111,7 @@ fn transports_are_ledgered_by_delivery_ability_not_proximity() {
 fn loaded_enemy_transport_on_another_island_is_a_future_arrival() {
     let mut scan = strait_scan();
     scan.enemy_units.push(UnitSnapshot {
-        entity: Some(Entity::from_raw(700)),
+        entity: Some(crate::components::entity_from_index(700)),
         pos: pos(1, 1),
         stats: UnitStats {
             movement_type: MovementType::Air,
@@ -1158,7 +1158,7 @@ fn loaded_enemy_transport_on_another_island_is_a_future_arrival() {
 fn empty_enemy_transport_does_not_create_anti_air_demand_on_every_island() {
     let mut scan = strait_scan();
     scan.enemy_units.push(UnitSnapshot {
-        entity: Some(Entity::from_raw(700)),
+        entity: Some(crate::components::entity_from_index(700)),
         pos: pos(1, 1),
         stats: UnitStats {
             movement_type: MovementType::Air,
@@ -1429,7 +1429,7 @@ fn planned_deployment_moves_only_eligible_preferred_enemy_first() {
     scan.damage_chart = chart.into();
     let infantry = scan.available_types[0].1.clone();
     let threat = |raw: u32, position: GridPosition| ThreatTarget {
-        entity: Some(Entity::from_raw(raw)),
+        entity: Some(crate::components::entity_from_index(raw)),
         stats: infantry.clone(),
         position,
         current_hp: 100,
@@ -1466,18 +1466,21 @@ fn planned_deployment_moves_only_eligible_preferred_enemy_first() {
         .priority_enemies
     };
     let legacy = vec![
-        Entity::from_raw(10),
-        Entity::from_raw(20),
-        Entity::from_raw(30),
+        crate::components::entity_from_index(10),
+        crate::components::entity_from_index(20),
+        crate::components::entity_from_index(30),
     ];
     assert_eq!(order(None), legacy);
-    assert_eq!(order(Some(Entity::from_raw(99))), legacy);
     assert_eq!(
-        order(Some(Entity::from_raw(30))),
+        order(Some(crate::components::entity_from_index(99))),
+        legacy
+    );
+    assert_eq!(
+        order(Some(crate::components::entity_from_index(30))),
         vec![
-            Entity::from_raw(30),
-            Entity::from_raw(10),
-            Entity::from_raw(20),
+            crate::components::entity_from_index(30),
+            crate::components::entity_from_index(10),
+            crate::components::entity_from_index(20),
         ]
     );
 }
@@ -1641,14 +1644,14 @@ fn mixed_threat_multi_factory_scan() -> BoardScan {
         my_units: Vec::new(),
         enemy_units: vec![
             UnitSnapshot {
-                entity: Some(Entity::from_raw(101)),
+                entity: Some(crate::components::entity_from_index(101)),
                 pos: pos(6, 1),
                 stats: stats(UnitType::Bcopters, 8000),
                 hp: 100,
                 free_cargo: 0,
             },
             UnitSnapshot {
-                entity: Some(Entity::from_raw(102)),
+                entity: Some(crate::components::entity_from_index(102)),
                 pos: pos(6, 3),
                 stats: infantry,
                 hp: 100,
@@ -1729,7 +1732,7 @@ fn campaign_surplus_targets_enemy_infantry_without_buying_stranded_tank() {
         ],
         my_units: Vec::new(),
         enemy_units: vec![UnitSnapshot {
-            entity: Some(Entity::from_raw(901)),
+            entity: Some(crate::components::entity_from_index(901)),
             pos: pos(7, 1),
             stats: infantry,
             hp: 100,

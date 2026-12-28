@@ -542,7 +542,7 @@ mod tests {
             .iter()
             .enumerate()
             .map(|(index, position)| PassengerView {
-                entity: Entity::from_raw(index as u32),
+                entity: crate::components::entity_from_index(index as u32),
                 position: *position,
                 stats: infantry.clone(),
                 fuel: 99,

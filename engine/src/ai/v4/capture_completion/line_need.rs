@@ -13,6 +13,7 @@
 
 use super::{UnitView, occupancy, units};
 use crate::collections::HashSet;
+use crate::components::EntityId;
 use crate::components::{GridPosition, PlayerId};
 use crate::resources::Map;
 use crate::resources::master_data::MasterDataRegistry;
@@ -34,7 +35,7 @@ fn fingerprint(all: &[UnitView]) -> u64 {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     for unit in all {
         (
-            unit.entity.to_bits(),
+            unit.entity.id_bits(),
             unit.position.x,
             unit.position.y,
             unit.hp,
@@ -258,7 +259,10 @@ mod tests {
         let master = MasterDataRegistry::load().unwrap();
         let (mut world, _) =
             crate::setup::initialize_world_from_master_data(&master, "map_1").unwrap();
-        let entities: Vec<Entity> = world.query::<Entity>().iter(&world).collect();
+        let entities: Vec<Entity> = world
+            .query_filtered::<Entity, With<crate::components::GridPosition>>()
+            .iter(&world)
+            .collect();
         for entity in entities {
             world.despawn(entity);
         }
@@ -276,7 +280,9 @@ mod tests {
             .resource::<MasterDataRegistry>()
             .create_unit_stats(&UnitName(kind.as_str().to_owned()))
             .unwrap();
-        let id = UnitId(uuid::Uuid::from_u128(world.entities().len() as u128 + 1000));
+        let id = UnitId(uuid::Uuid::from_u128(
+            world.entities().count_spawned() as u128 + 1000,
+        ));
         world
             .spawn((
                 id,

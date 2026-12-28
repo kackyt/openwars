@@ -32,6 +32,7 @@ use crate::ai::tactics::campaign::campaign_position_is_on_target_island;
 use crate::ai::tactics::candidates::air_move_preserves_return_fuel;
 use crate::ai::tactics::scoring::ActionPriority;
 use crate::ai::tactics::small_map::squad_executor::coordinated_support_destination;
+use crate::components::EntityId;
 
 use crate::ai::squad::{MissionType, SquadManager};
 use crate::ai::strategy_profile::{V4StrategyProfile, current_profile};
@@ -328,7 +329,7 @@ fn trace_capture_blocks(
                     let removed = occupancy.remove(&tile)?;
                     let opens = reaches(&occupancy, state, target);
                     occupancy.insert(tile, removed);
-                    opens.then_some((enemy.entity.to_bits(), tile))
+                    opens.then_some((enemy.entity.id_bits(), tile))
                 })
                 .collect::<Vec<_>>()
         } else {
@@ -340,7 +341,7 @@ fn trace_capture_blocks(
             serde_json::json!({
                 "turn": turn,
                 "player": tactical.player_id.0,
-                "unit": entity.to_bits(),
+                "unit": entity.id_bits(),
                 "at": [state.position.x, state.position.y],
                 "hp": state.hp,
                 "target": [target.x, target.y],

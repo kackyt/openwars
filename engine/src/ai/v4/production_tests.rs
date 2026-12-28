@@ -83,10 +83,13 @@ fn stable_operation_reference_preserves_order_without_member_inheritance() {
     let mut manager = crate::ai::squad::SquadManager::new();
     let mut old = manager.create_owned_squad(crate::ai::squad::MissionType::Attack, player);
     old.operation_id = logical;
-    old.members.insert(Entity::from_raw(100));
+    old.members
+        .insert(crate::components::entity_from_index(100));
     let mut relocated = old.clone();
     relocated.id = SquadId(9);
-    relocated.members.insert(Entity::from_raw(101));
+    relocated
+        .members
+        .insert(crate::components::entity_from_index(101));
     assert_eq!(
         inherited_capital_route_commitment(&registry, relocated.operation_id)
             .map(|order| order.target_anchor),
@@ -344,7 +347,7 @@ fn existing_combat_sorties_are_committed_to_only_one_operation() {
             (UnitType::Bcopters, helicopter.clone()),
         ],
         my_units: vec![UnitSnapshot {
-            entity: Some(Entity::from_raw(900)),
+            entity: Some(crate::components::entity_from_index(900)),
             pos: pos(3, 1),
             stats: helicopter,
             hp: 100,
@@ -354,7 +357,7 @@ fn existing_combat_sorties_are_committed_to_only_one_operation() {
             .iter()
             .enumerate()
             .map(|(index, position)| UnitSnapshot {
-                entity: Some(Entity::from_raw(910 + index as u32)),
+                entity: Some(crate::components::entity_from_index(910 + index as u32)),
                 pos: *position,
                 stats: infantry.clone(),
                 hp: 100,
@@ -416,10 +419,10 @@ fn existing_combat_sorties_are_committed_to_only_one_operation() {
 #[test]
 fn committed_combat_keeps_plan_ownership_and_accepts_operation_bound_reinforcements() {
     let _code_path = crate::ai::code_path::enter(crate::ai::code_path::CodePath::Extended);
-    let own_entity = Entity::from_raw(900);
-    let foreign_entity = Entity::from_raw(901);
-    let immediate_entity = Entity::from_raw(902);
-    let intercept_entity = Entity::from_raw(903);
+    let own_entity = crate::components::entity_from_index(900);
+    let foreign_entity = crate::components::entity_from_index(901);
+    let immediate_entity = crate::components::entity_from_index(902);
+    let intercept_entity = crate::components::entity_from_index(903);
     let own_plan = plan_revision::PlanId(7);
     let assignments = HashMap::from_iter([
         (
@@ -893,7 +896,7 @@ fn loaded_enemy_transport_on_another_island_is_a_future_arrival() {
     let _code_path = crate::ai::code_path::enter(crate::ai::code_path::CodePath::Extended);
     let mut scan = strait_scan();
     scan.enemy_units.push(UnitSnapshot {
-        entity: Some(Entity::from_raw(700)),
+        entity: Some(crate::components::entity_from_index(700)),
         pos: pos(1, 1),
         stats: UnitStats {
             movement_type: MovementType::Air,
@@ -941,7 +944,7 @@ fn empty_enemy_transport_does_not_create_anti_air_demand_on_every_island() {
     let _code_path = crate::ai::code_path::enter(crate::ai::code_path::CodePath::Extended);
     let mut scan = strait_scan();
     scan.enemy_units.push(UnitSnapshot {
-        entity: Some(Entity::from_raw(700)),
+        entity: Some(crate::components::entity_from_index(700)),
         pos: pos(1, 1),
         stats: UnitStats {
             movement_type: MovementType::Air,
@@ -1040,7 +1043,7 @@ fn campaign_surplus_targets_enemy_infantry_without_buying_stranded_tank() {
         ],
         my_units: Vec::new(),
         enemy_units: vec![UnitSnapshot {
-            entity: Some(Entity::from_raw(901)),
+            entity: Some(crate::components::entity_from_index(901)),
             pos: pos(7, 1),
             stats: infantry,
             hp: 100,
@@ -1104,7 +1107,7 @@ fn immediate_reinforcement_targets_a_live_reachable_frontline_enemy() {
     damage_chart.insert_damage(UnitType::Infantry, UnitType::Fighter, 0);
     damage_chart.insert_damage(UnitType::Tank, UnitType::Infantry, 90);
     damage_chart.insert_damage(UnitType::Infantry, UnitType::Tank, 0);
-    let enemy = Entity::from_raw(902);
+    let enemy = crate::components::entity_from_index(902);
     let scan = BoardScan {
         map: map.into(),
         master_data: MasterDataRegistry::load().unwrap().into(),
@@ -1243,7 +1246,7 @@ fn standalone_reinforcement_does_not_replace_missing_front_with_indirect_fire() 
 #[test]
 fn combat_reinforcement_uses_affordable_frontline_strength_not_equal_factory_budget() {
     let _code_path = crate::ai::code_path::enter(crate::ai::code_path::CodePath::Extended);
-    let enemy = Entity::from_raw(904);
+    let enemy = crate::components::entity_from_index(904);
     let options = [
         (UnitType::Infantry, 1000, 20, 0.2),
         (UnitType::Tank, 6000, 80, 0.8),
@@ -1312,8 +1315,8 @@ fn combat_reinforcement_uses_affordable_frontline_strength_not_equal_factory_bud
 #[test]
 fn immediate_reinforcement_package_spreads_damage_across_live_enemies() {
     let _code_path = crate::ai::code_path::enter(crate::ai::code_path::CodePath::Extended);
-    let first_enemy = Entity::from_raw(904);
-    let second_enemy = Entity::from_raw(905);
+    let first_enemy = crate::components::entity_from_index(904);
+    let second_enemy = crate::components::entity_from_index(905);
     let candidate = |facility| SlotCandidate {
         unit_type: UnitType::Tank,
         cost: 7_000,
@@ -1403,7 +1406,7 @@ fn immediate_reinforcement_values_factory_slot_over_unit_price() {
     let mut damage_chart = DamageChart::new();
     damage_chart.insert_damage(UnitType::Infantry, UnitType::Infantry, 70);
     damage_chart.insert_damage(UnitType::Tank, UnitType::Infantry, 90);
-    let enemy = Entity::from_raw(903);
+    let enemy = crate::components::entity_from_index(903);
     let scan = BoardScan {
         map: flat_map(9, 3).into(),
         master_data: MasterDataRegistry::load().unwrap().into(),
@@ -1489,7 +1492,7 @@ fn mobilization_role_follows_selection_reason_not_price() {
         OperationSlots::default(),
     );
     op.reachable_threats.push(ThreatTarget {
-        entity: Some(Entity::from_raw(900)),
+        entity: Some(crate::components::entity_from_index(900)),
         stats: stats(UnitType::Tank, 6_000),
         position: pos(3, 3),
         current_hp: 100,
@@ -1540,7 +1543,7 @@ fn capturing_enemy_is_prioritized_for_interdict() {
     };
     // 未所有拠点上の占領可能ユニットは「占領中」と判定される。
     let capturing = ThreatTarget {
-        entity: Some(Entity::from_raw(700)),
+        entity: Some(crate::components::entity_from_index(700)),
         stats: UnitStats {
             can_capture: true,
             ..stats(UnitType::Infantry, 1_000)
@@ -1551,7 +1554,7 @@ fn capturing_enemy_is_prioritized_for_interdict() {
     };
     // 同じ占領可能ユニットでも、拠点上にいなければ「到達途中」で優先度は低い。
     let incoming = ThreatTarget {
-        entity: Some(Entity::from_raw(701)),
+        entity: Some(crate::components::entity_from_index(701)),
         stats: UnitStats {
             can_capture: true,
             ..stats(UnitType::Infantry, 1_000)
@@ -1788,7 +1791,7 @@ fn property_control_replaces_one_destroyed_capturer_before_combat() {
     };
     let control = PropertyControlObjective {
         property: pos(4, 1),
-        enemy_entity: Entity::from_raw(42),
+        enemy_entity: crate::components::entity_from_index(42),
         enemy_arrival_turn: 1,
         enemy_completion_turn: 3,
         attack_ready_turn: Some(2),
@@ -1855,7 +1858,7 @@ fn property_capture_candidate_is_not_blocked_by_another_lanes_capturer() {
         .expect("fixtureには占領可能兵がある")
         .clone();
     scan.my_units.push(UnitSnapshot {
-        entity: Some(Entity::from_raw(51)),
+        entity: Some(crate::components::entity_from_index(51)),
         pos: pos(5, 2),
         stats: infantry,
         hp: 100,
@@ -2199,7 +2202,7 @@ fn explicit_production_policy_controls_joint_capture_without_thread_path() {
     );
     op.property_controls.push(PropertyControlObjective {
         property: pos(4, 1),
-        enemy_entity: Entity::from_raw(42),
+        enemy_entity: crate::components::entity_from_index(42),
         enemy_arrival_turn: 1,
         enemy_completion_turn: 3,
         attack_ready_turn: Some(2),
@@ -2256,7 +2259,7 @@ fn undeployed_ferried_guns_suppress_additional_artillery_production() {
     damage_chart.insert_damage(UnitType::Tank, UnitType::Tank, 55);
 
     let ferried_gun_snapshot = |id| UnitSnapshot {
-        entity: Some(Entity::from_raw(id)),
+        entity: Some(crate::components::entity_from_index(id)),
         pos: pos(2, 1),
         stats: artillery.clone(),
         hp: 100,
@@ -2283,7 +2286,7 @@ fn undeployed_ferried_guns_suppress_additional_artillery_production() {
         ],
         my_units: Vec::new(),
         enemy_units: vec![UnitSnapshot {
-            entity: Some(Entity::from_raw(901)),
+            entity: Some(crate::components::entity_from_index(901)),
             pos: pos(6, 1),
             stats: tank,
             hp: 100,
@@ -2314,7 +2317,7 @@ fn undeployed_ferried_guns_suppress_additional_artillery_production() {
     );
     op.anchor = pos(6, 1);
     op.reachable_threats.push(ThreatTarget {
-        entity: Some(Entity::from_raw(901)),
+        entity: Some(crate::components::entity_from_index(901)),
         stats: scan.enemy_units[0].stats.clone(),
         position: pos(6, 1),
         current_hp: 100,
@@ -2385,7 +2388,7 @@ fn excess_ground_indirect_suppresses_self_propelled_indirect_production() {
     damage_chart.insert_damage(UnitType::Tank, UnitType::Tank, 55);
 
     let snapshot = |id, pos_xy, unit_stats: &UnitStats| UnitSnapshot {
-        entity: Some(Entity::from_raw(id)),
+        entity: Some(crate::components::entity_from_index(id)),
         pos: pos_xy,
         stats: unit_stats.clone(),
         hp: 100,
@@ -2443,7 +2446,7 @@ fn excess_ground_indirect_suppresses_self_propelled_indirect_production() {
     );
     op.anchor = pos(7, 1);
     op.reachable_threats.push(ThreatTarget {
-        entity: Some(Entity::from_raw(901)),
+        entity: Some(crate::components::entity_from_index(901)),
         stats: scan.enemy_units[0].stats.clone(),
         position: pos(7, 1),
         current_hp: 100,
@@ -2505,7 +2508,7 @@ fn excess_capturers_suppress_infantry_in_combat_slot_when_armor_is_affordable() 
     damage_chart.insert_damage(UnitType::Tank, UnitType::Tank, 55);
 
     let snapshot = |id, pos_xy, unit_stats: &UnitStats| UnitSnapshot {
-        entity: Some(Entity::from_raw(id)),
+        entity: Some(crate::components::entity_from_index(id)),
         pos: pos_xy,
         stats: unit_stats.clone(),
         hp: 100,
@@ -2560,7 +2563,7 @@ fn excess_capturers_suppress_infantry_in_combat_slot_when_armor_is_affordable() 
     );
     op.anchor = pos(7, 1);
     op.reachable_threats.push(ThreatTarget {
-        entity: Some(Entity::from_raw(901)),
+        entity: Some(crate::components::entity_from_index(901)),
         stats: scan.enemy_units[0].stats.clone(),
         position: pos(7, 1),
         current_hp: 100,
@@ -2685,7 +2688,7 @@ fn capturers_saturated_scan(neutral_cities: &[GridPosition]) -> BoardScan {
         ..stats(UnitType::Infantry, 1000)
     };
     let snapshot = |id, pos_xy, unit_stats: &UnitStats| UnitSnapshot {
-        entity: Some(Entity::from_raw(id)),
+        entity: Some(crate::components::entity_from_index(id)),
         pos: pos_xy,
         stats: unit_stats.clone(),
         hp: 100,

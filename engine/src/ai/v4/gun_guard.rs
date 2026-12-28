@@ -13,6 +13,7 @@
 //!   人間の対局ログでは、敵が砲台の隣へ来られた 15 手番は全て修理の効く拠点の上だった。
 use crate::ai::command::AiCommand;
 use crate::collections::{HashMap, HashSet};
+use crate::components::EntityId;
 use crate::components::{
     ActionCompleted, Ammo, CargoCapacity, Faction, Fuel, GridPosition, HasMoved, Health, PlayerId,
     Property, Transporting, UnitStats,
@@ -900,7 +901,7 @@ pub(crate) fn decide_gun_guard(
             let piece = chosen.piece;
             eprintln!(
                 "GUN-GUARD unit={} type={:?} from=({},{}) to=({},{}) attackers={} loss={} gain={} cmd={:?}",
-                piece.entity.to_bits(),
+                piece.entity.id_bits(),
                 piece.stats.unit_type,
                 piece.position.x,
                 piece.position.y,

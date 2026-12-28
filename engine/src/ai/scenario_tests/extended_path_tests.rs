@@ -12,7 +12,10 @@ fn test_v3_multi_cargo_invasion_loads_transits_and_lands() {
     let master_data = MasterDataRegistry::load().unwrap();
     let (mut world, mut schedule) =
         crate::setup::initialize_world_from_master_data(&master_data, "map_1").unwrap();
-    let entities: Vec<Entity> = world.query::<Entity>().iter(&world).collect();
+    let entities: Vec<Entity> = world
+        .query_filtered::<Entity, With<crate::components::GridPosition>>()
+        .iter(&world)
+        .collect();
     for entity in entities {
         world.despawn(entity);
     }

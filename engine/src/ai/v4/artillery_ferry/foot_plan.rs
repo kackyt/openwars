@@ -50,6 +50,7 @@ use super::{
 use crate::ai::command::AiCommand;
 use crate::ai::context::board::BoardUnit;
 use crate::collections::{HashMap, HashSet};
+use crate::components::EntityId;
 use crate::components::{GridPosition, PlayerId};
 use crate::resources::{Map, MovementType, Terrain, UnitType, master_data::MasterDataRegistry};
 use crate::systems::movement::{
@@ -237,7 +238,7 @@ pub(crate) fn gun_site_blockers(
             blockers.push(entity.id());
         }
     }
-    blockers.sort();
+    blockers.sort_by_key(|blocker| blocker.id_bits());
     blockers
 }
 
@@ -720,7 +721,7 @@ impl ArtilleryFerry<'_> {
             .collect::<Vec<_>>();
         eprintln!(
             "FERRY-CITY id={} chosen={:?} {} cities=[{}]",
-            carrier.entity.to_bits(),
+            carrier.entity.id_bits(),
             chosen.cell,
             describe(chosen),
             cities.join("; "),
@@ -776,7 +777,7 @@ impl ArtilleryFerry<'_> {
             if super::drop_diagnostics_enabled() {
                 eprintln!(
                     "FERRY-FOOT id={} gun_at={:?} fallback(no vanguard={} no capital={})",
-                    carrier.entity.to_bits(),
+                    carrier.entity.id_bits(),
                     Self::cell(carrier.position),
                     vanguard.is_empty(),
                     self.capital_costs.is_empty(),
@@ -823,7 +824,7 @@ impl ArtilleryFerry<'_> {
                 if super::drop_diagnostics_enabled() {
                     eprintln!(
                         "FERRY-SHIFT id={} gun_at={:?} prev={:?} why={} -> {}",
-                        carrier.entity.to_bits(),
+                        carrier.entity.id_bits(),
                         current,
                         cell,
                         why.unwrap_or("-"),
@@ -862,7 +863,7 @@ impl ArtilleryFerry<'_> {
                     if super::drop_diagnostics_enabled() {
                         eprintln!(
                             "FERRY-FOOT id={} gun_at={:?} fallback(no candidate, vanguard={}) rejects={:?}",
-                            carrier.entity.to_bits(),
+                            carrier.entity.id_bits(),
                             current,
                             vanguard.len(),
                             self.foot_rejects(carrier, gun, &vanguard),
@@ -886,7 +887,7 @@ impl ArtilleryFerry<'_> {
                     // 前の行き先を捨てた理由（方面の入れ替わりを調べる）
                     eprintln!(
                         "FERRY-REPLAN id={} gun_at={:?} prev={:?} why={} new={:?} foot={} turns={} heavy={}",
-                        carrier.entity.to_bits(),
+                        carrier.entity.id_bits(),
                         current,
                         prev,
                         self.foot_site_reject(gun, prev, current, &vanguard, true)
@@ -974,7 +975,7 @@ impl ArtilleryFerry<'_> {
                     .collect::<Vec<_>>();
                 eprintln!(
                     "FERRY-FOOT id={} gun_at={:?} plan={:?} {reason} -> reserve stop={:?} cell={:?} blockers={blockers:?}",
-                    carrier.entity.to_bits(),
+                    carrier.entity.id_bits(),
                     current,
                     target,
                     stop,
@@ -1026,7 +1027,7 @@ impl ArtilleryFerry<'_> {
         if super::drop_diagnostics_enabled() {
             eprintln!(
                 "FERRY-FOOT id={} gun_at={:?} plan={:?} {reason} -> {} to={:?}",
-                carrier.entity.to_bits(),
+                carrier.entity.id_bits(),
                 current,
                 target,
                 if next == current { "wait" } else { "move" },
@@ -1058,7 +1059,7 @@ impl ArtilleryFerry<'_> {
             if super::drop_diagnostics_enabled() {
                 eprintln!(
                     "FERRY-FOOT id={} gun_at={:?} no-site -> cannot-approach {why}",
-                    carrier.entity.to_bits(),
+                    carrier.entity.id_bits(),
                     current,
                 );
             }
@@ -1150,7 +1151,7 @@ impl ArtilleryFerry<'_> {
         if super::drop_diagnostics_enabled() {
             eprintln!(
                 "FERRY-FOOT id={} gun_at={:?} no-site -> approach vanguard={:?} to={:?}",
-                carrier.entity.to_bits(),
+                carrier.entity.id_bits(),
                 current,
                 anchor,
                 next,
@@ -1208,7 +1209,7 @@ impl ArtilleryFerry<'_> {
             if super::drop_diagnostics_enabled() {
                 eprintln!(
                     "FERRY-FOOT id={} gun_at={:?} near-front -> drop stop={:?} cell={:?} value={value}",
-                    carrier.entity.to_bits(),
+                    carrier.entity.id_bits(),
                     current,
                     stop,
                     cell,
@@ -1257,7 +1258,7 @@ impl ArtilleryFerry<'_> {
         if super::drop_diagnostics_enabled() {
             eprintln!(
                 "FERRY-FOOT id={} gun_at={:?} near-front -> hold at={:?} threat={}",
-                carrier.entity.to_bits(),
+                carrier.entity.id_bits(),
                 current,
                 hold,
                 self.threat.damage_hp(carrier, hold),
@@ -1624,7 +1625,7 @@ impl ArtilleryFerry<'_> {
         if super::drop_diagnostics_enabled() {
             eprintln!(
                 "FERRY-FOOT id={} gun_at={:?} plan={:?} intercept -> {} to={:?}",
-                carrier.entity.to_bits(),
+                carrier.entity.id_bits(),
                 current,
                 target,
                 if next == current { "wait" } else { "move" },
@@ -1810,7 +1811,7 @@ impl ArtilleryFerry<'_> {
         });
         eprintln!(
             "FERRY-BLOCK id={} gun_at={:?} plan={:?} final={} cf_no_own={} near={}",
-            carrier.entity.to_bits(),
+            carrier.entity.id_bits(),
             current,
             target,
             self.final_pass,
@@ -1834,7 +1835,7 @@ impl ArtilleryFerry<'_> {
         if super::drop_diagnostics_enabled() {
             eprintln!(
                 "FERRY-FOOT id={} gun_at={:?} plan={:?} {reason} -> {kind} stop={:?} cell={:?} heavy={}",
-                carrier.entity.to_bits(),
+                carrier.entity.id_bits(),
                 Self::cell(carrier.position),
                 target,
                 stop,

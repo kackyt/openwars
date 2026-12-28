@@ -11,6 +11,7 @@
 
 use super::{CampaignResponsibility, MissionType, SquadManager};
 use crate::ai::v4::capital_route::force_demand::RouteOrder;
+use crate::components::EntityId;
 use crate::components::{Faction, GridPosition, Health, PlayerId, Property, UnitStats};
 use crate::resources::{Map, Terrain};
 use bevy_ecs::prelude::*;
@@ -57,7 +58,7 @@ pub(super) fn carry_over(
     let mut members = vec![Vec::new(); orders.len()];
     let mut free = Vec::new();
     let mut units = units.to_vec();
-    units.sort_by_key(|entity| entity.to_bits());
+    units.sort_by_key(|entity| entity.id_bits());
     units.dedup();
     for entity in units {
         if world.get::<UnitStats>(entity).is_none() {
@@ -193,7 +194,7 @@ pub(super) fn responsibilities(
             pool.iter()
                 .enumerate()
                 .filter(|(_, entity)| eligible(**entity, index))
-                .min_by_key(|(_, entity)| (distance_to(**entity, key), entity.to_bits()))
+                .min_by_key(|(_, entity)| (distance_to(**entity, key), entity.id_bits()))
                 .map(|(slot, _)| (index, slot))
         });
         let Some((index, slot)) = choice else {

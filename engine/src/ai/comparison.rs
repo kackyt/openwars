@@ -543,7 +543,7 @@ mod tests {
         let act = |x| AiCommand::Wait {
             target_pos: GridPosition { x, y: 0 },
         };
-        let [chip, weak, strong] = [1, 2, 3].map(Entity::from_raw);
+        let [chip, weak, strong] = [1, 2, 3].map(crate::components::entity_from_index);
         let (comparison, _) = capture(|| {
             let mut rivals = Rivals::begin();
             for (finisher, cost) in [(weak, 1000), (strong, 7000)] {

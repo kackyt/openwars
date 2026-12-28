@@ -92,9 +92,9 @@ N/A (ローカルゲームアプリとしての基本的な安全なファイル
 | レイヤー | 技術 | バージョン | 選定理由 |
 | --- | --- | --- | --- |
 | Core Engine | Rust | Edition 2024 | メモリ安全性、パフォーマンス |
-| ECS Framework | `bevy_ecs` | 0.15.2 | 高速で柔軟なエンティティ管理 |
-| CLI UI | `ratatui` | 0.26 | TUI構築の標準的クレート |
-| CLI Input | `crossterm` | 0.27 | クロスプラットフォームな入力処理 |
+| ECS Framework | `bevy_ecs` | 0.20.1 | 高速で柔軟なエンティティ管理 |
+| CLI UI | `ratatui` | 0.30 | TUI構築の標準的クレート |
+| CLI Input | `crossterm` | 0.29 | クロスプラットフォームな入力処理 |
 
 ## 9. 設計判断記録（ADR）
 

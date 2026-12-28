@@ -10,6 +10,7 @@ use super::{
     Health, Map, PlayerId, Property, SlotKind, TerrainConnectivity, UnitStats,
     V4DeploymentRegistry, World, can_engage, local_retarget, target_within_operation,
 };
+use crate::components::EntityId;
 /// 緊急迎撃がなければ、現標的→購入時の優先順→局地再選定の順で選ぶ。
 pub(super) fn resolve_target(
     world: &mut World,
@@ -99,7 +100,7 @@ fn emergency_interception(
                     let c_pos = *world.get::<GridPosition>(candidate).unwrap();
                     let d_anchor = m.distance(anchor.x, anchor.y, c_pos.x, c_pos.y);
                     let d_unit = m.distance(my_pos.x, my_pos.y, c_pos.x, c_pos.y);
-                    (d_anchor, d_unit, candidate.to_bits())
+                    (d_anchor, d_unit, candidate.id_bits())
                 });
                 let best = urgent_threats[0];
                 let pos = *world.get::<GridPosition>(best).unwrap();
@@ -338,7 +339,7 @@ mod tests {
             staging_anchor: GridPosition { x: 2, y: 4 },
             posture: DeploymentPosture::Execute,
             slot_kind: SlotKind::Combat,
-            priority_enemies: vec![Entity::from_raw(order + 10)],
+            priority_enemies: vec![crate::components::entity_from_index(order + 10)],
             threat_horizon: 4,
             forecast: DeploymentForecast::default(),
             plan_step: None,
@@ -353,7 +354,7 @@ mod tests {
         let player = PlayerId(1);
         let mut registry = V4DeploymentRegistry::default();
         registry.replace_turn_orders(player, 3, [pending(0)]);
-        let entity = Entity::from_raw(100);
+        let entity = crate::components::entity_from_index(100);
         let slot = registry
             .assign_produced(
                 &UnitProducedEvent {

@@ -17,7 +17,7 @@ use bevy_ecs::prelude::*;
 
 /// 生産イベントを受け取る唯一のSystem。各台帳の適用順と任意resourceの扱いを維持する。
 pub(crate) fn reconcile_production_events_system(
-    mut events: EventReader<UnitProducedEvent>,
+    mut events: MessageReader<UnitProducedEvent>,
     match_state: Res<MatchState>,
     deployment: Option<ResMut<V4DeploymentRegistry>>,
     campaign: Option<ResMut<V4CampaignExecutionRegistry>>,
@@ -82,7 +82,10 @@ mod tests {
         let player = PlayerId(1);
         let island = IslandId(0);
         let turn = 3;
-        let entities = [Entity::from_raw(100), Entity::from_raw(101)];
+        let entities = [
+            crate::components::entity_from_index(100),
+            crate::components::entity_from_index(101),
+        ];
         let mut deployment = V4DeploymentRegistry::default();
         let mut campaign = V4CampaignExecutionRegistry::default();
         let positions = [GridPosition { x: 0, y: 0 }, GridPosition { x: 4, y: 0 }];
@@ -135,9 +138,9 @@ mod tests {
         world.insert_resource(deployment);
         world.insert_resource(campaign);
         world.insert_resource(SquadManager::default());
-        world.init_resource::<Events<UnitProducedEvent>>();
+        world.init_resource::<Messages<UnitProducedEvent>>();
         for (entity, position) in entities.into_iter().zip(positions) {
-            world.send_event(UnitProducedEvent {
+            world.write_message(UnitProducedEvent {
                 player_id: player,
                 entity,
                 target_x: position.x,
@@ -237,7 +240,7 @@ mod tests {
             current_turn_number: TurnNumber(turn),
             ..Default::default()
         });
-        world.init_resource::<Events<UnitProducedEvent>>();
+        world.init_resource::<Messages<UnitProducedEvent>>();
         world
     }
 
@@ -248,7 +251,7 @@ mod tests {
         let _path = crate::ai::code_path::enter(crate::ai::code_path::CodePath::Extended);
         let player = PlayerId(1);
         let facility = GridPosition { x: 1, y: 1 };
-        let entity = Entity::from_raw(100);
+        let entity = crate::components::entity_from_index(100);
         let mut campaign = V4CampaignExecutionRegistry::default();
         campaign.replace_turn_intents(
             player,
@@ -259,8 +262,8 @@ mod tests {
         let mut world = world_at(3);
         world.insert_resource(campaign);
         world.insert_resource(SquadManager::default());
-        world.send_event(produced(player, entity, facility));
-        world.send_event(produced(player, entity, facility));
+        world.write_message(produced(player, entity, facility));
+        world.write_message(produced(player, entity, facility));
         let mut schedule = Schedule::default();
         schedule.add_systems(reconcile_production_events_system);
         schedule.run(&mut world);
@@ -283,7 +286,10 @@ mod tests {
         let _path = crate::ai::code_path::enter(crate::ai::code_path::CodePath::Extended);
         let players = [PlayerId(1), PlayerId(2)];
         let facilities = [GridPosition { x: 0, y: 0 }, GridPosition { x: 5, y: 5 }];
-        let entities = [Entity::from_raw(100), Entity::from_raw(101)];
+        let entities = [
+            crate::components::entity_from_index(100),
+            crate::components::entity_from_index(101),
+        ];
         let mut deployment = V4DeploymentRegistry::default();
         let mut campaign = V4CampaignExecutionRegistry::default();
         for (player, facility) in players.into_iter().zip(facilities) {
@@ -300,7 +306,7 @@ mod tests {
         world.insert_resource(campaign);
         world.insert_resource(SquadManager::default());
         for ((player, facility), entity) in players.into_iter().zip(facilities).zip(entities) {
-            world.send_event(produced(player, entity, facility));
+            world.write_message(produced(player, entity, facility));
         }
         let mut schedule = Schedule::default();
         schedule.add_systems(reconcile_production_events_system);
@@ -333,7 +339,7 @@ mod tests {
         let _path = crate::ai::code_path::enter(crate::ai::code_path::CodePath::Extended);
         let player = PlayerId(1);
         let facility = GridPosition { x: 1, y: 1 };
-        let entity = Entity::from_raw(100);
+        let entity = crate::components::entity_from_index(100);
         let mut deployment = V4DeploymentRegistry::default();
         deployment.replace_turn_orders(player, 3, [deployment_order(player, 3, 0, facility)]);
         let mut campaign = V4CampaignExecutionRegistry::default();
@@ -346,7 +352,7 @@ mod tests {
         let mut world = world_at(3);
         world.insert_resource(deployment);
         world.insert_resource(campaign);
-        world.send_event(produced(player, entity, facility));
+        world.write_message(produced(player, entity, facility));
         let mut schedule = Schedule::default();
         schedule.add_systems(reconcile_production_events_system);
         schedule.run(&mut world);
@@ -370,7 +376,7 @@ mod tests {
         let _path = crate::ai::code_path::enter(crate::ai::code_path::CodePath::Extended);
         let player = PlayerId(1);
         let facility = GridPosition { x: 1, y: 1 };
-        let entity = Entity::from_raw(100);
+        let entity = crate::components::entity_from_index(100);
         let mut campaign = V4CampaignExecutionRegistry::default();
         campaign.replace_turn_intents(
             player,
@@ -381,7 +387,7 @@ mod tests {
         let mut world = world_at(3);
         world.insert_resource(campaign);
         world.insert_resource(SquadManager::default());
-        world.send_event(produced(player, entity, facility));
+        world.write_message(produced(player, entity, facility));
         let mut schedule = Schedule::default();
         schedule.add_systems(reconcile_production_events_system);
         schedule.run(&mut world);
@@ -394,7 +400,7 @@ mod tests {
             .plan_mut()
             .owner_id = Some(PlayerId(2));
         // 同じEventの再受信: record.squad_idは他player所有なのでExistingにならない。
-        world.send_event(produced(player, entity, facility));
+        world.write_message(produced(player, entity, facility));
         schedule.run(&mut world);
         let squads = &world.resource::<SquadManager>().squads;
         assert_eq!(squads.len(), 2);

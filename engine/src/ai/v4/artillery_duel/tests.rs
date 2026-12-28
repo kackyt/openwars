@@ -4,7 +4,7 @@
 use super::*;
 use crate::ai::v4::maritime::foot_pass_roles::Purchase;
 use crate::ai::v4::maritime::test_support::spawn;
-use crate::components::{Ammo, Fuel, Health};
+use crate::components::{Ammo, EntityId, Fuel, Health};
 use crate::resources::{GridTopology, Players, UnitType};
 
 pub(super) const P1: PlayerId = PlayerId(1);
@@ -130,7 +130,7 @@ fn every_remaining_enemy_is_shot_when_the_guns_can_finish_them() {
         world.despawn(target);
         shot.push(target);
     }
-    shot.sort();
+    shot.sort_by_key(|target| target.id_bits());
     assert_eq!(shot, vec![near, far]);
 }
 

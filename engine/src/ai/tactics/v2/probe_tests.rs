@@ -8,9 +8,9 @@ use crate::ai::planning::assignment::{LedgerKey, OperationLedger};
 use crate::ai::squad::MissionPhase;
 use crate::ai::wait_probe::{WaitProbe, WaitProbeSettings};
 use crate::components::{ActionCompleted, Ammo, Faction, Fuel, HasMoved, Health, Property};
+use crate::components::{EntityId, EntitySet};
 use crate::resources::master_data::{MasterDataRegistry, UnitName};
 use crate::resources::{DamageChart, GridTopology, Map, MatchState, Terrain, UnitType};
-use std::collections::BTreeSet;
 
 pub(super) fn pos(x: usize, y: usize) -> GridPosition {
     GridPosition { x, y }
@@ -67,7 +67,9 @@ pub(super) fn spawn(
         max: stats.max_fuel,
     };
     // 比較用World間で同じIDを与え、保存対象からユニットが欠落することを防ぐ。
-    let id = crate::components::UnitId(uuid::Uuid::from_u128(world.entities().len() as u128 + 100));
+    let id = crate::components::UnitId(uuid::Uuid::from_u128(
+        world.entities().count_spawned() as u128 + 100,
+    ));
     world
         .spawn((
             id,
@@ -98,7 +100,7 @@ pub(super) fn assign(
         let mut squad = proposals.create_owned(
             mission,
             PlayerId(1),
-            BTreeSet::from_iter([entity]),
+            EntitySet::from([entity]),
             None,
             Vec::new(),
         );
@@ -154,7 +156,7 @@ fn stationary_tank_wait_reports_actual_retreat_filter_and_center_score() {
     );
     assert_eq!(
         probe["evaluation"]["context"]["campaign_goal"]["occupants"][0]["unit_id"],
-        tank.to_bits()
+        tank.id_bits()
     );
 }
 
@@ -176,11 +178,11 @@ fn infantry_wait_reports_the_friendly_blocker_not_a_missing_job() {
     assert_eq!(probe["evaluation"]["context"]["mission"], "Capture");
     assert_eq!(
         probe["evaluation"]["context"]["campaign_goal"]["occupants"][0]["unit_id"],
-        tank.to_bits()
+        tank.id_bits()
     );
     assert_eq!(
         probe["evaluation"]["context"]["campaign_goal"]["capture_claimants"][0]["unit_id"],
-        infantry.to_bits()
+        infantry.id_bits()
     );
 }
 
@@ -197,7 +199,7 @@ fn filtered_unit_still_contributes_to_global_non_wait_alternative() {
         .resource_mut::<WaitProbe>()
         .settings
         .units
-        .insert(tank.to_bits());
+        .insert(tank.id_bits());
     crate::ai::wait_probe::begin_step(&mut world);
     let (entity, command) = decide_action(&mut world, PlayerId(1), &HashSet::default()).unwrap();
     assert_eq!(entity, tank);
@@ -206,7 +208,7 @@ fn filtered_unit_still_contributes_to_global_non_wait_alternative() {
     let probe = crate::ai::wait_probe::take_issued(&mut world).unwrap();
     assert_eq!(
         probe["global_best_non_wait"]["alternative"]["unit_id"],
-        other.to_bits()
+        other.id_bits()
     );
     assert_eq!(
         probe["global_best_non_wait"]["alternative"]["action"],
@@ -230,7 +232,7 @@ fn probe_on_off_keeps_actor_command_and_actual_decision_identical() {
         crate::ai::wait_probe::begin_step(&mut world);
         let (entity, command) =
             decide_action(&mut world, PlayerId(1), &HashSet::default()).unwrap();
-        results.push((entity.to_bits(), format!("{command:?}")));
+        results.push((entity.id_bits(), format!("{command:?}")));
     }
     assert_eq!(results[0], results[1]);
 }
@@ -317,14 +319,17 @@ fn probe_modes_preserve_every_issued_actor_and_game_state_until_turn_end() {
         AttackUnitCommand, CapturePropertyCommand, MoveUnitCommand, WaitUnitCommand,
     };
     use base64::prelude::*;
-    use bevy_ecs::event::EventCursor;
+    use bevy_ecs::message::MessageCursor;
     let mut runs = Vec::new();
     for mode in 0..3 {
         let data = MasterDataRegistry::load().unwrap();
         let (mut world, mut schedule) =
             crate::setup::initialize_world_from_master_data(&data, "map_6").unwrap();
         world.insert_resource(crate::resources::GameRng::new(4));
-        let entities = world.query::<Entity>().iter(&world).collect::<Vec<_>>();
+        let entities = world
+            .query_filtered::<Entity, With<crate::components::GridPosition>>()
+            .iter(&world)
+            .collect::<Vec<_>>();
         for entity in entities {
             world.despawn(entity);
         }
@@ -368,21 +373,21 @@ fn probe_modes_preserve_every_issued_actor_and_game_state_until_turn_end() {
                 .resource_mut::<WaitProbe>()
                 .settings
                 .units
-                .insert(tank.to_bits());
+                .insert(tank.id_bits());
         }
-        let mut moved = EventCursor::<MoveUnitCommand>::default();
-        let mut attacked = EventCursor::<AttackUnitCommand>::default();
-        let mut captured = EventCursor::<CapturePropertyCommand>::default();
-        let mut waited = EventCursor::<WaitUnitCommand>::default();
+        let mut moved = MessageCursor::<MoveUnitCommand>::default();
+        let mut attacked = MessageCursor::<AttackUnitCommand>::default();
+        let mut captured = MessageCursor::<CapturePropertyCommand>::default();
+        let mut waited = MessageCursor::<WaitUnitCommand>::default();
         let mut trace = Vec::new();
         let mut ended = false;
         for _ in 0..20 {
             let action = crate::ai::execute_ai_turn(&mut world, PlayerId(1));
             let commands = json!({
-                "move":moved.read(world.resource::<Events<MoveUnitCommand>>()).map(|e|(e.unit_entity.to_bits(),e.target_x,e.target_y)).collect::<Vec<_>>(),
-                "attack":attacked.read(world.resource::<Events<AttackUnitCommand>>()).map(|e|(e.attacker_entity.to_bits(),e.defender_entity.to_bits())).collect::<Vec<_>>(),
-                "capture":captured.read(world.resource::<Events<CapturePropertyCommand>>()).map(|e|e.unit_entity.to_bits()).collect::<Vec<_>>(),
-                "wait":waited.read(world.resource::<Events<WaitUnitCommand>>()).map(|e|e.unit_entity.to_bits()).collect::<Vec<_>>()});
+                "move":moved.read(world.resource::<Messages<MoveUnitCommand>>()).map(|e|(e.unit_entity.id_bits(),e.target_x,e.target_y)).collect::<Vec<_>>(),
+                "attack":attacked.read(world.resource::<Messages<AttackUnitCommand>>()).map(|e|(e.attacker_entity.id_bits(),e.defender_entity.id_bits())).collect::<Vec<_>>(),
+                "capture":captured.read(world.resource::<Messages<CapturePropertyCommand>>()).map(|e|e.unit_entity.id_bits()).collect::<Vec<_>>(),
+                "wait":waited.read(world.resource::<Messages<WaitUnitCommand>>()).map(|e|e.unit_entity.id_bits()).collect::<Vec<_>>()});
             schedule.run(&mut world);
             let encoded = crate::serialize::export_save_data(&mut world, "probe_fixture").unwrap();
             let payload = BASE64_STANDARD

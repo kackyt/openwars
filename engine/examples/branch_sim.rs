@@ -29,6 +29,7 @@ use branch_fixture::{place_funds, place_snapshot};
 use engine::ai::ai_version::{AiVersion, PlayerAiSettings};
 use engine::ai::execute_ai_turn;
 use engine::ai::production::forced::{ForcedProduction, ForcedPurchase};
+use engine::components::EntityId;
 use engine::components::*;
 use engine::resources::master_data::MasterDataRegistry;
 use engine::resources::*;
@@ -61,14 +62,14 @@ fn snapshot_json(world: &mut World, md: &MasterDataRegistry, round: u32) -> serd
         .iter(world)
         .map(|(entity, position, faction, stats, health)| {
             serde_json::json!({
-                "unit_id": entity.to_bits(),
+                "unit_id": entity.id_bits(),
                 "player_id": faction.0.0,
                 "unit_type": name_of(stats.unit_type),
                 "x": position.x,
                 "y": position.y,
                 "hp": health.current,
                 "cost": stats.cost,
-                "transporting_by": transporting.get(&entity).map(|carrier| carrier.to_bits()),
+                "transporting_by": transporting.get(&entity).map(|carrier| carrier.id_bits()),
             })
         })
         .collect::<Vec<_>>();
@@ -207,7 +208,7 @@ fn main() {
     let mut rounds = vec![snapshot_json(&mut world, &md, from - 1)];
     // 分岐本番の攻撃を記録する（砲台の戦力の貢献を人間ログと比べるため）。
     let mut attack_cursor = world
-        .resource::<Events<engine::events::UnitAttackedEvent>>()
+        .resource::<Messages<engine::events::UnitAttackedEvent>>()
         .get_cursor();
     let mut attacks = Vec::new();
     // 生産を固定する（分岐本番だけ。記憶を温めた手番の生産は盤面ごと上書きされるので関係しない）
@@ -257,7 +258,7 @@ fn main() {
                 let terrain = world.resource::<Map>().get_terrain(x, y)?;
                 Some(serde_json::json!([x, y, format!("{terrain:?}")]))
             };
-            let events = world.resource::<Events<engine::events::UnitAttackedEvent>>();
+            let events = world.resource::<Messages<engine::events::UnitAttackedEvent>>();
             for event in attack_cursor.read(events) {
                 let type_of = |entity: Entity| {
                     types
@@ -268,9 +269,9 @@ fn main() {
                 attacks.push(serde_json::json!({
                     "round": turn,
                     "player": active.0,
-                    "attacker": event.attacker.to_bits(),
+                    "attacker": event.attacker.id_bits(),
                     "attacker_type": type_of(event.attacker),
-                    "defender": event.defender.to_bits(),
+                    "defender": event.defender.id_bits(),
                     "defender_type": type_of(event.defender),
                     "damage_dealt": event.damage_dealt,
                     "defender_hp_before": event.defender_hp_before,

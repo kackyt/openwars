@@ -1,3 +1,4 @@
+use crate::components::EntityId;
 use bevy_ecs::prelude::*;
 use std::collections::BTreeMap;
 use wasm_bindgen::prelude::*;
@@ -17,9 +18,9 @@ use crate::resources::{Map, MatchState, Phase, Players, Terrain};
 use crate::session::command::GameCommand;
 use crate::session::{GameSession, active_player};
 
-/// 画面から受け取った部隊 ID を読む。壊れた値は None（`from_bits` と違い panic しない）。
+/// 画面から受け取った部隊 ID を読む。壊れた値は None。
 fn parse_unit(id: &str) -> Option<Entity> {
-    Entity::try_from_bits(id.parse().ok()?).ok()
+    Entity::from_id_bits(id.parse().ok()?)
 }
 
 /// 積み荷の一覧。搭載中の部隊は盤面の部隊一覧に出ないので、兵種も添える。
@@ -31,7 +32,7 @@ fn cargo_json(world: &World, passengers: &[Entity]) -> String {
             let unit_type = format!("{:?}", stats.unit_type).to_lowercase();
             Some(format!(
                 r#"{{"id": "{}", "type": "{unit_type}"}}"#,
-                passenger.to_bits()
+                passenger.id_bits()
             ))
         })
         .collect();
@@ -253,7 +254,7 @@ impl WasmEngine {
                 let ammo = ammo_opt.cloned();
 
                 temp_units.push(TempUnit {
-                    id: entity.to_bits(),
+                    id: entity.id_bits(),
                     unit_type: stats.unit_type,
                     faction_str,
                     x: pos.x,
@@ -584,7 +585,7 @@ impl WasmEngine {
             if let Some(pos) = self.session.world().get::<GridPosition>(target_entity) {
                 target_list.push(format!(
                     r#"{{"id": "{}", "x": {}, "y": {}}}"#,
-                    target_entity.to_bits(),
+                    target_entity.id_bits(),
                     pos.x,
                     pos.y
                 ));
@@ -624,7 +625,7 @@ impl WasmEngine {
                     .map(|position| {
                         format!(
                             r#"{{"id": "{}", "x": {}, "y": {}}}"#,
-                            target.to_bits(),
+                            target.id_bits(),
                             position.x,
                             position.y
                         )
@@ -866,7 +867,7 @@ impl WasmEngine {
 fn id_array_json(units: &[Entity]) -> String {
     let ids: Vec<_> = units
         .iter()
-        .map(|unit| format!(r#""{}""#, unit.to_bits()))
+        .map(|unit| format!(r#""{}""#, unit.id_bits()))
         .collect();
     format!("[{}]", ids.join(","))
 }

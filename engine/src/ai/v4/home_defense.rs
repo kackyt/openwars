@@ -8,6 +8,7 @@ use crate::ai::turn_distance::{
     calculate_action_distance_to_range_after_leaving_start,
 };
 use crate::collections::{HashMap, HashSet};
+use crate::components::EntityId;
 use crate::components::{
     ActionCompleted, Ammo, CargoCapacity, Faction, Fuel, GridPosition, HasMoved, Health, PlayerId,
     Property, Transporting, UnitStats,
@@ -99,7 +100,7 @@ fn units<'a>(world: &'a World, skip: &HashSet<Entity>) -> Vec<UnitView<'a>> {
             })
         })
         .collect::<Vec<_>>();
-    result.sort_unstable_by_key(|unit| unit.entity.to_bits());
+    result.sort_unstable_by_key(|unit| unit.entity.id_bits());
     result
 }
 
@@ -244,7 +245,7 @@ fn threats_from(
             });
         }
     }
-    result.sort_unstable_by_key(|threat| (threat.deadline, threat.enemy.to_bits()));
+    result.sort_unstable_by_key(|threat| (threat.deadline, threat.enemy.id_bits()));
     Some(result)
 }
 
@@ -386,7 +387,7 @@ fn build_plan(world: &World, player: PlayerId, skip: &HashSet<Entity>) -> Option
                         response.ready,
                         Reverse(response.damage.min(remaining)),
                         response.loss,
-                        response.order.unit.to_bits(),
+                        response.order.unit.id_bits(),
                     )
                 });
             let Some(candidate) = candidate else {
@@ -424,8 +425,8 @@ fn build_plan(world: &World, player: PlayerId, skip: &HashSet<Entity>) -> Option
                 "player": player.0,
                 "threats": threats_view,
                 "orders": orders.iter().map(|o| serde_json::json!({
-                    "unit": o.unit.to_bits(),
-                    "enemy": o.enemy.to_bits(),
+                    "unit": o.unit.id_bits(),
+                    "enemy": o.enemy.id_bits(),
                     "property": [o.property.x, o.property.y],
                     "firing_position": [o.firing_position.x, o.firing_position.y],
                     "departure_due": o.departure_due,
@@ -454,7 +455,7 @@ fn threats_for_trace(
         .map(|threat| {
             let enemy = units.iter().find(|unit| unit.entity == threat.enemy);
             serde_json::json!({
-                "enemy": threat.enemy.to_bits(),
+                "enemy": threat.enemy.id_bits(),
                 "enemy_pos": enemy.map(|e| [e.position.x, e.position.y]),
                 "enemy_hp": enemy.map(|e| e.hp),
                 "property": [threat.property.x, threat.property.y],

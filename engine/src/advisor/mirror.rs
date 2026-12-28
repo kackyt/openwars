@@ -1,6 +1,7 @@
 //! 控えの盤面。対局と同じ初期化で作り、対局と同じ命令を受け取る 2 つ目の World。
 //! V4 の計画はここに持たせるので、対局側の盤面と AI の状態には触れない。
 
+use crate::components::EntityId;
 use bevy_ecs::prelude::*;
 
 use crate::ai::ai_version::{AiVersion, PlayerAiSettings};
@@ -136,7 +137,7 @@ impl BoardSnapshot {
             }
         }
         // 反復順は World ごとに違ってよいので、並べてから比べる
-        units.sort_unstable_by_key(|unit| unit.entity);
+        units.sort_unstable_by_key(|unit| unit.entity.id_bits());
         properties.sort_unstable_by_key(|row| row.position);
 
         Self {

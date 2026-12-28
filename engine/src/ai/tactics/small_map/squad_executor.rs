@@ -581,10 +581,10 @@ mod tests {
             crate::resources::Player::new(2, "P2".to_owned()),
         ]));
         world.insert_resource(crate::resources::GameRng::new(42));
-        world.insert_resource(Events::<AttackUnitCommand>::default());
-        world.insert_resource(Events::<crate::events::UnitAttackedEvent>::default());
-        world.insert_resource(Events::<crate::events::UnitDestroyedEvent>::default());
-        world.send_event(AttackUnitCommand {
+        world.insert_resource(Messages::<AttackUnitCommand>::default());
+        world.insert_resource(Messages::<crate::events::UnitAttackedEvent>::default());
+        world.insert_resource(Messages::<crate::events::UnitDestroyedEvent>::default());
+        world.write_message(AttackUnitCommand {
             attacker_entity: gun,
             defender_entity: enemy,
         });
@@ -648,11 +648,11 @@ mod tests {
     fn v4_executor_reports_only_the_selected_action() {
         let _path = crate::ai::code_path::enter(crate::ai::code_path::CodePath::Extended);
         let (mut world, _, gun, _) = setup_cooperative_fire_world();
-        world.insert_resource(Events::<crate::events::AiActionEvaluatedEvent>::default());
+        world.insert_resource(Messages::<crate::events::AiActionEvaluatedEvent>::default());
         let (actor, _) =
             decide_squad_action_v4(&mut world, PlayerId(1), &HashSet::default()).unwrap();
         assert_eq!(actor, gun);
-        let events = world.resource::<Events<crate::events::AiActionEvaluatedEvent>>();
+        let events = world.resource::<Messages<crate::events::AiActionEvaluatedEvent>>();
         let mut cursor = events.get_cursor();
         let recorded = cursor.read(events).collect::<Vec<_>>();
         assert_eq!(
@@ -1657,8 +1657,8 @@ mod tests {
             let mut world = setup_v3_test_world(5, version);
             let map = world.resource::<Map>().clone();
             world.insert_resource(crate::ai::islands::IslandMap::analyze(&map));
-            world.insert_resource(Events::<crate::events::WaitUnitCommand>::default());
-            world.insert_resource(Events::<crate::events::MoveUnitCommand>::default());
+            world.insert_resource(Messages::<crate::events::WaitUnitCommand>::default());
+            world.insert_resource(Messages::<crate::events::MoveUnitCommand>::default());
             let player_a = PlayerId(1);
             let player_b = PlayerId(2);
             let property_a = GridPosition { x: 1, y: 0 };

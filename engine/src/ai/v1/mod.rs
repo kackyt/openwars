@@ -888,9 +888,9 @@ pub(crate) fn execute_ai_turn_v1(world: &mut World, active_player: PlayerId) -> 
         }
 
         if let Some(mut events) =
-            world.get_resource_mut::<Events<crate::events::ProduceUnitCommand>>()
+            world.get_resource_mut::<Messages<crate::events::ProduceUnitCommand>>()
         {
-            events.send(cmd);
+            events.write(cmd);
             sent = true;
         }
 
@@ -901,9 +901,9 @@ pub(crate) fn execute_ai_turn_v1(world: &mut World, active_player: PlayerId) -> 
 
     // 3. 全行動完了 -> ターン終了
     if let Some(mut end_events) =
-        world.get_resource_mut::<Events<crate::events::NextPhaseCommand>>()
+        world.get_resource_mut::<Messages<crate::events::NextPhaseCommand>>()
     {
-        end_events.send(crate::events::NextPhaseCommand);
+        end_events.write(crate::events::NextPhaseCommand);
     }
     None
 }

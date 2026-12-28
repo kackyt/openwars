@@ -8,6 +8,7 @@ use super::operation::OperationKind;
 use super::rolling_plan::{FixedPackageError, ForcePackagePlan, PlannedPurchase};
 use crate::ai::islands::IslandId;
 use crate::collections::{HashMap, HashSet};
+use crate::components::EntityId;
 use crate::components::{GridPosition, PlayerId};
 use crate::resources::UnitType;
 use bevy_ecs::prelude::*;
@@ -602,7 +603,7 @@ impl PlanExecutionLedger {
                 reinforcement: !self.initial_targets.contains(entity),
             })
             .collect::<Vec<_>>();
-        targets.sort_unstable_by_key(|target| target.entity.to_bits());
+        targets.sort_unstable_by_key(|target| target.entity.id_bits());
         self.snapshot.targets = targets;
     }
 
@@ -911,7 +912,7 @@ impl V4RollingPlanRegistry {
             .filter(|plan| plan.player_id == player_id)
             .map(|plan| {
                 let mut priority_enemies = plan.target_enemies.iter().copied().collect::<Vec<_>>();
-                priority_enemies.sort_unstable_by_key(|entity| entity.to_bits());
+                priority_enemies.sort_unstable_by_key(|entity| entity.id_bits());
                 // 首都攻略は初撃までに予定された波が揃った時点で出撃させる。全購入stepの
                 // 完成を待つと、生産済みの戦力が集結地点で滞留し生産施設の周辺を塞ぐ。
                 // すでに活動中の戦力が複数（2体以上）ある場合も、集結地での滞留・デッドロックを防ぐため出撃させる。
@@ -2037,7 +2038,7 @@ mod tests {
             OperationKind::AssaultCapital,
         ] {
             let player = PlayerId(1);
-            let enemy = Entity::from_raw(10);
+            let enemy = crate::components::entity_from_index(10);
             let anchor = GridPosition { x: 9, y: 9 };
             let enemies = HashSet::from_iter([enemy]);
             let mut registry = V4RollingPlanRegistry::default();
@@ -2097,7 +2098,7 @@ mod tests {
     fn unmatched_issue_retries_the_step_for_every_operation_kind() {
         for kind in [OperationKind::Capture, OperationKind::AssaultCapital] {
             let player = PlayerId(1);
-            let enemy = Entity::from_raw(10);
+            let enemy = crate::components::entity_from_index(10);
             let anchor = GridPosition { x: 9, y: 9 };
             let enemies = HashSet::from_iter([enemy]);
             let mut registry = V4RollingPlanRegistry::default();
@@ -2318,7 +2319,7 @@ mod tests {
         let player = PlayerId(1);
         let anchor = GridPosition { x: 2, y: 3 };
         let island = Some(IslandId(1));
-        let enemies = HashSet::from_iter([Entity::from_raw(10)]);
+        let enemies = HashSet::from_iter([crate::components::entity_from_index(10)]);
         registry.select_for_operation(
             player,
             1,
@@ -2376,7 +2377,7 @@ mod tests {
             let mut registry = V4RollingPlanRegistry::default();
             let player = PlayerId(1);
             let anchor = GridPosition { x: 2, y: 3 };
-            let enemies = HashSet::from_iter([Entity::from_raw(10)]);
+            let enemies = HashSet::from_iter([crate::components::entity_from_index(10)]);
             registry.select_for_operation(
                 player,
                 1,
@@ -2433,8 +2434,8 @@ mod tests {
         let player = PlayerId(1);
         let island = IslandId(7);
         let anchor = GridPosition { x: 20, y: 10 };
-        let enemy = Entity::from_raw(10);
-        let reinforcement = Entity::from_raw(11);
+        let enemy = crate::components::entity_from_index(10);
+        let reinforcement = crate::components::entity_from_index(11);
         let mut registry = V4RollingPlanRegistry::default();
         let created = registry.select_for_operation(
             player,
@@ -2490,7 +2491,7 @@ mod tests {
         let player = PlayerId(1);
         let island = IslandId(7);
         let anchor = GridPosition { x: 20, y: 10 };
-        let enemy = Entity::from_raw(10);
+        let enemy = crate::components::entity_from_index(10);
         let mut registry = V4RollingPlanRegistry::default();
         let selected = registry.select_for_operation(
             player,
@@ -2526,7 +2527,7 @@ mod tests {
         let player = PlayerId(1);
         let island = IslandId(7);
         let anchor = GridPosition { x: 20, y: 10 };
-        let enemy = Entity::from_raw(10);
+        let enemy = crate::components::entity_from_index(10);
         let mut registry = V4RollingPlanRegistry::default();
         registry.select_for_operation(
             player,
@@ -2585,8 +2586,8 @@ mod tests {
         let first_anchor = GridPosition { x: 14, y: 15 };
         let remaining_city = GridPosition { x: 12, y: 16 };
         let other_island = IslandId(4);
-        let enemy = Entity::from_raw(10);
-        let reinforcement = Entity::from_raw(11);
+        let enemy = crate::components::entity_from_index(10);
+        let reinforcement = crate::components::entity_from_index(11);
         let mut registry = V4RollingPlanRegistry::default();
 
         let created = registry.select_for_operation(
@@ -2636,8 +2637,8 @@ mod tests {
         let player = PlayerId(1);
         let island = IslandId(3);
         let anchor = GridPosition { x: 14, y: 15 };
-        let first_enemy = Entity::from_raw(10);
-        let reinforcement = Entity::from_raw(11);
+        let first_enemy = crate::components::entity_from_index(10);
+        let reinforcement = crate::components::entity_from_index(11);
         let mut registry = V4RollingPlanRegistry::default();
         let created = registry.select_for_operation(
             player,
@@ -2700,7 +2701,7 @@ mod tests {
             OperationKind::Capture,
             GridPosition { x: 5, y: 5 },
             vec![GridPosition { x: 5, y: 5 }],
-            HashSet::from_iter([Entity::from_raw(10)]),
+            HashSet::from_iter([crate::components::entity_from_index(10)]),
             None,
             feasible_plan(1),
             None,
@@ -2721,7 +2722,7 @@ mod tests {
                 4,
                 OperationKind::Capture,
                 &[GridPosition { x: 5, y: 5 }],
-                &HashSet::from_iter([Entity::from_raw(10)]),
+                &HashSet::from_iter([crate::components::entity_from_index(10)]),
             )
             .expect("将来購入は次手番まで保持される");
         assert!(!continuation.production_failed);
@@ -2732,7 +2733,7 @@ mod tests {
     #[test]
     fn enemy_overlap_does_not_move_a_plan_to_another_objective() {
         let player = PlayerId(1);
-        let enemy = Entity::from_raw(10);
+        let enemy = crate::components::entity_from_index(10);
         let original = GridPosition { x: 5, y: 5 };
         let another_island = GridPosition { x: 20, y: 20 };
         let enemies = HashSet::from_iter([enemy]);
@@ -2769,7 +2770,7 @@ mod tests {
                     4,
                     OperationKind::Capture,
                     &[original],
-                    &HashSet::from_iter([Entity::from_raw(11)]),
+                    &HashSet::from_iter([crate::components::entity_from_index(11)]),
                 )
                 .is_some(),
             "敵集合が変化しても目的拠点が同じなら同一作戦として再評価する"
@@ -2779,7 +2780,7 @@ mod tests {
     #[test]
     fn unseen_plan_is_kept_until_an_execution_step_actually_misses_its_turn() {
         let player = PlayerId(1);
-        let enemy = Entity::from_raw(10);
+        let enemy = crate::components::entity_from_index(10);
         let properties = [GridPosition { x: 5, y: 5 }];
         let enemies = HashSet::from_iter([enemy]);
         let mut registry = V4RollingPlanRegistry::default();
@@ -2832,7 +2833,7 @@ mod tests {
             OperationKind::Capture,
             GridPosition { x: 5, y: 5 },
             vec![GridPosition { x: 5, y: 5 }],
-            HashSet::from_iter([Entity::from_raw(10)]),
+            HashSet::from_iter([crate::components::entity_from_index(10)]),
             None,
             feasible_plan(0),
             None,
@@ -2855,7 +2856,7 @@ mod tests {
                 3,
                 OperationKind::Capture,
                 &[GridPosition { x: 5, y: 5 }],
-                &HashSet::from_iter([Entity::from_raw(10)]),
+                &HashSet::from_iter([crate::components::entity_from_index(10)]),
             )
             .expect("同一手番の発注済みplanを取得する");
         assert!(!current_turn.production_failed);
@@ -2870,7 +2871,7 @@ mod tests {
                 4,
                 OperationKind::Capture,
                 &[GridPosition { x: 5, y: 5 }],
-                &HashSet::from_iter([Entity::from_raw(10)]),
+                &HashSet::from_iter([crate::components::entity_from_index(10)]),
             )
             .expect("失敗理由を付けて再評価するため計画自体は取得する");
         assert!(continuation.production_failed);
@@ -2887,7 +2888,7 @@ mod tests {
             OperationKind::Capture,
             GridPosition { x: 5, y: 5 },
             vec![GridPosition { x: 5, y: 5 }],
-            HashSet::from_iter([Entity::from_raw(10)]),
+            HashSet::from_iter([crate::components::entity_from_index(10)]),
             None,
             feasible_plan(0),
             None,
@@ -2916,7 +2917,7 @@ mod tests {
                 4,
                 OperationKind::Capture,
                 &[GridPosition { x: 5, y: 5 }],
-                &HashSet::from_iter([Entity::from_raw(10)]),
+                &HashSet::from_iter([crate::components::entity_from_index(10)]),
             )
             .expect("再評価のため計画自体は取得する");
         assert!(continuation.production_failed);
@@ -2930,7 +2931,7 @@ mod tests {
                 4,
                 OperationKind::Capture,
                 &[GridPosition { x: 5, y: 5 }],
-                &HashSet::from_iter([Entity::from_raw(10)]),
+                &HashSet::from_iter([crate::components::entity_from_index(10)]),
             )
             .expect("計画");
         assert_eq!(continuation.purchases[0].facility, swapped);
@@ -2950,7 +2951,7 @@ mod tests {
             OperationKind::Capture,
             GridPosition { x: 5, y: 5 },
             vec![GridPosition { x: 5, y: 5 }],
-            HashSet::from_iter([Entity::from_raw(10)]),
+            HashSet::from_iter([crate::components::entity_from_index(10)]),
             None,
             impossible,
             None,
@@ -2965,7 +2966,7 @@ mod tests {
                     4,
                     OperationKind::Capture,
                     &[GridPosition { x: 5, y: 5 }],
-                    &HashSet::from_iter([Entity::from_raw(10)]),
+                    &HashSet::from_iter([crate::components::entity_from_index(10)]),
                 )
                 .is_none()
         );
@@ -2984,7 +2985,7 @@ mod tests {
             plan.occupation_turn = None;
             plan.search_truncated = search_truncated;
             plan.target_forecasts = vec![crate::ai::v4::rolling_plan::TargetForecast {
-                entity: Some(Entity::from_raw(10)),
+                entity: Some(crate::components::entity_from_index(10)),
                 unit_type: UnitType::Infantry,
                 available_turn: 0,
                 initial_hp: 100,
@@ -3022,7 +3023,7 @@ mod tests {
     #[test]
     fn capital_progress_package_is_persisted_as_formation_not_attack() {
         let player = PlayerId(1);
-        let enemy = Entity::from_raw(10);
+        let enemy = crate::components::entity_from_index(10);
         let mut registry = V4RollingPlanRegistry::default();
         let mut tranche = feasible_plan(2);
         tranche.feasible = false;
@@ -3077,7 +3078,7 @@ mod tests {
     #[test]
     fn capture_progress_package_is_persisted_and_executes_immediately() {
         let player = PlayerId(1);
-        let enemy = Entity::from_raw(10);
+        let enemy = crate::components::entity_from_index(10);
         let anchor = GridPosition { x: 5, y: 5 };
         let mut registry = V4RollingPlanRegistry::default();
         let mut tranche = feasible_plan(0);
@@ -3122,9 +3123,9 @@ mod tests {
 
     #[test]
     fn execution_ledger_aggregates_production_attack_loss_and_target_hp() {
-        let enemy = Entity::from_raw(10);
-        let reinforcement = Entity::from_raw(11);
-        let unit = Entity::from_raw(20);
+        let enemy = crate::components::entity_from_index(10);
+        let reinforcement = crate::components::entity_from_index(11);
+        let unit = crate::components::entity_from_index(20);
         let objective = GridPosition { x: 5, y: 5 };
         let mut plan = feasible_plan(0);
         plan.target_forecasts = vec![super::super::rolling_plan::TargetForecast {
@@ -3196,7 +3197,7 @@ mod tests {
     #[test]
     fn enemy_elimination_does_not_complete_plan_until_objective_is_owned() {
         let player = PlayerId(1);
-        let enemy = Entity::from_raw(10);
+        let enemy = crate::components::entity_from_index(10);
         let objective = GridPosition { x: 5, y: 5 };
         let enemies = HashSet::from_iter([enemy]);
         let mut registry = V4RollingPlanRegistry::default();
@@ -3289,7 +3290,7 @@ mod tests {
 
     #[test]
     fn missed_execution_milestones_trigger_replanning_after_not_before_deadline() {
-        let enemy = Entity::from_raw(10);
+        let enemy = crate::components::entity_from_index(10);
         let objective = GridPosition { x: 5, y: 5 };
         let plan = feasible_plan(1);
         let mut ledger =

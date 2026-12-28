@@ -14,59 +14,59 @@ pub fn execute_ai_command(world: &mut World, unit_entity: Entity, command: AiCom
             target_pos,
             target_entity,
         } => {
-            if let Some(mut evs) = world.get_resource_mut::<Events<MoveUnitCommand>>() {
-                evs.send(MoveUnitCommand {
+            if let Some(mut evs) = world.get_resource_mut::<Messages<MoveUnitCommand>>() {
+                evs.write(MoveUnitCommand {
                     unit_entity,
                     target_x: target_pos.x,
                     target_y: target_pos.y,
                 });
             }
-            if let Some(mut evs) = world.get_resource_mut::<Events<AttackUnitCommand>>() {
-                evs.send(AttackUnitCommand {
+            if let Some(mut evs) = world.get_resource_mut::<Messages<AttackUnitCommand>>() {
+                evs.write(AttackUnitCommand {
                     attacker_entity: unit_entity,
                     defender_entity: target_entity,
                 });
             }
         }
         AiCommand::Capture { target_pos } => {
-            if let Some(mut evs) = world.get_resource_mut::<Events<MoveUnitCommand>>() {
-                evs.send(MoveUnitCommand {
+            if let Some(mut evs) = world.get_resource_mut::<Messages<MoveUnitCommand>>() {
+                evs.write(MoveUnitCommand {
                     unit_entity,
                     target_x: target_pos.x,
                     target_y: target_pos.y,
                 });
             }
-            if let Some(mut evs) = world.get_resource_mut::<Events<CapturePropertyCommand>>() {
-                evs.send(CapturePropertyCommand { unit_entity });
+            if let Some(mut evs) = world.get_resource_mut::<Messages<CapturePropertyCommand>>() {
+                evs.write(CapturePropertyCommand { unit_entity });
             }
         }
         AiCommand::Wait { target_pos } => {
-            if let Some(mut evs) = world.get_resource_mut::<Events<MoveUnitCommand>>() {
-                evs.send(MoveUnitCommand {
+            if let Some(mut evs) = world.get_resource_mut::<Messages<MoveUnitCommand>>() {
+                evs.write(MoveUnitCommand {
                     unit_entity,
                     target_x: target_pos.x,
                     target_y: target_pos.y,
                 });
             }
-            if let Some(mut evs) = world.get_resource_mut::<Events<WaitUnitCommand>>() {
-                evs.send(WaitUnitCommand { unit_entity });
+            if let Some(mut evs) = world.get_resource_mut::<Messages<WaitUnitCommand>>() {
+                evs.write(WaitUnitCommand { unit_entity });
             }
         }
         AiCommand::Merge {
             target_pos,
             target_entity,
         } => {
-            if let Some(mut evs) = world.get_resource_mut::<Events<MoveUnitCommand>>() {
-                evs.send(MoveUnitCommand {
+            if let Some(mut evs) = world.get_resource_mut::<Messages<MoveUnitCommand>>() {
+                evs.write(MoveUnitCommand {
                     unit_entity,
                     target_x: target_pos.x,
                     target_y: target_pos.y,
                 });
             }
             if let Some(mut evs) =
-                world.get_resource_mut::<Events<crate::events::MergeUnitCommand>>()
+                world.get_resource_mut::<Messages<crate::events::MergeUnitCommand>>()
             {
-                evs.send(crate::events::MergeUnitCommand {
+                evs.write(crate::events::MergeUnitCommand {
                     source_entity: unit_entity,
                     target_entity,
                 });
@@ -76,17 +76,17 @@ pub fn execute_ai_command(world: &mut World, unit_entity: Entity, command: AiCom
             target_pos,
             transport_entity,
         } => {
-            if let Some(mut evs) = world.get_resource_mut::<Events<MoveUnitCommand>>() {
-                evs.send(MoveUnitCommand {
+            if let Some(mut evs) = world.get_resource_mut::<Messages<MoveUnitCommand>>() {
+                evs.write(MoveUnitCommand {
                     unit_entity,
                     target_x: target_pos.x,
                     target_y: target_pos.y,
                 });
             }
             if let Some(mut evs) =
-                world.get_resource_mut::<Events<crate::events::LoadUnitCommand>>()
+                world.get_resource_mut::<Messages<crate::events::LoadUnitCommand>>()
             {
-                evs.send(crate::events::LoadUnitCommand {
+                evs.write(crate::events::LoadUnitCommand {
                     unit_entity,
                     transport_entity,
                 });
@@ -97,17 +97,17 @@ pub fn execute_ai_command(world: &mut World, unit_entity: Entity, command: AiCom
             cargo_drop_pos,
             cargo_entity,
         } => {
-            if let Some(mut evs) = world.get_resource_mut::<Events<MoveUnitCommand>>() {
-                evs.send(MoveUnitCommand {
+            if let Some(mut evs) = world.get_resource_mut::<Messages<MoveUnitCommand>>() {
+                evs.write(MoveUnitCommand {
                     unit_entity,
                     target_x: transport_target_pos.x,
                     target_y: transport_target_pos.y,
                 });
             }
             if let Some(mut evs) =
-                world.get_resource_mut::<Events<crate::events::UnloadUnitCommand>>()
+                world.get_resource_mut::<Messages<crate::events::UnloadUnitCommand>>()
             {
-                evs.send(crate::events::UnloadUnitCommand {
+                evs.write(crate::events::UnloadUnitCommand {
                     transport_entity: unit_entity,
                     cargo_entity,
                     target_x: cargo_drop_pos.x,
@@ -119,17 +119,17 @@ pub fn execute_ai_command(world: &mut World, unit_entity: Entity, command: AiCom
             target_pos,
             target_entity,
         } => {
-            if let Some(mut evs) = world.get_resource_mut::<Events<MoveUnitCommand>>() {
-                evs.send(MoveUnitCommand {
+            if let Some(mut evs) = world.get_resource_mut::<Messages<MoveUnitCommand>>() {
+                evs.write(MoveUnitCommand {
                     unit_entity,
                     target_x: target_pos.x,
                     target_y: target_pos.y,
                 });
             }
             if let Some(mut evs) =
-                world.get_resource_mut::<Events<crate::events::SupplyUnitCommand>>()
+                world.get_resource_mut::<Messages<crate::events::SupplyUnitCommand>>()
             {
-                evs.send(crate::events::SupplyUnitCommand {
+                evs.write(crate::events::SupplyUnitCommand {
                     supplier_entity: unit_entity,
                     target_entity,
                 });

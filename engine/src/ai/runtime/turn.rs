@@ -38,6 +38,7 @@ use crate::ai::v4::artillery_duel::DuelDecision;
 use crate::ai::v4::ground_refuel::execution::CommandSource;
 use crate::ai::v4::maritime::NavalDecision;
 use crate::ai::v4::maritime::foot_pass_roles::Purchase;
+use crate::components::EntityId;
 
 use crate::ai::squad::{MissionPhase, MissionType, SquadManager, TransportPhase};
 use crate::collections::HashSet;
@@ -236,7 +237,7 @@ pub(crate) fn execute_turn_step(world: &mut World, player_id: PlayerId) -> Optio
             );
             if let Some((entity, command)) = decide_ai_action_v2(world, player_id, &only) {
                 if crate::ai::v4::artillery_ferry::drop_diagnostics_enabled() {
-                    eprintln!("FERRY-VACATE e={} cmd={command:?}", entity.to_bits());
+                    eprintln!("FERRY-VACATE e={} cmd={command:?}", entity.id_bits());
                 }
                 super::action_log::note_layer(entity, DecisionLayer::GunSiteBlocker);
                 return Some(issue_unit_command(world, entity, command));
@@ -843,7 +844,7 @@ fn trace_indirect_source(world: &World, action: Option<&(Entity, AiCommand)>, so
         "TRACE_INDIRECT_SOURCE {}",
         serde_json::json!({
             "turn": world.get_resource::<crate::resources::MatchState>().map(|m| m.current_turn_number.0),
-            "unit": entity.to_bits(),
+            "unit": entity.id_bits(),
             "unit_type": stats.unit_type.as_str(),
             "pos": pos.map(|p| [p.x, p.y]),
             "source": source,
@@ -1110,8 +1111,9 @@ fn end_turn(world: &mut World, player_id: PlayerId) {
         diagnostics.record(turn, idle_audit);
         world.insert_resource(diagnostics);
     }
-    if let Some(mut events) = world.get_resource_mut::<Events<crate::events::NextPhaseCommand>>() {
-        events.send(crate::events::NextPhaseCommand);
+    if let Some(mut events) = world.get_resource_mut::<Messages<crate::events::NextPhaseCommand>>()
+    {
+        events.write(crate::events::NextPhaseCommand);
     }
 }
 
@@ -1133,6 +1135,6 @@ fn trace_loaded_carrier_command(world: &mut World, entity: Entity, via: &str, co
         .map_or(0, |state| state.current_turn_number.0);
     eprintln!(
         "CARRIER-CMD T{turn} e={} via={via} cmd={command}",
-        entity.to_bits()
+        entity.id_bits()
     );
 }

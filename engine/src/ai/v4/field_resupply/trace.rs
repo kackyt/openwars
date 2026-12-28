@@ -15,6 +15,7 @@ use crate::ai::v4::artillery_ferry::{
 };
 use crate::ai::v4::maritime::threat::ThreatMap;
 use crate::collections::{HashMap, HashSet};
+use crate::components::EntityId;
 use crate::components::PlayerId;
 use crate::resources::MatchState;
 use bevy_ecs::prelude::*;
@@ -128,7 +129,7 @@ fn dump_units(
         eprintln!(
             "FRS {phase} T{turn} P{player} id={} type={:?} pos=({},{}) fuel={}/{} mv={} ammo1={}/{} ammo2={}/{} \
              hp={}/{} acted={} skip={} deployed={} on_base={} need={} raw={} excl={} enemy_d={}",
-            unit.entity.to_bits(),
+            unit.entity.id_bits(),
             unit.stats.unit_type,
             unit.position.x,
             unit.position.y,
@@ -162,7 +163,7 @@ fn dump_units(
             eprintln!(
                 "FRT {phase} T{turn} P{player} id={} pos=({},{}) fuel={}/{} acted={} skip={} deployed={} cargo={cargo} \
                  reserved={reserved_label} eligible={} enemy_d={}",
-                unit.entity.to_bits(),
+                unit.entity.id_bits(),
                 unit.position.x,
                 unit.position.y,
                 unit.fuel.map_or(-1, i64::from),
@@ -281,7 +282,7 @@ pub(crate) fn initial(
         let Some(threat) = threat else {
             eprintln!(
                 "FRA T{turn} P{player} target={} result=unassigned reason=no_candidates eligible_trucks={} nearest_d={nearest}",
-                target.entity.to_bits(),
+                target.entity.id_bits(),
                 trucks.len(),
             );
             continue;
@@ -307,8 +308,8 @@ pub(crate) fn initial(
             eprintln!(
                 "FRA T{turn} P{player} target={} result=assigned truck={} arrival={arrival} first={kind} d={d} \
                  eligible_trucks={} nearest_d={nearest}",
-                target.entity.to_bits(),
-                truck.map_or(0, |truck| truck.entity.to_bits()),
+                target.entity.id_bits(),
+                truck.map_or(0, |truck| truck.entity.id_bits()),
                 trucks.len(),
             );
             continue;
@@ -335,7 +336,7 @@ pub(crate) fn initial(
         eprintln!(
             "FRA T{turn} P{player} target={} result=unassigned reason={reason} eligible_trucks={} feasible={feasible} \
              no_safe_stop={} no_path={} no_safe_progress={} nearest_d={nearest} target_mobile={} low_truck_fuel={}",
-            target.entity.to_bits(),
+            target.entity.id_bits(),
             trucks.len(),
             reasons.get("no_safe_stop").copied().unwrap_or(0),
             reasons.get("no_path").copied().unwrap_or(0),
@@ -366,8 +367,8 @@ pub(crate) fn command(world: &World, via: &str, entity: Entity, command: &AiComm
         .map_or("-".to_owned(), |stats| format!("{:?}", stats.unit_type));
     eprintln!(
         "FRC T{turn} P{player} via={via} truck={} target={} target_type={target_type} cmd={command:?}",
-        entity.to_bits(),
-        target.map_or(0, |target| target.to_bits()),
+        entity.id_bits(),
+        target.map_or(0, |target| target.id_bits()),
     );
 }
 

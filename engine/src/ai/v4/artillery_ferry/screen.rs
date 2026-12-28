@@ -2,6 +2,7 @@
 use super::*;
 use crate::ai::v4::plan_revision::V4RollingPlanRegistry;
 use crate::ai::v4::rolling_plan::is_non_combat_transport;
+use crate::components::EntityId;
 use foot_plan::FRONT_SCREEN_DISTANCE;
 
 /// 砲台の購入時には集結点を使い、輸送が決まったら輸送計画を正本にする。
@@ -192,7 +193,7 @@ impl ArtilleryFerry<'_> {
                     if super::drop_diagnostics_enabled() {
                         eprintln!(
                             "GUN-SCREEN site={cell:?} escort={} from={start:?} to={p:?}",
-                            unit.entity.to_bits()
+                            unit.entity.id_bits()
                         );
                     }
                     return Some((

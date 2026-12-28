@@ -11,6 +11,7 @@ use crate::ai::v4::{
     BTreeSet, Entity, Faction, GridPosition, HashMap, Health, Map, MasterDataRegistry, PlayerId,
     Property, Terrain, UnitStats, World, get_valid_movement_cost, operation,
 };
+use crate::components::EntityId;
 
 /// 未完了Capture Nodeの施設セルを、占領可能unitのために予約する。
 ///
@@ -190,7 +191,7 @@ pub(crate) fn capital_route_tactical_target(
                             .then_some((e.id(), pos))
                     })
                     .collect::<Vec<_>>();
-                capturers.sort_unstable_by_key(|(e, pos)| (pos.x, pos.y, e.to_bits()));
+                capturers.sort_unstable_by_key(|(e, pos)| (pos.x, pos.y, e.id_bits()));
 
                 // 奥（自軍首都から遠く、敵首都に近い順）からソート
                 let mut sorted_targets = unowned_targets.clone();
@@ -215,7 +216,7 @@ pub(crate) fn capital_route_tactical_target(
                         .iter()
                         .enumerate()
                         .min_by_key(|(_, (e, pos))| {
-                            (map.distance(pos.x, pos.y, t.x, t.y), e.to_bits())
+                            (map.distance(pos.x, pos.y, t.x, t.y), e.id_bits())
                         })
                         .map(|(idx, _)| idx)
                     {

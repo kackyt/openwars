@@ -30,7 +30,10 @@ pub fn flat_board() -> (World, Schedule) {
     let master = MasterDataRegistry::load().expect("マスターデータの読み込みに失敗");
     let (mut world, schedule) = engine::setup::initialize_world_from_master_data(&master, "map_1")
         .expect("盤面の初期化に失敗");
-    let entities: Vec<Entity> = world.query::<Entity>().iter(&world).collect();
+    let entities: Vec<Entity> = world
+        .query_filtered::<Entity, With<engine::components::GridPosition>>()
+        .iter(&world)
+        .collect();
     for entity in entities {
         world.despawn(entity);
     }
@@ -49,7 +52,9 @@ pub fn unit_of(world: &mut World, player: u32, (x, y): (usize, usize), kind: Uni
         .resource::<MasterDataRegistry>()
         .create_unit_stats(&UnitName(kind.as_str().to_owned()))
         .expect("兵種の能力値がない");
-    let id = UnitId(uuid::Uuid::from_u128(world.entities().len() as u128 + 1000));
+    let id = UnitId(uuid::Uuid::from_u128(
+        world.entities().count_spawned() as u128 + 1000,
+    ));
     let mut unit = world.spawn((
         id,
         Faction(PlayerId(player)),

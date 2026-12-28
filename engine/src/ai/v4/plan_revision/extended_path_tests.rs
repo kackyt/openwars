@@ -50,7 +50,7 @@ fn capital_launch_gate_opens_after_first_attack_wave_is_produced() {
     let player = PlayerId(1);
     let island = IslandId(7);
     let anchor = GridPosition { x: 20, y: 10 };
-    let enemy = Entity::from_raw(10);
+    let enemy = crate::components::entity_from_index(10);
     let mut registry = V4RollingPlanRegistry::default();
     let selected = registry.select_for_operation(
         player,
@@ -117,7 +117,7 @@ fn capital_launch_posture_departs_with_the_first_attack_wave_on_both_paths() {
             Some(island),
             anchor,
             vec![anchor],
-            HashSet::from_iter([Entity::from_raw(10)]),
+            HashSet::from_iter([crate::components::entity_from_index(10)]),
             true,
             None,
             plan.clone(),
@@ -148,8 +148,8 @@ fn island_operation_identity_keeps_kind_but_allows_anchor_property_and_enemy_cha
     let first_anchor = GridPosition { x: 14, y: 15 };
     let remaining_city = GridPosition { x: 12, y: 16 };
     let other_island = IslandId(4);
-    let enemy = Entity::from_raw(10);
-    let reinforcement = Entity::from_raw(11);
+    let enemy = crate::components::entity_from_index(10);
+    let reinforcement = crate::components::entity_from_index(11);
     let mut registry = V4RollingPlanRegistry::default();
 
     let created = registry.select_for_operation(

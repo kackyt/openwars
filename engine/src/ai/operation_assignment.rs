@@ -307,7 +307,7 @@ mod tests {
     #[test]
     fn assigning_new_owner_removes_old_reverse_membership() {
         let player = PlayerId(1);
-        let entity = Entity::from_raw(42);
+        let entity = crate::components::entity_from_index(42);
         let old = OperationOwner::Campaign {
             player_id: player,
             island_id: IslandId(2),
@@ -347,10 +347,10 @@ mod tests {
     fn campaign_cleanup_releases_only_unclaimed_entities_for_the_player() {
         let player = PlayerId(1);
         let other_player = PlayerId(2);
-        let claimed = Entity::from_raw(1);
-        let protected = Entity::from_raw(2);
-        let stale = Entity::from_raw(3);
-        let foreign = Entity::from_raw(4);
+        let claimed = crate::components::entity_from_index(1);
+        let protected = crate::components::entity_from_index(2);
+        let stale = crate::components::entity_from_index(3);
+        let foreign = crate::components::entity_from_index(4);
         let mut registry = UnitOperationRegistry::default();
         for (entity, owner_player) in [
             (claimed, player),

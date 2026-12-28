@@ -14,6 +14,7 @@ mod branch_fixture;
 use bevy_ecs::prelude::*;
 use engine::ai::ai_version::{AiVersion, PlayerAiSettings};
 use engine::ai::execute_ai_turn;
+use engine::components::EntityId;
 use engine::components::*;
 use engine::resources::master_data::MasterDataRegistry;
 use engine::resources::*;
@@ -67,7 +68,7 @@ fn trace_units(world: &mut World) -> Vec<(u64, u32, String, usize, usize, u32, b
         .iter(world)
         .map(|(entity, faction, stats, pos, hp, done)| {
             (
-                entity.to_bits(),
+                entity.id_bits(),
                 faction.0.0,
                 format!("{:?}", stats.unit_type),
                 pos.x,
@@ -390,7 +391,7 @@ fn front_push_order(
             {
                 continue;
             }
-            let rank = (before.used_mp, after.used_mp, y, x, actor.to_bits());
+            let rank = (before.used_mp, after.used_mp, y, x, actor.id_bits());
             if best.as_ref().is_none_or(|(old, _)| rank < *old) {
                 best = Some((
                     rank,

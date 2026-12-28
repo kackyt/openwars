@@ -259,6 +259,14 @@ mod tests {
         }
     }
 
+    /// 盤面にある部隊と拠点の数。Resource の Entity は数えない。
+    fn board_entities(world: &World) -> usize {
+        world
+            .iter_entities()
+            .filter(|entity| entity.contains::<GridPosition>())
+            .count()
+    }
+
     #[test]
     fn rejects_unknown_player() {
         let mut world = world_with_funds(0);
@@ -392,16 +400,16 @@ mod tests {
             unit_type: UnitType::Infantry,
         };
         let funds = funds_of(&world, player).unwrap();
-        let count = world.entities().len();
+        let count = board_entities(&world);
         let turn = world.resource::<MatchState>().current_turn_number.0;
         validate_issue_for_turn(&mut world, turn, &cmd).unwrap();
         validate_issue_for_turn(&mut world, turn, &cmd).unwrap();
         assert_eq!(funds_of(&world, player), Some(funds));
-        assert_eq!(world.entities().len(), count);
-        world.send_event(cmd.clone());
+        assert_eq!(board_entities(&world), count);
+        world.write_message(cmd.clone());
         schedule.run(&mut world);
         assert!(funds_of(&world, player).unwrap() < funds);
-        assert_eq!(world.entities().len(), count + 1);
+        assert_eq!(board_entities(&world), count + 1);
         assert!(matches!(
             validate_issue_for_turn(&mut world, turn, &cmd),
             Err(IssueRejection::FacilityUnavailable(_))
@@ -423,7 +431,7 @@ mod tests {
         world.insert_resource(state);
         assert!(next_campaign_command(&mut world, PlayerId(1)).is_none());
         assert_eq!(funds_of(&world, PlayerId(1)), Some(5000));
-        assert_eq!(world.entities().len(), 0);
+        assert_eq!(board_entities(&world), 0);
         assert!(matches!(
             world.resource::<IssueAudit>().rejected()[0].rejection,
             IssueRejection::StaleTurn { .. }
@@ -440,12 +448,12 @@ mod tests {
             current_phase: Phase::EndTurn,
             ..MatchState::default()
         });
-        world.insert_resource(Events::<ProduceUnitCommand>::default());
+        world.insert_resource(Messages::<ProduceUnitCommand>::default());
         assert!(issue_production_command(&mut world, command(0, UnitType::Infantry)).is_none());
-        assert!(world.resource::<Events<ProduceUnitCommand>>().is_empty());
+        assert!(world.resource::<Messages<ProduceUnitCommand>>().is_empty());
         assert!(!world.contains_resource::<AiProductionCooldown>());
         assert_eq!(funds_of(&world, PlayerId(1)), Some(5000));
-        assert_eq!(world.entities().len(), 0);
+        assert_eq!(board_entities(&world), 0);
         assert_eq!(
             world.resource::<IssueAudit>().rejected()[0].rejection,
             IssueRejection::WrongPhase
@@ -461,7 +469,7 @@ mod tests {
             game_over: Some(crate::resources::GameOverCondition::Draw),
             ..MatchState::default()
         });
-        world.insert_resource(Events::<ProduceUnitCommand>::default());
+        world.insert_resource(Messages::<ProduceUnitCommand>::default());
         let cmd = command(0, UnitType::Infantry);
         let mut state = ProductionTurnState::default();
         state.set_campaign_production_plan(PlayerId(1), 1, vec![cmd.clone()], true);
@@ -479,9 +487,9 @@ mod tests {
                 .command
                 .is_none()
         );
-        assert!(world.resource::<Events<ProduceUnitCommand>>().is_empty());
+        assert!(world.resource::<Messages<ProduceUnitCommand>>().is_empty());
         assert_eq!(funds_of(&world, PlayerId(1)), Some(5000));
-        assert_eq!(world.entities().len(), 0);
+        assert_eq!(board_entities(&world), 0);
         assert_eq!(
             world.resource::<IssueAudit>().rejected()[0].rejection,
             IssueRejection::GameOver
@@ -521,15 +529,15 @@ mod tests {
             turn: 1,
             commands: VecDeque::from([command.clone()]),
         });
-        let before = world.entities().len();
+        let before = board_entities(&world);
         // 拒否は終了ではなく、旧実装と同じ1件の購入試行として返す。
         assert_eq!(
             execute_turn_step(&mut world, player),
             Some(format!("{command:?}"))
         );
-        assert!(world.resource::<Events<ProduceUnitCommand>>().is_empty());
+        assert!(world.resource::<Messages<ProduceUnitCommand>>().is_empty());
         assert_eq!(funds_of(&world, player), Some(185));
-        assert_eq!(world.entities().len(), before);
+        assert_eq!(board_entities(&world), before);
         assert!(
             world
                 .resource::<AiProductionCooldown>()
@@ -543,7 +551,7 @@ mod tests {
         assert!(execute_turn_step(&mut world, player).is_none());
         assert!(
             !world
-                .resource::<Events<crate::events::NextPhaseCommand>>()
+                .resource::<Messages<crate::events::NextPhaseCommand>>()
                 .is_empty()
         );
     }

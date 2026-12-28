@@ -12,12 +12,11 @@ use super::plan_ranking::{
     uses_small_map_opening_rules,
 };
 use super::{
-    Arc, DEFAULT_SEARCH_TURNS, DamageChart, EnemyPlanUnit, Entity, FixedPackageError,
-    FriendlyPlanUnit, GridPosition, HashSet, Map, MasterDataRegistry, MovementType,
-    PlannedPurchase, ProductionPlanOption, ProductionSlot, RollingPlanInput, SEARCH_BEAM_WIDTH,
-    SearchState, SimulationCatalog, TargetForecast, Terrain, UnitStats, UnitType,
-    evaluate_fixed_package, fill_best_effort_current_screen, funding_suffices,
-    left_shift_purchases, simulate_state,
+    Arc, DEFAULT_SEARCH_TURNS, DamageChart, EnemyPlanUnit, FixedPackageError, FriendlyPlanUnit,
+    GridPosition, HashSet, Map, MasterDataRegistry, MovementType, PlannedPurchase,
+    ProductionPlanOption, ProductionSlot, RollingPlanInput, SEARCH_BEAM_WIDTH, SearchState,
+    SimulationCatalog, TargetForecast, Terrain, UnitStats, UnitType, evaluate_fixed_package,
+    fill_best_effort_current_screen, funding_suffices, left_shift_purchases, simulate_state,
 };
 
 use crate::resources::GridTopology;
@@ -62,7 +61,7 @@ pub(super) fn input() -> RollingPlanInput {
         existing_units: Vec::new(),
         protected_units: Vec::new(),
         enemies: vec![EnemyPlanUnit {
-            entity: Some(Entity::from_raw(7)),
+            entity: Some(crate::components::entity_from_index(7)),
             stats: UnitStats {
                 can_capture: true,
                 ..stats(UnitType::Infantry, 1_000, 3)
@@ -987,7 +986,7 @@ fn property_front_selects_two_unit_breakthrough_and_three_capture_lanes() {
     assert!(
         plan.combat_purchases
             .iter()
-            .all(|assignment| assignment.target == Entity::from_raw(7))
+            .all(|assignment| assignment.target == crate::components::entity_from_index(7))
     );
 }
 

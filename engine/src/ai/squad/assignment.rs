@@ -9,6 +9,7 @@
 
 use super::*;
 use crate::ai::islands::IslandId;
+use crate::components::EntitySet;
 
 /// 提案の中のSquadの位置。既存Squadは `SquadManager::squads` の添字、新設Squadは
 /// 既存数＋提案順で、確定後の添字と一致する。
@@ -19,7 +20,7 @@ pub(super) struct SquadSlot(usize);
 #[derive(Debug, Clone)]
 pub(super) struct SquadDraft {
     pub mission_type: MissionType,
-    pub members: BTreeSet<Entity>,
+    pub members: EntitySet,
     pub target: Option<GridPosition>,
     pub target_island: Option<IslandId>,
     pub phase: MissionPhase,
@@ -35,7 +36,7 @@ impl SquadDraft {
     pub fn new(mission_type: MissionType, phase: MissionPhase) -> Self {
         Self {
             mission_type,
-            members: BTreeSet::new(),
+            members: EntitySet::new(),
             target: None,
             target_island: None,
             phase,
@@ -245,10 +246,10 @@ mod tests {
 
         assert_eq!(delta.created, vec![SquadId(existing.0 + 1)]);
         assert_eq!(delta.joined, 2);
-        assert_eq!(manager.squads[0].members, BTreeSet::from([third]));
+        assert_eq!(manager.squads[0].members, EntitySet::from([third]));
         let squad = &manager.squads[1];
         assert_eq!(squad.plan.owner_id, Some(player));
-        assert_eq!(squad.members, BTreeSet::from([first, second]));
+        assert_eq!(squad.members, EntitySet::from([first, second]));
         assert_eq!(squad.plan.target, Some(GridPosition { x: 3, y: 4 }));
 
         // 一覧内のrosterが提案の唯一の保存先である。

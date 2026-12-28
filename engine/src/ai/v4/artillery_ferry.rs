@@ -58,6 +58,7 @@ use crate::ai::command::AiCommand;
 use crate::ai::context::board::{BoardUnit, PlayerBoard};
 use crate::ai::v4::maritime::threat::ThreatMap;
 use crate::collections::{HashMap, HashSet};
+use crate::components::EntityId;
 use crate::components::{GridPosition, HasMoved, PlayerId, Transporting, UnitStats};
 use crate::resources::{DamageChart, MovementType, Terrain, UnitType};
 use crate::systems::movement::{
@@ -342,12 +343,12 @@ fn with_ferry<R>(
         if SHOWN.with(|shown| shown.borrow_mut().insert((turn, player_id.0))) {
             let mut attack = routes
                 .iter()
-                .map(|(gun, point)| (gun.to_bits(), point.x, point.y))
+                .map(|(gun, point)| (gun.id_bits(), point.x, point.y))
                 .collect::<Vec<_>>();
             attack.sort_unstable();
             let mut defend = guards
                 .iter()
-                .map(|(gun, point)| (gun.to_bits(), point.x, point.y))
+                .map(|(gun, point)| (gun.id_bits(), point.x, point.y))
                 .collect::<Vec<_>>();
             defend.sort_unstable();
             eprintln!(
@@ -555,7 +556,7 @@ fn own_guns(world: &mut World, player: PlayerId) -> Vec<(Entity, UnitStats, Grid
                 .map(|at| (entity, stats, *at, false)),
         })
         .collect::<Vec<_>>();
-    guns.sort_by_key(|(entity, ..)| *entity);
+    guns.sort_by_key(|(entity, ..)| entity.id_bits());
     guns
 }
 
@@ -681,7 +682,7 @@ fn update_gun_routes(
             .filter(|(entity, ..)| {
                 !routes.contains_key(entity) && !defending_new.contains(entity) && is_new(entity)
             })
-            .min_by_key(|(entity, _, at, _)| (distance(*at, *point), *entity))
+            .min_by_key(|(entity, _, at, _)| (distance(*at, *point), entity.id_bits()))
         else {
             break;
         };
@@ -1019,7 +1020,7 @@ impl ArtilleryFerry<'_> {
             .own()
             .filter(|other| is_ferried_gun(&other.stats) && other.entity != gun.entity)
             .collect::<Vec<_>>();
-        others.sort_by_key(|other| other.entity);
+        others.sort_by_key(|other| other.entity.id_bits());
         for other in others {
             let target = self
                 .enemies()
@@ -1499,7 +1500,7 @@ impl ArtilleryFerry<'_> {
             .min_by_key(|carrier| {
                 (
                     !self.boardable_from(gun, Self::cell(carrier.position)),
-                    carrier.entity,
+                    carrier.entity.id_bits(),
                 )
             })
             .map(|carrier| carrier.entity)
@@ -1552,7 +1553,7 @@ impl ArtilleryFerry<'_> {
                         (
                             gun.fuel.unwrap_or(gun.stats.max_fuel),
                             gun.ammo.map_or(0, |(primary, _)| primary),
-                            gun.entity,
+                            gun.entity.id_bits(),
                         )
                     })?;
                 Some((
@@ -1591,7 +1592,7 @@ impl ArtilleryFerry<'_> {
                     && !self.on_own_resupply_base(unit, Self::cell(unit.position))
             })
             .collect::<Vec<_>>();
-        recipients.sort_by_key(|unit| (unit.fuel.unwrap_or(0), unit.entity));
+        recipients.sort_by_key(|unit| (unit.fuel.unwrap_or(0), unit.entity.id_bits()));
         if recipients.is_empty() {
             return None;
         }
@@ -2064,7 +2065,7 @@ impl ArtilleryFerry<'_> {
             );
             let subject = DropDiagSubject {
                 player: self.board.player,
-                carrier_id: carrier.entity.to_bits(),
+                carrier_id: carrier.entity.id_bits(),
                 carrier: carrier.position,
                 gun: gun.position,
                 zone,
@@ -2094,7 +2095,7 @@ impl ArtilleryFerry<'_> {
                 });
                 eprintln!(
                     "FERRY-DROP-OK id={} at={:?} drop={:?} value={value} target={target:?} in_range={}",
-                    carrier.entity.to_bits(),
+                    carrier.entity.id_bits(),
                     current,
                     cell,
                     self.enemies()
@@ -2231,7 +2232,7 @@ impl ArtilleryFerry<'_> {
             });
             eprintln!(
                 "FERRY-MOVE-DIAG id={} hp={} dest={} dest_src={} dest_cell={:?} dest_target={dest_target:?} at={:?} to={:?} stops={} cur(threat={},front={}) chosen(threat={},front={}) closest(threat={},front={})",
-                carrier.entity.to_bits(),
+                carrier.entity.id_bits(),
                 hp,
                 destination.is_some(),
                 if site.is_some() {
@@ -2371,7 +2372,7 @@ impl ArtilleryFerry<'_> {
         if drop_diagnostics_enabled() {
             eprintln!(
                 "FERRY-WEIGH gun={} at={current:?} stay={stay} go={go}",
-                gun.entity.to_bits()
+                gun.entity.id_bits()
             );
         }
         go > stay
@@ -2479,9 +2480,9 @@ impl ArtilleryFerry<'_> {
                     let current = Self::cell(gun.position);
                     eprintln!(
                         "FERRY-BOARD gun={} at={:?} carrier={} out_of_zone={} post={:?} ammo={} shot={} better={}",
-                        gun.entity.to_bits(),
+                        gun.entity.id_bits(),
                         current,
-                        carrier.entity.to_bits(),
+                        carrier.entity.id_bits(),
                         self.out_of_zone(gun),
                         self.post(gun)
                             .map(|post| (post.label(), post.point.x, post.point.y)),
@@ -2536,7 +2537,7 @@ impl ArtilleryFerry<'_> {
         let mut covered_targets = HashSet::default();
         // 1. 継続中の燃料0部隊救出を保護する。
         let mut committed = self.committed_resupply.iter().collect::<Vec<_>>();
-        committed.sort_unstable();
+        committed.sort_unstable_by_key(|(truck, target)| (truck.id_bits(), target.id_bits()));
         for (&truck_entity, &target_entity) in committed {
             let Some(truck) = self
                 .unit(truck_entity)
@@ -2604,7 +2605,9 @@ impl ArtilleryFerry<'_> {
                         }
                     }
                 }
-                candidates.sort_unstable();
+                candidates.sort_unstable_by_key(|(turns, distance, target, truck)| {
+                    (*turns, *distance, target.id_bits(), truck.id_bits())
+                });
                 for (resupply_turns, _, target_entity, truck_entity) in candidates {
                     if reserved_for_resupply.contains(&truck_entity)
                         || covered_targets.contains(&target_entity)
@@ -2699,7 +2702,9 @@ impl ArtilleryFerry<'_> {
                 })
             })
             .collect::<Vec<_>>();
-        pairs.sort_unstable();
+        pairs.sort_unstable_by_key(|(distance, carrier, gun)| {
+            (*distance, carrier.id_bits(), gun.id_bits())
+        });
         let mut paired_guns = HashSet::default();
         for (_, carrier, gun) in pairs {
             if roles.contains_key(&carrier) || paired_guns.contains(&gun) {
@@ -2853,7 +2858,7 @@ impl ArtilleryFerry<'_> {
                             && self.distance(Self::cell(carrier.position), unit.position) == 1)
                             .then_some((priority, unit.entity))
                     })
-                    .min()?;
+                    .min_by_key(|(priority, entity)| (*priority, entity.id_bits()))?;
                 Some((
                     carrier.entity,
                     AiCommand::Supply {

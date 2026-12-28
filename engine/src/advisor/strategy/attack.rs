@@ -449,7 +449,7 @@ mod tests {
 
     fn foe(unit: u32, hp: u32, cost: u32) -> Foe {
         Foe {
-            unit: Entity::from_raw(unit),
+            unit: crate::components::entity_from_index(unit),
             unit_type: UnitTypeKey(UnitType::Infantry),
             at: GridPosition { x: 0, y: 0 },
             hp,
@@ -462,8 +462,8 @@ mod tests {
     /// 攻撃する部隊は HP 100、費用 1,000G とする。
     fn attack(unit: u32, target: u32, damage: u32, from: &[(u32, usize)]) -> Attack {
         Attack {
-            unit: Entity::from_raw(unit),
-            target: Entity::from_raw(target),
+            unit: crate::components::entity_from_index(unit),
+            target: crate::components::entity_from_index(target),
             damage,
             from: from
                 .iter()
@@ -496,7 +496,7 @@ mod tests {
         assault
             .strikes
             .iter()
-            .map(|(attack, to)| (attack.unit.index(), attack.target.index(), to.x))
+            .map(|(attack, to)| (attack.unit.index_u32(), attack.target.index_u32(), to.x))
             .collect()
     }
 

@@ -13,6 +13,7 @@ use crate::ai::v4::capital_route::node_operation::{
 use crate::ai::v4::capital_route::topology::{
     armored_entry_bridge_gates, capital_route_topology_for, same_land_capital_front_reached,
 };
+use crate::components::EntityId;
 use crate::resources::MovementType;
 
 /// 進軍路の配分案を比べるとき、拠点や首都の収入を何ターン分の価値とみなすか。
@@ -151,8 +152,8 @@ impl BoardScan {
 
         // ECSのテーブル順は部品の追加や登録順で変わる。戦闘予測の攻撃順へ
         // 格納順を持ち込まず、実EntityのID順を計画入力の正規順序とする。
-        my_units.sort_unstable_by_key(|unit| unit.entity.map(Entity::to_bits));
-        enemy_units.sort_unstable_by_key(|unit| unit.entity.map(Entity::to_bits));
+        my_units.sort_unstable_by_key(|unit| unit.entity.map(Entity::id_bits));
+        enemy_units.sort_unstable_by_key(|unit| unit.entity.map(Entity::id_bits));
 
         // --- 拠点の走査 ---
         let mut capital_pos = None;
@@ -661,7 +662,7 @@ impl BoardScan {
                 });
             }
         }
-        ferried_units.sort_unstable_by_key(|unit| unit.entity.map(Entity::to_bits));
+        ferried_units.sort_unstable_by_key(|unit| unit.entity.map(Entity::id_bits));
 
         // --- 拠点の走査 ---
         let mut capital_pos = None;

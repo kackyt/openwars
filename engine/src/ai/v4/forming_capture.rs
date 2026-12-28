@@ -9,6 +9,7 @@
 use crate::ai::command::AiCommand;
 use crate::ai::squad::{MissionType, SquadManager, TransportPhase};
 use crate::collections::HashSet;
+use crate::components::EntityId;
 use crate::components::{
     ActionCompleted, Faction, GridPosition, HasMoved, PlayerId, Property, Transporting, UnitStats,
 };
@@ -76,7 +77,7 @@ pub(crate) fn decide_forming_capture(
                 && unowned.contains(position)
         })
         .map(|(entity, _, position, ..)| (entity, *position))
-        .min_by_key(|(entity, _)| *entity)
+        .min_by_key(|(entity, _)| entity.id_bits())
         .map(|(entity, position)| {
             (
                 entity,

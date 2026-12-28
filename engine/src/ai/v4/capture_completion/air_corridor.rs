@@ -8,6 +8,7 @@
 use super::{UnitView, occupancy, reachable, units};
 use crate::ai::command::AiCommand;
 use crate::collections::{HashMap, HashSet};
+use crate::components::EntityId;
 use crate::components::{GridPosition, PlayerId};
 use crate::resources::master_data::MasterDataRegistry;
 use crate::resources::{DamageChart, Map, MovementType};
@@ -90,7 +91,7 @@ fn best_air_goal<'a>(
                 .max(1);
             Some((net / u64::from(turns), foe))
         })
-        .max_by_key(|(vpt, foe)| (*vpt, std::cmp::Reverse(foe.entity.to_bits())))
+        .max_by_key(|(vpt, foe)| (*vpt, std::cmp::Reverse(foe.entity.id_bits())))
         .map(|(_, foe)| foe)
 }
 
@@ -284,7 +285,10 @@ mod tests {
         let master = MasterDataRegistry::load().unwrap();
         let (mut world, _) =
             crate::setup::initialize_world_from_master_data(&master, "map_1").unwrap();
-        let entities: Vec<Entity> = world.query::<Entity>().iter(&world).collect();
+        let entities: Vec<Entity> = world
+            .query_filtered::<Entity, With<crate::components::GridPosition>>()
+            .iter(&world)
+            .collect();
         for entity in entities {
             world.despawn(entity);
         }
@@ -308,7 +312,9 @@ mod tests {
             .resource::<MasterDataRegistry>()
             .create_unit_stats(&UnitName(kind.as_str().to_owned()))
             .unwrap();
-        let id = UnitId(uuid::Uuid::from_u128(world.entities().len() as u128 + 1000));
+        let id = UnitId(uuid::Uuid::from_u128(
+            world.entities().count_spawned() as u128 + 1000,
+        ));
         world
             .spawn((
                 id,
