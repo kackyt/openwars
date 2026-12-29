@@ -1,13 +1,9 @@
+import { Box } from "@mantine/core";
 import { Container, Sprite, Stage } from "@pixi/react";
 import * as PIXI from "pixi.js";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { PRODUCIBLE_TERRAINS } from "../../../constants/mappings";
-import {
-  ACTION_MENU_SIZE,
-  PRODUCE_MENU_SIZE,
-  STAGE_BACKGROUND_COLOR,
-  TILE_SIZE,
-} from "../../../constants/rendering";
+import { ACTION_MENU_SIZE, PRODUCE_MENU_SIZE, TILE_SIZE } from "../../../constants/rendering";
 import { useWindowSize } from "../../../hooks/useWindowSize";
 import { useCameraStore } from "../../../store/cameraStore";
 import { isInputLocked, useGameStore } from "../../../store/gameStore";
@@ -207,12 +203,8 @@ export const GameCanvas = (props: GameCanvasProps) => {
   };
 
   return (
-    <div ref={surfaceRef} className={gameSurface}>
-      <Stage
-        width={viewport.width}
-        height={viewport.height}
-        options={{ backgroundColor: STAGE_BACKGROUND_COLOR }}
-      >
+    <Box ref={surfaceRef} className={gameSurface}>
+      <Stage width={viewport.width} height={viewport.height} options={{ backgroundAlpha: 0 }}>
         <Container
           interactive={true}
           pointerdown={handlePointerDown}
@@ -238,6 +230,6 @@ export const GameCanvas = (props: GameCanvasProps) => {
           </Container>
         </Container>
       </Stage>
-    </div>
+    </Box>
   );
 };

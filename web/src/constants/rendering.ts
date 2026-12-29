@@ -4,9 +4,6 @@
 /** タイルの1辺のサイズ (px) */
 export const TILE_SIZE = 48;
 
-/** メインゲーム画面の背景色 */
-export const STAGE_BACKGROUND_COLOR = 0x1099bb;
-
 /** ドラッグとクリックを判定する閾値 (px) */
 export const DRAG_THRESHOLD = 10;
 
@@ -84,9 +81,6 @@ export const EXPLOSION_FADE_THRESHOLD_DIV = 0.2;
 export const DROP_MENU_Z_INDEX = 100;
 /** 降車メニューの最小横幅 (px) */
 export const DROP_MENU_MIN_WIDTH = 200;
-
-/** メインメニューの上部マージン (px) */
-export const MAIN_MENU_MARGIN_TOP = 100;
 
 /** ターンインジケーターのカラーサンプルサイズ (px) */
 export const COLOR_SWATCH_SIZE = 14;
