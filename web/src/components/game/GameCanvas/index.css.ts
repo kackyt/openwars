@@ -14,8 +14,8 @@ export const gameSurface = style({
     inset: -8,
     zIndex: -1,
     background: 'url("/assets/title/strait.webp") right center / cover no-repeat',
-    filter: "blur(3px) saturate(0.65)",
-    opacity: 0.26,
+    filter: "saturate(0.4)",
+    opacity: 0.5,
   },
   // canvas の下に行の余白ができて、画面全体が縦に動くのを防ぐ
   lineHeight: 0,
