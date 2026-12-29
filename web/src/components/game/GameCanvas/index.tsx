@@ -1,13 +1,9 @@
+import { Box } from "@mantine/core";
 import { Application, useApplication } from "@pixi/react";
 import { type FederatedPointerEvent, Texture } from "pixi.js";
 import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { PRODUCIBLE_TERRAINS } from "../../../constants/mappings";
-import {
-  ACTION_MENU_SIZE,
-  PRODUCE_MENU_SIZE,
-  STAGE_BACKGROUND_COLOR,
-  TILE_SIZE,
-} from "../../../constants/rendering";
+import { ACTION_MENU_SIZE, PRODUCE_MENU_SIZE, TILE_SIZE } from "../../../constants/rendering";
 import { useWindowSize } from "../../../hooks/useWindowSize";
 import { useCameraStore } from "../../../store/cameraStore";
 import { isInputLocked, useGameStore } from "../../../store/gameStore";
@@ -225,11 +221,11 @@ export const GameCanvas = (props: GameCanvasProps) => {
   };
 
   return (
-    <div ref={surfaceRef} className={gameSurface}>
+    <Box ref={surfaceRef} className={gameSurface}>
       <Application
         width={viewport.width}
         height={viewport.height}
-        backgroundColor={STAGE_BACKGROUND_COLOR}
+        backgroundAlpha={0}
         autoDensity={true}
         onInit={() => setPixiReady(true)}
       >
@@ -259,6 +255,6 @@ export const GameCanvas = (props: GameCanvasProps) => {
           </pixiContainer>
         </pixiContainer>
       </Application>
-    </div>
+    </Box>
   );
 };

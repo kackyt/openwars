@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 508 104">
+  <title>OpenWars</title>
+  <defs>
+    <linearGradient id="steel" x2="0" y2="1">
+      <stop stop-color="#fff"/><stop offset=".5" stop-color="#fffce3"/>
+      <stop offset=".51" stop-color="#a0c6df"/><stop offset="1" stop-color="#edfaff"/>
+    </linearGradient>
+    <linearGradient id="gold" x2="0" y2="1">
+      <stop stop-color="#fffaae"/><stop offset=".5" stop-color="#ffdf42"/>
+      <stop offset=".51" stop-color="#ffa31a"/><stop offset="1" stop-color="#ff7516"/>
+    </linearGradient>
+    <g id="word" fill-rule="evenodd" stroke-linejoin="bevel" paint-order="stroke">
+      <path fill="url(#steel)" d="M0 10L10 0H45L55 10V62L45 72H10L0 62ZM18 16V56H37V16Z
+      M60 0H105L115 10V39L105 49H78V72H60ZM78 16V33H97V16Z
+      M120 0H168V16H138V28H163V43H138V56H168V72H120Z
+      M173 72V0H191L211 37V0H228V72H210L190 35V72Z"/>
+      <path fill="url(#gold)" d="M235 0H254L258 44L269 17H282L292 44L297 0H315L304 72H285L275 47L265 72H246Z
+      M310 72L329 0H355L373 72H354L351 58H332L329 72ZM336 43H348L342 15Z
+      M377 72V0H422L432 10V37L422 47L435 72H414L403 49H395V72ZM395 16V33H414V16Z
+      M438 10L448 0H489V16H456V27H480L490 37V62L480 72H438V56H472V44H448L438 34Z"/>
+    </g>
+  </defs>
+  <g transform="translate(12 9) skewX(-6)" stroke="#08152b">
+    <use href="#word" y="9" stroke-width="9"/>
+    <use href="#word" y="5" stroke-width="8" stroke="#38506b"/>
+    <use href="#word" stroke-width="8"/>
+  </g>
+</svg>
