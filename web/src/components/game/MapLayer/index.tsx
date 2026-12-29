@@ -1,4 +1,4 @@
-import { Container, Graphics, Sprite, useTick } from "@pixi/react";
+import { useTick } from "@pixi/react";
 import { useEffect, useRef, useState } from "react";
 import { PRODUCIBLE_TERRAINS, TERRAIN_IMAGE_MAP } from "../../../constants/mappings";
 import {
@@ -15,6 +15,8 @@ import {
   TILE_SIZE,
 } from "../../../constants/rendering";
 import { useGameStore } from "../../../store/gameStore";
+import "../pixi";
+import { ImageSprite } from "../ImageSprite";
 
 /** 占領バー描画用のレイアウト定数 */
 const BAR_OFFSET_X = 4;
@@ -69,8 +71,8 @@ export const MapLayer = () => {
   }, [propertyData]);
 
   // 耐久値減少のアニメーション補間処理
-  useTick((delta) => {
-    const step = CAPTURE_STEP * delta;
+  useTick(({ deltaTime }) => {
+    const step = CAPTURE_STEP * deltaTime;
     let changed = false;
 
     for (const p of propertyData) {
@@ -99,7 +101,7 @@ export const MapLayer = () => {
   });
 
   return (
-    <Container>
+    <pixiContainer>
       {mapData.map((row, y) =>
         row.map((cell, x) => {
           const isHexOddRow = topology === "hex" && y % 2 !== 0;
@@ -110,8 +112,8 @@ export const MapLayer = () => {
 
           return (
             // biome-ignore lint/suspicious/noArrayIndexKey: 座標情報を元にしたユニークキーであるためインデックスの利用が妥当です
-            <Container key={`cell-${x}-${y}`} x={px} y={py}>
-              <Sprite
+            <pixiContainer key={`cell-${x}-${y}`} x={px} y={py}>
+              <ImageSprite
                 image={getTerrainImagePath(cell, property?.owner || "neutral")}
                 width={TILE_SIZE}
                 height={TILE_SIZE}
@@ -119,7 +121,7 @@ export const MapLayer = () => {
               {property &&
                 property.capture_points < property.max_capture_points &&
                 property.max_capture_points > 0 && (
-                  <Graphics
+                  <pixiGraphics
                     x={BAR_OFFSET_X}
                     y={BAR_OFFSET_Y}
                     draw={(g) => {
@@ -127,9 +129,10 @@ export const MapLayer = () => {
                       const displayPoints = renderedPoints[key] ?? property.capture_points;
 
                       g.clear();
-                      g.beginFill(CAPTURE_BAR_BG_COLOR, CAPTURE_BAR_BG_ALPHA);
-                      g.drawRect(0, 0, TILE_SIZE - BAR_WIDTH_MARGIN, BAR_HEIGHT);
-                      g.endFill();
+                      g.rect(0, 0, TILE_SIZE - BAR_WIDTH_MARGIN, BAR_HEIGHT).fill({
+                        color: CAPTURE_BAR_BG_COLOR,
+                        alpha: CAPTURE_BAR_BG_ALPHA,
+                      });
 
                       const ratio = displayPoints / property.max_capture_points;
                       let barColor = HP_COLOR_GOOD; // 緑
@@ -139,21 +142,19 @@ export const MapLayer = () => {
                         barColor = HP_COLOR_WARNING; // 橙
                       }
 
-                      g.beginFill(barColor);
-                      g.drawRect(
+                      g.rect(
                         BAR_INNER_OFFSET_X,
                         BAR_INNER_OFFSET_Y,
                         (TILE_SIZE - BAR_INNER_MARGIN) * ratio,
                         BAR_INNER_HEIGHT,
-                      );
-                      g.endFill();
+                      ).fill(barColor);
                     }}
                   />
                 )}
-            </Container>
+            </pixiContainer>
           );
         }),
       )}
-    </Container>
+    </pixiContainer>
   );
 };

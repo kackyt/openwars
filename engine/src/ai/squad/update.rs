@@ -1,5 +1,6 @@
 //! Squadの手番更新。処理順・一覧からの削除順・降車handoff順を保つ。
 use super::*;
+use crate::components::EntitySet;
 
 struct UnitStatusScan {
     existing: HashSet<Entity>,
@@ -287,7 +288,7 @@ fn hold_deferred_pickups(manager: &mut SquadManager, deferred_pickups: Vec<Defer
             let mut deferred = proposals.create_owned(
                 MissionType::Transport,
                 owner_id,
-                BTreeSet::new(),
+                EntitySet::new(),
                 None,
                 cargo,
             );

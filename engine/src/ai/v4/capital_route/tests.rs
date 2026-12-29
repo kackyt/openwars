@@ -1636,10 +1636,10 @@ fn advancing_route_registry_exposes_the_current_segment_roster() {
     let _code_path = crate::ai::code_path::enter(crate::ai::code_path::CodePath::Extended);
     let player = PlayerId(1);
     let island = crate::ai::islands::IslandId(4);
-    let advancing = Entity::from_raw(904);
-    let staged = Entity::from_raw(907);
-    let holding = Entity::from_raw(905);
-    let supplying = Entity::from_raw(906);
+    let advancing = crate::components::entity_from_index(904);
+    let staged = crate::components::entity_from_index(907);
+    let holding = crate::components::entity_from_index(905);
+    let supplying = crate::components::entity_from_index(906);
     let mut manager = crate::ai::squad::SquadManager::default();
     let mut advancing_squad = manager.create_owned_squad(MissionType::Attack, player);
     advancing_squad.members.insert(advancing);
@@ -1715,7 +1715,7 @@ fn advancing_route_registry_exposes_the_current_segment_roster() {
 fn staged_route_member_is_counted_after_its_front_arrival_eta() {
     let _code_path = crate::ai::code_path::enter(crate::ai::code_path::CodePath::Extended);
     let mut scan = mixed_threat_multi_factory_scan();
-    let staged = Entity::from_raw(903);
+    let staged = crate::components::entity_from_index(903);
     let anti_air = scan
         .available_types
         .iter()

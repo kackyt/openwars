@@ -1,4 +1,5 @@
 use super::*;
+use crate::components::EntitySet;
 
 /// 補充は人数だけを追加し、発注時の古い目標で本隊の任務を巻き戻さない。
 #[test]
@@ -11,7 +12,7 @@ fn reinforcement_preserves_the_receiving_squads_mission() {
         let mut squad = proposals.create_owned(
             MissionType::Attack,
             player,
-            BTreeSet::new(),
+            EntitySet::new(),
             None,
             Vec::new(),
         );
@@ -21,7 +22,7 @@ fn reinforcement_preserves_the_receiving_squads_mission() {
         squad.plan_mut().departure_authorized = true;
         squad.id
     };
-    let reinforcement = Entity::from_raw(100);
+    let reinforcement = crate::components::entity_from_index(100);
     let mut proposal = ProducedAssignmentProposal::default();
     proposal.propose(ProducedJoin {
         player,

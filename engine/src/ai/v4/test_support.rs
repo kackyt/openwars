@@ -327,14 +327,14 @@ pub(in crate::ai::v4) fn mixed_threat_multi_factory_scan() -> BoardScan {
         my_units: Vec::new(),
         enemy_units: vec![
             UnitSnapshot {
-                entity: Some(Entity::from_raw(101)),
+                entity: Some(crate::components::entity_from_index(101)),
                 pos: pos(6, 1),
                 stats: stats(UnitType::Bcopters, 8000),
                 hp: 100,
                 free_cargo: 0,
             },
             UnitSnapshot {
-                entity: Some(Entity::from_raw(102)),
+                entity: Some(crate::components::entity_from_index(102)),
                 pos: pos(6, 3),
                 stats: infantry,
                 hp: 100,

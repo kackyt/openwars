@@ -1,5 +1,6 @@
 use crate::components::*;
 use crate::events::*;
+use crate::resources::board_entities::BoardCommands;
 pub use crate::resources::master_data::MasterDataRegistry;
 use crate::resources::*;
 use bevy_ecs::prelude::*;
@@ -159,9 +160,9 @@ pub fn can_produce_at(
 #[allow(clippy::type_complexity)]
 #[allow(clippy::too_many_arguments)]
 pub fn produce_unit_system(
-    mut commands: Commands,
-    mut produce_events: EventReader<ProduceUnitCommand>,
-    mut produced_writer: EventWriter<UnitProducedEvent>,
+    mut commands: BoardCommands,
+    mut produce_events: MessageReader<ProduceUnitCommand>,
+    mut produced_writer: MessageWriter<UnitProducedEvent>,
     mut players: ResMut<Players>,
     match_state: Res<MatchState>,
     q_properties: Query<(&GridPosition, &Property)>,
@@ -236,7 +237,7 @@ pub fn produce_unit_system(
 
         player.funds -= stats.cost;
 
-        let spawn_cmd = commands.spawn((
+        let entity = commands.spawn((
             UnitId(uuid::Uuid::new_v4()),
             GridPosition {
                 x: event.target_x,
@@ -262,10 +263,8 @@ pub fn produce_unit_system(
             ActionCompleted(true),
         ));
 
-        let entity = spawn_cmd.id();
-
         // ユニット生産完了イベントを送出
-        produced_writer.send(UnitProducedEvent {
+        produced_writer.write(UnitProducedEvent {
             player_id: event.player_id,
             target_x: event.target_x,
             target_y: event.target_y,
@@ -277,10 +276,13 @@ pub fn produce_unit_system(
 
         // 輸送ユニットの場合、CargoCapacityコンポーネントを追加
         if stats.max_cargo > 0 {
-            commands.entity(entity).insert(CargoCapacity {
-                max: stats.max_cargo,
-                loaded: vec![],
-            });
+            commands.insert(
+                entity,
+                CargoCapacity {
+                    max: stats.max_cargo,
+                    loaded: vec![],
+                },
+            );
         }
     }
 }
@@ -312,8 +314,8 @@ mod tests {
         map.set_terrain(2, 0, Terrain::Factory).unwrap();
         world.insert_resource(map);
 
-        world.insert_resource(Events::<ProduceUnitCommand>::default());
-        world.insert_resource(Events::<UnitProducedEvent>::default());
+        world.insert_resource(Messages::<ProduceUnitCommand>::default());
+        world.insert_resource(Messages::<UnitProducedEvent>::default());
         world.insert_resource(MasterDataRegistry::load().unwrap());
 
         // Spawn properties
@@ -348,7 +350,7 @@ mod tests {
         let mut registry = UnitRegistry(crate::collections::HashMap::default());
         registry.0.insert(UnitType::Infantry, stats);
         world.insert_resource(registry);
-        world.send_event(ProduceUnitCommand {
+        world.write_message(ProduceUnitCommand {
             player_id: PlayerId(1),
             target_x: 2,
             target_y: 0,
@@ -388,8 +390,8 @@ mod tests {
         map.set_terrain(2, 0, Terrain::Factory).unwrap();
         world.insert_resource(map);
 
-        world.init_resource::<Events<ProduceUnitCommand>>();
-        world.init_resource::<Events<UnitProducedEvent>>();
+        world.init_resource::<Messages<ProduceUnitCommand>>();
+        world.init_resource::<Messages<UnitProducedEvent>>();
         world.insert_resource(MasterDataRegistry::load().unwrap());
 
         // 首都を配置
@@ -425,7 +427,7 @@ mod tests {
         );
         world.insert_resource(registry);
 
-        world.send_event(ProduceUnitCommand {
+        world.write_message(ProduceUnitCommand {
             player_id: PlayerId(1),
             target_x: 2,
             target_y: 0,

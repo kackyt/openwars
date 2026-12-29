@@ -1,31 +1,31 @@
 use crate::components::PlayerId;
 use bevy_ecs::prelude::*;
 
-#[derive(Event, Debug, Clone, PartialEq, Eq)]
+#[derive(Message, Debug, Clone, PartialEq, Eq)]
 pub struct MoveUnitCommand {
     pub unit_entity: Entity,
     pub target_x: usize,
     pub target_y: usize,
 }
 
-#[derive(Event, Debug, Clone, PartialEq, Eq)]
+#[derive(Message, Debug, Clone, PartialEq, Eq)]
 pub struct AttackUnitCommand {
     pub attacker_entity: Entity,
     pub defender_entity: Entity,
 }
 
-#[derive(Event, Debug, Clone, PartialEq, Eq)]
+#[derive(Message, Debug, Clone, PartialEq, Eq)]
 pub struct CapturePropertyCommand {
     pub unit_entity: Entity,
 }
 
-#[derive(Event, Debug, Clone, PartialEq, Eq)]
+#[derive(Message, Debug, Clone, PartialEq, Eq)]
 pub struct MergeUnitCommand {
     pub source_entity: Entity,
     pub target_entity: Entity,
 }
 
-#[derive(Event, Debug, Clone, PartialEq, Eq)]
+#[derive(Message, Debug, Clone, PartialEq, Eq)]
 pub struct ProduceUnitCommand {
     pub player_id: PlayerId,
     pub target_x: usize,
@@ -33,30 +33,30 @@ pub struct ProduceUnitCommand {
     pub unit_type: crate::resources::UnitType,
 }
 
-#[derive(Event, Debug, Clone, PartialEq, Eq)]
+#[derive(Message, Debug, Clone, PartialEq, Eq)]
 pub struct WaitUnitCommand {
     pub unit_entity: Entity,
 }
 
-#[derive(Event, Debug, Clone, PartialEq, Eq)]
+#[derive(Message, Debug, Clone, PartialEq, Eq)]
 pub struct NextPhaseCommand;
 
-#[derive(Event, Debug, Clone, PartialEq, Eq)]
+#[derive(Message, Debug, Clone, PartialEq, Eq)]
 pub struct UndoMoveCommand;
 
-#[derive(Event, Debug, Clone, PartialEq, Eq)]
+#[derive(Message, Debug, Clone, PartialEq, Eq)]
 pub struct SupplyUnitCommand {
     pub supplier_entity: Entity,
     pub target_entity: Entity,
 }
 
-#[derive(Event, Debug, Clone, PartialEq, Eq)]
+#[derive(Message, Debug, Clone, PartialEq, Eq)]
 pub struct LoadUnitCommand {
     pub transport_entity: Entity,
     pub unit_entity: Entity,
 }
 
-#[derive(Event, Debug, Clone, PartialEq, Eq)]
+#[derive(Message, Debug, Clone, PartialEq, Eq)]
 pub struct UnloadUnitCommand {
     pub transport_entity: Entity,
     pub cargo_entity: Entity,
@@ -66,7 +66,7 @@ pub struct UnloadUnitCommand {
 
 // Result Events (To notify UI or other systems)
 
-#[derive(Event, Debug, Clone)]
+#[derive(Message, Debug, Clone)]
 pub struct UnitMovedEvent {
     pub entity: Entity,
     pub from: crate::components::GridPosition,
@@ -74,7 +74,7 @@ pub struct UnitMovedEvent {
     pub fuel_used: u32,
 }
 
-#[derive(Event, Debug, Clone)]
+#[derive(Message, Debug, Clone)]
 pub struct UnitAttackedEvent {
     pub attacker: Entity,
     pub defender: Entity,
@@ -86,19 +86,19 @@ pub struct UnitAttackedEvent {
     pub defender_hp_after: u32,
 }
 
-#[derive(Event, Debug, Clone)]
+#[derive(Message, Debug, Clone)]
 pub struct UnitDestroyedEvent {
     pub entity: Entity,
 }
 
-#[derive(Event, Debug, Clone)]
+#[derive(Message, Debug, Clone)]
 pub struct UnitMergedEvent {
     pub source_entity: Entity,
     pub target_entity: Entity,
     pub refunded_funds: u32,
 }
 
-#[derive(Event, Debug, Clone)]
+#[derive(Message, Debug, Clone)]
 pub struct PropertyCapturedEvent {
     pub x: usize,
     pub y: usize,
@@ -106,7 +106,7 @@ pub struct PropertyCapturedEvent {
 }
 
 /// 敵・中立拠点に対する占領処理が実際に進行したことを通知します。
-#[derive(Event, Debug, Clone)]
+#[derive(Message, Debug, Clone)]
 pub struct PropertyCaptureProgressedEvent {
     pub unit: Entity,
     pub x: usize,
@@ -116,19 +116,19 @@ pub struct PropertyCaptureProgressedEvent {
     pub completed: bool,
 }
 
-#[derive(Event, Debug, Clone)]
+#[derive(Message, Debug, Clone)]
 pub struct GamePhaseChangedEvent {
     pub new_phase: crate::resources::Phase,
     pub active_player: PlayerId,
 }
 
-#[derive(Event, Debug, Clone)]
+#[derive(Message, Debug, Clone)]
 pub struct GameOverEvent {
     pub condition: crate::resources::GameOverCondition,
 }
 
 /// ユニット生産完了イベント
-#[derive(Event, Debug, Clone)]
+#[derive(Message, Debug, Clone)]
 pub struct UnitProducedEvent {
     pub player_id: PlayerId,
     pub target_x: usize,
@@ -138,21 +138,21 @@ pub struct UnitProducedEvent {
 }
 
 /// 補給完了イベント
-#[derive(Event, Debug, Clone)]
+#[derive(Message, Debug, Clone)]
 pub struct UnitSuppliedEvent {
     pub supplier: Entity,
     pub target: Entity,
 }
 
 /// 輸送ユニットへの積載完了イベント
-#[derive(Event, Debug, Clone)]
+#[derive(Message, Debug, Clone)]
 pub struct UnitLoadedEvent {
     pub transport: Entity,
     pub cargo: Entity,
 }
 
 /// 輸送ユニットからの降車完了イベント
-#[derive(Event, Debug, Clone)]
+#[derive(Message, Debug, Clone)]
 pub struct UnitUnloadedEvent {
     pub transport: Entity,
     pub cargo: Entity,
@@ -161,13 +161,13 @@ pub struct UnitUnloadedEvent {
 }
 
 /// ユニット待機完了イベント
-#[derive(Event, Debug, Clone)]
+#[derive(Message, Debug, Clone)]
 pub struct UnitWaitedEvent {
     pub entity: Entity,
 }
 
 /// AIの思考評価・決定情報イベント
-#[derive(Event, Debug, Clone)]
+#[derive(Message, Debug, Clone)]
 pub struct AiActionEvaluatedEvent {
     pub entity: Entity,
     pub mission_type: String,

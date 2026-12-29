@@ -1,6 +1,7 @@
 //! 当手番で採用した戦略ポートフォリオの一時保持。手番境界で破棄する。
 use crate::ai::islands::IslandId;
 use crate::collections::{HashMap, HashSet};
+use crate::components::EntityId;
 use crate::components::PlayerId;
 
 #[derive(Default, Clone)]
@@ -144,7 +145,7 @@ impl AdoptedTurnPortfolio {
                 &mut campaign.capture_entities,
                 &mut campaign.combat_entities,
             ] {
-                entities.sort_by_key(|e| e.to_bits());
+                entities.sort_by_key(|e| e.id_bits());
             }
         }
     }
@@ -233,7 +234,7 @@ mod tests {
             let mut squad = proposals.create_owned(
                 MissionType::Capture,
                 player,
-                std::collections::BTreeSet::from([current]),
+                crate::components::EntitySet::from([current]),
                 None,
                 vec![],
             );
@@ -314,7 +315,7 @@ mod tests {
     #[test]
     fn committed_capture_slots_exclude_attack_infantry_and_combat_cargo() {
         use crate::ai::planning::assignment::OperationLedger;
-        use std::collections::BTreeSet;
+        use crate::components::EntitySet;
         let player = PlayerId(1);
         let island = IslandId(7);
         let mut world = World::new();
@@ -348,9 +349,9 @@ mod tests {
                 ),
             ] {
                 let (members, cargo) = if role == OperationUnitRole::Cargo {
-                    (BTreeSet::new(), vec![entity])
+                    (EntitySet::new(), vec![entity])
                 } else {
-                    (BTreeSet::from([entity]), vec![])
+                    (EntitySet::from([entity]), vec![])
                 };
                 let mut squad = proposals.create_owned(mission, player, members, None, cargo);
                 squad.plan.target_island = Some(island);
@@ -404,7 +405,7 @@ mod tests {
         cache.project_committed(&world, player, &manager);
         let actual = cache.campaign_portfolio(player).unwrap().active_offensives[0].clone();
         let mut captures = vec![capture, extra_capture];
-        captures.sort_by_key(|e| e.to_bits());
+        captures.sort_by_key(|e| e.id_bits());
         assert_eq!(actual.capture_entities, captures);
         assert_eq!(
             cache
@@ -420,7 +421,7 @@ mod tests {
             &HashSet::from_iter([capture])
         );
         let mut expected_combat = vec![attacker, combat_cargo];
-        expected_combat.sort_by_key(|e| e.to_bits());
+        expected_combat.sort_by_key(|e| e.id_bits());
         assert_eq!(actual.combat_entities, expected_combat);
     }
 }

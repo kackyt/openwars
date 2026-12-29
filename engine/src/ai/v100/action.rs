@@ -262,13 +262,13 @@ pub(crate) fn decide_action(
         unit.record_order = record_orders
             .get(&unit.entity)
             .copied()
-            .unwrap_or_else(|| unit.entity.index());
+            .unwrap_or_else(|| unit.entity.index_u32());
     }
     for unit in &mut units {
         unit.record_order = record_orders
             .get(&unit.entity)
             .copied()
-            .unwrap_or_else(|| unit.entity.index());
+            .unwrap_or_else(|| unit.entity.index_u32());
     }
     world
         .get_resource_or_insert_with(super::rom_logic::RomAiState::default)
@@ -669,7 +669,7 @@ fn assign_objectives(
             entity: *entity,
             position: *position,
             unit_type: crate::resources::UnitType::Infantry,
-            record_order: entity.index(),
+            record_order: entity.index_u32(),
             has_cargo: false,
             is_transported: false,
         })
@@ -1426,7 +1426,7 @@ mod tests {
 
     fn unit(entity: u32, movement_type: MovementType, position: GridPosition) -> UnitView {
         UnitView {
-            entity: Entity::from_raw(entity),
+            entity: crate::components::entity_from_index(entity),
             record_order: entity,
             position,
             stats: UnitStats {
@@ -1447,7 +1447,7 @@ mod tests {
             entity,
             position,
             unit_type: UnitType::Infantry,
-            record_order: entity.index(),
+            record_order: entity.index_u32(),
             has_cargo: false,
             is_transported: false,
         }
@@ -1519,7 +1519,7 @@ mod tests {
             Property::new(Terrain::Capital, Some(PlayerId(1)), 200),
         )];
         let enemy = |entity, position| EnemyView {
-            entity: Entity::from_raw(entity),
+            entity: crate::components::entity_from_index(entity),
             position,
             stats: UnitStats::mock(),
             hp: 100,
@@ -1531,7 +1531,7 @@ mod tests {
 
         let selected =
             select_restricted_mode_target(&enemies, &properties, &map, PlayerId(1), 3).unwrap();
-        assert_eq!(selected.entity, Entity::from_raw(1));
+        assert_eq!(selected.entity, crate::components::entity_from_index(1));
         assert!(
             select_restricted_mode_target(&enemies, &properties, &map, PlayerId(1), 2,).is_none()
         );
@@ -1623,7 +1623,7 @@ mod tests {
     #[test]
     fn unit_that_captured_its_objective_advances_to_a_new_target() {
         let player_id = PlayerId(1);
-        let entity = Entity::from_raw(0);
+        let entity = crate::components::entity_from_index(0);
         let captured_port = GridPosition { x: 1, y: 1 };
         let enemy_factory = GridPosition { x: 6, y: 1 };
         let map = Map::new(
@@ -1667,7 +1667,7 @@ mod tests {
     #[test]
     fn objective_captured_by_another_unit_remains_assigned() {
         let player_id = PlayerId(1);
-        let entity = Entity::from_raw(0);
+        let entity = crate::components::entity_from_index(0);
         let captured_port = GridPosition { x: 1, y: 1 };
         let unit_position = GridPosition { x: 2, y: 1 };
         let map = Map::new(
@@ -1711,7 +1711,7 @@ mod tests {
     #[test]
     fn transported_cargo_keeps_its_rom_record_objective() {
         let player_id = PlayerId(1);
-        let entity = Entity::from_raw(0);
+        let entity = crate::components::entity_from_index(0);
         let objective = GridPosition { x: 4, y: 1 };
         let map = Map::new(
             8,
@@ -1756,11 +1756,26 @@ mod tests {
             crate::resources::GridTopology::Hex,
         );
         let units = [
-            (Entity::from_raw(0), GridPosition { x: 6, y: 3 }),
-            (Entity::from_raw(1), GridPosition { x: 7, y: 4 }),
-            (Entity::from_raw(2), GridPosition { x: 6, y: 4 }),
-            (Entity::from_raw(3), GridPosition { x: 7, y: 3 }),
-            (Entity::from_raw(4), GridPosition { x: 5, y: 3 }),
+            (
+                crate::components::entity_from_index(0),
+                GridPosition { x: 6, y: 3 },
+            ),
+            (
+                crate::components::entity_from_index(1),
+                GridPosition { x: 7, y: 4 },
+            ),
+            (
+                crate::components::entity_from_index(2),
+                GridPosition { x: 6, y: 4 },
+            ),
+            (
+                crate::components::entity_from_index(3),
+                GridPosition { x: 7, y: 3 },
+            ),
+            (
+                crate::components::entity_from_index(4),
+                GridPosition { x: 5, y: 3 },
+            ),
         ];
         let mut properties: Vec<_> = [1, 3, 5, 7]
             .map(|x| {
@@ -1778,23 +1793,23 @@ mod tests {
         let assignments = assign_objectives(&units, &properties, &map, PlayerId(1));
 
         assert_eq!(
-            assignments[&Entity::from_raw(0)],
+            assignments[&crate::components::entity_from_index(0)],
             GridPosition { x: 7, y: 7 }
         );
         assert_eq!(
-            assignments[&Entity::from_raw(1)],
+            assignments[&crate::components::entity_from_index(1)],
             GridPosition { x: 5, y: 7 }
         );
         assert_eq!(
-            assignments[&Entity::from_raw(2)],
+            assignments[&crate::components::entity_from_index(2)],
             GridPosition { x: 3, y: 7 }
         );
         assert_eq!(
-            assignments[&Entity::from_raw(3)],
+            assignments[&crate::components::entity_from_index(3)],
             GridPosition { x: 4, y: 10 }
         );
         assert_eq!(
-            assignments[&Entity::from_raw(4)],
+            assignments[&crate::components::entity_from_index(4)],
             GridPosition { x: 1, y: 7 }
         );
     }
@@ -1808,8 +1823,8 @@ mod tests {
             crate::resources::Terrain::Plains,
             crate::resources::GridTopology::Hex,
         );
-        let first = Entity::from_raw(0);
-        let second = Entity::from_raw(1);
+        let first = crate::components::entity_from_index(0);
+        let second = crate::components::entity_from_index(1);
         let mut properties = vec![
             (
                 GridPosition { x: 7, y: 7 },
@@ -1880,11 +1895,26 @@ mod tests {
                 .collect()
         };
         let first_wave = [
-            assignment_unit(Entity::from_raw(0), GridPosition { x: 6, y: 3 }),
-            assignment_unit(Entity::from_raw(1), GridPosition { x: 7, y: 4 }),
-            assignment_unit(Entity::from_raw(2), GridPosition { x: 6, y: 4 }),
-            assignment_unit(Entity::from_raw(3), GridPosition { x: 7, y: 3 }),
-            assignment_unit(Entity::from_raw(4), GridPosition { x: 5, y: 3 }),
+            assignment_unit(
+                crate::components::entity_from_index(0),
+                GridPosition { x: 6, y: 3 },
+            ),
+            assignment_unit(
+                crate::components::entity_from_index(1),
+                GridPosition { x: 7, y: 4 },
+            ),
+            assignment_unit(
+                crate::components::entity_from_index(2),
+                GridPosition { x: 6, y: 4 },
+            ),
+            assignment_unit(
+                crate::components::entity_from_index(3),
+                GridPosition { x: 7, y: 3 },
+            ),
+            assignment_unit(
+                crate::components::entity_from_index(4),
+                GridPosition { x: 5, y: 3 },
+            ),
         ];
         update_objective_assignments(
             &mut world,
@@ -1897,24 +1927,33 @@ mod tests {
         let mut all_units = first_wave.to_vec();
         all_units.extend([
             AssignmentUnit {
-                entity: Entity::from_raw(5),
+                entity: crate::components::entity_from_index(5),
                 position: GridPosition { x: 6, y: 3 },
                 unit_type: UnitType::Recon,
                 record_order: 5,
                 has_cargo: false,
                 is_transported: false,
             },
-            assignment_unit(Entity::from_raw(6), GridPosition { x: 7, y: 4 }),
-            assignment_unit(Entity::from_raw(7), GridPosition { x: 6, y: 4 }),
+            assignment_unit(
+                crate::components::entity_from_index(6),
+                GridPosition { x: 7, y: 4 },
+            ),
+            assignment_unit(
+                crate::components::entity_from_index(7),
+                GridPosition { x: 6, y: 4 },
+            ),
             AssignmentUnit {
-                entity: Entity::from_raw(8),
+                entity: crate::components::entity_from_index(8),
                 position: GridPosition { x: 7, y: 3 },
                 unit_type: UnitType::Recon,
                 record_order: 8,
                 has_cargo: false,
                 is_transported: false,
             },
-            assignment_unit(Entity::from_raw(9), GridPosition { x: 5, y: 3 }),
+            assignment_unit(
+                crate::components::entity_from_index(9),
+                GridPosition { x: 5, y: 3 },
+            ),
         ]);
 
         let assignments = update_objective_assignments(
@@ -1927,12 +1966,12 @@ mod tests {
         );
 
         assert_eq!(
-            assignments[&Entity::from_raw(9)],
+            assignments[&crate::components::entity_from_index(9)],
             // 実機のrecord 9は同距離の生産拠点を後勝ちで選び、raw(5,11)となる。
             GridPosition { x: 4, y: 10 }
         );
         assert_eq!(
-            assignments[&Entity::from_raw(5)],
+            assignments[&crate::components::entity_from_index(5)],
             GridPosition { x: 3, y: 11 }
         );
     }
@@ -1955,16 +1994,34 @@ mod tests {
                 .collect()
         };
         let mut units = vec![
-            assignment_unit(Entity::from_raw(0), GridPosition { x: 5, y: 5 }),
-            assignment_unit(Entity::from_raw(1), GridPosition { x: 6, y: 6 }),
-            assignment_unit(Entity::from_raw(2), GridPosition { x: 5, y: 6 }),
+            assignment_unit(
+                crate::components::entity_from_index(0),
+                GridPosition { x: 5, y: 5 },
+            ),
+            assignment_unit(
+                crate::components::entity_from_index(1),
+                GridPosition { x: 6, y: 6 },
+            ),
+            assignment_unit(
+                crate::components::entity_from_index(2),
+                GridPosition { x: 5, y: 6 },
+            ),
         ];
-        let mut bcopter = assignment_unit(Entity::from_raw(3), GridPosition { x: 6, y: 4 });
+        let mut bcopter = assignment_unit(
+            crate::components::entity_from_index(3),
+            GridPosition { x: 6, y: 4 },
+        );
         bcopter.unit_type = UnitType::Bcopters;
         units.push(bcopter);
         units.extend([
-            assignment_unit(Entity::from_raw(4), GridPosition { x: 6, y: 5 }),
-            assignment_unit(Entity::from_raw(5), GridPosition { x: 4, y: 5 }),
+            assignment_unit(
+                crate::components::entity_from_index(4),
+                GridPosition { x: 6, y: 5 },
+            ),
+            assignment_unit(
+                crate::components::entity_from_index(5),
+                GridPosition { x: 4, y: 5 },
+            ),
         ]);
 
         let assignments = update_objective_assignments(
@@ -1978,7 +2035,7 @@ mod tests {
 
         // ROMシナリオ+0x94/+0x95の(7,19)を0始まりへ変換した座標。
         assert_eq!(
-            assignments[&Entity::from_raw(3)],
+            assignments[&crate::components::entity_from_index(3)],
             GridPosition { x: 6, y: 18 }
         );
     }
@@ -2001,11 +2058,26 @@ mod tests {
                 .collect()
         };
         let units = [
-            assignment_unit(Entity::from_raw(0), GridPosition { x: 24, y: 24 }),
-            assignment_unit(Entity::from_raw(1), GridPosition { x: 23, y: 24 }),
-            assignment_unit(Entity::from_raw(2), GridPosition { x: 23, y: 23 }),
-            assignment_unit(Entity::from_raw(4), GridPosition { x: 24, y: 23 }),
-            assignment_unit(Entity::from_raw(5), GridPosition { x: 25, y: 24 }),
+            assignment_unit(
+                crate::components::entity_from_index(0),
+                GridPosition { x: 24, y: 24 },
+            ),
+            assignment_unit(
+                crate::components::entity_from_index(1),
+                GridPosition { x: 23, y: 24 },
+            ),
+            assignment_unit(
+                crate::components::entity_from_index(2),
+                GridPosition { x: 23, y: 23 },
+            ),
+            assignment_unit(
+                crate::components::entity_from_index(4),
+                GridPosition { x: 24, y: 23 },
+            ),
+            assignment_unit(
+                crate::components::entity_from_index(5),
+                GridPosition { x: 25, y: 24 },
+            ),
         ];
 
         let assignments = update_objective_assignments(
@@ -2047,7 +2119,7 @@ mod tests {
                 .map(|(position, property)| (*position, *property))
                 .collect()
         };
-        let entity = Entity::from_raw(9);
+        let entity = crate::components::entity_from_index(9);
         let mut transport = AssignmentUnit {
             entity,
             position: GridPosition { x: 5, y: 4 },
@@ -2374,7 +2446,7 @@ mod tests {
         };
         let enemies: Vec<_> = (0..3)
             .map(|entity| EnemyView {
-                entity: Entity::from_raw(entity),
+                entity: crate::components::entity_from_index(entity),
                 position: GridPosition { x: 4, y: 2 },
                 stats: stats.clone(),
                 hp: 100,
@@ -2402,7 +2474,7 @@ mod tests {
             crate::resources::GridTopology::Hex,
         );
         let enemy = EnemyView {
-            entity: Entity::from_raw(1),
+            entity: crate::components::entity_from_index(1),
             position: GridPosition { x: 4, y: 2 },
             stats: UnitStats {
                 unit_type: UnitType::Battleship,
@@ -2440,7 +2512,7 @@ mod tests {
         let mut actor = unit(0, MovementType::Ship, GridPosition { x: 1, y: 2 });
         actor.stats.unit_type = UnitType::Battleship;
         let enemy = EnemyView {
-            entity: Entity::from_raw(1),
+            entity: crate::components::entity_from_index(1),
             position: GridPosition { x: 4, y: 2 },
             stats: UnitStats {
                 unit_type: UnitType::Battleship,
@@ -2518,8 +2590,8 @@ mod tests {
         );
         let mut actor = unit(0, MovementType::Ship, GridPosition { x: 1, y: 2 });
         actor.stats.unit_type = UnitType::Lander;
-        let first = Entity::from_raw(1);
-        let last = Entity::from_raw(2);
+        let first = crate::components::entity_from_index(1);
+        let last = crate::components::entity_from_index(2);
         let last_objective = GridPosition { x: 5, y: 3 };
         let assignments = HashMap::from_iter([
             (

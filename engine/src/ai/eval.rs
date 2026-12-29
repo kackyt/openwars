@@ -1255,7 +1255,7 @@ mod tests {
                 cost: 5000,
                 ..UnitStats::mock()
             },
-            Transporting(Entity::from_raw(999)),
+            Transporting(crate::components::entity_from_index(999)),
         ));
 
         // Properties (位置情報 GridPosition がないと `prop_query` にマッチしなくなるため付与)

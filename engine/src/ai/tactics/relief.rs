@@ -3,6 +3,7 @@ use crate::ai::command::AiCommand;
 use crate::ai::context::tactical::has_capturable_property_at;
 use crate::ai::squad::{MissionPhase, MissionType, SquadManager};
 use crate::collections::{HashMap, HashSet};
+use crate::components::EntityId;
 use crate::components::{
     ActionCompleted, Faction, GridPosition, HasMoved, PlayerId, Property, UnitStats,
 };
@@ -210,7 +211,7 @@ fn collect_relief_groups(
                 .chain(squad.cargo_entities.iter())
                 .copied()
                 .collect();
-            entities.sort_by_key(|entity| entity.to_bits());
+            entities.sort_by_key(|entity| entity.id_bits());
             entities.dedup();
             (entities, squad.plan.target)
         })
@@ -297,7 +298,7 @@ fn collect_relief_groups(
             .then_some(entity)
         })
         .collect::<Vec<_>>();
-    unassigned_blockers.sort_by_key(|entity| entity.to_bits());
+    unassigned_blockers.sort_by_key(|entity| entity.id_bits());
     forming_groups.extend(
         unassigned_blockers
             .into_iter()

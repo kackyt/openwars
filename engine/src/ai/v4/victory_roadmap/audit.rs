@@ -1,7 +1,7 @@
 //! 勝利Roadmapのaudit責務。
 
 use super::{
-    CampaignStepKind, EventReader, GridPosition, IslandMap, MatchState,
+    CampaignStepKind, GridPosition, IslandMap, MatchState, MessageReader,
     PropertyCaptureProgressedEvent, PropertyCapturedEvent, Res, ResMut, UnitAttackedEvent,
     UnitDestroyedEvent, UnitLoadedEvent, UnitMovedEvent, UnitSuppliedEvent, UnitUnloadedEvent,
     UnitWaitedEvent, VictoryRoadmapRegistry,
@@ -12,15 +12,15 @@ use super::{
 pub(crate) fn audit_victory_roadmap_system(
     match_state: Res<MatchState>,
     island_map: Option<Res<IslandMap>>,
-    mut moved: EventReader<UnitMovedEvent>,
-    mut attacked: EventReader<UnitAttackedEvent>,
-    mut loaded: EventReader<UnitLoadedEvent>,
-    mut unloaded: EventReader<UnitUnloadedEvent>,
-    mut capture_progressed: EventReader<PropertyCaptureProgressedEvent>,
-    mut captured: EventReader<PropertyCapturedEvent>,
-    mut supplied: EventReader<UnitSuppliedEvent>,
-    mut waited: EventReader<UnitWaitedEvent>,
-    mut destroyed: EventReader<UnitDestroyedEvent>,
+    mut moved: MessageReader<UnitMovedEvent>,
+    mut attacked: MessageReader<UnitAttackedEvent>,
+    mut loaded: MessageReader<UnitLoadedEvent>,
+    mut unloaded: MessageReader<UnitUnloadedEvent>,
+    mut capture_progressed: MessageReader<PropertyCaptureProgressedEvent>,
+    mut captured: MessageReader<PropertyCapturedEvent>,
+    mut supplied: MessageReader<UnitSuppliedEvent>,
+    mut waited: MessageReader<UnitWaitedEvent>,
+    mut destroyed: MessageReader<UnitDestroyedEvent>,
     mut registry: ResMut<VictoryRoadmapRegistry>,
     campaign_execution: Option<
         ResMut<crate::ai::v4::campaign_execution::V4CampaignExecutionRegistry>,

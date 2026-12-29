@@ -73,9 +73,9 @@ mod tests {
         )).id();
 
         // 疑似的なコマンド/イベントの発行
-        world.insert_resource(Events::<MoveCommand>::default());
-        let mut events = world.resource_mut::<Events<MoveCommand>>();
-        events.send(MoveCommand {
+        world.insert_resource(Messages::<MoveCommand>::default());
+        let mut events = world.resource_mut::<Messages<MoveCommand>>();
+        events.write(MoveCommand {
             entity: unit_entity,
             destination: GridPosition { x: 1, y: 1 },
         });

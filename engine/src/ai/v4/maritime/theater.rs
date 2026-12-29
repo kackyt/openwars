@@ -345,7 +345,7 @@ mod tests {
 
     fn battleship(board: &PlayerBoard, owner: u32, x: usize, y: usize) -> BoardUnit {
         BoardUnit {
-            entity: bevy_ecs::entity::Entity::from_raw((x * 100 + y) as u32),
+            entity: crate::components::entity_from_index((x * 100 + y) as u32),
             owner: PlayerId(owner),
             position: GridPosition { x, y },
             stats: board

@@ -1,6 +1,7 @@
-use bevy_ecs::event::EventCursor;
+use bevy_ecs::message::MessageCursor;
 use bevy_ecs::prelude::*;
 use engine::collections::HashMap;
+use engine::components::EntityId;
 use serde::Serialize;
 
 use engine::ai::idle_audit::IdleAuditDiagnostics;
@@ -53,7 +54,7 @@ pub fn snapshot_units(world: &mut World) -> HashMap<u64, UnitTraceSnapshot> {
         .iter(world)
         .map(|(entity, faction, position, health, stats)| {
             (
-                entity.to_bits(),
+                entity.id_bits(),
                 UnitTraceSnapshot {
                     player_id: faction.0.0,
                     unit_type: stats.unit_type,
@@ -756,22 +757,22 @@ pub fn snapshot_operation_assignments_for_player(
 }
 
 pub struct InvasionTraceCollector {
-    loaded_cursor: EventCursor<UnitLoadedEvent>,
-    unloaded_cursor: EventCursor<UnitUnloadedEvent>,
-    attacked_cursor: EventCursor<UnitAttackedEvent>,
-    produced_cursor: EventCursor<UnitProducedEvent>,
-    capture_cursor: EventCursor<PropertyCaptureProgressedEvent>,
+    loaded_cursor: MessageCursor<UnitLoadedEvent>,
+    unloaded_cursor: MessageCursor<UnitUnloadedEvent>,
+    attacked_cursor: MessageCursor<UnitAttackedEvent>,
+    produced_cursor: MessageCursor<UnitProducedEvent>,
+    capture_cursor: MessageCursor<PropertyCaptureProgressedEvent>,
 }
 
 impl InvasionTraceCollector {
     pub fn new(world: &World) -> Self {
         Self {
-            loaded_cursor: world.resource::<Events<UnitLoadedEvent>>().get_cursor(),
-            unloaded_cursor: world.resource::<Events<UnitUnloadedEvent>>().get_cursor(),
-            attacked_cursor: world.resource::<Events<UnitAttackedEvent>>().get_cursor(),
-            produced_cursor: world.resource::<Events<UnitProducedEvent>>().get_cursor(),
+            loaded_cursor: world.resource::<Messages<UnitLoadedEvent>>().get_cursor(),
+            unloaded_cursor: world.resource::<Messages<UnitUnloadedEvent>>().get_cursor(),
+            attacked_cursor: world.resource::<Messages<UnitAttackedEvent>>().get_cursor(),
+            produced_cursor: world.resource::<Messages<UnitProducedEvent>>().get_cursor(),
             capture_cursor: world
-                .resource::<Events<PropertyCaptureProgressedEvent>>()
+                .resource::<Messages<PropertyCaptureProgressedEvent>>()
                 .get_cursor(),
         }
     }
@@ -821,17 +822,17 @@ impl InvasionTraceCollector {
         // 積載後はカーゴが盤面から外れるため、行動前スナップショットから位置を取得する。
         for event in self
             .loaded_cursor
-            .read(world.resource::<Events<UnitLoadedEvent>>())
+            .read(world.resource::<Messages<UnitLoadedEvent>>())
         {
             let position = units_before
-                .get(&event.cargo.to_bits())
+                .get(&event.cargo.id_bits())
                 .map(|unit| unit.position);
             result.push(InvasionEvent::UnitLoaded {
                 turn,
                 player_id,
                 step,
-                transport_id: event.transport.to_bits(),
-                cargo_id: event.cargo.to_bits(),
+                transport_id: event.transport.id_bits(),
+                cargo_id: event.cargo.id_bits(),
                 x: position.map_or(0, |position| position.x),
                 y: position.map_or(0, |position| position.y),
                 island_id: position.and_then(|position| {
@@ -844,17 +845,17 @@ impl InvasionTraceCollector {
 
         for event in self
             .unloaded_cursor
-            .read(world.resource::<Events<UnitUnloadedEvent>>())
+            .read(world.resource::<Messages<UnitUnloadedEvent>>())
         {
-            let Some(cargo) = units_after.get(&event.cargo.to_bits()) else {
+            let Some(cargo) = units_after.get(&event.cargo.id_bits()) else {
                 continue;
             };
             result.push(InvasionEvent::UnitUnloaded {
                 turn,
                 player_id,
                 step,
-                transport_id: event.transport.to_bits(),
-                cargo_id: event.cargo.to_bits(),
+                transport_id: event.transport.id_bits(),
+                cargo_id: event.cargo.id_bits(),
                 unit_type: cargo.unit_type.as_str().to_string(),
                 can_capture: cargo.can_capture,
                 x: cargo.position.x,
@@ -867,16 +868,16 @@ impl InvasionTraceCollector {
 
         for event in self
             .produced_cursor
-            .read(world.resource::<Events<UnitProducedEvent>>())
+            .read(world.resource::<Messages<UnitProducedEvent>>())
         {
-            let Some(unit) = units_after.get(&event.entity.to_bits()) else {
+            let Some(unit) = units_after.get(&event.entity.id_bits()) else {
                 continue;
             };
             result.push(InvasionEvent::UnitProduced {
                 turn,
                 player_id: event.player_id.0,
                 step,
-                unit_id: event.entity.to_bits(),
+                unit_id: event.entity.id_bits(),
                 unit_type: unit.unit_type.as_str().to_string(),
                 cost: unit.cost,
                 max_cargo: unit.max_cargo,
@@ -888,26 +889,26 @@ impl InvasionTraceCollector {
 
         for event in self
             .attacked_cursor
-            .read(world.resource::<Events<UnitAttackedEvent>>())
+            .read(world.resource::<Messages<UnitAttackedEvent>>())
         {
-            let Some(attacker_before) = units_before.get(&event.attacker.to_bits()) else {
+            let Some(attacker_before) = units_before.get(&event.attacker.id_bits()) else {
                 continue;
             };
-            let Some(defender_before) = units_before.get(&event.defender.to_bits()) else {
+            let Some(defender_before) = units_before.get(&event.defender.id_bits()) else {
                 continue;
             };
             let damage_value_dealt =
-                calculate_damage_value(defender_before, units_after.get(&event.defender.to_bits()));
+                calculate_damage_value(defender_before, units_after.get(&event.defender.id_bits()));
             let counter_value_received =
-                calculate_damage_value(attacker_before, units_after.get(&event.attacker.to_bits()));
+                calculate_damage_value(attacker_before, units_after.get(&event.attacker.id_bits()));
             result.push(InvasionEvent::UnitAttacked {
                 turn,
                 player_id,
                 step,
-                attacker_id: event.attacker.to_bits(),
+                attacker_id: event.attacker.id_bits(),
                 attacker_player_id: attacker_before.player_id,
                 attacker_unit_type: attacker_before.unit_type.as_str().to_string(),
-                defender_id: event.defender.to_bits(),
+                defender_id: event.defender.id_bits(),
                 defender_player_id: defender_before.player_id,
                 defender_unit_type: defender_before.unit_type.as_str().to_string(),
                 damage_value_dealt,
@@ -917,7 +918,7 @@ impl InvasionTraceCollector {
 
         for event in self
             .capture_cursor
-            .read(world.resource::<Events<PropertyCaptureProgressedEvent>>())
+            .read(world.resource::<Messages<PropertyCaptureProgressedEvent>>())
         {
             let position = GridPosition {
                 x: event.x,
@@ -927,7 +928,7 @@ impl InvasionTraceCollector {
                 turn,
                 player_id,
                 step,
-                unit_id: event.unit.to_bits(),
+                unit_id: event.unit.id_bits(),
                 x: event.x,
                 y: event.y,
                 island_id: island_map
@@ -1040,17 +1041,17 @@ fn snapshot_campaign_assignment(
     let mut transport_entity_ids: Vec<_> = assignment
         .transport_entities
         .iter()
-        .map(|entity| entity.to_bits())
+        .map(|entity| entity.id_bits())
         .collect();
     let mut capture_entity_ids: Vec<_> = assignment
         .capture_entities
         .iter()
-        .map(|entity| entity.to_bits())
+        .map(|entity| entity.id_bits())
         .collect();
     let mut combat_entity_ids: Vec<_> = assignment
         .combat_entities
         .iter()
-        .map(|entity| entity.to_bits())
+        .map(|entity| entity.id_bits())
         .collect();
     // ECSのspawn順やallocator内部順をテレメトリの配列順へ漏らさない。
     transport_entity_ids.sort_unstable();
@@ -1137,7 +1138,7 @@ pub fn snapshot_idle_audit_for_player(
         .records
         .iter()
         .map(|record| IdleUnitSnapshot {
-            unit_id: record.entity.to_bits(),
+            unit_id: record.entity.id_bits(),
             unit_type: record.unit_type,
             x: record.position.x,
             y: record.position.y,
@@ -1337,7 +1338,7 @@ pub fn snapshot_production_plan_for_player(
                 .targets
                 .iter()
                 .map(|target| RollingTargetSnapshot {
-                    entity_id: target.entity.map(Entity::to_bits),
+                    entity_id: target.entity.map(Entity::id_bits),
                     unit_type: target.unit_type,
                     available_turn: target.available_turn,
                     initial_hp: target.initial_hp,
@@ -1432,7 +1433,7 @@ pub fn snapshot_deployment_audit_for_player(
             plan_id: record.plan_step.map(|step| step.plan_id.0),
             plan_revision: record.plan_step.map(|step| step.revision.0),
             plan_step_id: record.plan_step.map(|step| step.step_id.0),
-            entity_id: record.entity.to_bits(),
+            entity_id: record.entity.id_bits(),
             unit_type: record.unit_type,
             slot_kind: format!("{:?}", record.slot_kind),
             anchor_x: record.anchor.x,
@@ -1440,10 +1441,10 @@ pub fn snapshot_deployment_audit_for_player(
             priority_enemy_ids: record
                 .priority_enemies
                 .into_iter()
-                .map(Entity::to_bits)
+                .map(Entity::id_bits)
                 .collect(),
             squad_id: record.squad_id.map(|id| id.0),
-            current_target_id: record.current_target.map(Entity::to_bits),
+            current_target_id: record.current_target.map(Entity::id_bits),
             active: record.active,
             completed: record.completed,
             assigned_turn: record.assigned_turn,
@@ -1554,17 +1555,17 @@ pub fn snapshot_victory_roadmap_for_player(
             let mut transport_entity_ids = operation
                 .assigned_transports
                 .iter()
-                .map(|entity| entity.to_bits())
+                .map(|entity| entity.id_bits())
                 .collect::<Vec<_>>();
             let mut capture_entity_ids = operation
                 .assigned_capturers
                 .iter()
-                .map(|entity| entity.to_bits())
+                .map(|entity| entity.id_bits())
                 .collect::<Vec<_>>();
             let mut combat_entity_ids = operation
                 .assigned_combat
                 .iter()
-                .map(|entity| entity.to_bits())
+                .map(|entity| entity.id_bits())
                 .collect::<Vec<_>>();
             transport_entity_ids.sort_unstable();
             capture_entity_ids.sort_unstable();
@@ -1617,7 +1618,7 @@ pub fn snapshot_victory_roadmap_for_player(
                             issue.kind,
                             issue.entity.map_or_else(
                                 || "none".to_owned(),
-                                |entity| entity.to_bits().to_string()
+                                |entity| entity.id_bits().to_string()
                             )
                         )
                     })
@@ -1632,7 +1633,7 @@ pub fn snapshot_victory_roadmap_for_player(
                             "T{}:{:?}:{}:{}",
                             issue.detected_turn,
                             issue.kind,
-                            issue.entity.map_or(0, Entity::to_bits),
+                            issue.entity.map_or(0, Entity::id_bits),
                             issue.detail
                         )
                     })
@@ -1647,7 +1648,7 @@ pub fn snapshot_victory_roadmap_for_player(
                             "{:?}:{:?}:{}",
                             recovery.kind,
                             recovery.cause,
-                            recovery.entity.map_or(0, Entity::to_bits)
+                            recovery.entity.map_or(0, Entity::id_bits)
                         )
                     })
                     .collect(),
@@ -1665,13 +1666,13 @@ pub fn snapshot_victory_roadmap_for_player(
         .take(64)
         .map(|record| OperationStepSnapshot {
             operation_id: record.operation_id.0,
-            entity_id: record.entity.to_bits(),
+            entity_id: record.entity.id_bits(),
             planned_turn: record.planned_turn,
             resolved_turn: record.resolved_turn,
             step: format!("{:?}", record.step),
             target_x: record.target_position.map(|position| position.x),
             target_y: record.target_position.map(|position| position.y),
-            target_entity_id: record.target_entity.map(Entity::to_bits),
+            target_entity_id: record.target_entity.map(Entity::id_bits),
             completed: record.completed,
             blocked_reason: record.blocked_reason.clone(),
         })
@@ -1776,7 +1777,7 @@ fn plan_execution_snapshot(execution: &PlanExecutionSnapshot) -> PlanExecutionAu
             .targets
             .iter()
             .map(|target| PlanTargetExecutionSnapshot {
-                entity_id: target.entity.to_bits(),
+                entity_id: target.entity.id_bits(),
                 planned_destroy_turn: target.planned_destroy_turn,
                 actual_hp: target.actual_hp,
                 neutralized_turn: target.neutralized_turn,
@@ -1806,7 +1807,7 @@ pub fn snapshot_transport_squads(world: &World) -> Vec<TransportSquadSnapshot> {
         let mut planned_cargo_ids: Vec<_> = squad
             .cargo_entities
             .iter()
-            .map(|entity| entity.to_bits())
+            .map(|entity| entity.id_bits())
             .collect();
         planned_cargo_ids.sort_unstable();
         let mut planned_cargo_positions: Vec<_> = squad
@@ -1815,7 +1816,7 @@ pub fn snapshot_transport_squads(world: &World) -> Vec<TransportSquadSnapshot> {
             .map(|entity| {
                 let position = world.get::<GridPosition>(*entity).copied();
                 TransportCargoPositionSnapshot {
-                    unit_id: entity.to_bits(),
+                    unit_id: entity.id_bits(),
                     x: position.map(|position| position.x),
                     y: position.map(|position| position.y),
                 }
@@ -1828,7 +1829,7 @@ pub fn snapshot_transport_squads(world: &World) -> Vec<TransportSquadSnapshot> {
                 capacity
                     .loaded
                     .iter()
-                    .map(|entity| entity.to_bits())
+                    .map(|entity| entity.id_bits())
                     .collect()
             })
             .unwrap_or_default();
@@ -1837,7 +1838,7 @@ pub fn snapshot_transport_squads(world: &World) -> Vec<TransportSquadSnapshot> {
             squad_id: squad.id.0,
             player_id: world.get::<Faction>(transport).map(|faction| faction.0.0),
             phase,
-            transport_id: transport.to_bits(),
+            transport_id: transport.id_bits(),
             x: position.map(|position| position.x),
             y: position.map(|position| position.y),
             target_island_id: squad.plan.target_island.map(|island| island.0),
@@ -1855,7 +1856,7 @@ pub fn snapshot_transport_squads(world: &World) -> Vec<TransportSquadSnapshot> {
             delivered_cargo_ids: squad
                 .delivered_cargo
                 .iter()
-                .map(|entity| entity.to_bits())
+                .map(|entity| entity.id_bits())
                 .collect(),
         });
     }
@@ -1947,7 +1948,7 @@ mod tests {
                 .unwrap();
             assert_eq!(probe["step"], 7);
             assert_eq!(probe["probe"]["execution"]["result"], expected);
-            assert_eq!(probe["probe"]["unit_id"], unit.to_bits());
+            assert_eq!(probe["probe"]["unit_id"], unit.id_bits());
             assert_eq!(probe["probe"]["selection_stage"], "untraced");
             assert!(
                 collector
@@ -2071,9 +2072,18 @@ mod tests {
             required_budget: 6_000,
             allocated_budget: 5_000,
         };
-        let transport_entities = vec![Entity::from_raw(9), Entity::from_raw(2)];
-        let capture_entities = vec![Entity::from_raw(7), Entity::from_raw(1)];
-        let combat_entities = vec![Entity::from_raw(6), Entity::from_raw(4)];
+        let transport_entities = vec![
+            engine::components::entity_from_index(9),
+            engine::components::entity_from_index(2),
+        ];
+        let capture_entities = vec![
+            engine::components::entity_from_index(7),
+            engine::components::entity_from_index(1),
+        ];
+        let combat_entities = vec![
+            engine::components::entity_from_index(6),
+            engine::components::entity_from_index(4),
+        ];
         let assignment = IslandCampaignAssignment {
             island_id: IslandId(3),
             decision: IslandCampaignDecision::Expand,
@@ -2163,7 +2173,7 @@ mod tests {
             );
         }
         let sorted_bits = |entities: &[Entity]| {
-            let mut ids: Vec<_> = entities.iter().map(|entity| entity.to_bits()).collect();
+            let mut ids: Vec<_> = entities.iter().map(|entity| entity.id_bits()).collect();
             ids.sort_unstable();
             ids
         };

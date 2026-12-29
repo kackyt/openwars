@@ -18,8 +18,8 @@ use super::{
     producible_campaign_transports, promote_logistics_prerequisite, requirement_for_assessment,
     sustainment_site_counts, sustainment_targets, unavailable_campaign_entities,
 };
-
 use crate::ai::island_campaign::IslandCampaignAssessment;
+use crate::components::EntityId;
 
 /// 既存の実行任務と呼出側予約を除き、同じsnapshotから作戦候補を評価する。
 pub(crate) fn analyze_island_campaign_excluding(
@@ -159,9 +159,9 @@ impl CampaignAnalysisSnapshot {
             .map_or(0, |state| state.current_turn_number.0);
         if pool_audit_enabled() {
             let mut squad_unavailable: Vec<_> = unavailable_entities.iter().copied().collect();
-            squad_unavailable.sort_by_key(|entity| entity.to_bits());
+            squad_unavailable.sort_by_key(|entity| entity.id_bits());
             let mut reserved: Vec<_> = reserved_entities.iter().copied().collect();
-            reserved.sort_by_key(|entity| entity.to_bits());
+            reserved.sort_by_key(|entity| entity.id_bits());
             eprintln!(
                 "POOL_AUDIT stage=exclusion_sources turn={audit_turn} player={player_id:?} squad_unavailable={squad_unavailable:?} caller_reserved={reserved:?}"
             );
@@ -537,6 +537,7 @@ pub(crate) fn pool_audit_enabled() -> bool {
 
 #[cfg(test)]
 mod tests {
+
     use super::*;
 
     use crate::ai::island_campaign::{IslandCampaignDecision, IslandCampaignState};
@@ -547,7 +548,7 @@ mod tests {
     };
     use crate::resources::master_data::{MasterDataRegistry, UnitName};
     use crate::resources::{GameRng, GridTopology, Map, MatchState, Terrain, UnitType};
-    use bevy_ecs::prelude::{Entity, World};
+    use bevy_ecs::prelude::{Entity, With, World};
 
     const TEST_SEED: u64 = 42;
 
@@ -645,7 +646,7 @@ mod tests {
 
         let enemy_position = GridPosition { x: 2, y: 0 };
         let units = vec![UnitSnapshot {
-            entity: Entity::from_raw(42),
+            entity: crate::components::entity_from_index(42),
             faction: enemy,
             position: enemy_position,
             stats: UnitStats {
@@ -684,7 +685,7 @@ mod tests {
         let island = IslandMap::analyze(&map).islands.remove(0);
         let player = PlayerId(1);
         let enemy = PlayerId(2);
-        let assigned = Entity::from_raw(42);
+        let assigned = crate::components::entity_from_index(42);
         let properties = vec![
             PropertySnapshot {
                 position: GridPosition { x: 0, y: 0 },
@@ -762,7 +763,7 @@ mod tests {
         let island = IslandMap::analyze(&map).islands.remove(0);
         let player = PlayerId(1);
         let enemy = PlayerId(2);
-        let assigned = Entity::from_raw(42);
+        let assigned = crate::components::entity_from_index(42);
         let strategic_target = GridPosition { x: 0, y: 0 };
         let properties = vec![
             PropertySnapshot {
@@ -867,7 +868,10 @@ mod tests {
         let (mut world, _schedule) =
             crate::setup::initialize_world_from_master_data(&master_data, "map_1")
                 .expect("test world should initialize");
-        let entities: Vec<Entity> = world.query::<Entity>().iter(&world).collect();
+        let entities: Vec<Entity> = world
+            .query_filtered::<Entity, With<crate::components::GridPosition>>()
+            .iter(&world)
+            .collect();
         for entity in entities {
             world.despawn(entity);
         }

@@ -11,7 +11,7 @@
 //! - 候補なし・計画なしで見送った枠は、実在した要求（要求量>0）に対する判断として記録される。
 //! - 発行直前の検証で取り消した購入案は、通常の対局では発生しない。
 
-use bevy_ecs::event::EventCursor;
+use bevy_ecs::message::MessageCursor;
 use bevy_ecs::prelude::*;
 use engine::ai::ai_version::{AiVersion, PlayerAiSettings};
 use engine::ai::execute_ai_turn;
@@ -67,7 +67,7 @@ struct TurnContractReport {
 fn play_one_turn(
     world: &mut World,
     schedule: &mut Schedule,
-    cursor: &mut EventCursor<UnitProducedEvent>,
+    cursor: &mut MessageCursor<UnitProducedEvent>,
     active: PlayerId,
 ) -> Vec<UnitProducedEvent> {
     let mut produced = Vec::new();
@@ -76,7 +76,7 @@ fn play_one_turn(
         schedule.run(world);
         produced.extend(
             cursor
-                .read(world.resource::<Events<UnitProducedEvent>>())
+                .read(world.resource::<Messages<UnitProducedEvent>>())
                 .filter(|event| event.player_id == active)
                 .cloned(),
         );
@@ -219,7 +219,7 @@ fn run_contract_scenario(
     require_unfilled: bool,
 ) {
     let (mut world, mut schedule) = new_game(map, seed, p1, p2);
-    let mut cursor = EventCursor::<UnitProducedEvent>::default();
+    let mut cursor = MessageCursor::<UnitProducedEvent>::default();
     let mut violations = Vec::new();
     let mut checked_turns = 0_usize;
     let mut traced_turns = 0_usize;
@@ -381,7 +381,7 @@ fn produced_event(
         target_x: facility.x,
         target_y: facility.y,
         unit_type,
-        entity: Entity::from_raw(1),
+        entity: engine::components::entity_from_index(1),
     }
 }
 

@@ -16,6 +16,7 @@ use crate::ai::context::board::PlayerBoard;
 use crate::ai::decision_record::note_purchase;
 use crate::ai::v4::maritime::theater::MaritimeTheater;
 use crate::ai::v4::*;
+use crate::components::EntityId;
 
 /// 資金に対して枠の足りない、生産できる自軍の空港。足りていれば空。
 ///
@@ -180,15 +181,15 @@ struct RemainingTargets<'a> {
     hp: HashMap<Entity, u32>,
 }
 
-/// 1機の1発。並びは、撃つ機体の強さの比較にそのまま使う。
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+/// 1機の1発。
+#[derive(Clone, Copy)]
 struct Shot {
     /// 標的の残りHPまでの損害価値（与ダメージ×生産費）。
     value: u64,
     /// 残りHPで頭打ちにしない損害価値。傷んだ敵をどの機体でも倒せて `value` が並ぶときに、
     /// 強い機体を選ぶ。資金は余っているので、安く済ませる必要は無い。
     power: u64,
-    enemy: std::cmp::Reverse<Entity>,
+    enemy: Entity,
     damage: u32,
 }
 
@@ -241,11 +242,15 @@ impl<'a> RemainingTargets<'a> {
                 (damage > 0).then(|| Shot {
                     value: u64::from(damage) * price,
                     power: u64::from(full) * price,
-                    enemy: std::cmp::Reverse(*entity),
+                    enemy: *entity,
                     damage,
                 })
             })
-            .max()
+            // 強さが並ぶ標的は、先に作られた部隊を選ぶ。
+            .max_by_key(|shot| {
+                let older_first = std::cmp::Reverse(shot.enemy.id_bits());
+                (shot.value, shot.power, older_first, shot.damage)
+            })
     }
 
     /// 計画の機種より強い1発を撃てる、`funds` 以内の機種。無ければ None。
@@ -300,7 +305,7 @@ impl<'a> RemainingTargets<'a> {
     fn engage(&mut self, purchase: &PlannedProduction) {
         let targets = self.targets_of(purchase);
         if let Some(shot) = self.best_shot(&targets, purchase.command.unit_type)
-            && let Some(hp) = self.hp.get_mut(&shot.enemy.0)
+            && let Some(hp) = self.hp.get_mut(&shot.enemy)
         {
             *hp = hp.saturating_sub(shot.damage);
         }

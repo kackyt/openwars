@@ -17,6 +17,7 @@ use crate::ai::island_campaign::{IslandCampaignAssignment, IslandCampaignPortfol
 use crate::ai::islands::{IslandId, IslandMap};
 use crate::ai::planning::campaign;
 use crate::ai::planning::situation::{self, StrategicSituation};
+use crate::components::{EntityId, EntitySet};
 use crate::systems::movement::OccupantInfo;
 use std::borrow::Cow;
 
@@ -847,7 +848,7 @@ fn assign_generic_transports(
     // 輸送役の選択順を座標と Entity ID で固定する。
     // 逆順にソートし、後続のループで pop() (O(1)) から取り出せるようにする。
     free.transports
-        .sort_by_key(|(entity, pos, _)| std::cmp::Reverse((pos.y, pos.x, entity.to_bits())));
+        .sort_by_key(|(entity, pos, _)| std::cmp::Reverse((pos.y, pos.x, entity.id_bits())));
 
     for objective in objectives {
         if free.transports.is_empty() {
@@ -907,7 +908,7 @@ fn load_generic_transport(
         .get::<crate::components::CargoCapacity>(transport_entity)
         .map(|cargo| cargo.loaded.clone())
         .unwrap_or_default();
-    cargo_entities.sort_by_key(|entity| entity.to_bits());
+    cargo_entities.sort_by_key(|entity| entity.id_bits());
     cargo_entities.dedup();
     cargo_entities.truncate(capacity);
     let initially_loaded_count = cargo_entities.len();
@@ -1026,7 +1027,7 @@ fn unload_unreserved_loaded_transports(
     free: &mut FreeUnits,
 ) {
     free.transports
-        .sort_by_key(|(entity, position, _)| (position.y, position.x, entity.to_bits()));
+        .sort_by_key(|(entity, position, _)| (position.y, position.x, entity.id_bits()));
     let mut i = 0;
     while i < free.transports.len() {
         let (transport_entity, transport_position, _) = free.transports[i].clone();
@@ -1034,7 +1035,7 @@ fn unload_unreserved_loaded_transports(
             .get::<crate::components::CargoCapacity>(transport_entity)
             .map(|cargo| cargo.loaded.clone())
             .unwrap_or_default();
-        cargo_entities.sort_by_key(|entity| entity.to_bits());
+        cargo_entities.sort_by_key(|entity| entity.id_bits());
         cargo_entities.dedup();
 
         if cargo_entities.is_empty() {
@@ -1185,7 +1186,7 @@ fn load_capture_depth_transport(
     for index in selected_indices {
         cargo_entities.push(free.infantry.swap_remove(index).0);
     }
-    cargo_entities.sort_by_key(|entity| entity.to_bits());
+    cargo_entities.sort_by_key(|entity| entity.id_bits());
     if cargo_entities.is_empty() {
         free.transports
             .push((transport, transport_position, transport_stats));
@@ -1227,7 +1228,7 @@ fn load_capture_depth_transport(
 
 /// 新しいSquadへ、目標へのターン距離が近い順にfreeの戦闘unitを最大3体入れる。
 fn assign_nearest_combat_units(
-    members: &mut BTreeSet<Entity>,
+    members: &mut EntitySet,
     board: &FormationBoard,
     target: GridPosition,
     free_combat: &mut Vec<FreeUnit>,
@@ -1362,7 +1363,7 @@ fn form_capture_squads(
 /// (鈍足の砲台や弾切れ・損傷ユニットを組み込むと部隊が機能しないため)
 fn assign_facility_capture_escorts(
     world: &World,
-    members: &mut BTreeSet<Entity>,
+    members: &mut EntitySet,
     target: GridPosition,
     infantry_movement: u32,
     free_combat: &mut Vec<FreeUnit>,

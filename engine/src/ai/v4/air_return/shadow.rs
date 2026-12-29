@@ -2,6 +2,7 @@
 use super::assessment::Assessment;
 use super::*;
 use crate::ai::{AiVersion, command::AiCommand, resolve_player_ai_version};
+use crate::components::EntityId;
 use crate::components::{Faction, PlayerId, UnitStats};
 use crate::resources::MatchState;
 use bevy_ecs::world::{World, WorldId};
@@ -65,7 +66,7 @@ pub(crate) fn trace_start(world: &mut World, player: PlayerId) {
             write(
                 world,
                 player,
-                json!({"kind":"Start","unit":id.to_bits(),"before":f,"now":estimate(&b,f),"blocked":b.blocked}),
+                json!({"kind":"Start","unit":id.id_bits(),"before":f,"now":estimate(&b,f),"blocked":b.blocked}),
             );
         }
     }
@@ -114,5 +115,5 @@ pub(super) fn row(a: &Assessment) -> Value {
         (Ok(_), Err(_)) => "LoseReturn",
         _ => "AlreadyUnavailable",
     };
-    json!({"kind":a.kind,"unit":a.id.to_bits(),"before":a.before,"after":a.after,"now":a.now,"next":a.next,"reason":reason,"blocked":a.blocked})
+    json!({"kind":a.kind,"unit":a.id.id_bits(),"before":a.before,"after":a.after,"now":a.now,"next":a.next,"reason":reason,"blocked":a.blocked})
 }

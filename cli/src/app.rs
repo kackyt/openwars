@@ -721,7 +721,7 @@ impl App {
                 if let Some(_ue) = unit_entity {
                     // 移動の取り消し
                     if let Some(world) = &mut self.world {
-                        world.send_event(engine::events::UndoMoveCommand);
+                        world.write_message(engine::events::UndoMoveCommand);
                     }
                 }
                 self.ui_state.in_game_state = InGameState::Normal;
@@ -745,7 +745,7 @@ impl App {
             }
             InGameState::WaitActionMenu { unit_entity: _ } => {
                 if let Some(world) = &mut self.world {
-                    world.send_event(engine::events::UndoMoveCommand);
+                    world.write_message(engine::events::UndoMoveCommand);
                 }
                 self.ui_state.in_game_state = InGameState::Normal;
             }
@@ -1077,7 +1077,7 @@ impl App {
                             moved = pos.x != pm.original_pos.x || pos.y != pm.original_pos.y;
                         }
                         if moved {
-                            world.send_event(engine::events::UndoMoveCommand);
+                            world.write_message(engine::events::UndoMoveCommand);
                         }
                     }
                 }
@@ -1088,7 +1088,7 @@ impl App {
                 self.ui_state.add_log("ターンを終了しました。".to_string());
 
                 if let Some(world) = &mut self.world {
-                    world.send_event(engine::events::NextPhaseCommand);
+                    world.write_message(engine::events::NextPhaseCommand);
                 }
             }
             ActionType::SaveGame => {
@@ -1178,7 +1178,7 @@ impl App {
                     match selected {
                         ActionType::Wait => {
                             if let Some(world) = &mut self.world {
-                                world.send_event(engine::events::WaitUnitCommand {
+                                world.write_message(engine::events::WaitUnitCommand {
                                     unit_entity: entity,
                                 });
                             }
@@ -1187,7 +1187,7 @@ impl App {
                         }
                         ActionType::Capture | ActionType::Repair => {
                             if let Some(world) = &mut self.world {
-                                world.send_event(engine::events::CapturePropertyCommand {
+                                world.write_message(engine::events::CapturePropertyCommand {
                                     unit_entity: entity,
                                 });
                             }
@@ -1263,7 +1263,7 @@ impl App {
                             };
                             if targets.len() == 1 {
                                 if let Some(world) = &mut self.world {
-                                    world.send_event(engine::events::MergeUnitCommand {
+                                    world.write_message(engine::events::MergeUnitCommand {
                                         source_entity: entity,
                                         target_entity: targets[0],
                                     });
@@ -1289,7 +1289,7 @@ impl App {
                             };
                             if targets.len() == 1 {
                                 if let Some(world) = &mut self.world {
-                                    world.send_event(engine::events::LoadUnitCommand {
+                                    world.write_message(engine::events::LoadUnitCommand {
                                         transport_entity: targets[0],
                                         unit_entity: entity,
                                     });
@@ -1338,7 +1338,7 @@ impl App {
                     self.ui_state.in_game_state = InGameState::Normal;
                     return;
                 };
-                world.send_event(engine::events::ProduceUnitCommand {
+                world.write_message(engine::events::ProduceUnitCommand {
                     player_id: active_player_id,
                     target_x: factory_pos.0,
                     target_y: factory_pos.1,
@@ -1376,7 +1376,7 @@ impl App {
                 if let Some(target) = target_unit {
                     match engine::systems::combat::can_attack(unit_entity, target, world) {
                         Ok(()) => {
-                            world.send_event(engine::events::AttackUnitCommand {
+                            world.write_message(engine::events::AttackUnitCommand {
                                 attacker_entity: unit_entity,
                                 defender_entity: target,
                             });
@@ -1395,7 +1395,7 @@ impl App {
                 }
             } else if action == "補給" {
                 if let Some(target) = target_unit {
-                    world.send_event(engine::events::SupplyUnitCommand {
+                    world.write_message(engine::events::SupplyUnitCommand {
                         supplier_entity: unit_entity,
                         target_entity: target,
                     });
@@ -1408,7 +1408,7 @@ impl App {
                 }
             } else if action == "合流" {
                 if let Some(target) = target_unit {
-                    world.send_event(engine::events::MergeUnitCommand {
+                    world.write_message(engine::events::MergeUnitCommand {
                         source_entity: unit_entity,
                         target_entity: target,
                     });
@@ -1421,7 +1421,7 @@ impl App {
                 }
             } else if action == "搭載" {
                 if let Some(target) = target_unit {
-                    world.send_event(engine::events::LoadUnitCommand {
+                    world.write_message(engine::events::LoadUnitCommand {
                         transport_entity: target,
                         unit_entity,
                     });
@@ -1450,7 +1450,7 @@ impl App {
             self.ui_state.in_game_state = InGameState::Normal;
         } else {
             if let Some(world) = &mut self.world {
-                world.send_event(engine::events::MoveUnitCommand {
+                world.write_message(engine::events::MoveUnitCommand {
                     unit_entity,
                     target_x: cx,
                     target_y: cy,
@@ -1530,7 +1530,7 @@ impl App {
         }
 
         if let Some(world) = &mut self.world {
-            world.send_event(engine::events::UnloadUnitCommand {
+            world.write_message(engine::events::UnloadUnitCommand {
                 transport_entity,
                 cargo_entity,
                 target_x: cx,
@@ -1584,29 +1584,29 @@ impl App {
         let mut schedule = Schedule::default();
 
         // Register events
-        world.init_resource::<Events<ProduceUnitCommand>>();
-        world.init_resource::<Events<MoveUnitCommand>>();
-        world.init_resource::<Events<AttackUnitCommand>>();
-        world.init_resource::<Events<CapturePropertyCommand>>();
-        world.init_resource::<Events<MergeUnitCommand>>();
-        world.init_resource::<Events<SupplyUnitCommand>>();
-        world.init_resource::<Events<LoadUnitCommand>>();
-        world.init_resource::<Events<UnloadUnitCommand>>();
-        world.init_resource::<Events<WaitUnitCommand>>();
-        world.init_resource::<Events<NextPhaseCommand>>();
+        world.init_resource::<Messages<ProduceUnitCommand>>();
+        world.init_resource::<Messages<MoveUnitCommand>>();
+        world.init_resource::<Messages<AttackUnitCommand>>();
+        world.init_resource::<Messages<CapturePropertyCommand>>();
+        world.init_resource::<Messages<MergeUnitCommand>>();
+        world.init_resource::<Messages<SupplyUnitCommand>>();
+        world.init_resource::<Messages<LoadUnitCommand>>();
+        world.init_resource::<Messages<UnloadUnitCommand>>();
+        world.init_resource::<Messages<WaitUnitCommand>>();
+        world.init_resource::<Messages<NextPhaseCommand>>();
 
-        world.init_resource::<Events<UnitMovedEvent>>();
-        world.init_resource::<Events<UnitAttackedEvent>>();
-        world.init_resource::<Events<UnitDestroyedEvent>>();
-        world.init_resource::<Events<UnitMergedEvent>>();
-        world.init_resource::<Events<PropertyCapturedEvent>>();
-        world.init_resource::<Events<GamePhaseChangedEvent>>();
-        world.init_resource::<Events<GameOverEvent>>();
-        world.init_resource::<Events<UndoMoveCommand>>();
+        world.init_resource::<Messages<UnitMovedEvent>>();
+        world.init_resource::<Messages<UnitAttackedEvent>>();
+        world.init_resource::<Messages<UnitDestroyedEvent>>();
+        world.init_resource::<Messages<UnitMergedEvent>>();
+        world.init_resource::<Messages<PropertyCapturedEvent>>();
+        world.init_resource::<Messages<GamePhaseChangedEvent>>();
+        world.init_resource::<Messages<GameOverEvent>>();
+        world.init_resource::<Messages<UndoMoveCommand>>();
 
         // Add event clearing systems
         // Intentionally skipping manual event clearance (update_system) to avoid Bevy version disparities.
-        // EventReader correctly tracks indices, so old events won't be reprocessed.
+        // MessageReader correctly tracks indices, so old events won't be reprocessed.
 
         // Add game logic systems (order is managed by engine)
         add_main_game_systems(&mut schedule);

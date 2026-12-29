@@ -201,8 +201,8 @@ fn replay_human(
             .unit_type_for_name(purchase[2].as_str().unwrap())
             .unwrap();
         world
-            .resource_mut::<Events<ProduceUnitCommand>>()
-            .send(ProduceUnitCommand {
+            .resource_mut::<Messages<ProduceUnitCommand>>()
+            .write(ProduceUnitCommand {
                 player_id: PlayerId(2),
                 target_x: purchase[0].as_u64().unwrap() as usize,
                 target_y: purchase[1].as_u64().unwrap() as usize,

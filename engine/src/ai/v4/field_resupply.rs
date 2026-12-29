@@ -7,6 +7,7 @@ use crate::ai::v4::artillery_ferry::{
 };
 use crate::ai::v4::maritime::threat::ThreatMap;
 use crate::collections::{HashMap, HashSet};
+use crate::components::EntityId;
 use crate::components::{
     ActionCompleted, Ammo, Faction, Fuel, GridPosition, Health, PlayerId, Transporting, UnitStats,
 };
@@ -221,7 +222,7 @@ pub(crate) fn ride_along_supply(
                     == 1
         })
         .filter_map(|unit| raw_supply_priority(unit).map(|priority| (priority, unit.entity)))
-        .min();
+        .min_by_key(|(priority, entity)| (*priority, entity.id_bits()));
     match target {
         Some((_, target_entity)) => AiCommand::Supply {
             target_pos,
@@ -488,7 +489,7 @@ pub(crate) fn decide_field_resupply(
         let mut assigned_targets = HashSet::default();
         // 前手番から継続中の燃料0部隊の救出任務を最優先で引き継ぐ（チャタリング防止）。
         let mut prev_pairs = prev_targets.into_iter().collect::<Vec<_>>();
-        prev_pairs.sort_unstable();
+        prev_pairs.sort_unstable_by_key(|(truck, target)| (truck.id_bits(), target.id_bits()));
         for (truck_entity, target_entity) in prev_pairs {
             let Some(truck) = board
                 .units
@@ -537,7 +538,9 @@ pub(crate) fn decide_field_resupply(
                 }
             }
         }
-        pairs.sort_unstable();
+        pairs.sort_unstable_by_key(|(priority, arrival, target, truck)| {
+            (*priority, *arrival, target.id_bits(), truck.id_bits())
+        });
         for (_, _, target, truck) in pairs {
             if !targets.contains_key(&truck) && assigned_targets.insert(target) {
                 targets.insert(truck, target);
@@ -585,7 +588,7 @@ pub(crate) fn decide_field_resupply(
         .iter()
         .map(|(truck, target)| (*truck, *target))
         .collect::<Vec<_>>();
-    pairs.sort_unstable();
+    pairs.sort_unstable_by_key(|(truck, target)| (truck.id_bits(), target.id_bits()));
     pairs.into_iter().find_map(|(truck, target)| {
         let truck = board.units.iter().find(|unit| unit.entity == truck)?;
         let target = board.units.iter().find(|unit| unit.entity == target)?;
@@ -676,7 +679,7 @@ pub(crate) fn decide_supply_standby(
                     && !artillery_roles.contains_key(&unit.entity)
             })
             .collect::<Vec<_>>();
-        trucks.sort_unstable_by_key(|unit| unit.entity);
+        trucks.sort_unstable_by_key(|unit| unit.entity.id_bits());
         trucks
     };
     if idle_trucks.is_empty() {

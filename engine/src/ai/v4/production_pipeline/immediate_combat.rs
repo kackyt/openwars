@@ -1,6 +1,7 @@
 //! 手番内の生産判断に必要な補助処理。
 use crate::ai::v4::board_scan::scanned_occupants;
 use crate::ai::v4::property_control::enemy_is_capturing;
+use crate::components::EntityId;
 
 #[allow(unused_imports)]
 use crate::ai::planning::decision::AdoptedTurnPortfolio;
@@ -125,7 +126,7 @@ pub(in crate::ai::v4) fn select_immediate_combat_reinforcement(
             .max_by(|(left, left_fitness), (right, right_fitness)| {
                 left_fitness
                     .total_cmp(right_fitness)
-                    .then_with(|| right.entity.to_bits().cmp(&left.entity.to_bits()))
+                    .then_with(|| right.entity.id_bits().cmp(&left.entity.id_bits()))
             })
             .map(|(engagement, _)| engagement)
         else {

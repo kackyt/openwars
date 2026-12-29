@@ -14,12 +14,13 @@ use crate::ai::v4::operation::SlotKind;
 use crate::ai::v4::plan_contract::OperationBinding;
 use crate::ai::v4::plan_revision::{ActiveDeploymentIntent, PlanId, PlanStepRef};
 use crate::collections::{HashMap, HashSet};
+use crate::components::EntityId;
 use crate::components::{
     Ammo, Faction, GridPosition, Health, PlayerId, Property, Transporting, UnitStats,
 };
 use crate::events::{UnitAttackedEvent, UnitProducedEvent};
 use crate::resources::{DamageChart, Map, MatchState, UnitType, master_data::MasterDataRegistry};
-use bevy_ecs::event::EventReader;
+use bevy_ecs::message::MessageReader;
 use bevy_ecs::prelude::*;
 use std::collections::VecDeque;
 /// 生産済み戦力を作戦地点へ投入するか、編成完了まで集結させるか。
@@ -555,7 +556,7 @@ impl V4DeploymentRegistry {
                 plan_step: deployment.intent.plan_step,
             })
             .collect::<Vec<_>>();
-        records.sort_unstable_by_key(|record| record.entity.to_bits());
+        records.sort_unstable_by_key(|record| record.entity.id_bits());
         records
     }
 
@@ -876,7 +877,7 @@ pub(super) fn bind_produced_squads(
 
 /// deployment Entityの攻撃実績を台帳へ記録し、任務接続の効果をEntity単位で評価可能にする。
 pub fn audit_deployment_attacks_system(
-    mut events: EventReader<UnitAttackedEvent>,
+    mut events: MessageReader<UnitAttackedEvent>,
     match_state: Res<MatchState>,
     units: Query<(&UnitStats, &Health)>,
     mut registry: ResMut<V4DeploymentRegistry>,
@@ -1053,7 +1054,7 @@ fn local_retarget(
             eta,
             position.x,
             position.y,
-            entity.to_bits(),
+            entity.id_bits(),
             entity,
         ));
     }
@@ -1290,7 +1291,7 @@ pub(crate) fn prepare_deployment_squads_with_connectivity(
         .filter(|(_, deployment)| deployment.intent.player_id == player_id && deployment.active)
         .map(|(&entity, _)| entity)
         .collect();
-    entities.sort_unstable_by_key(|entity| entity.to_bits());
+    entities.sort_unstable_by_key(|entity| entity.id_bits());
 
     for entity in entities {
         let Some(snapshot) = registry.assigned.get(&entity).cloned() else {
@@ -1460,7 +1461,7 @@ mod tests {
             staging_anchor: GridPosition { x: 2, y: 4 },
             posture: DeploymentPosture::Execute,
             slot_kind: SlotKind::Combat,
-            priority_enemies: vec![Entity::from_raw(order + 10)],
+            priority_enemies: vec![crate::components::entity_from_index(order + 10)],
             threat_horizon: 4,
             forecast: DeploymentForecast::default(),
             plan_step: None,
@@ -1487,7 +1488,7 @@ mod tests {
                 }],
             );
             let event = UnitProducedEvent {
-                entity: Entity::from_raw(100),
+                entity: crate::components::entity_from_index(100),
                 player_id: PlayerId(1),
                 unit_type: UnitType::Fighter,
                 target_x: 2,
@@ -1567,7 +1568,7 @@ mod tests {
                 let target = order.anchor;
                 registry.replace_turn_orders(PlayerId(1), 3, [order]);
                 let event = UnitProducedEvent {
-                    entity: Entity::from_raw(100),
+                    entity: crate::components::entity_from_index(100),
                     player_id: PlayerId(1),
                     unit_type,
                     target_x: 2,
@@ -1700,7 +1701,7 @@ mod tests {
             .forming_slots
             .get_mut(&slot)
             .expect("予約slot")
-            .entity = Some(Entity::from_raw(50));
+            .entity = Some(crate::components::entity_from_index(50));
 
         assert!(registry.cancel_unissued_order(
             PlayerId(1),
@@ -1711,7 +1712,7 @@ mod tests {
 
         assert_eq!(
             registry.forming_slots[&slot].entity,
-            Some(Entity::from_raw(50))
+            Some(crate::components::entity_from_index(50))
         );
     }
 
@@ -1742,7 +1743,7 @@ mod tests {
             .expect("拡張経路は発注Bにslotを予約する");
         assert_ne!(kept_slot, cancelled_slot);
 
-        let produced = Entity::from_raw(100);
+        let produced = crate::components::entity_from_index(100);
         let bound_slot = registry.assign_produced(&produced_event(produced), 3);
 
         assert_eq!(bound_slot, Some(kept_slot));
@@ -1768,7 +1769,7 @@ mod tests {
         let _guard = crate::ai::code_path::enter(crate::ai::code_path::CodePath::Extended);
         let mut registry = V4DeploymentRegistry::default();
         registry.replace_turn_orders(PlayerId(1), 3, [pending(0)]);
-        let produced = Entity::from_raw(100);
+        let produced = crate::components::entity_from_index(100);
         let produced_slot = registry
             .assign_produced(&produced_event(produced), 3)
             .expect("発注Aは予約slotへ接続する");
@@ -1864,7 +1865,10 @@ mod tests {
             manager.create_owned_squad(MissionType::Reserve, PlayerId(1));
             (registry, manager)
         };
-        let entities = [Entity::from_raw(100), Entity::from_raw(101)];
+        let entities = [
+            crate::components::entity_from_index(100),
+            crate::components::entity_from_index(101),
+        ];
 
         // 段階3以前: イベントごとに解決し、その場でSquadへ書き込む。
         let (mut sequential, mut sequential_manager) = setup();
@@ -1938,9 +1942,9 @@ mod tests {
             });
             world.insert_resource(registry);
             world.insert_resource(SquadManager::default());
-            world.init_resource::<Events<UnitProducedEvent>>();
-            let produced = Entity::from_raw(100);
-            world.send_event(produced_event(produced));
+            world.init_resource::<Messages<UnitProducedEvent>>();
+            let produced = crate::components::entity_from_index(100);
+            world.write_message(produced_event(produced));
             let mut schedule = Schedule::default();
             schedule
                 .add_systems(crate::ai::v4::production_events::reconcile_production_events_system);
@@ -1975,8 +1979,8 @@ mod tests {
     fn issue95_produced_entities_match_same_type_orders_deterministically() {
         let mut registry = V4DeploymentRegistry::default();
         registry.replace_turn_orders(PlayerId(1), 3, [pending(0), pending(1)]);
-        let first = Entity::from_raw(100);
-        let second = Entity::from_raw(101);
+        let first = crate::components::entity_from_index(100);
+        let second = crate::components::entity_from_index(101);
         for entity in [first, second] {
             registry.assign_produced(
                 &UnitProducedEvent {
@@ -2008,7 +2012,7 @@ mod tests {
             step_id: PlanStepId(0),
         });
         registry.replace_turn_orders(PlayerId(1), 3, [order]);
-        let entity = Entity::from_raw(100);
+        let entity = crate::components::entity_from_index(100);
         registry.assign_produced(
             &UnitProducedEvent {
                 player_id: PlayerId(1),
@@ -2037,7 +2041,7 @@ mod tests {
                 target_x: 2,
                 target_y: 4,
                 unit_type: UnitType::Fighter,
-                entity: Entity::from_raw(100),
+                entity: crate::components::entity_from_index(100),
             },
             4,
         );
@@ -2049,8 +2053,8 @@ mod tests {
     fn issue95_attack_audit_tracks_first_and_priority_attacks() {
         let mut registry = V4DeploymentRegistry::default();
         registry.replace_turn_orders(PlayerId(1), 3, [pending(0)]);
-        let attacker = Entity::from_raw(100);
-        let priority = Entity::from_raw(10);
+        let attacker = crate::components::entity_from_index(100);
+        let priority = crate::components::entity_from_index(10);
         registry.assign_produced(
             &UnitProducedEvent {
                 player_id: PlayerId(1),
@@ -2075,7 +2079,7 @@ mod tests {
         );
         registry.record_attack(
             attacker,
-            Entity::from_raw(99),
+            crate::components::entity_from_index(99),
             6,
             DeploymentAttackAudit {
                 defender_is_transport: true,

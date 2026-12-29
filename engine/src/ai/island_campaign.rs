@@ -1,6 +1,7 @@
 use crate::ai::islands::IslandId;
 use crate::ai::squad::TransportPhase;
 use crate::collections::{HashMap, HashSet};
+use crate::components::EntityId;
 use crate::components::{GridPosition, PlayerId};
 use crate::resources::{Map, UnitType};
 use bevy_ecs::prelude::{Entity, Resource};
@@ -707,7 +708,7 @@ fn sorted_pool_units(
             u8::from(unit.island_id != Some(target_island)),
             unit.cost,
             campaign_unit_type_rank(unit.unit_type),
-            unit.entity.to_bits(),
+            unit.entity.id_bits(),
         )
     });
     units
@@ -809,7 +810,7 @@ fn campaign_transport_package_covers(
     if cargo.len() != cargo_entities.len() || transports.is_empty() {
         return false;
     }
-    transports.sort_by_key(|transport| transport.entity.to_bits());
+    transports.sort_by_key(|transport| transport.entity.id_bits());
     let mut loaded_owner = HashMap::default();
     let mut assigned_counts = vec![0_u32; transports.len()];
     for (index, transport) in transports.iter().enumerate() {
@@ -1316,9 +1317,9 @@ fn reserve_candidate(
         && ((candidate.logistics_prerequisite
             && candidate.assessment.decision != IslandCampaignDecision::Assault)
             || purchase_shortfall.combat_units == 0);
-    transport_entities.sort_by_key(|entity| entity.to_bits());
-    capture_entities.sort_by_key(|entity| entity.to_bits());
-    combat_entities.sort_by_key(|entity| entity.to_bits());
+    transport_entities.sort_by_key(|entity| entity.id_bits());
+    capture_entities.sort_by_key(|entity| entity.id_bits());
+    combat_entities.sort_by_key(|entity| entity.id_bits());
 
     Some((
         IslandCampaignAssignment {
@@ -1447,7 +1448,7 @@ fn reserve_secure_capture_units(
             (
                 unit.cost,
                 campaign_unit_type_rank(unit.unit_type),
-                unit.entity.to_bits(),
+                unit.entity.id_bits(),
             )
         });
         let entity = local_capture_units
@@ -2563,7 +2564,7 @@ mod tests {
         available_cargo_slots: u32,
     ) -> CampaignUnitCandidate {
         CampaignUnitCandidate {
-            entity: Entity::from_raw(entity),
+            entity: crate::components::entity_from_index(entity),
             unit_type,
             cost,
             can_capture,
@@ -2670,7 +2671,7 @@ mod tests {
 
     #[test]
     fn secure_remote_capture_unit_requests_compatible_transport() {
-        let capture = Entity::from_raw(151);
+        let capture = crate::components::entity_from_index(151);
         let mut secure = secure_candidate(0);
         secure.requirement.capture_units = 1;
         secure.requirement.total_budget = 1_000;
@@ -2700,9 +2701,9 @@ mod tests {
 
     #[test]
     fn secure_uses_new_resources_before_a_forming_assault_adds_reinforcements() {
-        let capture = Entity::from_raw(151);
-        let transport = Entity::from_raw(152);
-        let assault_guard = Entity::from_raw(153);
+        let capture = crate::components::entity_from_index(151);
+        let transport = crate::components::entity_from_index(152);
+        let assault_guard = crate::components::entity_from_index(153);
 
         let mut secure = secure_candidate(2);
         secure.requirement.capture_units = 1;
@@ -2843,7 +2844,10 @@ mod tests {
         );
 
         let assignment = &portfolio.active_offensives[0];
-        assert_eq!(assignment.combat_entities, vec![Entity::from_raw(99)]);
+        assert_eq!(
+            assignment.combat_entities,
+            vec![crate::components::entity_from_index(99)]
+        );
         assert_eq!(assignment.purchase_shortfall.combat_units, 1);
         assert_eq!(assignment.purchase_shortfall.transport_slots, 4);
         assert_eq!(assignment.purchase_shortfall.capture_units, 2);
@@ -2873,16 +2877,19 @@ mod tests {
             .active_offensives
             .iter()
             .flat_map(|assignment| assignment.transport_entities.iter())
-            .map(|entity| entity.to_bits())
+            .map(|entity| entity.id_bits())
             .collect();
         let unique_ids: HashSet<u64> = assigned_ids.iter().copied().collect();
         assert_eq!(assigned_ids.len(), unique_ids.len());
-        assert_eq!(assigned_ids, vec![Entity::from_raw(10).to_bits()]);
+        assert_eq!(
+            assigned_ids,
+            vec![crate::components::entity_from_index(10).id_bits()]
+        );
         let capture_ids: Vec<u64> = portfolio
             .active_offensives
             .iter()
             .flat_map(|assignment| assignment.capture_entities.iter())
-            .map(|entity| entity.to_bits())
+            .map(|entity| entity.id_bits())
             .collect();
         let unique_capture_ids: HashSet<u64> = capture_ids.iter().copied().collect();
         assert_eq!(capture_ids.len(), unique_capture_ids.len());
@@ -3101,7 +3108,7 @@ mod tests {
 
     #[test]
     fn allocates_same_island_defender_that_reaches_the_exact_assignment_target() {
-        let defender = Entity::from_raw(15);
+        let defender = crate::components::entity_from_index(15);
         let mut reachable = unit_candidate(15, UnitType::Tank, 7_000, false, 0);
         reachable.island_id = Some(IslandId(0));
         reachable.reachable_positions = vec![GridPosition { x: 0, y: 1 }];
@@ -3213,10 +3220,10 @@ mod tests {
 
     #[test]
     fn transport_coverage_locks_loaded_cargo_and_uses_only_remaining_slots() {
-        let loaded = Entity::from_raw(23);
-        let waiting = Entity::from_raw(24);
-        let unrelated = Entity::from_raw(25);
-        let transport = Entity::from_raw(26);
+        let loaded = crate::components::entity_from_index(23);
+        let waiting = crate::components::entity_from_index(24);
+        let unrelated = crate::components::entity_from_index(25);
+        let transport = crate::components::entity_from_index(26);
         let mut loaded_unit = unit_candidate(23, UnitType::Infantry, 1_000, true, 0);
         loaded_unit.island_id = Some(IslandId(0));
         let mut waiting_unit = unit_candidate(24, UnitType::Infantry, 1_000, true, 0);
@@ -3317,15 +3324,25 @@ mod tests {
         );
 
         let assignment = &portfolio.active_offensives[0];
-        assert_eq!(assignment.transport_entities, vec![Entity::from_raw(35)]);
-        assert_eq!(assignment.capture_entities, vec![Entity::from_raw(37)]);
+        assert_eq!(
+            assignment.transport_entities,
+            vec![crate::components::entity_from_index(35)]
+        );
+        assert_eq!(
+            assignment.capture_entities,
+            vec![crate::components::entity_from_index(37)]
+        );
         assert_eq!(assignment.purchase_shortfall.capture_units, 1);
-        assert!(!assignment.capture_entities.contains(&Entity::from_raw(36)));
+        assert!(
+            !assignment
+                .capture_entities
+                .contains(&crate::components::entity_from_index(36))
+        );
     }
 
     #[test]
     fn allocates_existing_capture_member_as_defense_combat_unit() {
-        let infantry = Entity::from_raw(41);
+        let infantry = crate::components::entity_from_index(41);
         let mut candidate = defense_candidate(0, 1, 1);
         candidate.existing_operation = Some(ExistingCampaignOperation {
             island_id: IslandId(0),
@@ -3358,7 +3375,7 @@ mod tests {
 
     #[test]
     fn allocates_small_combat_remainder_with_a_real_unit_purchase_budget() {
-        let infantry = Entity::from_raw(45);
+        let infantry = crate::components::entity_from_index(45);
         let mut candidate = defense_candidate(0, 1, 2);
         candidate.existing_operation = Some(ExistingCampaignOperation {
             island_id: IslandId(0),
@@ -3407,7 +3424,7 @@ mod tests {
 
     #[test]
     fn allocates_existing_capture_member_as_reinforcement_combat_unit() {
-        let infantry = Entity::from_raw(42);
+        let infantry = crate::components::entity_from_index(42);
         let mut candidate = reinforcement_candidate(0, 1);
         candidate.existing_operation = Some(ExistingCampaignOperation {
             island_id: IslandId(0),
@@ -3442,7 +3459,7 @@ mod tests {
     /// 別島の増援戦力に輸送役が無い場合も作戦を消さず、Lander不足として生産へ返す。
     #[test]
     fn reinforcement_without_transport_reports_heavy_transport_shortfall() {
-        let tank = Entity::from_raw(142);
+        let tank = crate::components::entity_from_index(142);
         let candidate = reinforcement_candidate(0, 1);
         let mut remote_tank = unit_candidate(142, UnitType::Tank, 7_000, false, 0);
         remote_tank.island_id = Some(IslandId(1));
@@ -3471,7 +3488,7 @@ mod tests {
     /// 目標島にいる増援は陸路で合流できるため、輸送shortfallを立てない。
     #[test]
     fn local_reinforcement_does_not_request_transport() {
-        let tank = Entity::from_raw(143);
+        let tank = crate::components::entity_from_index(143);
         let candidate = reinforcement_candidate(0, 1);
         let mut local_tank = unit_candidate(143, UnitType::Tank, 7_000, false, 0);
         local_tank.island_id = Some(IslandId(0));
@@ -3493,7 +3510,7 @@ mod tests {
 
     #[test]
     fn allocates_competitive_contest_assets_before_expand_can_consume_them() {
-        let contested_infantry = Entity::from_raw(43);
+        let contested_infantry = crate::components::entity_from_index(43);
         let mut infantry = unit_candidate(43, UnitType::Infantry, 1_000, true, 0);
         infantry.island_id = Some(IslandId(1));
 
@@ -3629,9 +3646,9 @@ mod tests {
 
     #[test]
     fn allocates_live_lander_without_satisfying_expand_helicopter_requirement() {
-        let lander = Entity::from_raw(45);
-        let capture_a = Entity::from_raw(46);
-        let capture_b = Entity::from_raw(47);
+        let lander = crate::components::entity_from_index(45);
+        let capture_a = crate::components::entity_from_index(46);
+        let capture_b = crate::components::entity_from_index(47);
         let mut candidate = expansion_candidate(0, 4);
         candidate.existing_operation = Some(ExistingCampaignOperation {
             island_id: IslandId(0),
@@ -3670,10 +3687,10 @@ mod tests {
 
     #[test]
     fn allocates_assault_capture_units_without_double_crediting_combat_units() {
-        let lander = Entity::from_raw(48);
-        let helicopter = Entity::from_raw(49);
-        let capture_a = Entity::from_raw(50);
-        let capture_b = Entity::from_raw(51);
+        let lander = crate::components::entity_from_index(48);
+        let helicopter = crate::components::entity_from_index(49);
+        let capture_a = crate::components::entity_from_index(50);
+        let capture_b = crate::components::entity_from_index(51);
         let mut candidate = assault_candidate(0);
         candidate.existing_operation = Some(ExistingCampaignOperation {
             island_id: IslandId(0),
@@ -3762,10 +3779,10 @@ mod tests {
 
     #[test]
     fn live_assault_wave_does_not_add_late_combat_cargo() {
-        let lander = Entity::from_raw(70);
-        let helicopter = Entity::from_raw(71);
-        let capture_a = Entity::from_raw(72);
-        let capture_b = Entity::from_raw(73);
+        let lander = crate::components::entity_from_index(70);
+        let helicopter = crate::components::entity_from_index(71);
+        let capture_a = crate::components::entity_from_index(72);
+        let capture_b = crate::components::entity_from_index(73);
         let mut candidate = assault_candidate(9);
         candidate.existing_operation = Some(ExistingCampaignOperation {
             island_id: IslandId(9),
@@ -3806,7 +3823,7 @@ mod tests {
 
     #[test]
     fn allocates_no_return_phase_transport_as_existing_or_held_capacity() {
-        let transport = Entity::from_raw(38);
+        let transport = crate::components::entity_from_index(38);
         let mut candidate = expansion_candidate(0, 4);
         candidate.existing_operation = Some(ExistingCampaignOperation {
             island_id: IslandId(0),
@@ -4119,8 +4136,11 @@ mod tests {
                 transport_phase: None,
                 is_forming: false,
                 transport_entities: Vec::new(),
-                capture_entities: vec![Entity::from_raw(10)],
-                combat_entities: vec![Entity::from_raw(11), Entity::from_raw(12)],
+                capture_entities: vec![crate::components::entity_from_index(10)],
+                combat_entities: vec![
+                    crate::components::entity_from_index(11),
+                    crate::components::entity_from_index(12),
+                ],
             }),
         };
         secure.assessment.neutral_properties = 1;
@@ -4184,13 +4204,16 @@ mod tests {
             assert!(secure_assignment.combat_entities.is_empty());
             assert_eq!(
                 secure_assignment.capture_entities,
-                vec![Entity::from_raw(10)]
+                vec![crate::components::entity_from_index(10)]
             );
 
             let contest_assignment = portfolio.assignment_for(IslandId(1)).unwrap();
             assert_eq!(
                 contest_assignment.combat_entities,
-                vec![Entity::from_raw(11), Entity::from_raw(12)]
+                vec![
+                    crate::components::entity_from_index(11),
+                    crate::components::entity_from_index(12)
+                ]
             );
         }
     }
@@ -4232,7 +4255,7 @@ mod tests {
                 is_forming: false,
                 transport_entities: Vec::new(),
                 capture_entities: Vec::new(),
-                combat_entities: vec![Entity::from_raw(20)],
+                combat_entities: vec![crate::components::entity_from_index(20)],
             }),
         };
 
@@ -4250,7 +4273,10 @@ mod tests {
         );
 
         let assignment = portfolio.assignment_for(IslandId(0)).unwrap();
-        assert_eq!(assignment.combat_entities, vec![Entity::from_raw(20)]);
+        assert_eq!(
+            assignment.combat_entities,
+            vec![crate::components::entity_from_index(20)]
+        );
     }
 
     #[test]
@@ -4290,7 +4316,7 @@ mod tests {
                 is_forming: false,
                 transport_entities: Vec::new(),
                 capture_entities: Vec::new(),
-                combat_entities: vec![Entity::from_raw(30)],
+                combat_entities: vec![crate::components::entity_from_index(30)],
             }),
         };
         contest.assessment.enemy_combat_units = 1;
@@ -4308,7 +4334,10 @@ mod tests {
         );
 
         let assignment = portfolio.assignment_for(IslandId(0)).unwrap();
-        assert_eq!(assignment.combat_entities, vec![Entity::from_raw(30)]);
+        assert_eq!(
+            assignment.combat_entities,
+            vec![crate::components::entity_from_index(30)]
+        );
     }
 }
 

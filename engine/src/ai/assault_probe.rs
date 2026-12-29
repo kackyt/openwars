@@ -12,7 +12,7 @@ use crate::resources::*;
 use crate::systems::action::{can_unit_move, is_unit_selectable};
 use crate::systems::combat::get_attackable_targets_at;
 use crate::systems::movement::{OccupantInfo, calculate_reachable_tiles};
-use bevy_ecs::event::EventCursor;
+use bevy_ecs::message::MessageCursor;
 use bevy_ecs::prelude::*;
 use serde::Serialize;
 use std::cmp::Reverse;
@@ -133,9 +133,9 @@ struct Mark {
 #[derive(Default)]
 struct Audit {
     known: HashMap<Entity, Mark>,
-    attacked: EventCursor<UnitAttackedEvent>,
-    destroyed: EventCursor<UnitDestroyedEvent>,
-    produced: EventCursor<UnitProducedEvent>,
+    attacked: MessageCursor<UnitAttackedEvent>,
+    destroyed: MessageCursor<UnitDestroyedEvent>,
+    produced: MessageCursor<UnitProducedEvent>,
     totals: BattleTotals,
     attacks: Vec<AttackRecord>,
 }
@@ -167,7 +167,7 @@ impl Audit {
         self.remember(world);
         for event in self
             .attacked
-            .read(world.resource::<Events<UnitAttackedEvent>>())
+            .read(world.resource::<Messages<UnitAttackedEvent>>())
         {
             let (Some(attacker), Some(defender)) = (
                 self.known.get(&event.attacker),
@@ -204,7 +204,7 @@ impl Audit {
         }
         for event in self
             .destroyed
-            .read(world.resource::<Events<UnitDestroyedEvent>>())
+            .read(world.resource::<Messages<UnitDestroyedEvent>>())
         {
             if let Some(unit) = self.known.get(&event.entity) {
                 if unit.player == player {
@@ -219,7 +219,7 @@ impl Audit {
         }
         for event in self
             .produced
-            .read(world.resource::<Events<UnitProducedEvent>>())
+            .read(world.resource::<Messages<UnitProducedEvent>>())
         {
             if let Some(unit) = self.known.get(&event.entity) {
                 if event.player_id == player {

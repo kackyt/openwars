@@ -17,6 +17,7 @@ use super::threat::ThreatMap;
 use crate::ai::command::AiCommand;
 use crate::ai::context::board::{BoardUnit, PlayerBoard};
 use crate::collections::HashSet;
+use crate::components::EntityId;
 use crate::components::{
     ActionCompleted, Faction, GridPosition, HasMoved, PlayerId, Transporting, UnitStats,
 };
@@ -67,7 +68,7 @@ pub(crate) fn decide_carrier_drop(
     if riders.is_empty() {
         return None;
     }
-    riders.sort_by_key(|(carrier, rider)| (*carrier, *rider));
+    riders.sort_by_key(|(carrier, rider)| (carrier.id_bits(), rider.id_bits()));
     let board = PlayerBoard::observe(world, player_id);
     let candidates: Vec<(&BoardUnit, &BoardUnit, bool)> = riders
         .iter()

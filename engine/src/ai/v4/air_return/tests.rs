@@ -1,5 +1,6 @@
 use super::*;
 use crate::ai::v4::maritime::test_support::{naval_world, property, spawn};
+use crate::components::EntityId;
 use crate::components::PlayerId;
 use crate::resources::UnitType::TransportHelicopter as Heli;
 use bevy_ecs::world::World;
@@ -35,7 +36,7 @@ fn shadow_uses_aircraft_position_and_fuel_once() {
         transport_entity: id,
     };
     let row = shadow::command_row(&w, &board, Entity::PLACEHOLDER, &load).unwrap();
-    assert_eq!(row["unit"], id.to_bits());
+    assert_eq!(row["unit"], id.id_bits());
     assert_eq!(row["after"]["fuel"], 60);
 }
 

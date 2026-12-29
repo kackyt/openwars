@@ -1,6 +1,7 @@
-import { Container, Graphics, Sprite, Text } from "@pixi/react";
-import { type Graphics as PixiGraphics, TextMetrics, TextStyle } from "pixi.js";
+import { CanvasTextMetrics, type Graphics, TextStyle } from "pixi.js";
 import { useCallback } from "react";
+import { ImageSprite } from "../../../components/game/ImageSprite";
+import "../../../components/game/pixi";
 import { UNIT_IMAGE_MAP } from "../../../constants/mappings";
 import { TILE_SIZE } from "../../../constants/rendering";
 import { useCameraStore } from "../../../store/cameraStore";
@@ -27,9 +28,7 @@ const LABEL_STYLES = styles(
       fontSize: 20,
       fontWeight: "bold",
       fill: TONE_COLOR[tone],
-      stroke: 0x111111,
-      strokeThickness: 5,
-      lineJoin: "round",
+      stroke: { color: 0x111111, width: 5, join: "round" },
     }),
 );
 const BADGE_STYLES = styles(
@@ -48,15 +47,13 @@ export const AdvisorUnderlay = ({ overlay }: LayerProps) => {
   const { dim, areas, boxes } = overlay;
 
   return (
-    <Graphics
+    <pixiGraphics
       draw={useCallback(
-        (g: PixiGraphics) => {
+        (g: Graphics) => {
           g.clear();
           if (dim > 0) {
             const size = mapPixelSize(columns, rows, topology);
-            g.beginFill(DIM_COLOR, dim);
-            g.drawRect(0, 0, size.width, size.height);
-            g.endFill();
+            g.rect(0, 0, size.width, size.height).fill({ color: DIM_COLOR, alpha: dim });
           }
           drawAreas(g, areas, topology);
           drawBoxes(g, boxes, topology);
@@ -73,14 +70,14 @@ export const AdvisorOverlay = ({ overlay }: LayerProps) => {
   const { arrows, ghosts, badges, labels } = overlay;
 
   return (
-    <Container>
+    <pixiContainer>
       {ghosts.map(({ sprite, cell, bubble }) => {
         const corner = cellCorner(cell, topology);
         const image = `/assets/units/${sprite.faction}/${UNIT_IMAGE_MAP[sprite.unitType] ?? "infantry"}.png`;
         const key = `${sprite.unitType}-${cell.x}-${cell.y}`;
         if (!bubble) {
           return (
-            <Sprite
+            <ImageSprite
               key={key}
               image={image}
               x={corner.x}
@@ -93,36 +90,38 @@ export const AdvisorOverlay = ({ overlay }: LayerProps) => {
         }
         // 作る部隊は、施設の下に吹き出しで出す
         return (
-          <Container key={key} x={corner.x + 3} y={corner.y + TILE_SIZE + 5}>
-            <Graphics
+          <pixiContainer key={key} x={corner.x + 3} y={corner.y + TILE_SIZE + 5}>
+            <pixiGraphics
               draw={(g) => {
                 g.clear();
-                g.lineStyle(3, TONE_COLOR.own, 1);
-                g.beginFill(0x1d2126, 1);
-                g.drawRoundedRect(0, 0, TILE_SIZE - 6, BUBBLE_SIZE, 8);
-                g.endFill();
-                g.lineStyle(0);
-                g.beginFill(TONE_COLOR.own, 1);
-                g.drawPolygon([15, 0, 21, -7, 27, 0]);
-                g.endFill();
+                g.roundRect(0, 0, TILE_SIZE - 6, BUBBLE_SIZE, 8)
+                  .fill(0x1d2126)
+                  .stroke({ width: 3, color: TONE_COLOR.own });
+                g.poly([15, 0, 21, -7, 27, 0]).fill(TONE_COLOR.own);
               }}
             />
-            <Sprite image={image} x={4} y={1} width={BUBBLE_SIZE - 2} height={BUBBLE_SIZE - 2} />
-          </Container>
+            <ImageSprite
+              image={image}
+              x={4}
+              y={1}
+              width={BUBBLE_SIZE - 2}
+              height={BUBBLE_SIZE - 2}
+            />
+          </pixiContainer>
         );
       })}
-      <Graphics
+      <pixiGraphics
         draw={useCallback(
-          (g: PixiGraphics) => {
+          (g: Graphics) => {
             g.clear();
             drawArrows(g, arrows, topology);
           },
           [arrows, topology],
         )}
       />
-      <Graphics
+      <pixiGraphics
         draw={useCallback(
-          (g: PixiGraphics) => {
+          (g: Graphics) => {
             g.clear();
             drawBadges(g, badges, topology);
           },
@@ -132,7 +131,7 @@ export const AdvisorOverlay = ({ overlay }: LayerProps) => {
       {badges.map(({ cell, text, shape, tone }) => {
         const center = badgeCenter(cell, shape, topology);
         return (
-          <Text
+          <pixiText
             key={`${shape}-${cell.x}-${cell.y}-${text}`}
             text={text}
             style={BADGE_STYLES[tone]}
@@ -148,25 +147,26 @@ export const AdvisorOverlay = ({ overlay }: LayerProps) => {
         const offset = TILE_SIZE / 2 + 16;
         const style = LABEL_STYLES[tone];
         return (
-          <Container
+          <pixiContainer
             key={`${cell.x}-${cell.y}-${place}-${text}`}
             x={center.x}
             y={center.y + (place === "above" ? -offset : offset)}
           >
             {/* ほかの印と重なっても読めるように、下地を敷く */}
-            <Graphics
+            <pixiGraphics
               draw={(g) => {
-                const { width, height } = TextMetrics.measureText(text, style);
+                const { width, height } = CanvasTextMetrics.measureText(text, style);
                 g.clear();
-                g.beginFill(DIM_COLOR, 0.8);
-                g.drawRoundedRect(-width / 2 - 4, -height / 2, width + 8, height, 6);
-                g.endFill();
+                g.roundRect(-width / 2 - 4, -height / 2, width + 8, height, 6).fill({
+                  color: DIM_COLOR,
+                  alpha: 0.8,
+                });
               }}
             />
-            <Text text={text} style={style} anchor={0.5} resolution={TEXT_RESOLUTION} />
-          </Container>
+            <pixiText text={text} style={style} anchor={0.5} resolution={TEXT_RESOLUTION} />
+          </pixiContainer>
         );
       })}
-    </Container>
+    </pixiContainer>
   );
 };

@@ -1,5 +1,6 @@
 //! 戦術・生産評価が参照する読み取り専用の盤面スナップショットと標的価値計算。
 use crate::collections::{HashMap, HashSet};
+use crate::components::EntityId;
 use crate::components::{Faction, GridPosition, PlayerId, Property, UnitStats};
 use crate::resources::master_data::{MasterDataRegistry, UnitName, WeaponRecord};
 use crate::resources::{GridTopology, Map, Terrain, UnitType};
@@ -354,7 +355,7 @@ impl AiTacticalSnapshot {
             if is_occupied_by_other {
                 p.reject("tile_occupied_by_other", position, || serde_json::json!({
                     "occupants":position_indices.iter().filter_map(|&i| {
-                        let u=self.units[i]; (!u.is_transporting && u.entity!=attacker).then_some(u.entity.to_bits())
+                        let u=self.units[i]; (!u.is_transporting && u.entity!=attacker).then_some(u.entity.id_bits())
                     }).collect::<Vec<_>>(),"attack_generation_skipped":true
                 }));
             }
@@ -396,7 +397,7 @@ impl AiTacticalSnapshot {
                         if let Some(reason) = reason {
                             if let Some(p) = probe.as_deref_mut() {
                                 p.reject(reason, position, || {
-                                    serde_json::json!({"target_id":target.entity.to_bits(),
+                                    serde_json::json!({"target_id":target.entity.id_bits(),
                                         "weapon_slot":slot,"distance":distance,"ammo":ammo,"is_moved":is_moved,
                                         "min_range":weapon.range_min,"max_range":weapon.range_max})
                                 });
@@ -414,7 +415,7 @@ impl AiTacticalSnapshot {
                     if !allowed && let Some(p) = probe.as_deref_mut() {
                         p.reject("attack_target_no_usable_weapon", position, || {
                             serde_json::json!({
-                                "target_id":target.entity.to_bits(),"primary_exists":primary.is_some(),"secondary_exists":secondary.is_some()})
+                                "target_id":target.entity.id_bits(),"primary_exists":primary.is_some(),"secondary_exists":secondary.is_some()})
                         });
                     }
                     allowed.then_some(target.entity)

@@ -4716,7 +4716,7 @@ mod tests {
             existing_units: Vec::new(),
             protected_units: Vec::new(),
             enemies: vec![EnemyPlanUnit {
-                entity: Some(Entity::from_raw(7)),
+                entity: Some(crate::components::entity_from_index(7)),
                 stats: UnitStats {
                     can_capture: true,
                     ..stats(UnitType::Infantry, 1_000, 3)
@@ -4856,7 +4856,7 @@ mod tests {
         input.enemies[0].stats.max_ammo2 = 0;
         let mut second_enemy = input.enemies[0].clone();
         second_enemy.hp = 53;
-        second_enemy.entity = Some(Entity::from_raw(8));
+        second_enemy.entity = Some(crate::components::entity_from_index(8));
         second_enemy.stats.max_ammo1 = u32::MAX;
         second_enemy.stats.max_ammo2 = 1;
         input.enemies.push(second_enemy);
@@ -4921,7 +4921,10 @@ mod tests {
             );
             assert_eq!(catalog.enemies[0].attacks_left, 1);
             assert_eq!(catalog.enemies[1].attacks_left, u32::MAX);
-            assert_eq!(catalog.enemies[0].source.entity, Some(Entity::from_raw(7)));
+            assert_eq!(
+                catalog.enemies[0].source.entity,
+                Some(crate::components::entity_from_index(7))
+            );
             assert!(
                 catalog
                     .enemies
@@ -4937,7 +4940,7 @@ mod tests {
     fn simulation_catalog_applies_exact_profiles_only_on_extended_path() {
         let mut input = input();
         let mut second_enemy = input.enemies[0].clone();
-        second_enemy.entity = Some(Entity::from_raw(8));
+        second_enemy.entity = Some(crate::components::entity_from_index(8));
         input.enemies.push(second_enemy);
         input.production_options[0].engageable_enemy_indices = vec![0, 1];
         let projection = ProductionAttackProjection {
@@ -5540,7 +5543,7 @@ mod tests {
             70,
         );
         input.enemies.push(EnemyPlanUnit {
-            entity: Some(Entity::from_raw(8)),
+            entity: Some(crate::components::entity_from_index(8)),
             stats: UnitStats {
                 max_ammo1: 0,
                 max_ammo2: 0,
@@ -5839,7 +5842,7 @@ mod tests {
         }
         for raw in 8..13 {
             let mut enemy = input.enemies[0].clone();
-            enemy.entity = Some(Entity::from_raw(raw));
+            enemy.entity = Some(crate::components::entity_from_index(raw));
             input.enemies.push(enemy);
         }
         input.current_funds = 45_000;
@@ -5940,7 +5943,7 @@ mod tests {
         }];
         base.enemies = vec![
             EnemyPlanUnit {
-                entity: Some(Entity::from_raw(1)),
+                entity: Some(crate::components::entity_from_index(1)),
                 stats: md_tank,
                 position: GridPosition { x: 10, y: 1 },
                 hp: 100,
@@ -5948,7 +5951,7 @@ mod tests {
                 available_turn: 0,
             },
             EnemyPlanUnit {
-                entity: Some(Entity::from_raw(2)),
+                entity: Some(crate::components::entity_from_index(2)),
                 stats: heavy_sp.clone(),
                 position: GridPosition { x: 12, y: 1 },
                 hp: 100,
@@ -5996,7 +5999,7 @@ mod tests {
         air_case.hold_window = None;
         air_case.existing_units[0].stats = tank_z;
         air_case.enemies = vec![EnemyPlanUnit {
-            entity: Some(Entity::from_raw(3)),
+            entity: Some(crate::components::entity_from_index(3)),
             stats: bcopters,
             position: GridPosition { x: 10, y: 1 },
             hp: 100,
@@ -6212,7 +6215,7 @@ mod tests {
             .unwrap();
         md_tank.max_ammo1 = 0; // 反撃なし
         input.enemies = vec![EnemyPlanUnit {
-            entity: Some(Entity::from_raw(1)),
+            entity: Some(crate::components::entity_from_index(1)),
             stats: md_tank,
             position: GridPosition { x: 4, y: 0 },
             hp: 100,
@@ -6306,7 +6309,7 @@ mod tests {
             .unwrap();
         md_tank.max_ammo1 = 0;
         input.enemies = vec![EnemyPlanUnit {
-            entity: Some(Entity::from_raw(1)),
+            entity: Some(crate::components::entity_from_index(1)),
             stats: md_tank,
             position: GridPosition { x: 4, y: 0 },
             hp: 100,

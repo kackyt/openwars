@@ -46,7 +46,7 @@ fn draw_map_selection(f: &mut Frame, app: &mut App) {
             Constraint::Min(0),
             Constraint::Length(4),
         ])
-        .split(f.size());
+        .split(f.area());
 
     let title_block = Block::default()
         .borders(Borders::ALL)
@@ -122,7 +122,7 @@ fn draw_map_selection(f: &mut Frame, app: &mut App) {
             .collect();
 
         // 画面中央にロード画面を描画する
-        let area = f.size();
+        let area = f.area();
         let menu_width = 60u16;
         let menu_height = (options.len() as u16) + 2;
         let menu_x = area.width.saturating_sub(menu_width) / 2;
@@ -150,7 +150,7 @@ fn draw_in_game(f: &mut Frame, app: &mut App) {
         .direction(Direction::Horizontal)
         .margin(1)
         .constraints([Constraint::Percentage(75), Constraint::Percentage(25)])
-        .split(f.size());
+        .split(f.area());
 
     // 左側: マップ表示
     let mut map_lines = vec![];
@@ -469,7 +469,7 @@ fn draw_in_game(f: &mut Frame, app: &mut App) {
                 menu_width = width;
             }
         }
-        let menu_width = menu_width.min(f.size().width.saturating_sub(menu_x)); // 画面端を超えないように制限
+        let menu_width = menu_width.min(f.area().width.saturating_sub(menu_x)); // 画面端を超えないように制限
 
         let menu_height = (options.len() as u16) + 2;
 
@@ -814,7 +814,7 @@ fn draw_in_game(f: &mut Frame, app: &mut App) {
 
     match &app.ui_state.in_game_state {
         crate::app::InGameState::EventPopup { message } => {
-            let area = f.size();
+            let area = f.area();
             let popup_rect = ratatui::layout::Rect {
                 x: area.width.saturating_sub(40) / 2,
                 y: area.height.saturating_sub(5) / 2,
@@ -833,7 +833,7 @@ fn draw_in_game(f: &mut Frame, app: &mut App) {
             f.render_widget(popup_text, popup_rect);
         }
         crate::app::InGameState::GameOverPopup { message, condition } => {
-            let area = f.size();
+            let area = f.area();
             // 少し大きめのポップアップ
             let popup_rect = ratatui::layout::Rect {
                 x: area.width.saturating_sub(50) / 2,
@@ -1128,7 +1128,7 @@ mod tests {
         // マップペイン（幅75%）の内側だけを対象にする
         let width = (buffer.area.width as f32 * 0.75) as u16;
         for x in 2..width.saturating_sub(1) {
-            s.push_str(buffer.get(x, y).symbol());
+            s.push_str(buffer[(x, y)].symbol());
         }
         s
     }
@@ -1141,7 +1141,7 @@ mod tests {
     fn has_bg_color(buffer: &ratatui::buffer::Buffer, color: Color) -> bool {
         for y in 0..buffer.area.height {
             for x in 0..buffer.area.width {
-                if buffer.get(x, y).bg == color {
+                if buffer[(x, y)].bg == color {
                     return true;
                 }
             }
@@ -1153,11 +1153,9 @@ mod tests {
         let mut s = String::new();
         for y in 0..buffer.area.height {
             for x in 0..buffer.area.width {
-                let cell = buffer.get(x, y);
+                let cell = &buffer[(x, y)];
                 // 広い文字の2セル目などはスキップ
-                if x > 0
-                    && buffer.get(x - 1, y).symbol().chars().count() > 1
-                    && cell.symbol() == " "
+                if x > 0 && buffer[(x - 1, y)].symbol().chars().count() > 1 && cell.symbol() == " "
                 {
                     // 簡易的な判定だが、前の文字が2バイト文字なら現在の空白はスキップ
                     // (ただしratatuiの内部表現に依存するため注意)

@@ -14,6 +14,7 @@ use crate::ai::turn_distance::{
     SourceTurnDistanceCache, TerrainConnectivity, calculate_source_turn_distances_cached,
 };
 use crate::collections::{HashMap, HashSet};
+use crate::components::EntityId;
 use crate::components::{
     CargoCapacity, Faction, Fuel, GridPosition, Health, PlayerId, Property, Transporting, UnitStats,
 };
@@ -351,7 +352,7 @@ fn collect_unit_snapshots(world: &mut World) -> Vec<UnitSnapshot> {
             .map(|cargo| cargo.max.saturating_sub(cargo.loaded.len() as u32))
             .unwrap_or(0);
         let mut loaded_cargo_entities = cargo.map(|cargo| cargo.loaded.clone()).unwrap_or_default();
-        loaded_cargo_entities.sort_by_key(|entity| entity.to_bits());
+        loaded_cargo_entities.sort_by_key(|entity| entity.id_bits());
         loaded_cargo_entities.dedup();
         snapshots.push(UnitSnapshot {
             entity,
@@ -365,7 +366,7 @@ fn collect_unit_snapshots(world: &mut World) -> Vec<UnitSnapshot> {
             loaded_cargo_entities,
         });
     }
-    snapshots.sort_by_key(|snapshot| snapshot.entity.to_bits());
+    snapshots.sort_by_key(|snapshot| snapshot.entity.id_bits());
     snapshots
 }
 
@@ -375,7 +376,7 @@ fn collect_faction_snapshots(world: &mut World) -> Vec<(Entity, PlayerId)> {
     for (entity, faction) in query.iter(world) {
         snapshots.push((entity, faction.0));
     }
-    snapshots.sort_by_key(|(entity, faction)| (entity.to_bits(), faction.0));
+    snapshots.sort_by_key(|(entity, faction)| (entity.id_bits(), faction.0));
     snapshots
 }
 
@@ -395,7 +396,7 @@ fn mixed_owner_squad_entities(
             .chain(squad.cargo_entities.iter().copied())
             .chain(squad.delivered_cargo.iter().copied())
             .collect();
-        entities.sort_by_key(|entity| entity.to_bits());
+        entities.sort_by_key(|entity| entity.id_bits());
         entities.dedup();
         let mut owners: Vec<_> = squad
             .plan
@@ -590,7 +591,7 @@ fn collect_existing_operations(
                 .is_some_and(|unit| unit.faction == player_id && unit.transporting.is_none())
                 .then_some(*cargo)
         }));
-        owned_assigned_entities.sort_by_key(|entity| entity.to_bits());
+        owned_assigned_entities.sort_by_key(|entity| entity.id_bits());
         owned_assigned_entities.dedup();
         if owned_transport.is_none() && owned_assigned_entities.is_empty() {
             continue;
@@ -709,7 +710,7 @@ fn collect_existing_operations(
                 })
                 .copied()
                 .collect();
-            live_cargo.sort_by_key(|entity| entity.to_bits());
+            live_cargo.sort_by_key(|entity| entity.id_bits());
             live_cargo.dedup();
             for cargo in &live_cargo {
                 cargo_assignments.insert(
@@ -731,15 +732,15 @@ fn collect_existing_operations(
     for operation in &mut operations {
         operation
             .transport_entities
-            .sort_by_key(|entity| entity.to_bits());
+            .sort_by_key(|entity| entity.id_bits());
         operation.transport_entities.dedup();
         operation
             .capture_entities
-            .sort_by_key(|entity| entity.to_bits());
+            .sort_by_key(|entity| entity.id_bits());
         operation.capture_entities.dedup();
         operation
             .combat_entities
-            .sort_by_key(|entity| entity.to_bits());
+            .sort_by_key(|entity| entity.id_bits());
         operation.combat_entities.dedup();
     }
     operations.sort_by_key(|operation| operation.island_id.0);
@@ -915,7 +916,7 @@ fn transport_options_for_island(
 
 fn transport_source_key(source: TransportSource) -> (u8, u64, usize, usize) {
     match source {
-        TransportSource::Held(entity) => (0, entity.to_bits(), 0, 0),
+        TransportSource::Held(entity) => (0, entity.id_bits(), 0, 0),
         TransportSource::Producible(position) => (1, 0, position.y, position.x),
     }
 }
@@ -2618,7 +2619,7 @@ mod tests {
     };
     use crate::resources::master_data::{MasterDataRegistry, UnitName};
     use crate::resources::{GameRng, GridTopology, Map, MatchState, Players, Terrain, UnitType};
-    use bevy_ecs::prelude::{Entity, World};
+    use bevy_ecs::prelude::{Entity, With, World};
 
     const TEST_SEED: u64 = 42;
 
@@ -2754,7 +2755,7 @@ mod tests {
             ))
             .unwrap();
         let capturer = UnitSnapshot {
-            entity: Entity::from_raw(7),
+            entity: crate::components::entity_from_index(7),
             faction: player,
             position: GridPosition { x: 10, y: 0 },
             stats: infantry,
@@ -2785,7 +2786,7 @@ mod tests {
 
     #[test]
     fn roadmap_then_live_squad_override_produced_anchor() {
-        let entity = Entity::from_raw(42);
+        let entity = crate::components::entity_from_index(42);
         let roadmap_island = IslandId(1);
         let squad_island = IslandId(2);
         let intended_island = IslandId(3);
@@ -2827,7 +2828,7 @@ mod tests {
         let map = Map::new(4, 1, Terrain::Plains, GridTopology::Square);
         let island_map = IslandMap::analyze(&map);
         let island_id = island_map.islands[0].id;
-        let cargo = Entity::from_raw(42);
+        let cargo = crate::components::entity_from_index(42);
         let mut manager = SquadManager::default();
         let mut placeholder = manager.create_owned_squad(MissionType::Transport, player);
         placeholder.plan.target_island = Some(island_id);
@@ -2984,8 +2985,8 @@ mod tests {
     fn explicit_squad_owner_conflicts_quarantine_every_referenced_entity() {
         let player_a = PlayerId(1);
         let player_b = PlayerId(2);
-        let entity_a = Entity::from_raw(1);
-        let entity_b = Entity::from_raw(2);
+        let entity_a = crate::components::entity_from_index(1);
+        let entity_b = crate::components::entity_from_index(2);
         let mut manager = SquadManager::new();
         let mut owned_by_a = manager.create_owned_squad(MissionType::Capture, player_a);
         owned_by_a.members.insert(entity_b);
@@ -3004,7 +3005,10 @@ mod tests {
         let (mut world, _schedule) =
             crate::setup::initialize_world_from_master_data(&master_data, "map_1")
                 .expect("test world should initialize");
-        let entities: Vec<Entity> = world.query::<Entity>().iter(&world).collect();
+        let entities: Vec<Entity> = world
+            .query_filtered::<Entity, With<crate::components::GridPosition>>()
+            .iter(&world)
+            .collect();
         for entity in entities {
             world.despawn(entity);
         }
@@ -3076,7 +3080,10 @@ mod tests {
         let (mut world, _schedule) =
             crate::setup::initialize_world_from_master_data(&master_data, "map_1")
                 .expect("test world should initialize");
-        let entities: Vec<Entity> = world.query::<Entity>().iter(&world).collect();
+        let entities: Vec<Entity> = world
+            .query_filtered::<Entity, With<crate::components::GridPosition>>()
+            .iter(&world)
+            .collect();
         for entity in entities {
             world.despawn(entity);
         }
@@ -3151,7 +3158,10 @@ mod tests {
         let (mut world, _schedule) =
             crate::setup::initialize_world_from_master_data(&master_data, "map_1")
                 .expect("test world should initialize");
-        let entities: Vec<Entity> = world.query::<Entity>().iter(&world).collect();
+        let entities: Vec<Entity> = world
+            .query_filtered::<Entity, With<crate::components::GridPosition>>()
+            .iter(&world)
+            .collect();
         for entity in entities {
             world.despawn(entity);
         }
@@ -3203,7 +3213,10 @@ mod tests {
         let (mut world, _schedule) =
             crate::setup::initialize_world_from_master_data(&master_data, "map_1")
                 .expect("test world should initialize");
-        let entities: Vec<Entity> = world.query::<Entity>().iter(&world).collect();
+        let entities: Vec<Entity> = world
+            .query_filtered::<Entity, With<crate::components::GridPosition>>()
+            .iter(&world)
+            .collect();
         for entity in entities {
             world.despawn(entity);
         }
@@ -3274,7 +3287,10 @@ mod tests {
         let (mut world, _schedule) =
             crate::setup::initialize_world_from_master_data(&master_data, "map_1")
                 .expect("test world should initialize");
-        let entities: Vec<Entity> = world.query::<Entity>().iter(&world).collect();
+        let entities: Vec<Entity> = world
+            .query_filtered::<Entity, With<crate::components::GridPosition>>()
+            .iter(&world)
+            .collect();
         for entity in entities {
             world.despawn(entity);
         }
@@ -3345,7 +3361,10 @@ mod tests {
         let (mut world, _schedule) =
             crate::setup::initialize_world_from_master_data(&master_data, "map_1")
                 .expect("test world should initialize");
-        let entities: Vec<Entity> = world.query::<Entity>().iter(&world).collect();
+        let entities: Vec<Entity> = world
+            .query_filtered::<Entity, With<crate::components::GridPosition>>()
+            .iter(&world)
+            .collect();
         for entity in entities {
             world.despawn(entity);
         }
@@ -3416,7 +3435,10 @@ mod tests {
         let (mut world, _schedule) =
             crate::setup::initialize_world_from_master_data(&master_data, "map_1")
                 .expect("test world should initialize");
-        let entities: Vec<Entity> = world.query::<Entity>().iter(&world).collect();
+        let entities: Vec<Entity> = world
+            .query_filtered::<Entity, With<crate::components::GridPosition>>()
+            .iter(&world)
+            .collect();
         for entity in entities {
             world.despawn(entity);
         }
@@ -3458,7 +3480,10 @@ mod tests {
         let (mut world, _schedule) =
             crate::setup::initialize_world_from_master_data(&master_data, "map_1")
                 .expect("test world should initialize");
-        let entities: Vec<Entity> = world.query::<Entity>().iter(&world).collect();
+        let entities: Vec<Entity> = world
+            .query_filtered::<Entity, With<crate::components::GridPosition>>()
+            .iter(&world)
+            .collect();
         for entity in entities {
             world.despawn(entity);
         }
@@ -3523,7 +3548,10 @@ mod tests {
         let (mut world, _schedule) =
             crate::setup::initialize_world_from_master_data(&master_data, "map_1")
                 .expect("test world should initialize");
-        let entities: Vec<Entity> = world.query::<Entity>().iter(&world).collect();
+        let entities: Vec<Entity> = world
+            .query_filtered::<Entity, With<crate::components::GridPosition>>()
+            .iter(&world)
+            .collect();
         for entity in entities {
             world.despawn(entity);
         }
@@ -3588,7 +3616,10 @@ mod tests {
         let (mut world, _schedule) =
             crate::setup::initialize_world_from_master_data(&master_data, "map_1")
                 .expect("test world should initialize");
-        let entities: Vec<Entity> = world.query::<Entity>().iter(&world).collect();
+        let entities: Vec<Entity> = world
+            .query_filtered::<Entity, With<crate::components::GridPosition>>()
+            .iter(&world)
+            .collect();
         for entity in entities {
             world.despawn(entity);
         }
@@ -3653,7 +3684,10 @@ mod tests {
         let (mut world, _schedule) =
             crate::setup::initialize_world_from_master_data(&master_data, "map_1")
                 .expect("test world should initialize");
-        let entities: Vec<Entity> = world.query::<Entity>().iter(&world).collect();
+        let entities: Vec<Entity> = world
+            .query_filtered::<Entity, With<crate::components::GridPosition>>()
+            .iter(&world)
+            .collect();
         for entity in entities {
             world.despawn(entity);
         }
@@ -3732,7 +3766,10 @@ mod tests {
         let (mut world, _schedule) =
             crate::setup::initialize_world_from_master_data(&master_data, "map_1")
                 .expect("test world should initialize");
-        let entities: Vec<Entity> = world.query::<Entity>().iter(&world).collect();
+        let entities: Vec<Entity> = world
+            .query_filtered::<Entity, With<crate::components::GridPosition>>()
+            .iter(&world)
+            .collect();
         for entity in entities {
             world.despawn(entity);
         }
@@ -3828,7 +3865,10 @@ mod tests {
         let (mut world, _schedule) =
             crate::setup::initialize_world_from_master_data(&master_data, "map_1")
                 .expect("test world should initialize");
-        let entities: Vec<Entity> = world.query::<Entity>().iter(&world).collect();
+        let entities: Vec<Entity> = world
+            .query_filtered::<Entity, With<crate::components::GridPosition>>()
+            .iter(&world)
+            .collect();
         for entity in entities {
             world.despawn(entity);
         }
@@ -3901,7 +3941,10 @@ mod tests {
         let (mut world, _schedule) =
             crate::setup::initialize_world_from_master_data(&master_data, "map_1")
                 .expect("test world should initialize");
-        let entities: Vec<Entity> = world.query::<Entity>().iter(&world).collect();
+        let entities: Vec<Entity> = world
+            .query_filtered::<Entity, With<crate::components::GridPosition>>()
+            .iter(&world)
+            .collect();
         for entity in entities {
             world.despawn(entity);
         }
@@ -3963,7 +4006,10 @@ mod tests {
         let (mut world, _schedule) =
             crate::setup::initialize_world_from_master_data(&master_data, "map_1")
                 .expect("test world should initialize");
-        let entities: Vec<Entity> = world.query::<Entity>().iter(&world).collect();
+        let entities: Vec<Entity> = world
+            .query_filtered::<Entity, With<crate::components::GridPosition>>()
+            .iter(&world)
+            .collect();
         for entity in entities {
             world.despawn(entity);
         }
@@ -4026,7 +4072,10 @@ mod tests {
         let (mut world, _schedule) =
             crate::setup::initialize_world_from_master_data(&master_data, "map_1")
                 .expect("test world should initialize");
-        let entities: Vec<Entity> = world.query::<Entity>().iter(&world).collect();
+        let entities: Vec<Entity> = world
+            .query_filtered::<Entity, With<crate::components::GridPosition>>()
+            .iter(&world)
+            .collect();
         for entity in entities {
             world.despawn(entity);
         }
@@ -4092,7 +4141,10 @@ mod tests {
         let (mut world, _schedule) =
             crate::setup::initialize_world_from_master_data(&master_data, "map_1")
                 .expect("test world should initialize");
-        let entities: Vec<Entity> = world.query::<Entity>().iter(&world).collect();
+        let entities: Vec<Entity> = world
+            .query_filtered::<Entity, With<crate::components::GridPosition>>()
+            .iter(&world)
+            .collect();
         for entity in entities {
             world.despawn(entity);
         }
@@ -4178,7 +4230,10 @@ mod tests {
         let (mut world, _schedule) =
             crate::setup::initialize_world_from_master_data(&master_data, "map_1")
                 .expect("test world should initialize");
-        let entities: Vec<Entity> = world.query::<Entity>().iter(&world).collect();
+        let entities: Vec<Entity> = world
+            .query_filtered::<Entity, With<crate::components::GridPosition>>()
+            .iter(&world)
+            .collect();
         for entity in entities {
             world.despawn(entity);
         }
@@ -4363,7 +4418,10 @@ mod tests {
         let (mut world, _schedule) =
             crate::setup::initialize_world_from_master_data(&master_data, "map_1")
                 .expect("test world should initialize");
-        let entities: Vec<Entity> = world.query::<Entity>().iter(&world).collect();
+        let entities: Vec<Entity> = world
+            .query_filtered::<Entity, With<crate::components::GridPosition>>()
+            .iter(&world)
+            .collect();
         for entity in entities {
             world.despawn(entity);
         }
@@ -4404,7 +4462,7 @@ mod tests {
         assert_eq!(assignment.decision, IslandCampaignDecision::Expand);
         assert_eq!(assignment.transport_entities, vec![transport]);
         let mut expected_capture_entities = vec![capture_a, capture_b];
-        expected_capture_entities.sort_by_key(|entity| entity.to_bits());
+        expected_capture_entities.sort_by_key(|entity| entity.id_bits());
         assert_eq!(assignment.capture_entities, expected_capture_entities);
         assert_eq!(assignment.purchase_shortfall.total_budget, 0);
         assert!(assignment.operation_ready);
@@ -4420,7 +4478,10 @@ mod tests {
         let (mut world, _schedule) =
             crate::setup::initialize_world_from_master_data(&master_data, "map_1")
                 .expect("test world should initialize");
-        let entities: Vec<Entity> = world.query::<Entity>().iter(&world).collect();
+        let entities: Vec<Entity> = world
+            .query_filtered::<Entity, With<crate::components::GridPosition>>()
+            .iter(&world)
+            .collect();
         for entity in entities {
             world.despawn(entity);
         }
@@ -4482,7 +4543,10 @@ mod tests {
         let (mut world, _schedule) =
             crate::setup::initialize_world_from_master_data(&master_data, "map_1")
                 .expect("test world should initialize");
-        let entities: Vec<Entity> = world.query::<Entity>().iter(&world).collect();
+        let entities: Vec<Entity> = world
+            .query_filtered::<Entity, With<crate::components::GridPosition>>()
+            .iter(&world)
+            .collect();
         for entity in entities {
             world.despawn(entity);
         }
@@ -4544,7 +4608,10 @@ mod tests {
         let (mut world, _schedule) =
             crate::setup::initialize_world_from_master_data(&master_data, "map_1")
                 .expect("test world should initialize");
-        let entities: Vec<Entity> = world.query::<Entity>().iter(&world).collect();
+        let entities: Vec<Entity> = world
+            .query_filtered::<Entity, With<crate::components::GridPosition>>()
+            .iter(&world)
+            .collect();
         for entity in entities {
             world.despawn(entity);
         }
@@ -4965,7 +5032,10 @@ mod tests {
             let (mut world, _schedule) =
                 crate::setup::initialize_world_from_master_data(&master_data, "map_1")
                     .expect("test world should initialize");
-            let entities: Vec<Entity> = world.query::<Entity>().iter(&world).collect();
+            let entities: Vec<Entity> = world
+                .query_filtered::<Entity, With<crate::components::GridPosition>>()
+                .iter(&world)
+                .collect();
             for entity in entities {
                 world.despawn(entity);
             }

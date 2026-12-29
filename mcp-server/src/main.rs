@@ -4,14 +4,20 @@ mod invasion_trace;
 use bevy_ecs::prelude::Entity;
 use bevy_ecs::schedule::Schedule;
 use bevy_ecs::world::World;
+use engine::components::EntityId;
 #[allow(dead_code)]
 use rmcp::handler::server::wrapper::Parameters;
-use rmcp::model::ServerInfo;
+use rmcp::model::ServerConfig;
 use rmcp::{ServerHandler, tool, tool_handler, tool_router};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use std::sync::Arc;
 use tokio::sync::Mutex;
+
+/// 引数で受け取った部隊 ID を Entity に直す。
+fn entity_arg(id: u64) -> Result<Entity, String> {
+    Entity::from_id_bits(id).ok_or_else(|| format!("部隊の ID が不正です: {id}"))
+}
 
 #[allow(dead_code)]
 struct GameState {
@@ -340,7 +346,7 @@ impl OpenWarsAiServer {
         let mut state_lock = self.state.lock().await;
         if let Some(state) = state_lock.as_mut() {
             let world = &mut state.world;
-            let entity = Entity::from_bits(args.unit_id);
+            let entity = entity_arg(args.unit_id)?;
 
             if world.get_entity(entity).is_ok() {
                 let pos = if let (Some(x), Some(y)) = (args.x, args.y) {
@@ -372,7 +378,7 @@ impl OpenWarsAiServer {
         let mut state_lock = self.state.lock().await;
         if let Some(state) = state_lock.as_mut() {
             let world = &mut state.world;
-            let entity = Entity::from_bits(args.unit_id);
+            let entity = entity_arg(args.unit_id)?;
 
             if let Ok(e) = world.get_entity(entity) {
                 if let (Some(pos), Some(faction), Some(stats), Some(fuel)) = (
@@ -459,7 +465,7 @@ impl OpenWarsAiServer {
             let mut properties = vec![];
             for (entity, pos, prop) in prop_query.iter(world) {
                 properties.push(serde_json::json!({
-                    "entity_id": entity.to_bits(),
+                    "entity_id": entity.id_bits(),
                     "x": pos.x,
                     "y": pos.y,
                     "terrain": prop.terrain.as_str(),
@@ -479,13 +485,13 @@ impl OpenWarsAiServer {
                         capacity
                             .loaded
                             .iter()
-                            .map(|cargo| cargo.to_bits())
+                            .map(|cargo| cargo.id_bits())
                             .collect()
                     })
                     .unwrap_or_default();
                 cargo_ids.sort_unstable();
                 units.push(serde_json::json!({
-                    "unit_id": entity.to_bits(),
+                    "unit_id": entity.id_bits(),
                     "x": pos.x,
                     "y": pos.y,
                     "player_id": faction.0.0,
@@ -500,7 +506,7 @@ impl OpenWarsAiServer {
                         .map(|unit_type| unit_type.as_str())
                         .collect::<Vec<_>>(),
                     "island_id": island_map.get_island_at(pos).map(|island| island.id.0),
-                    "transporting_by": transporting.map(|transporting| transporting.0.to_bits()),
+                    "transporting_by": transporting.map(|transporting| transporting.0.id_bits()),
                     "cargo_ids": cargo_ids
                 }));
             }
@@ -772,13 +778,13 @@ impl OpenWarsAiServer {
 
             match args.action_type.as_str() {
                 "next_phase" => {
-                    world.send_event(engine::events::NextPhaseCommand);
+                    world.write_message(engine::events::NextPhaseCommand);
                 }
                 "move" => {
-                    let unit_entity = Entity::from_bits(
+                    let unit_entity = entity_arg(
                         args.unit_id
                             .ok_or_else(|| "unit_id is required for move".to_string())?,
-                    );
+                    )?;
                     let target_x = args
                         .target_x
                         .ok_or_else(|| "target_x is required for move".to_string())?
@@ -787,77 +793,76 @@ impl OpenWarsAiServer {
                         .target_y
                         .ok_or_else(|| "target_y is required for move".to_string())?
                         as usize;
-                    world.send_event(engine::events::MoveUnitCommand {
+                    world.write_message(engine::events::MoveUnitCommand {
                         unit_entity,
                         target_x,
                         target_y,
                     });
                 }
                 "attack" => {
-                    let attacker_entity = Entity::from_bits(
+                    let attacker_entity = entity_arg(
                         args.unit_id
                             .ok_or_else(|| "unit_id is required for attack".to_string())?,
-                    );
-                    let defender_entity = Entity::from_bits(
+                    )?;
+                    let defender_entity = entity_arg(
                         args.target_id
                             .ok_or_else(|| "target_id is required for attack".to_string())?,
-                    );
-                    world.send_event(engine::events::AttackUnitCommand {
+                    )?;
+                    world.write_message(engine::events::AttackUnitCommand {
                         attacker_entity,
                         defender_entity,
                     });
                 }
                 "capture" => {
-                    let unit_entity = Entity::from_bits(
+                    let unit_entity = entity_arg(
                         args.unit_id
                             .ok_or_else(|| "unit_id is required for capture".to_string())?,
-                    );
-                    world.send_event(engine::events::CapturePropertyCommand { unit_entity });
+                    )?;
+                    world.write_message(engine::events::CapturePropertyCommand { unit_entity });
                 }
                 "wait" => {
-                    let unit_entity = Entity::from_bits(
+                    let unit_entity = entity_arg(
                         args.unit_id
                             .ok_or_else(|| "unit_id is required for wait".to_string())?,
-                    );
-                    world.send_event(engine::events::WaitUnitCommand { unit_entity });
+                    )?;
+                    world.write_message(engine::events::WaitUnitCommand { unit_entity });
                 }
                 "supply" => {
-                    let supplier_entity = Entity::from_bits(
+                    let supplier_entity = entity_arg(
                         args.unit_id
                             .ok_or_else(|| "unit_id is required for supply".to_string())?,
-                    );
-                    let target_entity = Entity::from_bits(
+                    )?;
+                    let target_entity = entity_arg(
                         args.target_id
                             .ok_or_else(|| "target_id is required for supply".to_string())?,
-                    );
-                    world.send_event(engine::events::SupplyUnitCommand {
+                    )?;
+                    world.write_message(engine::events::SupplyUnitCommand {
                         supplier_entity,
                         target_entity,
                     });
                 }
                 "load" => {
-                    let unit_entity = Entity::from_bits(
+                    let unit_entity = entity_arg(
                         args.unit_id
                             .ok_or_else(|| "unit_id is required for load".to_string())?,
-                    );
-                    let transport_entity = Entity::from_bits(
+                    )?;
+                    let transport_entity = entity_arg(
                         args.target_id
                             .ok_or_else(|| "target_id is required for load".to_string())?,
-                    );
-                    world.send_event(engine::events::LoadUnitCommand {
+                    )?;
+                    world.write_message(engine::events::LoadUnitCommand {
                         transport_entity,
                         unit_entity,
                     });
                 }
                 "unload" => {
-                    let transport_entity =
-                        Entity::from_bits(args.unit_id.ok_or_else(|| {
-                            "unit_id (transport) is required for unload".to_string()
-                        })?);
+                    let transport_entity = entity_arg(args.unit_id.ok_or_else(|| {
+                        "unit_id (transport) is required for unload".to_string()
+                    })?)?;
                     let cargo_entity =
-                        Entity::from_bits(args.target_id.ok_or_else(|| {
+                        entity_arg(args.target_id.ok_or_else(|| {
                             "target_id (cargo) is required for unload".to_string()
-                        })?);
+                        })?)?;
                     let target_x = args
                         .target_x
                         .ok_or_else(|| "target_x is required for unload".to_string())?
@@ -866,7 +871,7 @@ impl OpenWarsAiServer {
                         .target_y
                         .ok_or_else(|| "target_y is required for unload".to_string())?
                         as usize;
-                    world.send_event(engine::events::UnloadUnitCommand {
+                    world.write_message(engine::events::UnloadUnitCommand {
                         transport_entity,
                         cargo_entity,
                         target_x,
@@ -874,15 +879,15 @@ impl OpenWarsAiServer {
                     });
                 }
                 "merge" => {
-                    let source_entity = Entity::from_bits(
-                        args.unit_id
-                            .ok_or_else(|| "unit_id (source) is required for merge".to_string())?,
-                    );
-                    let target_entity = Entity::from_bits(
+                    let source_entity =
+                        entity_arg(args.unit_id.ok_or_else(|| {
+                            "unit_id (source) is required for merge".to_string()
+                        })?)?;
+                    let target_entity = entity_arg(
                         args.target_id
                             .ok_or_else(|| "target_id is required for merge".to_string())?,
-                    );
-                    world.send_event(engine::events::MergeUnitCommand {
+                    )?;
+                    world.write_message(engine::events::MergeUnitCommand {
                         source_entity,
                         target_entity,
                     });
@@ -913,7 +918,7 @@ impl OpenWarsAiServer {
                             .id
                     };
 
-                    world.send_event(engine::events::ProduceUnitCommand {
+                    world.write_message(engine::events::ProduceUnitCommand {
                         player_id: active_player_id,
                         target_x,
                         target_y,
@@ -997,8 +1002,8 @@ impl OpenWarsAiServer {
 
 #[tool_handler(name = "openwars-mcp", version = "1.0.0")]
 impl ServerHandler for OpenWarsAiServer {
-    fn get_info(&self) -> ServerInfo {
-        ServerInfo::new(
+    fn get_info(&self) -> ServerConfig {
+        ServerConfig::new(
             rmcp::model::ServerCapabilities::builder()
                 .enable_tools()
                 .build(),

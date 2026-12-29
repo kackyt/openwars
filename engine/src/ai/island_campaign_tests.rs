@@ -1,6 +1,6 @@
 use crate::collections::{HashMap, HashSet};
+use crate::components::{EntityId, EntitySet};
 use bevy_ecs::prelude::*;
-use std::collections::BTreeSet;
 
 use crate::ai::island_campaign::IslandCampaignAssignment;
 use crate::ai::squad::{MissionPhase, MissionType, SquadManager, TransportPhase, plan_squads};
@@ -15,7 +15,10 @@ fn empty_v3_world() -> (World, MasterDataRegistry, PlayerId) {
     let master_data = MasterDataRegistry::load().expect("master data should load");
     let (mut world, _) = crate::setup::initialize_world_from_master_data(&master_data, "map_1")
         .expect("test world should initialize");
-    let entities: Vec<Entity> = world.query::<Entity>().iter(&world).collect();
+    let entities: Vec<Entity> = world
+        .query_filtered::<Entity, With<crate::components::GridPosition>>()
+        .iter(&world)
+        .collect();
     for entity in entities {
         world.despawn(entity);
     }
@@ -39,7 +42,7 @@ fn sorted_assignment_entities(assignment: &IslandCampaignAssignment) -> Vec<Enti
         .chain(assignment.combat_entities.iter())
         .copied()
         .collect();
-    entities.sort_by_key(|entity| entity.to_bits());
+    entities.sort_by_key(|entity| entity.id_bits());
     entities.dedup();
     entities
 }
@@ -159,7 +162,7 @@ fn four_expand_candidates_execute_exactly_three_complete_island_operations() {
             actual_entities.extend(squad.members.iter().copied());
             actual_entities.extend(squad.cargo_entities.iter().copied());
         }
-        actual_entities.sort_by_key(|entity| entity.to_bits());
+        actual_entities.sort_by_key(|entity| entity.id_bits());
         let unique: HashSet<_> = actual_entities.iter().copied().collect();
         assert_eq!(actual_entities.len(), unique.len());
         assert_eq!(actual_entities, sorted_assignment_entities(assignment));
@@ -785,7 +788,7 @@ fn defend_uses_reserved_combat_entities_and_assignment_target() {
             .all(|entity| [tank_a, tank_b].contains(entity))
     );
     let expected_target = defense.target_position;
-    let expected_members: BTreeSet<_> = defense.combat_entities.iter().copied().collect();
+    let expected_members: EntitySet = defense.combat_entities.iter().copied().collect();
 
     plan_squads(&mut world, player);
 
@@ -1804,7 +1807,7 @@ fn mixed_owner_squad_entities_are_unavailable_to_both_players_campaign_planning(
             },
         ));
     }
-    let mixed_set: BTreeSet<_> = mixed_entities.iter().copied().collect();
+    let mixed_set: EntitySet = mixed_entities.iter().copied().collect();
     let (mixed_id, snapshot) = {
         let mut manager = world.remove_resource::<SquadManager>().unwrap();
         let mut mixed = manager.create_squad(MissionType::Capture);
@@ -2099,7 +2102,7 @@ fn generic_planning_never_appends_units_to_a_foreign_same_target_squad() {
         .iter()
         .find(|squad| squad.id == foreign_id)
         .expect("player A must continue its original Squad");
-    assert_eq!(foreign.members, BTreeSet::from([foreign_member]));
+    assert_eq!(foreign.members, EntitySet::from([foreign_member]));
 }
 
 #[test]

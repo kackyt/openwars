@@ -10,6 +10,7 @@ use crate::ai::tactics::campaign::CampaignActionContext;
 use crate::ai::tactics::scoring::Rank;
 use crate::ai::tactics::unit::UnitState;
 use crate::collections::HashMap;
+use crate::components::EntityId;
 use crate::components::{
     ActionCompleted, Faction, GridPosition, HasMoved, Health, PlayerId, Property, Transporting,
     UnitStats,
@@ -83,7 +84,7 @@ impl WaitProbeSettings {
     }
 
     fn details(&self, entity: Entity, unit_type: UnitType) -> bool {
-        (self.units.is_empty() || self.units.contains(&entity.to_bits()))
+        (self.units.is_empty() || self.units.contains(&entity.id_bits()))
             && (self.unit_types.is_empty() || self.unit_types.contains(unit_type.as_str()))
     }
 }
@@ -154,8 +155,8 @@ pub(crate) struct Offer {
 
 impl Offer {
     fn value(&self) -> Value {
-        json!({"unit_id":self.unit.to_bits(), "action":self.kind,
-            "position":[self.position.x,self.position.y], "target_id":self.target.map(Entity::to_bits),
+        json!({"unit_id":self.unit.id_bits(), "action":self.kind,
+            "position":[self.position.x,self.position.y], "target_id":self.target.map(Entity::id_bits),
             "priority":format!("{:?}",self.rank.0), "priority_rank":self.rank.0 as u8,
             "score":self.rank.1, "score_parts":self.parts, "action_bonus":self.action_bonus})
     }
@@ -330,7 +331,7 @@ impl ProbeCall {
         });
         let value = json!({"schema_version":1,"decision_call_id":self.call_id,"selector_ordinal":self.selector,
             "evaluation_player_id":self.player.0,"evaluation_turn":self.turn,
-            "selection_stage":"standard_tactics","unit_id":entity.to_bits(),"requested_position":[target_pos.x,target_pos.y],
+            "selection_stage":"standard_tactics","unit_id":entity.id_bits(),"requested_position":[target_pos.x,target_pos.y],
             "selected":{"priority":format!("{:?}",rank.0),"priority_rank":rank.0 as u8,"score":rank.1},
             "evaluation":unit.value(),"global_best_non_wait":comparison,
             "coverage":{"evaluated_units":self.evaluated_units,"non_wait_offers":"all evaluated units, before unit-best pruning",
@@ -459,7 +460,7 @@ pub(crate) fn issued(world: &mut World, entity: Entity, command: &AiCommand) {
         {
             value
         }
-        _ => json!({"schema_version":1,"decision_call_id":p.call_id,"unit_id":entity.to_bits(),
+        _ => json!({"schema_version":1,"decision_call_id":p.call_id,"unit_id":entity.id_bits(),
             "selection_stage":"untraced","coverage":{"reason":"issued outside the observed standard-tactics choice"}}),
     };
     value["issuance_context"] = issue_context;
@@ -487,14 +488,14 @@ fn goal_facts(world: &World, board: &TacticalBoard, goal: GridPosition) -> Value
             .flatten()
     });
     let occupants=world.iter_entities().filter(|e|e.get::<GridPosition>()==Some(&goal) && e.get::<Transporting>().is_none())
-        .filter_map(|e| Some(json!({"unit_id":e.id().to_bits(),"unit_type":e.get::<UnitStats>()?.unit_type.as_str(),
+        .filter_map(|e| Some(json!({"unit_id":e.id().id_bits(),"unit_type":e.get::<UnitStats>()?.unit_type.as_str(),
             "player_id":e.get::<Faction>()?.0.0,"can_capture":e.get::<UnitStats>()?.can_capture}))).collect::<Vec<_>>();
     let registry = world.get_resource::<crate::ai::operation_assignment::UnitOperationRegistry>();
     let claimants=board.squads.manager.squads.iter().filter(|s|s.plan.owner_id==Some(board.player_id)
         && s.plan.mission_type==crate::ai::squad::MissionType::Capture && s.plan.target==Some(goal))
         .flat_map(|s|s.members.iter().map(move |e|(s.id,*e)))
         .filter(|(id,e)|registry.is_none_or(|r|r.assignment(*e).is_some_and(|b|b.squad_id==Some(*id))))
-        .filter_map(|(id,e)|Some(json!({"unit_id":e.to_bits(),"squad_id":id.0,
+        .filter_map(|(id,e)|Some(json!({"unit_id":e.id_bits(),"squad_id":id.0,
             "position":world.get::<GridPosition>(e).map(|p|[p.x,p.y]),"can_capture":world.get::<UnitStats>(e)?.can_capture,
             "hp":world.get::<Health>(e).map(|h|h.current)}))).collect::<Vec<_>>();
     json!({"position":[goal.x,goal.y],"is_property":property.is_some(),
@@ -518,12 +519,12 @@ pub(crate) fn unit_context(
     let squad = binding
         .and_then(|b| b.squad_id)
         .and_then(|id| board.squads.manager.squads.iter().find(|s| s.id == id));
-    json!({"unit_id":state.entity.to_bits(),"unit_type":state.stats.unit_type.as_str(),"position":[state.position.x,state.position.y],
+    json!({"unit_id":state.entity.id_bits(),"unit_type":state.stats.unit_type.as_str(),"position":[state.position.x,state.position.y],
         "hp":state.hp,"fuel":state.fuel,"ammo":[state.ammo.0,state.ammo.1],
         "movement_type":format!("{:?}",state.stats.movement_type),"max_movement":state.stats.max_movement,
         "min_range":state.stats.min_range,"max_range":state.stats.max_range,"can_capture":state.stats.can_capture,
         "has_moved":world.get::<HasMoved>(state.entity).map(|v|v.0),"action_completed":world.get::<ActionCompleted>(state.entity).map(|v|v.0),
-        "combat_ineffective":state.combat_ineffective,"is_solo":is_solo,"deployment_target":deployment.map(Entity::to_bits),
+        "combat_ineffective":state.combat_ineffective,"is_solo":is_solo,"deployment_target":deployment.map(Entity::id_bits),
         "binding":binding.map(|b|json!({"owner":format!("{:?}",b.owner),"squad_id":b.squad_id.map(|id|id.0),"role":format!("{:?}",b.role)})),
         "mission":squad.map(|s|format!("{:?}",s.plan.mission_type)),"phase":squad.map(|s|format!("{:?}",s.plan.phase)),
         "departure_authorized":campaign.map(|c|c.departure_authorized),
@@ -555,7 +556,7 @@ mod tests {
 
     #[test]
     fn probe_keeps_first_equal_offer_and_tracks_non_wait_losing_to_wait() {
-        let unit = Entity::from_raw(1);
+        let unit = crate::components::entity_from_index(1);
         let mut probe = UnitProbe::new(true);
         probe.context = json!({"position":[0,0]});
         let offer = |kind, pos, score| Offer {
@@ -591,7 +592,7 @@ mod tests {
                 let position = GridPosition { x: index, y: 0 };
                 if let Some(trace) = probe.as_mut() {
                     trace.offer(Offer {
-                        unit: Entity::from_raw(1),
+                        unit: crate::components::entity_from_index(1),
                         kind: "Wait",
                         position,
                         target: None,
@@ -617,7 +618,7 @@ mod tests {
     fn filtered_details_do_not_remove_global_non_wait_offers() {
         let mut probe = UnitProbe::new(false);
         probe.offer(Offer {
-            unit: Entity::from_raw(1),
+            unit: crate::components::entity_from_index(1),
             kind: "Capture",
             position: GridPosition { x: 1, y: 0 },
             target: None,

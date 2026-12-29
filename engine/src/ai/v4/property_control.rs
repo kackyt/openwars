@@ -10,6 +10,7 @@
 use super::board_scan::scanned_occupants;
 use crate::ai::turn_distance::{ActionTurnDistanceCache, calculate_action_distance_to_range};
 use crate::collections::HashMap;
+use crate::components::EntityId;
 use crate::components::{
     ActionCompleted, Faction, Fuel, HasMoved, Health, PlayerId, Property, Transporting,
 };
@@ -411,7 +412,7 @@ impl PropertyControlObjective {
     pub(in crate::ai::v4) fn interdict_for_test(property: GridPosition) -> Self {
         Self {
             property,
-            enemy_entity: Entity::from_raw(42),
+            enemy_entity: crate::components::entity_from_index(42),
             enemy_arrival_turn: 1,
             enemy_completion_turn: 3,
             attack_ready_turn: Some(2),
@@ -684,7 +685,7 @@ pub(in crate::ai::v4) fn select_property_control_plan(
             .iter()
             .enumerate()
             .map(|(index, facility)| UnitSnapshot {
-                entity: Some(Entity::from_raw(900_000 + index as u32)),
+                entity: Some(crate::components::entity_from_index(900_000 + index as u32)),
                 pos: facility.pos,
                 stats: infantry_stats.clone(),
                 hp: 100,
@@ -745,7 +746,7 @@ pub(in crate::ai::v4) fn select_property_control_plan(
             projections.push((
                 property_deadline,
                 arrival,
-                entity.to_bits(),
+                entity.id_bits(),
                 property.y,
                 property.x,
                 entity,
@@ -1223,6 +1224,7 @@ mod tests {
         world
             .query::<&mut Property>()
             .single_mut(&mut world)
+            .unwrap()
             .capture_points = 100;
         assert_eq!(turns(&world, Capturers::Active(OWN)), Some(2));
     }

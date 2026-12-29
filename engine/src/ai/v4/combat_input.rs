@@ -827,7 +827,7 @@ fn projected_capture_enemies(input: &CombatInputs<'_>) -> Vec<EnemyPlanUnit> {
                 .iter()
                 .enumerate()
                 .map(|(index, facility)| UnitSnapshot {
-                    entity: Some(Entity::from_raw(900_000 + index as u32)),
+                    entity: Some(crate::components::entity_from_index(900_000 + index as u32)),
                     pos: facility.pos,
                     stats: infantry_stats.clone(),
                     hp: 100,

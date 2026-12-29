@@ -57,7 +57,7 @@ fn capture_replacement_is_pending_only_between_loss_and_reorder() {
     let _code_path = crate::ai::code_path::enter(crate::ai::code_path::CodePath::Extended);
     let player = PlayerId(1);
     let island = IslandId(2);
-    let capturer = Entity::from_raw(41);
+    let capturer = crate::components::entity_from_index(41);
     let mut registry = VictoryRoadmapRegistry::default();
     let operation_id = operation_with_entity(
         &mut registry,
@@ -80,7 +80,7 @@ fn capture_replacement_is_pending_only_between_loss_and_reorder() {
             kind: OperationRecoveryKind::RequestReplacement,
             cause: OperationIssueKind::CapturerDestroyed,
             completed_turn: 7,
-            entity: Some(Entity::from_raw(42)),
+            entity: Some(crate::components::entity_from_index(42)),
             detail: "capture replacement ordered".to_string(),
         });
     assert!(!registry.capture_replacement_pending(player, island));
@@ -261,7 +261,7 @@ fn strategy_candidate_search_prunes_to_a_single_best_focus_without_dropping_defe
 fn node_state_distinguishes_dominance_capture_and_blocked() {
     let _code_path = crate::ai::code_path::enter(crate::ai::code_path::CodePath::Extended);
     let player = PlayerId(1);
-    let combat = Entity::from_raw(42);
+    let combat = crate::components::entity_from_index(42);
     let mut registry = VictoryRoadmapRegistry::default();
     let operation = operation_with_entity(
         &mut registry,
@@ -383,7 +383,7 @@ fn observed_island_nodes_remain_in_the_roadmap_without_assignments() {
 fn successor_stays_locked_until_every_predecessor_is_dominant_or_secured() {
     let _code_path = crate::ai::code_path::enter(crate::ai::code_path::CodePath::Extended);
     let player = PlayerId(1);
-    let combat = Entity::from_raw(42);
+    let combat = crate::components::entity_from_index(42);
     let mut registry = VictoryRoadmapRegistry::default();
     let predecessor = operation_with_entity(
         &mut registry,
@@ -461,7 +461,7 @@ fn locked_operation_is_not_projected_to_the_squad_turn_plan() {
         &mut registry,
         player,
         island,
-        Entity::from_raw(42),
+        crate::components::entity_from_index(42),
         OperationEntityRole::Capture,
     );
     registry.operation_keys.insert(
@@ -530,7 +530,7 @@ fn logistics_route_and_capital_segment_create_deterministic_dependencies() {
         &mut registry,
         player,
         IslandId(1),
-        Entity::from_raw(41),
+        crate::components::entity_from_index(41),
         OperationEntityRole::Combat,
     );
     let mut second_operation = registry.operations[&first].clone();

@@ -1,4 +1,5 @@
 use bevy_ecs::prelude::*;
+use engine::components::EntityId;
 use serde::Serialize;
 use std::fs::OpenOptions;
 use std::io::Write;
@@ -128,7 +129,7 @@ impl BattleLogger {
                     continue; // 輸送中のユニットは除外または別扱い
                 }
                 units.push(UnitSnapshot {
-                    entity_index: entity.index(),
+                    entity_index: entity.index_u32(),
                     player: faction.0.0,
                     unit_type: format!("{:?}", stats.unit_type),
                     x: pos.x,
@@ -190,11 +191,11 @@ impl BattleLogger {
         let mut records = Vec::new();
 
         // 移動イベント
-        if let Some(events) = world.get_resource::<Events<UnitMovedEvent>>() {
+        if let Some(events) = world.get_resource::<Messages<UnitMovedEvent>>() {
             let mut cursor = events.get_cursor();
             for ev in cursor.read(events) {
                 let payload = serde_json::json!({
-                    "entity": ev.entity.index(),
+                    "entity": ev.entity.index_u32(),
                     "from": [ev.from.x, ev.from.y],
                     "to": [ev.to.x, ev.to.y],
                     "fuel_used": ev.fuel_used,
@@ -209,12 +210,12 @@ impl BattleLogger {
         }
 
         // 攻撃イベント
-        if let Some(events) = world.get_resource::<Events<UnitAttackedEvent>>() {
+        if let Some(events) = world.get_resource::<Messages<UnitAttackedEvent>>() {
             let mut cursor = events.get_cursor();
             for ev in cursor.read(events) {
                 let payload = serde_json::json!({
-                    "attacker": ev.attacker.index(),
-                    "defender": ev.defender.index(),
+                    "attacker": ev.attacker.index_u32(),
+                    "defender": ev.defender.index_u32(),
                     "damage_dealt": ev.damage_dealt,
                     "counter_damage_dealt": ev.counter_damage_dealt,
                     "attacker_hp_before": ev.attacker_hp_before,
@@ -232,11 +233,11 @@ impl BattleLogger {
         }
 
         // 撃破イベント
-        if let Some(events) = world.get_resource::<Events<UnitDestroyedEvent>>() {
+        if let Some(events) = world.get_resource::<Messages<UnitDestroyedEvent>>() {
             let mut cursor = events.get_cursor();
             for ev in cursor.read(events) {
                 let payload = serde_json::json!({
-                    "entity": ev.entity.index(),
+                    "entity": ev.entity.index_u32(),
                 });
                 records.push(LogRecord {
                     turn,
@@ -248,7 +249,7 @@ impl BattleLogger {
         }
 
         // 占領イベント
-        if let Some(events) = world.get_resource::<Events<PropertyCapturedEvent>>() {
+        if let Some(events) = world.get_resource::<Messages<PropertyCapturedEvent>>() {
             let mut cursor = events.get_cursor();
             for ev in cursor.read(events) {
                 let payload = serde_json::json!({
@@ -266,11 +267,11 @@ impl BattleLogger {
         }
 
         // 占領進行イベント
-        if let Some(events) = world.get_resource::<Events<PropertyCaptureProgressedEvent>>() {
+        if let Some(events) = world.get_resource::<Messages<PropertyCaptureProgressedEvent>>() {
             let mut cursor = events.get_cursor();
             for ev in cursor.read(events) {
                 let payload = serde_json::json!({
-                    "unit": ev.unit.to_bits(),
+                    "unit": ev.unit.id_bits(),
                     "x": ev.x,
                     "y": ev.y,
                     "previous_capture_points": ev.previous_capture_points,
@@ -287,11 +288,11 @@ impl BattleLogger {
         }
 
         // 生産イベント
-        if let Some(events) = world.get_resource::<Events<UnitProducedEvent>>() {
+        if let Some(events) = world.get_resource::<Messages<UnitProducedEvent>>() {
             let mut cursor = events.get_cursor();
             for ev in cursor.read(events) {
                 let payload = serde_json::json!({
-                    "entity": ev.entity.index(),
+                    "entity": ev.entity.index_u32(),
                     "unit_type": format!("{:?}", ev.unit_type),
                     "x": ev.target_x,
                     "y": ev.target_y,
@@ -306,12 +307,12 @@ impl BattleLogger {
         }
 
         // 合流イベント
-        if let Some(events) = world.get_resource::<Events<UnitMergedEvent>>() {
+        if let Some(events) = world.get_resource::<Messages<UnitMergedEvent>>() {
             let mut cursor = events.get_cursor();
             for ev in cursor.read(events) {
                 let payload = serde_json::json!({
-                    "source": ev.source_entity.index(),
-                    "target": ev.target_entity.index(),
+                    "source": ev.source_entity.index_u32(),
+                    "target": ev.target_entity.index_u32(),
                     "refunded_funds": ev.refunded_funds,
                 });
                 records.push(LogRecord {
@@ -324,12 +325,12 @@ impl BattleLogger {
         }
 
         // 補給イベント
-        if let Some(events) = world.get_resource::<Events<UnitSuppliedEvent>>() {
+        if let Some(events) = world.get_resource::<Messages<UnitSuppliedEvent>>() {
             let mut cursor = events.get_cursor();
             for ev in cursor.read(events) {
                 let payload = serde_json::json!({
-                    "supplier": ev.supplier.index(),
-                    "target": ev.target.index(),
+                    "supplier": ev.supplier.index_u32(),
+                    "target": ev.target.index_u32(),
                 });
                 records.push(LogRecord {
                     turn,
@@ -341,12 +342,12 @@ impl BattleLogger {
         }
 
         // 積載イベント
-        if let Some(events) = world.get_resource::<Events<UnitLoadedEvent>>() {
+        if let Some(events) = world.get_resource::<Messages<UnitLoadedEvent>>() {
             let mut cursor = events.get_cursor();
             for ev in cursor.read(events) {
                 let payload = serde_json::json!({
-                    "transport": ev.transport.index(),
-                    "cargo": ev.cargo.index(),
+                    "transport": ev.transport.index_u32(),
+                    "cargo": ev.cargo.index_u32(),
                 });
                 records.push(LogRecord {
                     turn,
@@ -358,12 +359,12 @@ impl BattleLogger {
         }
 
         // 降車イベント
-        if let Some(events) = world.get_resource::<Events<UnitUnloadedEvent>>() {
+        if let Some(events) = world.get_resource::<Messages<UnitUnloadedEvent>>() {
             let mut cursor = events.get_cursor();
             for ev in cursor.read(events) {
                 let payload = serde_json::json!({
-                    "transport": ev.transport.index(),
-                    "cargo": ev.cargo.index(),
+                    "transport": ev.transport.index_u32(),
+                    "cargo": ev.cargo.index_u32(),
                     "x": ev.target_x,
                     "y": ev.target_y,
                 });
@@ -377,11 +378,11 @@ impl BattleLogger {
         }
 
         // 待機イベント
-        if let Some(events) = world.get_resource::<Events<UnitWaitedEvent>>() {
+        if let Some(events) = world.get_resource::<Messages<UnitWaitedEvent>>() {
             let mut cursor = events.get_cursor();
             for ev in cursor.read(events) {
                 let payload = serde_json::json!({
-                    "entity": ev.entity.index(),
+                    "entity": ev.entity.index_u32(),
                 });
                 records.push(LogRecord {
                     turn,
@@ -393,11 +394,11 @@ impl BattleLogger {
         }
 
         // AI思考評価イベント
-        if let Some(events) = world.get_resource::<Events<AiActionEvaluatedEvent>>() {
+        if let Some(events) = world.get_resource::<Messages<AiActionEvaluatedEvent>>() {
             let mut cursor = events.get_cursor();
             for ev in cursor.read(events) {
                 let payload = serde_json::json!({
-                    "entity": ev.entity.index(),
+                    "entity": ev.entity.index_u32(),
                     "mission_type": ev.mission_type,
                     "action_type": ev.action_type,
                     "score": ev.score,
@@ -412,7 +413,7 @@ impl BattleLogger {
         }
 
         // ゲームオーバーイベント
-        if let Some(events) = world.get_resource::<Events<GameOverEvent>>() {
+        if let Some(events) = world.get_resource::<Messages<GameOverEvent>>() {
             let mut cursor = events.get_cursor();
             for ev in cursor.read(events) {
                 let payload = serde_json::json!({

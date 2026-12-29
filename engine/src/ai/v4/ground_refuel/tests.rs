@@ -15,6 +15,7 @@ use crate::ai::islands::IslandMap;
 use crate::ai::squad::{MissionType, SquadManager};
 use crate::ai::v4::maritime::threat::ThreatMap;
 use crate::collections::HashMap;
+use crate::components::EntityId;
 use crate::components::{GridPosition, PlayerId, UnitStats};
 use crate::resources::master_data::MasterDataRegistry;
 use crate::resources::{DamageChart, GridTopology, Map, Terrain, UnitRegistry, UnitType};
@@ -109,7 +110,7 @@ fn synthetic_eval(
         })
         .collect();
     UnitRefuelEvaluation {
-        entity: Entity::from_raw(id),
+        entity: crate::components::entity_from_index(id),
         unit_type: unit_type.to_owned(),
         role: TacticalRole::DirectCombat,
         required_role_count: 1,
@@ -172,7 +173,7 @@ fn g01_exact_fuel_to_mission_does_not_request_refuel() {
         owner: Some(p1),
         terrain: Terrain::City,
     });
-    let tank = Entity::from_raw(1);
+    let tank = crate::components::entity_from_index(1);
     // 現在地 (2,0) から任務先 (5,0) まで燃料ちょうど 3。
     board.units.push(make_unit(
         tank,
@@ -228,7 +229,7 @@ fn g02_review_boundary_even_above_half_fuel() {
             owner: Some(p1),
             terrain: Terrain::City,
         });
-        let tank = Entity::from_raw(10);
+        let tank = crate::components::entity_from_index(10);
         board.units.push(make_unit(
             tank,
             p1,
@@ -347,9 +348,15 @@ fn g04_single_city_conflict_prioritizes_irreplaceable_over_replaceable_order_inv
     let plan_ba = allocate_refuel_bases(&[heavy, light]);
 
     assert_eq!(plan_ab.winners.len(), 1);
-    assert_eq!(plan_ab.winners[0].unit_id, Entity::from_raw(1).to_bits());
+    assert_eq!(
+        plan_ab.winners[0].unit_id,
+        crate::components::entity_from_index(1).id_bits()
+    );
     assert_eq!(plan_ab.rejected.len(), 1);
-    assert_eq!(plan_ab.rejected[0].unit_id, Entity::from_raw(2).to_bits());
+    assert_eq!(
+        plan_ab.rejected[0].unit_id,
+        crate::components::entity_from_index(2).id_bits()
+    );
 
     assert_eq!(plan_ba.winners[0].unit_id, plan_ab.winners[0].unit_id);
     assert_eq!(plan_ba.rejected[0].unit_id, plan_ab.rejected[0].unit_id);
@@ -373,13 +380,13 @@ fn g05_two_units_two_cities_avoids_conflict_via_alternative() {
     let base_a = plan
         .winners
         .iter()
-        .find(|w| w.unit_id == Entity::from_raw(1).to_bits())
+        .find(|w| w.unit_id == crate::components::entity_from_index(1).id_bits())
         .unwrap()
         .base_cell;
     let base_b = plan
         .winners
         .iter()
-        .find(|w| w.unit_id == Entity::from_raw(2).to_bits())
+        .find(|w| w.unit_id == crate::components::entity_from_index(2).id_bits())
         .unwrap()
         .base_cell;
     assert_eq!(base_b, (2, 2));
@@ -394,14 +401,14 @@ fn g10_stale_field_resupply_record_does_not_suppress_refuel() {
     let map = Map::new(10, 5, Terrain::Plains, GridTopology::Hex);
     let mut board = make_board(map, reg, p1);
     let tank = make_unit(
-        Entity::from_raw(1),
+        crate::components::entity_from_index(1),
         p1,
         (2, 2),
         make_stats(&units, UnitType::Tank),
         5,
         100,
     );
-    let dead_truck = Entity::from_raw(99);
+    let dead_truck = crate::components::entity_from_index(99);
     board.units.push(tank.clone());
     let world = World::new();
     let occ = board.occupancy();
@@ -473,8 +480,8 @@ fn g06_g07_narrow_pass_blockage_vs_escape_and_bypass() {
             owner: Some(p1),
             terrain: Terrain::City,
         });
-        let front = Entity::from_raw(1);
-        let rear = Entity::from_raw(2);
+        let front = crate::components::entity_from_index(1);
+        let rear = crate::components::entity_from_index(2);
         // front が (5,1) から (6,1)（任務先）へ移動して燃料を使い切る予想。
         // rear は (4,1) に居るため上下は山・後ろは占有で退避先なし、かつ (6,1) に停止不可。
         board.units.push(make_unit(
@@ -523,7 +530,7 @@ fn g06_g07_narrow_pass_blockage_vs_escape_and_bypass() {
             front_eval
                 .blockage
                 .affected_allies
-                .contains(&rear.to_bits())
+                .contains(&rear.id_bits())
         );
         assert!(!front_eval.blockage.non_refuel_escape_available);
         assert!(front_eval.blockage.requires_refuel_to_clear);
@@ -537,8 +544,8 @@ fn g06_g07_narrow_pass_blockage_vs_escape_and_bypass() {
             map.set_terrain(x, 2, Terrain::Plains).unwrap();
         }
         let mut board = make_board(map, reg.clone(), p1);
-        let front = Entity::from_raw(1);
-        let rear = Entity::from_raw(2);
+        let front = crate::components::entity_from_index(1);
+        let rear = crate::components::entity_from_index(2);
         board.units.push(make_unit(
             front,
             p1,
@@ -614,7 +621,7 @@ fn g08_excludes_incompatible_enemy_occupied_and_lethal_bases() {
         owner: Some(p1),
         terrain: Terrain::City,
     });
-    let blocker = Entity::from_raw(50);
+    let blocker = crate::components::entity_from_index(50);
     board.units.push(make_unit(
         blocker,
         p1,
@@ -630,7 +637,7 @@ fn g08_excludes_incompatible_enemy_occupied_and_lethal_bases() {
         owner: Some(p1),
         terrain: Terrain::City,
     });
-    let enemy = Entity::from_raw(90);
+    let enemy = crate::components::entity_from_index(90);
     board.units.push(make_unit(
         enemy,
         p2,
@@ -640,7 +647,7 @@ fn g08_excludes_incompatible_enemy_occupied_and_lethal_bases() {
         100,
     ));
     // 対象軽戦車（HP 10 なので隣接重戦車で撃破圏）
-    let tank = Entity::from_raw(1);
+    let tank = crate::components::entity_from_index(1);
     board.units.push(make_unit(
         tank,
         p1,
@@ -767,7 +774,7 @@ fn m2_two_leg_fuel_verification_rejects_far_base_accepts_forward_base() {
             owner: Some(p1),
             terrain: Terrain::City,
         });
-        let tank = Entity::from_raw(1);
+        let tank = crate::components::entity_from_index(1);
         board.units.push(make_unit(
             tank,
             p1,
@@ -820,7 +827,7 @@ fn m2_two_leg_fuel_verification_rejects_far_base_accepts_forward_base() {
             owner: Some(p1),
             terrain: Terrain::City,
         });
-        let tank = Entity::from_raw(2);
+        let tank = crate::components::entity_from_index(2);
         board.units.push(make_unit(
             tank,
             p1,
@@ -874,8 +881,8 @@ fn m4_role_specific_replacement_does_not_treat_light_tank_as_aa() {
         owner: Some(p1),
         terrain: Terrain::City,
     });
-    let aa = Entity::from_raw(1);
-    let tank = Entity::from_raw(2);
+    let aa = crate::components::entity_from_index(1);
+    let tank = crate::components::entity_from_index(2);
     board.units.push(make_unit(
         aa,
         p1,
@@ -932,8 +939,8 @@ fn m5_ally_pass_through_is_not_blockage() {
         map.set_terrain(x, 1, Terrain::Plains).unwrap();
     }
     let mut board = make_board(map, reg, p1);
-    let front = Entity::from_raw(1);
-    let rear = Entity::from_raw(2);
+    let front = crate::components::entity_from_index(1);
+    let rear = crate::components::entity_from_index(2);
     // front は (3,1) で燃料0。rear は (2,1) に居て mv=4 のため (3,1) を通過して (6,1) へ停止できる。
     board.units.push(make_unit(
         front,
@@ -996,7 +1003,7 @@ fn cp06_m1_mission_reachable_never_requests_refuel_even_if_loses_return() {
         owner: Some(p1),
         terrain: Terrain::City,
     });
-    let md = Entity::from_raw(1);
+    let md = crate::components::entity_from_index(1);
     board.units.push(make_unit(
         md,
         p1,
@@ -1050,7 +1057,7 @@ fn cp06_m3_far_safe_base_not_hidden_by_near_lethal_base() {
     let map = Map::new(35, 3, Terrain::Plains, GridTopology::Square);
     let mut board = make_board(map, reg.clone(), p1);
     // 軽戦車(mv=4, fuel=10, hp=10) at (10,1), 任務先 (30,1)（現在地から20で不足）。
-    let tank = Entity::from_raw(1);
+    let tank = crate::components::entity_from_index(1);
     board.units.push(make_unit(
         tank,
         p1,
@@ -1065,7 +1072,7 @@ fn cp06_m3_far_safe_base_not_hidden_by_near_lethal_base() {
         owner: Some(p1),
         terrain: Terrain::City,
     });
-    let enemy = Entity::from_raw(90);
+    let enemy = crate::components::entity_from_index(90);
     board.units.push(make_unit(
         enemy,
         p2,
@@ -1129,7 +1136,7 @@ fn cp06_m3_enemy_occupied_own_city_is_excluded() {
         owner: Some(p1),
         terrain: Terrain::City,
     });
-    let enemy_inf = Entity::from_raw(91);
+    let enemy_inf = crate::components::entity_from_index(91);
     board.units.push(make_unit(
         enemy_inf,
         p2,
@@ -1138,7 +1145,7 @@ fn cp06_m3_enemy_occupied_own_city_is_excluded() {
         99,
         100,
     ));
-    let tank = Entity::from_raw(1);
+    let tank = crate::components::entity_from_index(1);
     board.units.push(make_unit(
         tank,
         p1,
@@ -1196,8 +1203,8 @@ fn cp06_m4_no_priority_downgrade_and_same_turn_only_blockage() {
         terrain: Terrain::City,
     });
     // Case A: fuel=1 (<= mv=4) で任務先 (6,1) を塞ぎ、かつ代替なしの AntiAir -> 1000 維持 + blockage_contributes=true
-    let aa = Entity::from_raw(1);
-    let rear = Entity::from_raw(2);
+    let aa = crate::components::entity_from_index(1);
+    let rear = crate::components::entity_from_index(2);
     board.units.push(make_unit(
         aa,
         p1,
@@ -1254,7 +1261,7 @@ fn cp06_m4_no_priority_downgrade_and_same_turn_only_blockage() {
         owner: Some(p1),
         terrain: Terrain::City,
     });
-    let far_aa = Entity::from_raw(10);
+    let far_aa = crate::components::entity_from_index(10);
     board2.units.push(make_unit(
         far_aa,
         p1,
@@ -1295,8 +1302,8 @@ fn cp06_m4_no_priority_downgrade_and_same_turn_only_blockage() {
         owner: Some(p1),
         terrain: Terrain::City,
     });
-    let aa3 = Entity::from_raw(20);
-    let rear3 = Entity::from_raw(21);
+    let aa3 = crate::components::entity_from_index(20);
+    let rear3 = crate::components::entity_from_index(21);
     // aa3 は (2,1) fuel=2 (<= mv=5) で (4,1) に停止して rear3(1,1) を塞ぐ。
     // 隣 (2,0) は自軍都市なので退避ではなく給油先として到達可能。
     board3.units.push(make_unit(
@@ -1340,7 +1347,7 @@ fn cp06_m4_no_priority_downgrade_and_same_turn_only_blockage() {
     let aa3_ev = evals3.iter().find(|e| e.entity == aa3).unwrap();
     // (2,0) は退避可能な空きマスとして存在するため、まず非給油回避策の有無を確認し、
     // 退避先なし盤面(Case A)で requires_refuel_to_clear=true を検証済み。
-    assert!(aa3_ev.blockage.affected_allies.contains(&rear3.to_bits()));
+    assert!(aa3_ev.blockage.affected_allies.contains(&rear3.id_bits()));
     // 代替不能の MissionReach と併発しているケースは allocator の priority_key と同じ max 合成で確認。
     let mut synth = synthetic_eval(30, "対空戦車", 1000, true, vec![((0, 1), 1, 2)]);
     synth.blockage_contributes = true;
@@ -1360,7 +1367,7 @@ fn cp06_r6_integrated_mission_conflict_rejects_replaceable_unit() {
         terrain: Terrain::City,
     });
     // 唯一の前衛 AntiAir（代替なし -> 1000）、燃料4、都市 (4,1) まで距離1、任務先 (20,1) まで15（不足）。
-    let aa = Entity::from_raw(1);
+    let aa = crate::components::entity_from_index(1);
     board.units.push(make_unit(
         aa,
         p1,
@@ -1370,7 +1377,7 @@ fn cp06_r6_integrated_mission_conflict_rejects_replaceable_unit() {
         100,
     ));
     // 軽戦車 A（低燃料・代替可能 -> 250）、同じく都市 (4,1) まで距離1、任務先 (20,1) まで15（不足）。
-    let tank_a = Entity::from_raw(2);
+    let tank_a = crate::components::entity_from_index(2);
     board.units.push(make_unit(
         tank_a,
         p1,
@@ -1380,7 +1387,7 @@ fn cp06_r6_integrated_mission_conflict_rejects_replaceable_unit() {
         100,
     ));
     // 軽戦車 B（満タン・期限内到達可 -> tank_a の代替要員）。
-    let tank_b = Entity::from_raw(3);
+    let tank_b = crate::components::entity_from_index(3);
     board.units.push(make_unit(
         tank_b,
         p1,
@@ -1418,9 +1425,9 @@ fn cp06_r6_integrated_mission_conflict_rejects_replaceable_unit() {
     assert_eq!(ta_ev.avoidable_damage, 250);
     let plan = allocate_refuel_bases(&evals);
     assert_eq!(plan.winners.len(), 1);
-    assert_eq!(plan.winners[0].unit_id, aa.to_bits());
+    assert_eq!(plan.winners[0].unit_id, aa.id_bits());
     assert_eq!(plan.rejected.len(), 1);
-    assert_eq!(plan.rejected[0].unit_id, tank_a.to_bits());
+    assert_eq!(plan.rejected[0].unit_id, tank_a.id_bits());
 }
 
 /// CP0.7 Must 1: 残燃料1でも全隣接地形コスト2（森）なら FuelImmobilizedPositive と判定する。
@@ -1430,7 +1437,7 @@ fn cp07_m1_positive_fuel_immobilized_by_forest_is_detected() {
     let p1 = PlayerId(1);
     let map = Map::new(7, 5, Terrain::Forest, GridTopology::Square);
     let mut board = make_board(map, reg, p1);
-    let tank = Entity::from_raw(1);
+    let tank = crate::components::entity_from_index(1);
     board.units.push(make_unit(
         tank,
         p1,
@@ -1503,9 +1510,9 @@ fn cp07_m3_reservation_persists_after_unit_acts_and_blocks_duplicate() {
 
     let mut existing = HashMap::default();
     existing.insert(
-        Entity::from_raw(1),
+        crate::components::entity_from_index(1),
         RefuelReservation {
-            unit_id: unit_a.entity.to_bits(),
+            unit_id: unit_a.entity.id_bits(),
             base_cell: (4, 1),
             arrival_turn_offset: 1,
             need_kind: RefuelNeedKind::MissionReach,
@@ -1516,7 +1523,10 @@ fn cp07_m3_reservation_persists_after_unit_acts_and_blocks_duplicate() {
     let plan = allocate_refuel_bases_with_existing(&[unit_b], &existing);
     assert!(plan.winners.is_empty());
     assert_eq!(plan.rejected.len(), 1);
-    assert_eq!(plan.rejected[0].unit_id, Entity::from_raw(2).to_bits());
+    assert_eq!(
+        plan.rejected[0].unit_id,
+        crate::components::entity_from_index(2).id_bits()
+    );
 }
 
 /// CP0.7 Must 5: 残燃料47/50（94%）の対空戦車でも、単独盤面・低燃料味方ありの両方で同じ給油割当。
@@ -1534,7 +1544,7 @@ fn cp07_m5_high_fuel_ratio_unit_same_decision_alone_or_with_low_fuel_ally() {
             owner: Some(p1),
             terrain: Terrain::City,
         });
-        let aa = Entity::from_raw(1);
+        let aa = crate::components::entity_from_index(1);
         board.units.push(make_unit(
             aa,
             p1,
@@ -1549,7 +1559,7 @@ fn cp07_m5_high_fuel_ratio_unit_same_decision_alone_or_with_low_fuel_ally() {
         sq.plan.target = Some(GridPosition { x: 82, y: 1 });
         sq.members.insert(aa);
         if with_low_ally {
-            let low = Entity::from_raw(99);
+            let low = crate::components::entity_from_index(99);
             board.units.push(make_unit(
                 low,
                 p1,
@@ -1580,7 +1590,7 @@ fn cp07_m5_high_fuel_ratio_unit_same_decision_alone_or_with_low_fuel_ally() {
         let plan = allocate_refuel_bases(&evals);
         plan.winners
             .iter()
-            .find(|w| w.unit_id == aa.to_bits())
+            .find(|w| w.unit_id == aa.id_bits())
             .map(|w| w.base_cell)
     };
 
@@ -1672,8 +1682,8 @@ fn cp07r_m2_far_replacement_ally_does_not_downgrade_priority() {
     // 対空戦車 (mv=5, max_fuel=50) が (4,1)、燃料6、任務 (24,1)（20必要→不足）。
     // 自軍都市 (0,1) まで 4手番内1T、給油後任務 (24,1) まで 24/5=5T → 復帰 6T。
     let aa_stats = make_stats(&units, UnitType::AntiAir);
-    let aa = Entity::from_raw(10);
-    let far_aa = Entity::from_raw(11);
+    let aa = crate::components::entity_from_index(10);
+    let far_aa = crate::components::entity_from_index(11);
     board
         .units
         .push(make_unit(aa, p1, (4, 1), aa_stats.clone(), 6, 100));
@@ -1732,8 +1742,8 @@ fn cp07r_m2_on_time_replacement_ally_yields_priority() {
     let map = Map::new(30, 3, Terrain::Plains, GridTopology::Hex);
     let mut board = make_board(map, reg, p1);
     let aa_stats = make_stats(&units, UnitType::AntiAir);
-    let aa = Entity::from_raw(10);
-    let near_aa = Entity::from_raw(11);
+    let aa = crate::components::entity_from_index(10);
+    let near_aa = crate::components::entity_from_index(11);
     // 本人 (4,1) fuel=6, 都市 (0,1) 1T, 任務 (19,1) 4T → 復帰 5T。
     // 近場味方 (10,1) fuel=50, 任務 (19,1) 9/5=2T <= 5+1。
     board
@@ -1783,8 +1793,8 @@ fn cp07r_m2_slow_supply_truck_is_rejected_as_too_late() {
     let mut board = make_board(map, reg, p1);
     let aa_stats = make_stats(&units, UnitType::AntiAir);
     let truck_stats = make_stats(&units, UnitType::SupplyTruck);
-    let aa = Entity::from_raw(10);
-    let truck = Entity::from_raw(20);
+    let aa = crate::components::entity_from_index(10);
+    let truck = crate::components::entity_from_index(20);
     // 本人 (4,1) fuel=6, 最寄り都市 (0,1) 燃料4 → safe_window=1T。
     // 補給輸送車 (25,1) は 20マス先（4T）なので期限超過。
     board
@@ -2033,11 +2043,11 @@ fn alternate_pair(city_x: usize) -> (World, Entity, Entity) {
 fn cp07r_review_alternatives_protect_city_and_each_other() {
     let (mut world, a, b) = alternate_pair(6);
     let mut plan = initial_plan(&mut world);
-    let owner = Entity::from_raw(77);
+    let owner = crate::components::entity_from_index(77);
     plan.reservations.insert(
         owner,
         RefuelReservation {
-            unit_id: owner.to_bits(),
+            unit_id: owner.id_bits(),
             base_cell: (6, 1),
             arrival_turn_offset: 1,
             need_kind: RefuelNeedKind::MissionReach,
@@ -2204,7 +2214,7 @@ fn cp07r_m1_post_move_loses_last_safe_return_triggers_local_allocation() {
     let map = Map::new(40, 3, Terrain::Plains, GridTopology::Hex);
     let mut board = make_board(map, reg, p1);
     let recon_stats = make_stats(&units, UnitType::Recon);
-    let recon = Entity::from_raw(10);
+    let recon = crate::components::entity_from_index(10);
     // 現在地 (10,1), 都市 (9,1) 燃料1, 任務 (39,1) 燃料29。
     // 残燃料12: 検討境界 1+6=7 より大きいので手番開始時は AboveReviewBoundary。
     // しかし東へ (16,1) へ6消費して進むと残6・都市(9,1)まで7 となり loses_last_safe_return=true！
@@ -2257,7 +2267,7 @@ fn cp07r_m1_alternative_normal_dest_avoids_taking_rear_base_slot() {
     let map = Map::new(20, 3, Terrain::Plains, GridTopology::Hex);
     let mut board = make_board(map, reg, p1);
     let recon_stats = make_stats(&units, UnitType::Recon);
-    let recon = Entity::from_raw(10);
+    let recon = crate::components::entity_from_index(10);
     // 現在地 (10,1), 任務 (11,1) 必要1, 残燃料8。
     // 選んだ移動 (16,1)（消費6→残2、任務まで5）では届かなくなるが、
     // 代替通常終点 (11,1) が到達可能マス内にあり、そこなら給油不要で任務維持できる。
@@ -2526,7 +2536,7 @@ fn gate1_capture_targets_change_mission_key_and_distance_field() {
     let p1 = PlayerId(1);
     let map = Map::new(25, 3, Terrain::Plains, GridTopology::Hex);
     let mut board = make_board(map, reg, p1);
-    let infantry = Entity::from_raw(5);
+    let infantry = crate::components::entity_from_index(5);
     let stats = make_stats(&units, UnitType::Infantry);
     board
         .units
@@ -2804,7 +2814,9 @@ fn gate1_reserved_gun_site_and_capture_site_are_excluded_from_advance() {
             x: free.0,
             y: free.1,
         });
-        squad.members.insert(Entity::from_raw(9999));
+        squad
+            .members
+            .insert(crate::components::entity_from_index(9999));
     });
     assert_ne!(capture, free);
 }

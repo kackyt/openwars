@@ -19,6 +19,7 @@ use crate::ai::turn_distance::{
 };
 use crate::ai::v4::property_control::{capture_actions_needed, capture_power_from_hp};
 use crate::collections::{HashMap, HashSet};
+use crate::components::EntityId;
 use crate::components::{
     Ammo, Faction, Fuel, GridPosition, Health, PlayerId, Property, Transporting, UnitStats,
 };
@@ -232,7 +233,7 @@ fn objective_threats(
                 })
         })
         .collect::<Vec<_>>();
-    threats.sort_unstable_by_key(|threat| (threat.eta, threat.enemy.to_bits()));
+    threats.sort_unstable_by_key(|threat| (threat.eta, threat.enemy.id_bits()));
     threats
 }
 
@@ -368,7 +369,7 @@ impl Allocation {
                 Some((capable, *threat))
             })
             .collect::<Vec<_>>();
-        ordered.sort_by_key(|(capable, threat)| (*capable, threat.eta, threat.enemy.to_bits()));
+        ordered.sort_by_key(|(capable, threat)| (*capable, threat.eta, threat.enemy.id_bits()));
 
         for (_, threat) in ordered {
             if self.handled.contains(&threat.enemy) {
@@ -406,7 +407,7 @@ impl Allocation {
                             candidate.ready,
                             Reverse(candidate.damage.min(remaining)),
                             candidate.loss,
-                            fighters[candidate.member].entity.to_bits(),
+                            fighters[candidate.member].entity.id_bits(),
                         )
                     })
                     .map(|(position, _)| position)
@@ -864,7 +865,7 @@ fn combat_responsibilities_for_objectives(
         islands,
     };
     let mut ordered = members.to_vec();
-    ordered.sort_unstable_by_key(|entity| entity.to_bits());
+    ordered.sort_unstable_by_key(|entity| entity.id_bits());
     ordered.dedup();
     let fighters = ordered
         .iter()
@@ -995,7 +996,7 @@ fn combat_responsibilities_for_objectives(
             })
             .min()
             .unwrap_or(u32::MAX);
-        (front, threat.enemy.to_bits())
+        (front, threat.enemy.id_bits())
     });
     allocation.assign(
         &board,

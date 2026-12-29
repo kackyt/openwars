@@ -29,6 +29,7 @@ pub(in crate::ai::v4) mod assault;
 mod flight_fuel;
 mod landing_site;
 
+use crate::components::EntityId;
 pub(crate) use assault::{AssaultPlans, tuning as assault_tuning};
 pub(crate) use landing_site::strength as landing_site_strength;
 
@@ -184,7 +185,7 @@ pub(crate) fn decide_port_relief(
                 && sites.contains(position)
         })
         .map(|(entity, ..)| entity)
-        .min()?;
+        .min_by_key(|entity| entity.id_bits())?;
     let context = SealiftContext::observe(world, player_id, skip);
     // 港・空港の生産が戦局に効く盤面（海で隔てられた首都、隘路だけで結ばれた首都、または
     // 敵が艦船を出している）に限る。陸続きの盤面では、手番の初めに退かせると攻撃の機会を
@@ -446,7 +447,7 @@ impl SealiftContext {
             for item in list.iter_mut() {
                 item.passengers = passengers.get(&item.entity).copied().unwrap_or(0);
             }
-            list.sort_by_key(|cargo| cargo.entity);
+            list.sort_by_key(|cargo| cargo.entity.id_bits());
         }
         let owned = |terrains: &[Terrain]| -> Vec<(usize, usize)> {
             board
@@ -548,7 +549,7 @@ impl SealiftContext {
                 unit.cargo.is_none_or(|cargo| cargo.loaded == 0),
                 boarding,
                 health(unit),
-                unit.entity,
+                unit.entity.id_bits(),
             )
         });
         let mut party = HashSet::default();
@@ -571,7 +572,7 @@ impl SealiftContext {
                     (
                         turns(unit, &self.walk_costs(unit), position(carrier)),
                         health(unit),
-                        unit.entity,
+                        unit.entity.id_bits(),
                     )
                 });
             if let Some(rider) = rider {
@@ -593,7 +594,7 @@ impl SealiftContext {
             .own_units()
             .filter(|unit| is_sealift_transport(&unit.stats))
             .collect();
-        transports.sort_by_key(|unit| unit.entity);
+        transports.sort_by_key(|unit| unit.entity.id_bits());
         transports
     }
 
@@ -615,7 +616,7 @@ impl SealiftContext {
             .chain(self.home_surplus())
             .collect();
         let combat_first = self.assault.is_some();
-        units.sort_by_key(|unit| (loading_rank(unit, combat_first), unit.entity));
+        units.sort_by_key(|unit| (loading_rank(unit, combat_first), unit.entity.id_bits()));
         units
     }
 
@@ -665,7 +666,7 @@ impl SealiftContext {
                     && !self.landmasses.land_force.contains(&unit.entity)
             })
             .collect();
-        combat.sort_by_key(|unit| (distance_to_enemy(unit), unit.entity));
+        combat.sort_by_key(|unit| (distance_to_enemy(unit), unit.entity.id_bits()));
         let mut garrison = info.enemy_strength * HOME_GARRISON_PERCENT / 100;
         combat
             .into_iter()
@@ -691,7 +692,7 @@ impl SealiftContext {
             .copied()
             .filter(|unit| is_ground_carrier(unit) && unit.cargo.is_some_and(|c| c.loaded == 0))
             .collect();
-        carriers.sort_by_key(|unit| unit.entity);
+        carriers.sort_by_key(|unit| unit.entity.id_bits());
         let map = &self.board.map;
         let mut taken = HashSet::default();
         let mut pairs = Vec::new();
@@ -717,7 +718,7 @@ impl SealiftContext {
                             carrier.position.x,
                             carrier.position.y,
                         ),
-                        unit.entity,
+                        unit.entity.id_bits(),
                     )
                 });
             if let Some(rider) = rider {
@@ -1651,7 +1652,7 @@ impl SealiftContext {
                         < transport.stats.max_cargo as usize
                     && reachable.contains_key(&(transport.position.x, transport.position.y))
             })
-            .min_by_key(|transport| transport.entity)
+            .min_by_key(|transport| transport.entity.id_bits())
             .map(|transport| AiCommand::Load {
                 target_pos: transport.position,
                 transport_entity: transport.entity,

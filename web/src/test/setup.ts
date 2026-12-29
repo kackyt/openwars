@@ -1,5 +1,5 @@
 // Vitest セットアップファイル
-import "@testing-library/jest-dom";
+import "@testing-library/jest-dom/vitest";
 import { vi } from "vitest";
 
 // Node 25 以降は localStorage を組み込みで持つが、起動時にファイルを渡さないと undefined になり、

@@ -19,7 +19,7 @@ pub use transport::*;
 pub use turn_management::*;
 
 use crate::ai::code_path::{has_extended_v4, has_no_extended_v4};
-use bevy_ecs::schedule::{IntoSystemConfigs, Schedule, SystemSet};
+use bevy_ecs::schedule::{IntoScheduleConfigs, Schedule, SystemSet};
 
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub struct GameSystemSet;

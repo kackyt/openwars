@@ -9,6 +9,7 @@
 use super::Cell;
 use super::demand::{BaseCandidate, RefuelNeedKind, UnitRefuelEvaluation};
 use crate::collections::{HashMap, HashSet};
+use crate::components::EntityId;
 use bevy_ecs::prelude::Entity;
 use serde::Serialize;
 
@@ -89,7 +90,7 @@ fn priority_key(
         !eval.last_chance_now,
         feasible_count,
         best_return,
-        eval.entity.to_bits(),
+        eval.entity.id_bits(),
     )
 }
 
@@ -163,7 +164,7 @@ pub(crate) fn allocate_refuel_bases_with_existing(
         let need_kind = eval.need_kind.expect("filtered to Some");
         if let Some(&(base_cell, arrival, return_turns)) = assigned_base.get(&idx) {
             winners.push(RefuelAllocation {
-                unit_id: eval.entity.to_bits(),
+                unit_id: eval.entity.id_bits(),
                 unit_type: eval.unit_type.clone(),
                 need_kind,
                 base_cell,
@@ -182,7 +183,7 @@ pub(crate) fn allocate_refuel_bases_with_existing(
                 "outprioritized_for_slot".to_owned()
             };
             rejected.push(RefuelRejection {
-                unit_id: eval.entity.to_bits(),
+                unit_id: eval.entity.id_bits(),
                 unit_type: eval.unit_type.clone(),
                 need_kind,
                 avoidable_damage: eval.avoidable_damage,
@@ -261,8 +262,8 @@ fn try_augment(
                             && from_base != to_base
                         {
                             swapped.push(RefuelSwap {
-                                incomer_unit_id: candidates[idx].0.entity.to_bits(),
-                                displaced_unit_id: candidates[existing_idx].0.entity.to_bits(),
+                                incomer_unit_id: candidates[idx].0.entity.id_bits(),
+                                displaced_unit_id: candidates[existing_idx].0.entity.id_bits(),
                                 from_base,
                                 to_base,
                                 arrival_turn_offset: arrival,

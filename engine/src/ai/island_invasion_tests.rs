@@ -19,7 +19,10 @@ fn v3_invasion_reaches_combat_or_capture_after_landing() {
     let (mut world, mut schedule) =
         crate::setup::initialize_world_from_master_data(&master_data, "map_1")
             .expect("test world should initialize");
-    let entities: Vec<Entity> = world.query::<Entity>().iter(&world).collect();
+    let entities: Vec<Entity> = world
+        .query_filtered::<Entity, With<crate::components::GridPosition>>()
+        .iter(&world)
+        .collect();
     for entity in entities {
         world.despawn(entity);
     }
@@ -259,11 +262,11 @@ fn v3_invasion_reaches_combat_or_capture_after_landing() {
             .is_some_and(|stats| !stats.can_capture)
     }));
 
-    let mut loaded_cursor = world.resource::<Events<UnitLoadedEvent>>().get_cursor();
-    let mut unloaded_cursor = world.resource::<Events<UnitUnloadedEvent>>().get_cursor();
-    let mut attacked_cursor = world.resource::<Events<UnitAttackedEvent>>().get_cursor();
+    let mut loaded_cursor = world.resource::<Messages<UnitLoadedEvent>>().get_cursor();
+    let mut unloaded_cursor = world.resource::<Messages<UnitUnloadedEvent>>().get_cursor();
+    let mut attacked_cursor = world.resource::<Messages<UnitAttackedEvent>>().get_cursor();
     let mut capture_cursor = world
-        .resource::<Events<PropertyCaptureProgressedEvent>>()
+        .resource::<Messages<PropertyCaptureProgressedEvent>>()
         .get_cursor();
     let mut loaded_cargo = HashSet::default();
     let mut unloaded_cargo = HashSet::default();
@@ -277,14 +280,14 @@ fn v3_invasion_reaches_combat_or_capture_after_landing() {
                 let action = crate::ai::execute_ai_turn(&mut world, active_player);
                 schedule.run(&mut world);
 
-                for event in loaded_cursor.read(world.resource::<Events<UnitLoadedEvent>>()) {
+                for event in loaded_cursor.read(world.resource::<Messages<UnitLoadedEvent>>()) {
                     if transport_entities.contains(&event.transport)
                         && cargo_entities.contains(&event.cargo)
                     {
                         loaded_cargo.insert(event.cargo);
                     }
                 }
-                for event in unloaded_cursor.read(world.resource::<Events<UnitUnloadedEvent>>()) {
+                for event in unloaded_cursor.read(world.resource::<Messages<UnitUnloadedEvent>>()) {
                     if transport_entities.contains(&event.transport)
                         && cargo_entities.contains(&event.cargo)
                     {
@@ -300,15 +303,15 @@ fn v3_invasion_reaches_combat_or_capture_after_landing() {
                         unloaded_cargo.insert(event.cargo);
                     }
                 }
-                for event in attacked_cursor.read(world.resource::<Events<UnitAttackedEvent>>()) {
+                for event in attacked_cursor.read(world.resource::<Messages<UnitAttackedEvent>>()) {
                     if unloaded_cargo.contains(&event.attacker)
                         || unloaded_cargo.contains(&event.defender)
                     {
                         invasion_started = true;
                     }
                 }
-                for event in
-                    capture_cursor.read(world.resource::<Events<PropertyCaptureProgressedEvent>>())
+                for event in capture_cursor
+                    .read(world.resource::<Messages<PropertyCaptureProgressedEvent>>())
                 {
                     if unloaded_cargo.contains(&event.unit) {
                         assert_eq!((event.x, event.y), (4, 0));

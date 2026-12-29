@@ -56,16 +56,16 @@ fn capture_hooks_keep_main_input_order_and_extended_distance_order() {
     };
     let infantry = vec![
         (
-            Entity::from_raw(9),
+            crate::components::entity_from_index(9),
             GridPosition { x: 0, y: 0 },
             stats.clone(),
         ),
         (
-            Entity::from_raw(8),
+            crate::components::entity_from_index(8),
             GridPosition { x: 7, y: 0 },
             stats.clone(),
         ),
-        (Entity::from_raw(2), GridPosition { x: 7, y: 0 }, stats),
+        (crate::components::entity_from_index(2), GridPosition { x: 7, y: 0 }, stats),
     ];
     let context = CapturePlanningContext {
         map: &map,

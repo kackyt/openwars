@@ -1,5 +1,6 @@
 //! 計画置換の理由を特定するための明示的な局面診断。通常実行では評価も出力もしない。
 use super::*;
+use crate::components::EntityId;
 use serde_json::{Value, json};
 
 fn enabled(turn: u32) -> bool {
@@ -76,7 +77,7 @@ fn plan_summary(plan: &rolling_plan::ForcePackagePlan) -> Value {
         "required_capture_survivors": plan.required_capture_survivor_count,
         "remaining_hp": plan.target_forecasts.iter().map(|t| t.remaining_hp).sum::<u32>(),
         "targets": plan.target_forecasts.iter().map(|t| json!({
-            "entity": t.entity.map(|e| e.to_bits()), "unit": t.unit_type.as_str(),
+            "entity": t.entity.map(|e| e.id_bits()), "unit": t.unit_type.as_str(),
             "initial_hp": t.initial_hp, "remaining_hp": t.remaining_hp, "destroyed": t.destroyed_turn,
         })).collect::<Vec<_>>(),
     })
@@ -122,7 +123,7 @@ pub(super) fn snapshot(
             "hp": u.hp, "available": u.available_turn, "targets": u.engageable_enemy_indices,
         })).collect::<Vec<_>>(),
         "enemies": combat.enemies.iter().map(|u| json!({
-            "entity": u.entity.map(|e| e.to_bits()), "unit": u.stats.unit_type.as_str(), "position": [u.position.x,u.position.y],
+            "entity": u.entity.map(|e| e.id_bits()), "unit": u.stats.unit_type.as_str(), "position": [u.position.x,u.position.y],
             "hp": u.hp, "available": u.available_turn,
         })).collect::<Vec<_>>(),
         // 追加購入ゼロでも保持が成立するかを同じ入力で診断する。

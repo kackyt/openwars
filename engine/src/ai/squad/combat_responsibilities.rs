@@ -10,6 +10,7 @@ use super::{
     OperationOwner, OperationUnitRole, SquadManager, UnitOperationAssignment,
     UnitOperationRegistry, claim_campaign_portfolio_assignments, prepare_campaign_local_assignment,
 };
+use crate::components::EntityId;
 pub(super) fn campaign_combat_responsibilities(
     world: &World,
     player_id: PlayerId,
@@ -152,7 +153,7 @@ pub(super) fn distribute_members_across_route_fronts(
     route_slots: &[usize],
 ) -> Vec<Vec<Entity>> {
     let mut remaining = members.to_vec();
-    remaining.sort_by_key(|entity| entity.to_bits());
+    remaining.sort_by_key(|entity| entity.id_bits());
     remaining.dedup();
     let mut distributed = vec![Vec::new(); route_fronts.len()];
 
@@ -212,10 +213,10 @@ pub(super) fn campaign_combat_responsibilities_for_enemies(
     mut enemies: Vec<(Entity, GridPosition)>,
     connectivity: &mut TerrainConnectivity,
 ) -> Vec<CampaignResponsibility> {
-    enemies.sort_by_key(|(entity, target)| (target.y, target.x, entity.to_bits()));
+    enemies.sort_by_key(|(entity, target)| (target.y, target.x, entity.id_bits()));
 
     let mut remaining = members.to_vec();
-    remaining.sort_by_key(|entity| entity.to_bits());
+    remaining.sort_by_key(|entity| entity.id_bits());
     remaining.dedup();
     let mut responsibilities = Vec::new();
 
@@ -255,7 +256,7 @@ pub(super) fn campaign_combat_responsibilities_for_enemies(
                 *total_distance,
                 target.y,
                 target.x,
-                enemy.to_bits(),
+                enemy.id_bits(),
             ))
         });
         let (_, target, reachable, _) = candidates.pop().unwrap();
@@ -294,7 +295,7 @@ pub(super) fn campaign_combat_responsibilities_for_enemies(
                 *total_distance,
                 target.y,
                 target.x,
-                source.to_bits(),
+                source.id_bits(),
             )
         });
         let Some((source, target, reachable, _)) = hold_candidates.into_iter().next() else {
@@ -331,7 +332,7 @@ pub(super) fn campaign_combat_responsibilities_for_enemies(
             responsibility
                 .members
                 .iter()
-                .map(|entity| entity.to_bits())
+                .map(|entity| entity.id_bits())
                 .min()
                 .unwrap_or(u64::MAX),
         )
@@ -342,6 +343,7 @@ pub(super) fn campaign_combat_responsibilities_for_enemies(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bevy_ecs::prelude::With;
 
     use crate::components::*;
     use crate::resources::master_data::*;
@@ -352,7 +354,10 @@ mod tests {
         let (mut world, _) =
             crate::setup::initialize_world_from_master_data(&master_data, "map_1").unwrap();
 
-        let entities: Vec<Entity> = world.query::<Entity>().iter(&world).collect();
+        let entities: Vec<Entity> = world
+            .query_filtered::<Entity, With<crate::components::GridPosition>>()
+            .iter(&world)
+            .collect();
         for e in entities {
             world.despawn(e);
         }

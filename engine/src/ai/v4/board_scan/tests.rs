@@ -153,7 +153,7 @@ fn small_map_snapshot_requires_preparation_and_never_initializes_strategy() {
     let before = super::super::capital_route::commitment::capital_route_diagnostics_for_player(
         &world, player,
     );
-    let entities_before = world.entities().len();
+    let entities_before = world.entities().count_spawned();
     let queries = BoardScanQueries::prepare(&mut world);
     let scan = BoardScan::collect(
         &world,
@@ -164,7 +164,7 @@ fn small_map_snapshot_requires_preparation_and_never_initializes_strategy() {
     )
     .unwrap();
     assert_eq!(scan.opening_policy, Some(prepared.opening_policy));
-    assert_eq!(world.entities().len(), entities_before);
+    assert_eq!(world.entities().count_spawned(), entities_before);
     assert_eq!(
         super::super::capital_route::commitment::capital_route_diagnostics_for_player(
             &world, player

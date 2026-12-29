@@ -8,6 +8,7 @@
 use crate::ai::command::AiCommand;
 use crate::ai::decision_record::{self, DecisionLayer};
 use crate::ai::tactics::scoring::ActionPriority;
+use crate::components::EntityId;
 use crate::components::{Faction, GridPosition, Health, UnitStats};
 use crate::resources::MatchState;
 use bevy_ecs::prelude::*;
@@ -83,7 +84,7 @@ pub(crate) fn record(world: &World, entity: Entity, via: &str, command: &AiComma
     let line = json!({
         "turn": turn,
         "player": world.get::<Faction>(entity).map(|faction| faction.0.0),
-        "unit": entity.to_bits(),
+        "unit": entity.id_bits(),
         "type": world.get::<UnitStats>(entity).map(|stats| stats.unit_type.as_str()),
         "at": world.get::<GridPosition>(entity).map(|position| [position.x, position.y]),
         "hp": world.get::<Health>(entity).map(|health| health.current),

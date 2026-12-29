@@ -25,6 +25,7 @@ use crate::ai::tactics::campaign::campaign_mission_allows_capture;
 use crate::ai::tactics::campaign::campaign_position_is_on_target_island;
 use crate::ai::tactics::candidates::air_move_preserves_return_fuel;
 use crate::ai::tactics::scoring::ActionPriority;
+use crate::components::EntityId;
 
 use crate::ai::squad::{MissionType, SquadManager};
 use crate::ai::wait_probe::{Offer, ProbeCall, ScoreParts, UnitProbe};
@@ -884,7 +885,7 @@ fn consider_attacks(
                 trace.reject(
                     "attack_campaign_constraint",
                     tile.position,
-                    || json!({"target_id":target.to_bits()}),
+                    || json!({"target_id":target.id_bits()}),
                 );
             }
             continue;
@@ -901,7 +902,7 @@ fn consider_attacks(
                 trace.reject(
                     "attack_exchange_unavailable",
                     tile.position,
-                    || json!({"target_id":target.to_bits()}),
+                    || json!({"target_id":target.id_bits()}),
                 );
             }
             continue;
@@ -913,7 +914,7 @@ fn consider_attacks(
                 Some(exchange.expected_damage),
             );
             if let Some(trace) = probe.as_deref_mut() {
-                trace.reject("attack_assessment_rejected",tile.position,||json!({"target_id":target.to_bits(),"damage":exchange.expected_damage,"counter_damage":exchange.expected_counter_damage}));
+                trace.reject("attack_assessment_rejected",tile.position,||json!({"target_id":target.id_bits(),"damage":exchange.expected_damage,"counter_damage":exchange.expected_counter_damage}));
             }
             continue;
         };
@@ -937,7 +938,7 @@ fn consider_attacks(
                 Some(exchange.expected_damage),
             );
             if let Some(trace) = probe.as_deref_mut() {
-                trace.reject("attack_priority_rejected",tile.position,||json!({"target_id":target.to_bits(),"damage":exchange.expected_damage,"counter_damage":exchange.expected_counter_damage,"favorable":exchange.is_favorable_matchup()}));
+                trace.reject("attack_priority_rejected",tile.position,||json!({"target_id":target.id_bits(),"damage":exchange.expected_damage,"counter_damage":exchange.expected_counter_damage,"favorable":exchange.is_favorable_matchup()}));
             }
             continue;
         };
@@ -1163,7 +1164,7 @@ fn consider_merges(
                 trace.reject(
                     "merge_assessment_rejected",
                     tile.position,
-                    || json!({"target_id":target.to_bits()}),
+                    || json!({"target_id":target.id_bits()}),
                 );
             }
             continue;

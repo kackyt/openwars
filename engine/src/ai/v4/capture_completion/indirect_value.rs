@@ -15,6 +15,7 @@ use crate::ai::command::AiCommand;
 use crate::ai::comparison::{Better, Choice, Key, Part, Rivals, Subject};
 use crate::ai::decision_record::{note_comparison, recording};
 use crate::collections::{HashMap, HashSet};
+use crate::components::EntityId;
 use crate::components::{Ammo, GridPosition, Health, PlayerId, Property};
 use crate::resources::{
     DamageChart, Map, Players, Terrain, UNIT_TYPE_MAP,
@@ -636,7 +637,7 @@ fn trace(
                 "shooter": [shooter.position.x, shooter.position.y],
                 "shooter_type": shooter.stats.unit_type.as_str(),
                 "target": [foe.position.x, foe.position.y],
-                "target_entity": foe.entity.to_bits(),
+                "target_entity": foe.entity.id_bits(),
                 "target_type": foe.stats.unit_type.as_str(),
                 "target_hp": foe.hp,
                 "expected": expected,
@@ -668,7 +669,10 @@ mod tests {
         let master = MasterDataRegistry::load().unwrap();
         let (mut world, _) =
             crate::setup::initialize_world_from_master_data(&master, "map_1").unwrap();
-        let entities: Vec<Entity> = world.query::<Entity>().iter(&world).collect();
+        let entities: Vec<Entity> = world
+            .query_filtered::<Entity, With<crate::components::GridPosition>>()
+            .iter(&world)
+            .collect();
         for entity in entities {
             world.despawn(entity);
         }
@@ -686,7 +690,9 @@ mod tests {
             .resource::<MasterDataRegistry>()
             .create_unit_stats(&UnitName(kind.as_str().to_owned()))
             .unwrap();
-        let id = UnitId(uuid::Uuid::from_u128(world.entities().len() as u128 + 1000));
+        let id = UnitId(uuid::Uuid::from_u128(
+            world.entities().count_spawned() as u128 + 1000,
+        ));
         world
             .spawn((
                 id,

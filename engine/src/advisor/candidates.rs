@@ -237,7 +237,7 @@ mod tests {
 
     fn wait_move(entity_raw: u32, x: usize, y: usize) -> ProposedMove {
         ProposedMove::Wait {
-            unit: crate::advisor::moves::UnitKey(Entity::from_raw(entity_raw)),
+            unit: crate::advisor::moves::UnitKey(crate::components::entity_from_index(entity_raw)),
             to: Cell { x, y },
         }
     }

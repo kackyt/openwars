@@ -55,12 +55,12 @@ pub(super) fn execute_turn(world: &mut World, player_id: PlayerId) -> Option<Str
             .0
             .insert((command.target_x, command.target_y));
         world
-            .get_resource_mut::<Events<ProduceUnitCommand>>()?
-            .send(command);
+            .get_resource_mut::<Messages<ProduceUnitCommand>>()?
+            .write(command);
         return Some(text);
     }
     world
-        .get_resource_mut::<Events<NextPhaseCommand>>()?
-        .send(NextPhaseCommand);
+        .get_resource_mut::<Messages<NextPhaseCommand>>()?
+        .write(NextPhaseCommand);
     None
 }

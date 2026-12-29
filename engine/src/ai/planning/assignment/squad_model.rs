@@ -6,9 +6,10 @@
 use crate::ai::islands::IslandId;
 use crate::ai::operation_assignment::OperationUnitRole;
 use crate::collections::HashSet;
+use crate::components::{EntityId, EntitySet};
 use crate::components::{GridPosition, PlayerId};
 use bevy_ecs::prelude::*;
-use std::collections::BTreeSet;
+use std::collections::btree_map;
 use std::ops::Deref;
 
 /// ミッションの種別
@@ -199,7 +200,7 @@ impl SquadEdit<'_> {
 pub struct SquadRoster {
     /// 部隊メンバー。HashSet はプロセス・スレッドごとに反復順が変わり、
     /// 「先頭メンバーの位置」を基準にする探索が同一seedでも再現しなくなるため、
-    /// Entity 順で安定する BTreeSet を用いる。
+    /// Entity 順で安定する EntitySet を用いる。
     pub members: MemberRoster,
     /// 輸送部隊の輸送役。HashSet の列挙順ではなく明示的に保持する。
     pub transport_entity: TransportBinding,
@@ -276,14 +277,14 @@ impl Clone for Squad {
     }
 }
 
-/// Squadの通常メンバー（実行binding）。Entity順で安定するBTreeSetを読取り専用で公開する。
+/// Squadの通常メンバー（実行binding）。Entity順で安定するEntitySetを読取り専用で公開する。
 ///
 /// 書込みは [`RosterCommit`] だけが行う。テストの盤面組立てだけは可変参照を許す。
 ///
 /// `Clone` を実装しないのは意図的である。`squad.members.clone()` は従来どおり
-/// 中身の `BTreeSet` 複製（読取りの写し）になり、Squad全体の複製は [`Self::duplicate`] で行う。
+/// 中身の `EntitySet` 複製（読取りの写し）になり、Squad全体の複製は [`Self::duplicate`] で行う。
 #[derive(Debug, Default, PartialEq, Eq)]
-pub struct MemberRoster(pub(super) BTreeSet<Entity>);
+pub struct MemberRoster(pub(super) EntitySet);
 
 /// 積荷・降車済み積荷の実行binding。占領要員を先頭にした明示順を保持する。
 ///
@@ -310,7 +311,7 @@ impl CargoRoster {
 pub struct TransportBinding(pub(super) Option<Entity>);
 
 impl Deref for MemberRoster {
-    type Target = BTreeSet<Entity>;
+    type Target = EntitySet;
     fn deref(&self) -> &Self::Target {
         &self.0
     }
@@ -332,7 +333,7 @@ impl Deref for TransportBinding {
 
 impl<'a> IntoIterator for &'a MemberRoster {
     type Item = &'a Entity;
-    type IntoIter = std::collections::btree_set::Iter<'a, Entity>;
+    type IntoIter = btree_map::Values<'a, u64, Entity>;
     fn into_iter(self) -> Self::IntoIter {
         self.0.iter()
     }
@@ -352,8 +353,8 @@ impl PartialEq<Option<Entity>> for TransportBinding {
     }
 }
 
-impl PartialEq<BTreeSet<Entity>> for MemberRoster {
-    fn eq(&self, other: &BTreeSet<Entity>) -> bool {
+impl PartialEq<EntitySet> for MemberRoster {
+    fn eq(&self, other: &EntitySet) -> bool {
         self.0 == *other
     }
 }
@@ -457,7 +458,7 @@ impl RosterCommit<'_> {
         self.squad
             .cargo_entities
             .0
-            .sort_by_key(|entity| entity.to_bits());
+            .sort_by_key(|entity| entity.id_bits());
         self.squad.cargo_entities.0.dedup();
     }
 
@@ -508,8 +509,8 @@ mod fixture_access {
         }
     }
 
-    impl From<BTreeSet<Entity>> for MemberRoster {
-        fn from(value: BTreeSet<Entity>) -> Self {
+    impl From<EntitySet> for MemberRoster {
+        fn from(value: EntitySet) -> Self {
             Self(value)
         }
     }
@@ -662,7 +663,7 @@ impl ProposalCommit<'_> {
         &mut self,
         mission_type: MissionType,
         owner_id: PlayerId,
-        members: BTreeSet<Entity>,
+        members: EntitySet,
         transport: Option<Entity>,
         cargo: Vec<Entity>,
     ) -> SquadEdit<'_> {
@@ -700,7 +701,7 @@ impl ProposalCommit<'_> {
     }
 
     /// 責務の通常メンバーを置き換える。
-    pub(crate) fn replace_members(&mut self, id: SquadId, members: BTreeSet<Entity>) {
+    pub(crate) fn replace_members(&mut self, id: SquadId, members: EntitySet) {
         self.update(id, |r| r.members.0 = members);
     }
 
@@ -737,7 +738,7 @@ impl ProposalCommit<'_> {
         self.update(id, |r| {
             if !r.delivered_cargo.0.contains(&entity) {
                 r.delivered_cargo.0.push(entity);
-                r.delivered_cargo.0.sort_by_key(|e| e.to_bits());
+                r.delivered_cargo.0.sort_by_key(|e| e.id_bits());
             }
         });
     }
@@ -845,13 +846,13 @@ mod proposal_contracts {
     /// transportがmembers未登録でも参照済みとし、重複は集合で集約する。
     #[test]
     fn mentioned_entities_includes_standalone_transport_and_all_roles() {
-        let [transport, cargo, delivered] = [50, 51, 52].map(Entity::from_raw);
+        let [transport, cargo, delivered] = [50, 51, 52].map(crate::components::entity_from_index);
         let mut manager = SquadManager::new();
         let id = OperationLedger::proposals(&mut manager)
             .create_owned(
                 MissionType::Transport,
                 PlayerId(1),
-                BTreeSet::from([cargo]),
+                EntitySet::from([cargo]),
                 Some(transport),
                 vec![cargo],
             )
@@ -874,7 +875,7 @@ mod proposal_contracts {
     /// 述語を各参照につき一度だけ評価し、通常・積荷・降車済み・輸送役の順に解放する。
     #[test]
     fn keyed_release_evaluates_each_reference_once() {
-        let [transport, cargo, delivered] = [1, 2, 3].map(Entity::from_raw);
+        let [transport, cargo, delivered] = [1, 2, 3].map(crate::components::entity_from_index);
         let mut manager = SquadManager::new();
         let id = {
             let mut proposals = OperationLedger::proposals(&mut manager);
@@ -882,7 +883,7 @@ mod proposal_contracts {
                 .create_owned(
                     MissionType::Transport,
                     PlayerId(1),
-                    BTreeSet::from([transport]),
+                    EntitySet::from([transport]),
                     Some(transport),
                     vec![cargo],
                 )
@@ -907,13 +908,13 @@ mod proposal_contracts {
     /// 退避したdraftは所属を保持するが、一覧へ戻すまで未所属判定の集計には含めない。
     #[test]
     fn structural_commit_removes_and_restores_only_explicit_draft_proposals() {
-        let entity = Entity::from_raw(9);
+        let entity = crate::components::entity_from_index(9);
         let mut manager = SquadManager::new();
         let id = OperationLedger::proposals(&mut manager)
             .create_owned(
                 MissionType::Attack,
                 PlayerId(1),
-                BTreeSet::from([entity]),
+                EntitySet::from([entity]),
                 None,
                 vec![],
             )
@@ -931,13 +932,13 @@ mod proposal_contracts {
     /// 輸送phaseとcargoの役割変更を、同じrosterに反映する。
     #[test]
     fn keyed_phase_edit_updates_delivered_roster() {
-        let [transport, cargo] = [20, 21].map(Entity::from_raw);
+        let [transport, cargo] = [20, 21].map(crate::components::entity_from_index);
         let mut manager = SquadManager::new();
         let id = OperationLedger::proposals(&mut manager)
             .create_owned(
                 MissionType::Transport,
                 PlayerId(1),
-                BTreeSet::from([transport]),
+                EntitySet::from([transport]),
                 Some(transport),
                 vec![cargo],
             )

@@ -10,6 +10,7 @@ use super::*;
 use crate::ai::comparison::Part;
 use crate::ai::v4::capture_completion::safe_advance;
 use crate::ai::v4::hold_line::planner::InitialHoldSites;
+use crate::components::EntityId;
 
 /// 砲座とみなす前線都市から前線ラインまでの最小・最大距離。
 const BATTERY_MIN_RANGE: u32 = 2;
@@ -694,7 +695,7 @@ fn evaluate_unit(
             "TRACE_INDIRECT {}",
             serde_json::json!({
                 "turn": world.get_resource::<crate::resources::MatchState>().map(|m| m.current_turn_number.0),
-                "unit": state.entity.to_bits(),
+                "unit": state.entity.id_bits(),
                 "unit_type": state.stats.unit_type.as_str(),
                 "pos": [state.position.x, state.position.y],
                 "hp": state.hp,

@@ -2,6 +2,7 @@
 use super::*;
 use crate::ai::island_campaign::IslandCampaignAssignment;
 use crate::ai::islands::{IslandId, IslandMap};
+use crate::components::EntityId;
 use std::ops::ControlFlow;
 
 struct ReconnectionContext {
@@ -61,7 +62,7 @@ fn collect_reserve_pool(
         })
         .collect::<Vec<_>>();
     unassigned_entities
-        .sort_by_key(|(entity, position, _)| (position.y, position.x, entity.to_bits()));
+        .sort_by_key(|(entity, position, _)| (position.y, position.x, entity.id_bits()));
     let reserve_transports = unassigned_entities
         .iter()
         .filter(|(_, _, stats)| {
@@ -242,7 +243,7 @@ fn take_wave(
     for index in selected_indices {
         cargo_entities.push(reserve_capturers.remove(index).0);
     }
-    cargo_entities.sort_by_key(|entity| entity.to_bits());
+    cargo_entities.sort_by_key(|entity| entity.id_bits());
     if cargo_entities.is_empty() {
         return ControlFlow::Continue(());
     }
@@ -330,7 +331,7 @@ fn attach_stranded_capturers(
                 ),
                 position.y,
                 position.x,
-                entity.to_bits(),
+                entity.id_bits(),
                 index,
             )
         })
@@ -346,7 +347,7 @@ fn attach_stranded_capturers(
     for index in selected_indices {
         forming_cargo.push(reserve_capturers.remove(index).0);
     }
-    forming_cargo.sort_by_key(|entity| entity.to_bits());
+    forming_cargo.sort_by_key(|entity| entity.id_bits());
     if forming_cargo.is_empty() {
         return;
     }
@@ -412,7 +413,7 @@ fn transfer_leftover_to_assault(
             .drain(..)
             .map(|(entity, _, _)| entity)
             .collect::<Vec<_>>();
-        forming_cargo.sort_by_key(|entity| entity.to_bits());
+        forming_cargo.sort_by_key(|entity| entity.id_bits());
         ownership_transfers.extend(
             forming_cargo
                 .iter()

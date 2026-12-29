@@ -8,6 +8,7 @@
 
 use crate::ai::command::AiCommand;
 use crate::collections::HashMap;
+use crate::components::EntityId;
 use crate::components::{
     Ammo, Faction, GridPosition, HasMoved, Health, PlayerId, Transporting, UnitStats,
 };
@@ -171,7 +172,7 @@ pub(crate) fn finish(world: &mut World, player: PlayerId) {
                     .get::<Health>(*enemy)
                     .filter(|_| world.get::<GridPosition>(*enemy) == Some(at))
                     .map_or(0, |health| health.current);
-                json!({"enemy": enemy.to_bits(), "type": kind, "hp": hp, "hp_end": hp_end,
+                json!({"enemy": enemy.id_bits(), "type": kind, "hp": hp, "hp_end": hp_end,
                        "at": [at.x, at.y], "base_damage": damage})
             })
             .collect::<Vec<_>>();
@@ -180,7 +181,7 @@ pub(crate) fn finish(world: &mut World, player: PlayerId) {
             json!({
                 "turn": diag.turn,
                 "player": diag.player.0,
-                "gun": gun.entity.to_bits(),
+                "gun": gun.entity.id_bits(),
                 "at": [gun.position.x, gun.position.y],
                 "ammo": gun.ammo,
                 "moved_at_start": gun.moved,

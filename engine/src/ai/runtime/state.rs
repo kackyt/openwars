@@ -9,7 +9,7 @@ pub struct AiActionCooldown(pub HashSet<Entity>);
 
 /// ターン開始時にAIの冷却リストをクリアするシステム。
 pub fn clear_ai_cooldowns_system(
-    mut events: EventReader<crate::events::GamePhaseChangedEvent>,
+    mut events: MessageReader<crate::events::GamePhaseChangedEvent>,
     action_cooldown: Option<ResMut<AiActionCooldown>>,
     prod_cooldown: Option<ResMut<AiProductionCooldown>>,
 ) {

@@ -19,9 +19,9 @@ use crate::ai::operation_assignment::{
     OperationOwner, OperationUnitRole, UnitOperationAssignment, UnitOperationRegistry,
 };
 use crate::collections::{HashMap, HashSet};
+use crate::components::EntitySet;
 use crate::components::{GridPosition, PlayerId};
 use bevy_ecs::prelude::*;
-use std::collections::BTreeSet;
 
 pub(crate) mod candidate;
 #[cfg(test)]
@@ -146,7 +146,7 @@ impl<'a> OperationLedger<'a> {
                     .squad_mut(*id)
                     .is_some_and(|squad| squad.plan.owner_id == Some(join.player))
             });
-            let empty = || (BTreeSet::new(), None, Vec::new());
+            let empty = || (EntitySet::new(), None, Vec::new());
             let squad_id = match (existing, join.squad) {
                 (Some(id), _) => {
                     // 既存Squadのrosterへ所属を提案する。一意化は後段のresolveが行う。
@@ -675,7 +675,7 @@ mod tests {
         let mut loaded = candidate(12, arrived.owner);
         loaded.physically_loaded = true;
         loaded.role = OperationUnitRole::Cargo;
-        let entity = Entity::from_raw(10);
+        let entity = crate::components::entity_from_index(10);
         for (candidates, old, expected) in [
             (
                 vec![previous, same_owner, arrived, loaded],
@@ -709,7 +709,7 @@ mod tests {
     #[test]
     fn rejected_campaign_move_preserves_old_owner_but_removes_stale_member() {
         let player = PlayerId(1);
-        let entity = Entity::from_raw(10);
+        let entity = crate::components::entity_from_index(10);
         let mut manager = SquadManager::default();
         let mut squad = manager.create_owned_squad(MissionType::Capture, player);
         squad.members.insert(entity);
@@ -780,7 +780,7 @@ mod tests {
     #[test]
     fn previous_squad_history_is_cleared_by_release_and_assignment() {
         let player = PlayerId(1);
-        let [kept, released, reassigned] = [1, 2, 3].map(Entity::from_raw);
+        let [kept, released, reassigned] = [1, 2, 3].map(crate::components::entity_from_index);
         let owner = OperationOwner::Campaign {
             player_id: player,
             island_id: IslandId(0),
@@ -805,9 +805,9 @@ mod tests {
     #[test]
     fn commit_moves_references_releases_tactical_owner_and_preserves_foreign_squads() {
         let player = PlayerId(1);
-        let entity = Entity::from_raw(10);
-        let released = Entity::from_raw(11);
-        let foreign = Entity::from_raw(12);
+        let entity = crate::components::entity_from_index(10);
+        let released = crate::components::entity_from_index(11);
+        let foreign = crate::components::entity_from_index(12);
         let mut manager = SquadManager::default();
         let old_id = {
             let mut squad = manager.create_owned_squad(MissionType::Attack, player);
@@ -933,7 +933,9 @@ mod tests {
             player_id: player,
             island_id: IslandId(island),
         };
-        let e = (0..12).map(Entity::from_raw).collect::<Vec<_>>();
+        let e = (0..12)
+            .map(crate::components::entity_from_index)
+            .collect::<Vec<_>>();
         let mut manager = SquadManager::default();
         // 0: 輸送Squad（輸送役e0、積荷e1・e2、降車済みe3、foreign e10）
         let mut transport = manager.create_owned_squad(MissionType::Transport, player);
@@ -1060,8 +1062,8 @@ mod tests {
     fn commit_does_not_project_into_ownerless_or_foreign_owned_squads() {
         // owner_id=NoneのSquadとほかのplayerのSquadは、このplayerの正規化で変更しない。
         let player = PlayerId(1);
-        let entity = Entity::from_raw(10);
-        let cargo = Entity::from_raw(11);
+        let entity = crate::components::entity_from_index(10);
+        let cargo = crate::components::entity_from_index(11);
         let mut manager = SquadManager::default();
         let ownerless = {
             let mut squad = manager.create_squad(MissionType::Transport);
@@ -1150,7 +1152,9 @@ mod tests {
             player_id: player,
             squad_id: SquadId(7),
         };
-        let entities = (0..12).map(Entity::from_raw).collect::<Vec<_>>();
+        let entities = (0..12)
+            .map(crate::components::entity_from_index)
+            .collect::<Vec<_>>();
         let seed = |registry: &mut UnitOperationRegistry| {
             // 継続中campaign（具体Squad接続済み）、終了campaign、戦術Squad、他player。
             for (index, owner, squad) in [
@@ -1244,7 +1248,8 @@ mod tests {
     #[test]
     fn roster_release_and_transport_wave_match_previous_direct_writes() {
         let player = PlayerId(1);
-        let [transport, cargo_a, cargo_b, member] = [1, 2, 3, 4].map(Entity::from_raw);
+        let [transport, cargo_a, cargo_b, member] =
+            [1, 2, 3, 4].map(crate::components::entity_from_index);
         let mut manager = SquadManager::default();
         let mut squad = manager.create_owned_squad(MissionType::Transport, player);
         squad.members.extend([transport, member]);
@@ -1280,7 +1285,10 @@ mod tests {
     #[test]
     fn produced_rosters_are_candidates_until_normalization() {
         let player = PlayerId(1);
-        let [entity, legacy] = [Entity::from_raw(10), Entity::from_raw(11)];
+        let [entity, legacy] = [
+            crate::components::entity_from_index(10),
+            crate::components::entity_from_index(11),
+        ];
         let mut manager = SquadManager::default();
         let existing = manager.create_owned_squad(MissionType::Defense, player).id;
         let mut proposal = ProducedAssignmentProposal::default();
@@ -1365,7 +1373,7 @@ mod tests {
     #[test]
     fn produced_commit_detects_missing_verified_squad() {
         let player = PlayerId(1);
-        let entity = Entity::from_raw(10);
+        let entity = crate::components::entity_from_index(10);
         let mut proposal = ProducedAssignmentProposal::default();
         proposal.propose(ProducedJoin {
             player,

@@ -1,4 +1,3 @@
-import { Graphics } from "@pixi/react";
 import type * as PIXI from "pixi.js";
 import { useCallback } from "react";
 import {
@@ -12,6 +11,7 @@ import {
   TARGET_CELL_COLOR,
 } from "../../../constants/rendering";
 import { useGameStore } from "../../../store/gameStore";
+import "../pixi";
 
 interface ReachableLayerProps {
   tileSize: number;
@@ -38,34 +38,32 @@ export const ReachableLayer = ({ tileSize }: ReachableLayerProps) => {
         interactionState === "action_menu" ||
         interactionState === "drop_target_selection"
       ) {
-        g.beginFill(REACHABLE_CELL_COLOR, REACHABLE_CELL_ALPHA);
-        g.lineStyle(1, REACHABLE_BORDER_COLOR, REACHABLE_BORDER_ALPHA);
         for (const cell of reachableCells) {
           const isHexOddRow = topology === "hex" && cell.y % 2 !== 0;
           const offsetX = isHexOddRow ? tileSize / 2 : 0;
           const px = cell.x * tileSize + offsetX;
           const py = cell.y * tileSize;
-          g.drawRect(px, py, tileSize, tileSize);
+          g.rect(px, py, tileSize, tileSize)
+            .fill({ color: REACHABLE_CELL_COLOR, alpha: REACHABLE_CELL_ALPHA })
+            .stroke({ width: 1, color: REACHABLE_BORDER_COLOR, alpha: REACHABLE_BORDER_ALPHA });
         }
-        g.endFill();
       }
 
       // 攻撃・補給対象の選択可能セルを描画する
       if (interactionState === "target_selection") {
-        g.beginFill(TARGET_CELL_COLOR, TARGET_CELL_ALPHA);
-        g.lineStyle(2, TARGET_BORDER_COLOR, TARGET_BORDER_ALPHA);
         for (const target of targetableUnits) {
           const isHexOddRow = topology === "hex" && target.y % 2 !== 0;
           const offsetX = isHexOddRow ? tileSize / 2 : 0;
           const px = target.x * tileSize + offsetX;
           const py = target.y * tileSize;
-          g.drawRect(px, py, tileSize, tileSize);
+          g.rect(px, py, tileSize, tileSize)
+            .fill({ color: TARGET_CELL_COLOR, alpha: TARGET_CELL_ALPHA })
+            .stroke({ width: 2, color: TARGET_BORDER_COLOR, alpha: TARGET_BORDER_ALPHA });
         }
-        g.endFill();
       }
     },
     [reachableCells, targetableUnits, topology, tileSize, interactionState],
   );
 
-  return <Graphics draw={draw} />;
+  return <pixiGraphics draw={draw} />;
 };

@@ -21,7 +21,7 @@ UIクレートは、`engine` クレートで定義された公開関数やシス
 
 ## 3. イベントフロー (Engine -> UI)
 
-`engine` は `bevy_ecs` の Event 機構を用いて、状態の変化をブロードキャストします。UIはこれを購読（EventReader）して画面を描画します。
+`engine` は `bevy_ecs` の Message 機構を用いて、状態の変化をブロードキャストします。UIはこれを購読（MessageReader）して画面を描画します。
 
 ### イベント定義例
 ```rust

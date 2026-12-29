@@ -12,6 +12,7 @@ import { TurnIndicator } from "./components/ui/TurnIndicator";
 import { UnitInfoPanel } from "./components/ui/UnitInfoPanel";
 import { ZoomControls } from "./components/ui/ZoomControls";
 import { FACTION_BLUE, FACTION_GREEN, TERRAIN_CAPITAL } from "./constants/mappings";
+import { MANTINE_SETTINGS } from "./constants/theme";
 import { AdvisorBoard } from "./features/advisor/components/AdvisorBoard";
 import { AdvisorSidebar, AdvisorToggle } from "./features/advisor/components/AdvisorSidebar";
 import { DelegationControl } from "./features/advisor/components/Execution";
@@ -86,7 +87,7 @@ function App() {
   // メインメニュー画面のレンダリング
   if (appState === "menu") {
     return (
-      <MantineProvider defaultColorScheme="dark">
+      <MantineProvider {...MANTINE_SETTINGS}>
         <ErrorBoundary>
           <MainMenu />
         </ErrorBoundary>
@@ -100,7 +101,7 @@ function App() {
   };
 
   return (
-    <MantineProvider defaultColorScheme="dark">
+    <MantineProvider {...MANTINE_SETTINGS}>
       <ErrorBoundary>
         <div
           className={appContainer}

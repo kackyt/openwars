@@ -2,7 +2,6 @@
 //!
 //! 写し元は `&World` で受け取るので、控えの盤面と、その後の V4 の手は変わらない。
 
-use bevy_ecs::archetype::Archetype;
 use bevy_ecs::prelude::*;
 use serde::Serialize;
 
@@ -12,12 +11,13 @@ use crate::ai::runtime::turn::execute_production_step;
 use crate::collections::HashSet;
 use crate::components::{
     ActionCompleted, Ammo, CargoCapacity, Faction, Fuel, GridPosition, HasMoved, Health, PlayerId,
-    Property, Transporting, UnitId, UnitStats,
+    Property, Transporting, UnitId, UnitStats, entity_from_index,
 };
+use crate::resources::board_entities::BoardEntities;
 use crate::resources::master_data::MasterDataRegistry;
 use crate::resources::{
     CombatLedger, DamageChart, GameRng, LandingLog, Map, MatchState, Players, ProductionDiagnostic,
-    Terrain, UnitRegistry,
+    UnitRegistry,
 };
 use crate::session::command::{
     GameCommand, discard_pending_commands, pending_commands, send_commands,
@@ -48,6 +48,7 @@ impl TrialBoard {
     /// `board` の部隊・拠点と、V4 の計画をすべて写す。送られたままの命令とイベントは写さない。
     pub(super) fn copy_of(board: &World) -> Self {
         let (mut world, schedule) = crate::setup::create_world();
+        copy_entities(board, &mut world);
         copy_resources!(board, world;
             CombatLedger,
             DamageChart,
@@ -62,7 +63,6 @@ impl TrialBoard {
         // 対局の乱数の種は写さない。先へ進めても、実際のダメージは分からない
         world.insert_resource(GameRng::new(0));
         copy_ai_state(board, &mut world);
-        copy_entities(board, &mut world);
         Self { world, schedule }
     }
 
@@ -213,51 +213,85 @@ type UnitCore = (
     ActionCompleted,
 );
 
-/// `$bundle` に、中身のある `$part` を足して、1 度にまとめて付ける。
-macro_rules! insert_together {
-    ($entity:expr, $bundle:expr;) => {
-        $entity.insert($bundle)
-    };
-    ($entity:expr, $bundle:expr; $part:expr $(, $rest:expr)*) => {
-        match $part {
-            Some(part) => insert_together!($entity, ($bundle, part); $($rest),*),
-            None => insert_together!($entity, $bundle; $($rest),*),
-        }
-    };
-}
-
-/// 部隊と拠点を写す。
+/// 部隊と拠点を写す。`to` は `create_world` で作ったばかりで、ほかの Resource を足す前の盤面。
 ///
-/// V4 の生産には、部隊を調べる順番で結果が変わる所がある。その順番は、部品の組（archetype）が
-/// 作られた順で決まるので、元の盤面と同じ組を同じ順に作る。部品を 1 つずつ付けると、途中の組が
-/// 余分に作られて順番がずれるので、1 度にまとめて付ける。
+/// V4 の計画は部隊を Entity で覚えているので、番号も世代も同じ Entity で作る。空いている番号も
+/// 写すので、この後に買う部隊の番号も対局と同じになる。
+/// 調べる順番は archetype の番号で決まり、`create_world` がどの盤面でも同じ番号で作っている。
 fn copy_entities(from: &World, to: &mut World) {
-    // V4 の計画は部隊を Entity の番号で覚えているので、同じ番号で作る
-    let entities: Vec<_> = from.iter_entities().map(|e| (e.id(), ())).collect();
-    let Some(&(first, ())) = entities.first() else {
-        return;
-    };
-    to.insert_or_spawn_batch(entities)
-        .expect("作ったばかりの盤面なので、どの番号も空いている");
-    // 今は当てはまる部隊がいない組も、順番を保つために作る
-    for archetype in from.archetypes().iter() {
-        make_archetype(from, archetype, &mut to.entity_mut(first));
+    let board = from.resource::<BoardEntities>();
+    let sources: Vec<EntityRef> = from
+        .iter_entities()
+        .filter(|e| e.contains::<UnitStats>() || e.contains::<Property>())
+        .collect();
+    // 確保した番号を使い切った後の部隊は、`bevy_ecs` が配った番号を持つ。写し先の Resource に
+    // 使われる前に取っておき、使わなかった番号は返す
+    let mut outside: HashSet<Entity> = HashSet::default();
+    if let Some(last) = sources
+        .iter()
+        .map(|e| e.id())
+        .filter(|id| !board.owns(*id))
+        .map(|id| id.index_u32())
+        .max()
+    {
+        loop {
+            let blank = to.entity_allocator().alloc();
+            outside.insert(blank);
+            if blank.index_u32() >= last {
+                break;
+            }
+        }
     }
-    for source in from.iter_entities() {
-        let mut copy = to.entity_mut(source.id());
+    for source in sources {
+        let id = source.id();
+        let blank = entity_from_index(id.index_u32());
+        assert!(
+            board.owns(id) || outside.remove(&blank),
+            "部隊の番号 {id} は、写し先で Resource が使っている"
+        );
+        let blank = with_generation_of(to, blank, id);
+        let mut copy = to
+            .spawn_empty_at(blank)
+            .expect("確保したばかりの番号なので空いている");
         if let Some(core) = unit_core(&source) {
-            insert_together!(copy, core;
-                source.get::<Fuel>().copied(),
-                source.get::<Ammo>().copied(),
-                source.get::<CargoCapacity>().cloned(),
-                source.get::<Transporting>().copied()
-            );
+            copy.insert(core);
+            if let Some(fuel) = source.get::<Fuel>() {
+                copy.insert(*fuel);
+            }
+            if let Some(ammo) = source.get::<Ammo>() {
+                copy.insert(*ammo);
+            }
+            if let Some(cargo) = source.get::<CargoCapacity>() {
+                copy.insert(cargo.clone());
+            }
+            if let Some(carried) = source.get::<Transporting>() {
+                copy.insert(*carried);
+            }
         } else if let (Some(at), Some(property)) =
             (source.get::<GridPosition>(), source.get::<Property>())
         {
             copy.insert((*at, *property));
         }
     }
+    for blank in outside {
+        to.entity_allocator_mut().free(blank);
+    }
+    for free in board.free() {
+        with_generation_of(to, entity_from_index(free.index_u32()), *free);
+    }
+    to.insert_resource(board.clone());
+}
+
+/// 空いている `blank` の世代を、`target` と同じになるまで進める。
+fn with_generation_of(world: &mut World, blank: Entity, target: Entity) -> Entity {
+    let mut entity = blank;
+    while entity.generation() != target.generation() {
+        entity = world
+            .spawn_empty_at(entity)
+            .expect("空いている番号")
+            .despawn_no_free();
+    }
+    entity
 }
 
 fn unit_core(unit: &EntityRef) -> Option<UnitCore> {
@@ -272,43 +306,6 @@ fn unit_core(unit: &EntityRef) -> Option<UnitCore> {
     ))
 }
 
-/// `archetype` と同じ部品の組を、`blank` に中身のない部品を付けて作る。`blank` は空に戻す。
-fn make_archetype(from: &World, archetype: &Archetype, blank: &mut EntityWorldMut) {
-    fn has<T: Component>(world: &World, archetype: &Archetype) -> bool {
-        world
-            .component_id::<T>()
-            .is_some_and(|id| archetype.contains(id))
-    }
-    let at = GridPosition { x: 0, y: 0 };
-    if has::<UnitStats>(from, archetype) {
-        let core: UnitCore = (
-            UnitId(uuid::Uuid::nil()),
-            Faction(PlayerId(0)),
-            at,
-            Health { current: 0, max: 0 },
-            UnitStats::default(),
-            HasMoved(false),
-            ActionCompleted(false),
-        );
-        let fuel = has::<Fuel>(from, archetype).then_some(Fuel { current: 0, max: 0 });
-        let ammo = has::<Ammo>(from, archetype).then_some(Ammo {
-            ammo1: 0,
-            max_ammo1: 0,
-            ammo2: 0,
-            max_ammo2: 0,
-        });
-        let cargo = has::<CargoCapacity>(from, archetype).then(|| CargoCapacity {
-            max: 0,
-            loaded: Vec::new(),
-        });
-        let carried = has::<Transporting>(from, archetype).then_some(Transporting(blank.id()));
-        insert_together!(blank, core; fuel, ammo, cargo, carried);
-    } else if has::<Property>(from, archetype) {
-        blank.insert((at, Property::new(Terrain::Plains, None, 0)));
-    }
-    blank.clear();
-}
-
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeSet;
@@ -317,7 +314,7 @@ mod tests {
     use crate::advisor::moves::Cell;
     use crate::advisor::proposal::Planner;
     use crate::ai::ai_version::{AiVersion, PlayerAiSettings};
-    use crate::resources::{GridTopology, UnitType};
+    use crate::resources::{GridTopology, Terrain, UnitType};
     use crate::session::{GameSession, active_player};
 
     const P1: PlayerId = PlayerId(1);
@@ -359,13 +356,10 @@ mod tests {
     /// 盤面にある Resource の名前。イベントと、写さないと決めたものは除く。
     fn resources(world: &World) -> BTreeSet<String> {
         world
-            .storages()
-            .resources
-            .iter()
-            .filter(|(_, data)| data.is_present())
-            .filter_map(|(id, _)| Some(world.components().get_name(id)?.to_owned()))
+            .iter_resources()
+            .map(|(_, info, _)| info.name().to_string())
             .filter(|name| {
-                !["Events<", "::Schedules", "::WaitProbe"]
+                !["Messages<", "::Schedules", "::WaitProbe"]
                     .iter()
                     .any(|skipped| name.contains(skipped))
             })
@@ -395,6 +389,7 @@ mod tests {
     fn board(world: &World) -> BTreeSet<String> {
         world
             .iter_entities()
+            .filter(|e| e.contains::<GridPosition>())
             .map(|e| {
                 format!(
                     "{} {:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?}",

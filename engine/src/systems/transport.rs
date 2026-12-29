@@ -1,6 +1,7 @@
 use crate::collections::HashSet;
 use crate::components::*;
 use crate::events::*;
+use crate::resources::board_entities::BoardCommands;
 use crate::resources::*;
 use bevy_ecs::prelude::*;
 /// 輸送ユニットが現在地の地形から積載ユニットを降ろせるかを判定します。
@@ -158,8 +159,8 @@ pub fn get_droppable_tiles_at(
 
 #[allow(clippy::type_complexity)]
 pub fn load_unit_system(
-    mut load_events: EventReader<LoadUnitCommand>,
-    mut loaded_writer: EventWriter<UnitLoadedEvent>,
+    mut load_events: MessageReader<LoadUnitCommand>,
+    mut loaded_writer: MessageWriter<UnitLoadedEvent>,
     mut commands: Commands,
     mut q_units: Query<(
         Entity,
@@ -233,7 +234,7 @@ pub fn load_unit_system(
                     .insert(HasMoved(true));
 
                 // 積載完了イベントを送出
-                loaded_writer.send(UnitLoadedEvent {
+                loaded_writer.write(UnitLoadedEvent {
                     transport: event.transport_entity,
                     cargo: event.unit_entity,
                 });
@@ -258,8 +259,8 @@ pub fn load_unit_system(
 #[allow(clippy::type_complexity)]
 pub fn unload_unit_system(
     mut commands: Commands,
-    mut unload_events: EventReader<UnloadUnitCommand>,
-    mut unloaded_writer: EventWriter<UnitUnloadedEvent>,
+    mut unload_events: MessageReader<UnloadUnitCommand>,
+    mut unloaded_writer: MessageWriter<UnitUnloadedEvent>,
     mut set: ParamSet<(
         Query<(
             Entity,
@@ -411,7 +412,7 @@ pub fn unload_unit_system(
             }
 
             // 降車完了イベントを送出
-            unloaded_writer.send(UnitUnloadedEvent {
+            unloaded_writer.write(UnitUnloadedEvent {
                 transport: event.transport_entity,
                 cargo: event.cargo_entity,
                 target_x: event.target_x,
@@ -430,7 +431,7 @@ pub fn unload_unit_system(
 /// 攻撃イベントでHP減少が確認できた輸送ユニットだけを対象にします。
 #[allow(clippy::type_complexity)]
 pub fn sync_cargo_health_system(
-    mut attacked_events: EventReader<UnitAttackedEvent>,
+    mut attacked_events: MessageReader<UnitAttackedEvent>,
     mut set: ParamSet<(
         Query<(Entity, &Health, &CargoCapacity)>,
         Query<(&Transporting, &mut Health)>,
@@ -469,8 +470,8 @@ pub fn sync_cargo_health_system(
 
 /// 輸送ユニットが破壊された際、搭載されていたユニットも破壊するシステム。
 pub fn cleanup_cargo_system(
-    mut commands: Commands,
-    mut destroyed_events: EventReader<UnitDestroyedEvent>,
+    mut commands: BoardCommands,
+    mut destroyed_events: MessageReader<UnitDestroyedEvent>,
     q_cargo: Query<(Entity, &Transporting)>,
 ) {
     for event in destroyed_events.read() {
@@ -480,7 +481,7 @@ pub fn cleanup_cargo_system(
         while let Some(transport) = lost.pop() {
             for (cargo_ent, trans) in q_cargo.iter() {
                 if trans.0 == transport {
-                    commands.entity(cargo_ent).despawn();
+                    commands.despawn(cargo_ent);
                     lost.push(cargo_ent);
                 }
             }
@@ -506,10 +507,10 @@ mod tests {
             Player::new(2, "P2".to_string()),
         ]));
 
-        world.insert_resource(Events::<LoadUnitCommand>::default());
-        world.insert_resource(Events::<UnloadUnitCommand>::default());
-        world.insert_resource(Events::<UnitLoadedEvent>::default());
-        world.insert_resource(Events::<UnitUnloadedEvent>::default());
+        world.insert_resource(Messages::<LoadUnitCommand>::default());
+        world.insert_resource(Messages::<UnloadUnitCommand>::default());
+        world.insert_resource(Messages::<UnitLoadedEvent>::default());
+        world.insert_resource(Messages::<UnitUnloadedEvent>::default());
 
         // Insert Map and MasterDataRegistry for terrain checks
         let mut map = Map::new(10, 10, Terrain::Plains, GridTopology::Square);
@@ -557,7 +558,7 @@ mod tests {
             ))
             .id();
 
-        world.send_event(LoadUnitCommand {
+        world.write_message(LoadUnitCommand {
             transport_entity,
             unit_entity: cargo_entity,
         });
@@ -586,7 +587,7 @@ mod tests {
             .0 = false;
         world.get_mut::<ActionCompleted>(cargo_entity).unwrap().0 = false;
 
-        world.send_event(UnloadUnitCommand {
+        world.write_message(UnloadUnitCommand {
             transport_entity,
             cargo_entity,
             target_x: 6,
@@ -664,7 +665,7 @@ mod tests {
             .get_mut::<CargoCapacity>(transport_entity)
             .unwrap()
             .loaded
-            .push(Entity::from_raw(999));
+            .push(crate::components::entity_from_index(999));
         let targets = get_loadable_transports(&mut world, cargo_entity);
         assert_eq!(targets.len(), 0);
     }
@@ -855,7 +856,7 @@ mod tests {
     #[test]
     fn test_cargo_health_sync_on_damage() {
         let mut world = World::new();
-        world.init_resource::<Events<UnitAttackedEvent>>();
+        world.init_resource::<Messages<UnitAttackedEvent>>();
 
         // 輸送ユニット (HP 100)
         let transport_entity = world
@@ -903,7 +904,7 @@ mod tests {
 
         // 1. 輸送ユニットにダメージ (HP 100 -> 60)
         world.get_mut::<Health>(transport_entity).unwrap().current = 60;
-        world.send_event(UnitAttackedEvent {
+        world.write_message(UnitAttackedEvent {
             attacker: Entity::PLACEHOLDER,
             defender: transport_entity,
             damage_dealt: 40,
@@ -932,7 +933,7 @@ mod tests {
     #[test]
     fn destroying_a_lander_also_destroys_infantry_inside_its_recon() {
         let mut world = World::new();
-        world.init_resource::<Events<UnitDestroyedEvent>>();
+        world.init_resource::<Messages<UnitDestroyedEvent>>();
         // 輸送船 ← 装甲車 ← 歩兵 の入れ子積載。
         let lander = world.spawn_empty().id();
         let recon = world.spawn(Transporting(lander)).id();
@@ -941,7 +942,7 @@ mod tests {
 
         let mut schedule = Schedule::default();
         schedule.add_systems(cleanup_cargo_system);
-        world.send_event(UnitDestroyedEvent { entity: lander });
+        world.write_message(UnitDestroyedEvent { entity: lander });
         schedule.run(&mut world);
 
         assert!(world.get_entity(recon).is_err());
@@ -955,7 +956,7 @@ mod tests {
     #[test]
     fn test_cargo_health_is_not_clamped_without_new_transport_damage() {
         let mut world = World::new();
-        world.init_resource::<Events<UnitAttackedEvent>>();
+        world.init_resource::<Messages<UnitAttackedEvent>>();
 
         let transport = world
             .spawn((
@@ -999,8 +1000,8 @@ mod tests {
         world.insert_resource(ms);
         world.insert_resource(Players(vec![Player::new(1, "P1".to_string())]));
 
-        world.insert_resource(Events::<UnloadUnitCommand>::default());
-        world.insert_resource(Events::<UnitUnloadedEvent>::default());
+        world.insert_resource(Messages::<UnloadUnitCommand>::default());
+        world.insert_resource(Messages::<UnitUnloadedEvent>::default());
 
         let map = Map::new(10, 10, Terrain::Plains, GridTopology::Square);
         world.insert_resource(map);
@@ -1059,7 +1060,7 @@ mod tests {
         schedule.add_systems(unload_unit_system);
 
         // 1回目の降車
-        world.send_event(UnloadUnitCommand {
+        world.write_message(UnloadUnitCommand {
             transport_entity,
             cargo_entity: cargo1,
             target_x: 6,
@@ -1079,7 +1080,7 @@ mod tests {
         );
 
         // 2回目の降車
-        world.send_event(UnloadUnitCommand {
+        world.write_message(UnloadUnitCommand {
             transport_entity,
             cargo_entity: cargo2,
             target_x: 4,
@@ -1104,8 +1105,8 @@ mod tests {
         let mut world = World::new();
         world.insert_resource(MatchState::default());
         world.insert_resource(Players(vec![Player::new(1, "P1".to_string())]));
-        world.insert_resource(Events::<LoadUnitCommand>::default());
-        world.insert_resource(Events::<UnitLoadedEvent>::default());
+        world.insert_resource(Messages::<LoadUnitCommand>::default());
+        world.insert_resource(Messages::<UnitLoadedEvent>::default());
 
         let transport = world
             .spawn((
@@ -1137,7 +1138,7 @@ mod tests {
             ))
             .id();
 
-        world.send_event(LoadUnitCommand {
+        world.write_message(LoadUnitCommand {
             transport_entity: transport,
             unit_entity: cargo,
         });
@@ -1155,8 +1156,8 @@ mod tests {
         let mut world = World::new();
         world.insert_resource(MatchState::default());
         world.insert_resource(Players(vec![Player::new(1, "P1".to_string())]));
-        world.insert_resource(Events::<UnloadUnitCommand>::default());
-        world.insert_resource(Events::<UnitUnloadedEvent>::default());
+        world.insert_resource(Messages::<UnloadUnitCommand>::default());
+        world.insert_resource(Messages::<UnitUnloadedEvent>::default());
         world.insert_resource(Map::new(10, 10, Terrain::Plains, GridTopology::Square));
         world.insert_resource(MasterDataRegistry::load().unwrap());
 
@@ -1202,7 +1203,7 @@ mod tests {
             },
         });
 
-        world.send_event(UnloadUnitCommand {
+        world.write_message(UnloadUnitCommand {
             transport_entity: transport,
             cargo_entity: cargo,
             target_x: 6,
@@ -1307,8 +1308,8 @@ mod tests {
         let mut world = World::new();
         world.insert_resource(MatchState::default());
         world.insert_resource(Players(vec![Player::new(1, "P1".to_string())]));
-        world.insert_resource(Events::<UnloadUnitCommand>::default());
-        world.insert_resource(Events::<UnitUnloadedEvent>::default());
+        world.insert_resource(Messages::<UnloadUnitCommand>::default());
+        world.insert_resource(Messages::<UnitUnloadedEvent>::default());
 
         let mut map = Map::new(5, 5, Terrain::Sea, GridTopology::Square);
         let _ = map.set_terrain(2, 2, Terrain::Sea);
@@ -1367,7 +1368,7 @@ mod tests {
         assert!(droppable_shoal.contains(&(3, 2)));
 
         // 実際に降車コマンドを実行
-        world.send_event(UnloadUnitCommand {
+        world.write_message(UnloadUnitCommand {
             transport_entity: transport,
             cargo_entity: cargo,
             target_x: 3,

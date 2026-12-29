@@ -28,17 +28,17 @@ pub enum GameCommand {
 pub fn send_commands(world: &mut World, commands: &[GameCommand]) {
     for command in commands {
         match command {
-            GameCommand::Move(c) => world.send_event(c.clone()).is_some(),
-            GameCommand::Attack(c) => world.send_event(c.clone()).is_some(),
-            GameCommand::Capture(c) => world.send_event(c.clone()).is_some(),
-            GameCommand::Merge(c) => world.send_event(c.clone()).is_some(),
-            GameCommand::Produce(c) => world.send_event(c.clone()).is_some(),
-            GameCommand::Wait(c) => world.send_event(c.clone()).is_some(),
-            GameCommand::Supply(c) => world.send_event(c.clone()).is_some(),
-            GameCommand::Load(c) => world.send_event(c.clone()).is_some(),
-            GameCommand::Unload(c) => world.send_event(c.clone()).is_some(),
-            GameCommand::NextPhase => world.send_event(NextPhaseCommand).is_some(),
-            GameCommand::UndoMove => world.send_event(UndoMoveCommand).is_some(),
+            GameCommand::Move(c) => world.write_message(c.clone()).is_some(),
+            GameCommand::Attack(c) => world.write_message(c.clone()).is_some(),
+            GameCommand::Capture(c) => world.write_message(c.clone()).is_some(),
+            GameCommand::Merge(c) => world.write_message(c.clone()).is_some(),
+            GameCommand::Produce(c) => world.write_message(c.clone()).is_some(),
+            GameCommand::Wait(c) => world.write_message(c.clone()).is_some(),
+            GameCommand::Supply(c) => world.write_message(c.clone()).is_some(),
+            GameCommand::Load(c) => world.write_message(c.clone()).is_some(),
+            GameCommand::Unload(c) => world.write_message(c.clone()).is_some(),
+            GameCommand::NextPhase => world.write_message(NextPhaseCommand).is_some(),
+            GameCommand::UndoMove => world.write_message(UndoMoveCommand).is_some(),
         };
     }
 }
@@ -84,19 +84,19 @@ pub fn discard_pending_commands(world: &mut World) {
 }
 
 /// 1 種類の命令キューの中身を `GameCommand` にして積む。
-fn collect<E: Event + Clone>(
+fn collect<E: Message + Clone>(
     world: &World,
     wrap: impl Fn(E) -> GameCommand,
     commands: &mut Vec<GameCommand>,
 ) {
-    if let Some(events) = world.get_resource::<Events<E>>() {
-        commands.extend(events.iter_current_update_events().cloned().map(wrap));
+    if let Some(events) = world.get_resource::<Messages<E>>() {
+        commands.extend(events.iter_current_update_messages().cloned().map(wrap));
     }
 }
 
 /// 1 種類の命令キューを空にする。
-fn clear<E: Event>(world: &mut World) {
-    if let Some(mut events) = world.get_resource_mut::<Events<E>>() {
+fn clear<E: Message>(world: &mut World) {
+    if let Some(mut events) = world.get_resource_mut::<Messages<E>>() {
         events.clear();
     }
 }

@@ -135,7 +135,7 @@ pub fn active_player(world: &World) -> Option<PlayerId> {
 /// 撃破イベントのうち、合流で消えた部隊を除いたもの。
 fn destroyed_units(world: &World) -> Vec<Entity> {
     let merged: Vec<Entity> = world
-        .get_resource::<Events<UnitMergedEvent>>()
+        .get_resource::<Messages<UnitMergedEvent>>()
         .map(|events| {
             events
                 .get_cursor()
@@ -145,7 +145,7 @@ fn destroyed_units(world: &World) -> Vec<Entity> {
         })
         .unwrap_or_default();
     world
-        .get_resource::<Events<UnitDestroyedEvent>>()
+        .get_resource::<Messages<UnitDestroyedEvent>>()
         .map(|events| {
             events
                 .get_cursor()
@@ -167,13 +167,13 @@ mod tests {
         let merged = world.spawn_empty().id();
         let target = world.spawn_empty().id();
         let destroyed = world.spawn_empty().id();
-        world.send_event(UnitMergedEvent {
+        world.write_message(UnitMergedEvent {
             source_entity: merged,
             target_entity: target,
             refunded_funds: 0,
         });
-        world.send_event(UnitDestroyedEvent { entity: merged });
-        world.send_event(UnitDestroyedEvent { entity: destroyed });
+        world.write_message(UnitDestroyedEvent { entity: merged });
+        world.write_message(UnitDestroyedEvent { entity: destroyed });
 
         assert_eq!(destroyed_units(&world), vec![destroyed]);
     }

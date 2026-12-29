@@ -9,8 +9,8 @@
 ### 開発環境制約
 - **プログラミング言語**: Rust (edition 2024)
 - **主要フレームワーク**:
-  - `engine`: `bevy_ecs` (0.15.2)
-  - `cli`: `ratatui` (0.26), `crossterm` (0.27)
+  - `engine`: `bevy_ecs` (0.20.1)
+  - `cli`: `ratatui` (0.30), `crossterm` (0.29)
   - `gui`: Tauri (予定)
 - **データフォーマット**: JSON, CSV等によるマスターデータ管理
 

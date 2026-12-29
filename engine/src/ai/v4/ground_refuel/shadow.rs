@@ -24,6 +24,7 @@ use crate::ai::context::board::PlayerBoard;
 use crate::ai::squad::SquadManager;
 use crate::ai::v4::field_resupply;
 use crate::collections::{HashMap, HashSet};
+use crate::components::EntityId;
 use crate::components::{Faction, Fuel, GridPosition, Health, PlayerId, Property, UnitStats};
 use crate::resources::{DamageChart, MatchState};
 use crate::systems::movement::calculate_reachable_tile_costs_and_fuel;
@@ -235,7 +236,7 @@ fn allocate_available(plan: &TurnRefuelPlan, evals: &mut [UnitRefuelEvaluation])
 fn reserve_winners(plan: &mut TurnRefuelPlan, alloc: &AllocationPlan) {
     for w in &alloc.winners {
         plan.reservations.insert(
-            Entity::from_bits(w.unit_id),
+            Entity::from_id_bits(w.unit_id).expect("部隊から作った ID"),
             RefuelReservation {
                 unit_id: w.unit_id,
                 base_cell: w.base_cell,
@@ -256,7 +257,7 @@ fn local_reallocate_waiting(
 ) {
     let mut seen = HashSet::default();
     for rejection in old {
-        let entity = Entity::from_bits(rejection.unit_id);
+        let entity = Entity::from_id_bits(rejection.unit_id).expect("部隊から作った ID");
         if entity != chosen
             && seen.insert(entity)
             && ctx
@@ -382,12 +383,12 @@ pub(crate) fn revalidate_and_evaluate_chosen(
         plan.reservations.remove(&chosen_entity);
         plan.allocation
             .winners
-            .retain(|w| w.unit_id != chosen_entity.to_bits());
+            .retain(|w| w.unit_id != chosen_entity.id_bits());
     }
     plan.alternatives.remove(&chosen_entity);
     plan.allocation
         .rejected
-        .retain(|r| r.unit_id != chosen_entity.to_bits());
+        .retain(|r| r.unit_id != chosen_entity.id_bits());
     plan.profile.post_move_evals += 1;
     let board = PlayerBoard::observe(world, player);
     let occupancy = board.occupancy();
@@ -525,7 +526,7 @@ pub(super) fn release_today_slot(
     plan.reservations.remove(&entity);
     plan.allocation
         .winners
-        .retain(|w| w.unit_id != entity.to_bits());
+        .retain(|w| w.unit_id != entity.id_bits());
     plan.alternatives.remove(&entity);
     plan.no_today_slot.insert(entity);
     let board = PlayerBoard::observe(world, player);
@@ -613,7 +614,7 @@ fn slot_diff(from: &HashMap<Entity, (Cell, u32)>, to: &HashMap<Entity, (Cell, u3
     let mut rows: Vec<(u64, Cell, u32)> = from
         .iter()
         .filter(|(e, slot)| to.get(e) != Some(slot))
-        .map(|(e, &(cell, offset))| (e.to_bits(), cell, offset))
+        .map(|(e, &(cell, offset))| (e.id_bits(), cell, offset))
         .collect();
     rows.sort_unstable();
     rows.into_iter()
@@ -637,7 +638,7 @@ fn emit_gate1(plan: &TurnRefuelPlan, e: &Gate1Entry<'_>) {
         "player": e.player.0,
         "mode": plan.policy.exec.as_str(),
         "step": plan.step,
-        "id": e.entity.to_bits(),
+        "id": e.entity.id_bits(),
         "type": eval.map(|ev| ev.unit_type.clone()),
         "pos": eval.map(|ev| [ev.position.0, ev.position.1]),
         "fuel": eval.map(|ev| ev.fuel),
@@ -684,7 +685,7 @@ pub(super) fn emit_gate1_minimal(
         "turn": turn,
         "player": player.0,
         "mode": "A",
-        "id": entity.to_bits(),
+        "id": entity.id_bits(),
         "pos": pos,
         "fuel": fuel.map(|f| f.0),
         "max_fuel": fuel.map(|f| f.1),
@@ -728,7 +729,7 @@ pub(super) fn drain_executed(world: &World) -> Vec<Value> {
                 "at_turn": now,
                 // 発行手番と同じ手番内で読めたか（false なら翌手番以降の補給後の値の可能性がある）。
                 "same_turn": now == turn,
-                "id": entity.to_bits(),
+                "id": entity.id_bits(),
                 "pos": pos,
                 "fuel": fuel.map(|f| f.0),
                 "max_fuel": fuel.map(|f| f.1),
@@ -887,7 +888,7 @@ pub(crate) fn observe_turn_start(world: &mut World, player: PlayerId) {
             crate::ai::assault_decision::assault_objective(world, player),
         );
         units_json.push(json!({
-            "id": unit.entity.to_bits(),
+            "id": unit.entity.id_bits(),
             "type": unit.stats.unit_type.as_str(),
             "pos": [unit.position.x, unit.position.y],
             "hp": unit.health.unwrap_or(0),
@@ -1174,7 +1175,7 @@ pub(crate) fn apply_decision(
         "turn": turn,
         "player": player.0,
         "step": step_num,
-        "chosen_id": chosen_entity.to_bits(),
+        "chosen_id": chosen_entity.id_bits(),
         "chosen_layer": via,
         "chosen_cmd": format!("{command:?}"),
         "chosen_dest": planned_dest.map(|(x, y)| [x, y]),
@@ -1231,7 +1232,7 @@ fn eval_to_json(
     reservation: Option<&RefuelReservation>,
 ) -> Value {
     json!({
-        "id": eval.entity.to_bits(),
+        "id": eval.entity.id_bits(),
         "type": eval.unit_type,
         "role": eval.role,
         "required_role_count": eval.required_role_count,
@@ -1254,7 +1255,7 @@ fn eval_to_json(
         "post_move_immobilized": eval.post_move_immobilized,
         "alternative_normal_dest": eval.alternative_normal_dest.map(|(x, y)| [x, y]),
         "field_resupply": eval.field_resupply,
-        "replacements": eval.replacement_ally_ids.iter().map(|e| e.to_bits()).collect::<Vec<_>>(),
+        "replacements": eval.replacement_ally_ids.iter().map(|e| e.id_bits()).collect::<Vec<_>>(),
         "blockage": eval.blockage,
         "need_kind": eval.need_kind,
         "blockage_contributes": eval.blockage_contributes,

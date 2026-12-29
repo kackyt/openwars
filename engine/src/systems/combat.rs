@@ -1,5 +1,6 @@
 use crate::components::*;
 use crate::events::*;
+use crate::resources::board_entities::BoardCommands;
 use crate::resources::master_data::UnitName;
 use crate::resources::*;
 use bevy_ecs::prelude::*;
@@ -468,8 +469,8 @@ pub(crate) fn stronger_weapon(primary: Option<u32>, secondary: Option<u32>) -> O
 #[allow(clippy::type_complexity)]
 #[allow(clippy::too_many_arguments)]
 pub fn attack_unit_system(
-    mut attack_events: EventReader<AttackUnitCommand>,
-    mut attacked_events: EventWriter<UnitAttackedEvent>,
+    mut attack_events: MessageReader<AttackUnitCommand>,
+    mut attacked_events: MessageWriter<UnitAttackedEvent>,
     mut q_units: Query<(
         Entity,
         &mut Health,
@@ -676,7 +677,7 @@ pub fn attack_unit_system(
             );
         }
 
-        attacked_events.send(UnitAttackedEvent {
+        attacked_events.write(UnitAttackedEvent {
             attacker: event.attacker_entity,
             defender: event.defender_entity,
             damage_dealt: a_damage,
@@ -699,14 +700,14 @@ pub fn attack_unit_system(
 /// 2. `is_destroyed()` が true のユニットをデスポーンします。
 /// 3. `UnitDestroyedEvent` を発行して他システムに通知します。
 pub fn remove_destroyed_units_system(
-    mut commands: Commands,
+    mut commands: BoardCommands,
     q_units: Query<(Entity, &Health)>,
-    mut destroyed_events: EventWriter<UnitDestroyedEvent>,
+    mut destroyed_events: MessageWriter<UnitDestroyedEvent>,
 ) {
     for (entity, health) in q_units.iter() {
         if health.is_destroyed() {
-            commands.entity(entity).despawn();
-            destroyed_events.send(UnitDestroyedEvent { entity });
+            commands.despawn(entity);
+            destroyed_events.write(UnitDestroyedEvent { entity });
         }
     }
 }
@@ -789,8 +790,8 @@ mod tests {
             // チャート未登録の組はマスターデータの基礎ダメージが使われる
             world.insert_resource(DamageChart::new());
             world.insert_resource(master);
-            world.insert_resource(Events::<AttackUnitCommand>::default());
-            world.insert_resource(Events::<UnitAttackedEvent>::default());
+            world.insert_resource(Messages::<AttackUnitCommand>::default());
+            world.insert_resource(Messages::<UnitAttackedEvent>::default());
 
             let mut spawn = |unit_type: UnitType, player: u32, y: usize| {
                 world
@@ -818,7 +819,7 @@ mod tests {
             };
             let attacker = spawn(attacker_type, 1, 0);
             let defender = spawn(defender_type, 2, 1);
-            world.send_event(AttackUnitCommand {
+            world.write_message(AttackUnitCommand {
                 attacker_entity: attacker,
                 defender_entity: defender,
             });
@@ -863,9 +864,9 @@ mod tests {
         world.insert_resource(damage_chart);
         world.insert_resource(MasterDataRegistry::load().unwrap());
 
-        world.insert_resource(Events::<AttackUnitCommand>::default());
-        world.insert_resource(Events::<UnitAttackedEvent>::default());
-        world.insert_resource(Events::<UnitDestroyedEvent>::default());
+        world.insert_resource(Messages::<AttackUnitCommand>::default());
+        world.insert_resource(Messages::<UnitAttackedEvent>::default());
+        world.insert_resource(Messages::<UnitDestroyedEvent>::default());
 
         let entity_1 = world
             .spawn((
@@ -921,7 +922,7 @@ mod tests {
             ))
             .id();
 
-        world.send_event(AttackUnitCommand {
+        world.write_message(AttackUnitCommand {
             attacker_entity: entity_1,
             defender_entity: entity_2,
         });
@@ -951,7 +952,7 @@ mod tests {
         let act1 = world.get::<ActionCompleted>(entity_1).unwrap();
         assert!(act1.0); // Action completed
 
-        let attacked_events = world.resource::<Events<UnitAttackedEvent>>();
+        let attacked_events = world.resource::<Messages<UnitAttackedEvent>>();
         let mut cursor = attacked_events.get_cursor();
         let events: Vec<_> = cursor.read(attacked_events).collect();
         assert_eq!(events.len(), 1);
@@ -976,8 +977,8 @@ mod tests {
         world.insert_resource(MasterDataRegistry::load().unwrap());
         world.insert_resource(DamageChart::new());
 
-        world.insert_resource(Events::<AttackUnitCommand>::default());
-        world.insert_resource(Events::<UnitAttackedEvent>::default());
+        world.insert_resource(Messages::<AttackUnitCommand>::default());
+        world.insert_resource(Messages::<UnitAttackedEvent>::default());
 
         let attacker = world
             .spawn((
@@ -1043,7 +1044,7 @@ mod tests {
         // can_attack が成功することを確認
         assert!(can_attack(attacker, defender, &mut world).is_ok());
 
-        world.send_event(AttackUnitCommand {
+        world.write_message(AttackUnitCommand {
             attacker_entity: attacker,
             defender_entity: defender,
         });
@@ -1075,8 +1076,8 @@ mod tests {
         world.insert_resource(damage_chart);
         world.insert_resource(MasterDataRegistry::load().unwrap());
 
-        world.insert_resource(Events::<AttackUnitCommand>::default());
-        world.insert_resource(Events::<UnitAttackedEvent>::default());
+        world.insert_resource(Messages::<AttackUnitCommand>::default());
+        world.insert_resource(Messages::<UnitAttackedEvent>::default());
 
         // Case 1: Defender on Plains (5 bonus)
         world.insert_resource(Map::new(5, 5, Terrain::Plains, GridTopology::Square));
@@ -1124,7 +1125,7 @@ mod tests {
         let mut schedule = Schedule::default();
         schedule.add_systems(attack_unit_system);
 
-        world.send_event(AttackUnitCommand {
+        world.write_message(AttackUnitCommand {
             attacker_entity: attacker,
             defender_entity: defender_plains,
         });
@@ -1177,7 +1178,7 @@ mod tests {
             ))
             .id();
 
-        world.send_event(AttackUnitCommand {
+        world.write_message(AttackUnitCommand {
             attacker_entity: attacker2,
             defender_entity: defender_mt,
         });

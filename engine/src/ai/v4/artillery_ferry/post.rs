@@ -19,6 +19,7 @@
 use super::foot_plan::{FRONT_SCREEN_DISTANCE, enemy_capital};
 use super::{ArtilleryFerry, Cell, is_artillery_carrier, route_zone_radius};
 use crate::ai::context::board::BoardUnit;
+use crate::components::EntityId;
 use crate::components::GridPosition;
 
 /// 受け持ちの種類。
@@ -213,7 +214,7 @@ impl ArtilleryFerry<'_> {
                     .min_by_key(|unit| {
                         (
                             self.distance(Self::cell(unit.position), gun.position),
-                            unit.entity,
+                            unit.entity.id_bits(),
                         )
                     })
             })?;

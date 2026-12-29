@@ -13,6 +13,7 @@ use super::front::NarrowFront;
 use super::theater::Components;
 use crate::ai::context::board::{BoardUnit, PlayerBoard};
 use crate::collections::{HashMap, HashSet};
+use crate::components::EntityId;
 use crate::components::{GridPosition, PlayerId};
 use crate::resources::{MovementType, Terrain};
 use bevy_ecs::entity::Entity;
@@ -272,7 +273,7 @@ fn assign_land_force(
         (
             unit.stats.min_range <= 1,
             distance_to_corridor(unit),
-            unit.entity,
+            unit.entity.id_bits(),
         )
     });
     let quota = front.land_force_quota();
@@ -451,7 +452,7 @@ mod tests {
 
     fn unit(board: &PlayerBoard, owner: u32, unit_type: UnitType, x: usize, y: usize) -> BoardUnit {
         BoardUnit {
-            entity: bevy_ecs::entity::Entity::from_raw((x * 100 + y) as u32),
+            entity: crate::components::entity_from_index((x * 100 + y) as u32),
             owner: PlayerId(owner),
             position: GridPosition { x, y },
             stats: board

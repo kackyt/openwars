@@ -36,7 +36,7 @@ impl Fixture {
 
     fn unit(&self, id: u32, unit_type: UnitType) -> UnitSnapshot {
         UnitSnapshot {
-            entity: Entity::from_raw(id),
+            entity: crate::components::entity_from_index(id),
             faction: PlayerId(1),
             position: GridPosition { x: 0, y: 0 },
             stats: self
@@ -313,7 +313,7 @@ fn resource_pool_rejects_inconsistent_loaded_cargo() {
             },
         );
         if invalid == 1 {
-            cargo.transporting = Some(Entity::from_raw(99));
+            cargo.transporting = Some(crate::components::entity_from_index(99));
         }
         fixture.phases.insert(
             transport.entity,
@@ -385,7 +385,7 @@ fn resource_pool_local_capture_requires_reachable_unowned_property_and_unloaded_
     let mut fixture = Fixture::new();
     let infantry = fixture.unit(1, UnitType::Infantry);
     let mut loaded = fixture.unit(2, UnitType::Infantry);
-    loaded.transporting = Some(Entity::from_raw(99));
+    loaded.transporting = Some(crate::components::entity_from_index(99));
     fixture.produced.insert(loaded.entity, IslandId(1));
     fixture.units = vec![infantry.clone(), loaded.clone()];
     fixture.properties.push(PropertySnapshot {

@@ -1,5 +1,6 @@
 //! 取る拠点、守る拠点、陣地線。
 
+use crate::components::EntitySet;
 use std::cmp::Reverse;
 use std::collections::BTreeSet;
 
@@ -613,8 +614,8 @@ fn assigned_units(
     target: GridPosition,
     counts: impl Fn(&Squad) -> bool,
 ) -> Vec<AssignedUnit> {
-    let carriers: BTreeSet<_> = squads(plan).filter_map(|s| *s.transport_entity).collect();
-    let entities: BTreeSet<Entity> = squads(plan)
+    let carriers: EntitySet = squads(plan).filter_map(|s| *s.transport_entity).collect();
+    let entities: EntitySet = squads(plan)
         .filter(|squad| squad.plan.target == Some(target) && counts(squad))
         .flat_map(members)
         .chain(

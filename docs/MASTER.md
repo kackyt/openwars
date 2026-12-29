@@ -165,7 +165,7 @@ AIが生成したドキュメント・コードは、以下のタイミングで
 | カテゴリ | 技術        | バージョン | AIへの注意点    |
 | -------- | ----------- | ---------- | --------------- |
 | Language | Rust        | (latest)   | 所有権や借用チェッカーを意識。不要な clone を避ける |
-| Core/State| bevy_ecs    | 0.15.x系   | Component, System, Resource, Event を駆使した純粋なロジック構築 |
+| Core/State| bevy_ecs    | 0.20.x系   | Component, System, Resource, Message（旧 Event）を駆使した純粋なロジック構築 |
 | CUI UI   | ratatui     | (latest)   | イベント駆動での再描画、1フレーム遅延に注意 |
 | GUI UI   | Tauri       | (将来予定) | React等との連携予定 |
 | Web UI   | React / TS  | (latest)   | パッケージマネージャーは必ず `pnpm` を使用（npm/yarn禁止） |
